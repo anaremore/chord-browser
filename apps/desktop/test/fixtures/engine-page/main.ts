@@ -164,6 +164,7 @@ const api = {
     const engine = new DictationEngine({
       start: (said, ended) => startEnginePage({ app: folder, model: { pinned, folder: model }, threads, proxies }, said, ended),
       lowMemory: () => false,
+      cant: () => undefined,
       words: (said) => toWords(said, tokens),
     });
     const wrote: { words: string; speech: boolean; times: number[] }[] = [];

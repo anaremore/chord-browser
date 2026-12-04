@@ -14,7 +14,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { testTempBase } from '../test-temp.mjs';
-import { split } from './split.mjs';
+import { split } from '../../apps/desktop/src/main/dictation/split.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 const to = resolve(process.argv[2] ?? 'share');
@@ -55,7 +55,7 @@ for (const [model, name] of [[PARAKEET, 'speech-model'], [NEMOTRON, 'speech-mode
     await get(at(model, file), join(published, file));
     if ((await sha256(join(published, file))) !== right) throw new Error(`${model.name}: ${file} isn’t the pinned one.`);
   }
-  split(join(published, model.split.from), join(folder, model.split.graph), join(folder, model.split.data));
+  await split(join(published, model.split.from), join(folder, model.split.graph), join(folder, model.split.data));
   for (const { name: file } of model.source.files) if (file !== model.split.from) cpSync(join(published, file), join(folder, file));
   await check();
   rmSync(published, { recursive: true });

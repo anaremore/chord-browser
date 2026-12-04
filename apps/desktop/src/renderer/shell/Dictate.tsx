@@ -7,6 +7,7 @@ import { Check, Mic, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
 import { announce } from './announce';
 import { api } from './api';
+import { over, still } from '../shared/still';
 import styles from './Assistant.module.css';
 import { lineFor, SOON, SOON_LINE, type Shown } from './dictation-line';
 import { inserted, listening, said, withWords, type LiveWords } from './live-words';
@@ -16,11 +17,18 @@ export interface Dictating {
   shown: Shown;
   /** The box is the sign now: it isn't typed in. */
   on: boolean;
-  say(action: DictationAction): void;
+  say(action: DictationAction, by?: HTMLElement): void;
   /** Its keys come before the box's own. Whether it took this one. */
   onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>): boolean;
   onKeyUp(e: KeyboardEvent<HTMLTextAreaElement>): void;
   onBlur(): void;
+  /** The speech model's card is open: there's none here to write it down with. */
+  asksForModel: boolean;
+  /** `focus`: the keys go to the box. */
+  closeCard(focus?: boolean): void;
+  cardKey(e: KeyboardEvent<HTMLElement>): boolean;
+  /** Goes up as the keyboard is to go to the card. */
+  toCard: number;
   /** You typed, sent or pressed Esc: a problem's line goes, with the sound kept for it. */
   moveOn(): void;
   /** What came as you talk: shown over the box until it goes in it. */
@@ -96,6 +104,8 @@ export interface DictationBox {
 export function useDictation({ has, input, chat, was, put, keep }: DictationBox): Dictating {
   const [shown, setShown] = useState<Shown>({ is: 'off' });
   const [live, setLive] = useState<LiveWords | null>(null);
+  const [asksForModel, setAsks] = useState(false);
+  const [toCard, setToCard] = useState(0);
   const held = useRef<HeldKey>({ letter: false, since: null });
   const latest = useRef({ put, keep, chat });
   const words = useRef<LiveWords | null>(null);
@@ -201,18 +211,27 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     };
   }, [input]);
 
-  const say = (action: DictationAction) => {
+  /** `by`: the microphone's button, if it was pressed by the keyboard, which then stays there. */
+  const say = (action: DictationAction, by?: HTMLElement) => {
     // Chosen: there's no more to say about it.
     if (action === 'after') setShown((now) => (now.is === 'slow' ? { is: 'off' } : now));
     // Its keys are the box's, whichever button was pressed.
     if (action !== 'letGo' && action !== 'settings') input.current?.focus();
     void api.dictation.act(action).then((started) => {
-      if (started === 'busy') setShown({ is: 'busy' });
+      // It listens: Enter and Esc are its own, however soon.
+      if (started === 'started') over(input.current);
+      else if (started === 'model') {
+        // Once more while it's there: to the card.
+        if (asksForModel) setToCard((n) => n + 1);
+        setAsks(true);
+        by?.focus();
+      }
+      else if (started === 'busy') setShown({ is: 'busy' });
       // Main didn't hear the press: a screen reader's, say. Not while it's on: that was a second press.
       else if (started === 'no') setShown((now) => (now.is === 'off' || now.is === 'failed' ? { is: 'unheard' } : now));
     });
   };
-  const key = (e: KeyboardEvent<HTMLTextAreaElement>, type: 'down' | 'up'): boolean => {
+  const key = (e: KeyboardEvent<HTMLTextAreaElement> | globalThis.KeyboardEvent, type: 'down' | 'up'): boolean => {
     if (!has) return false;
     const next = heldKey(held.current, { type, code: e.code, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey, repeat: e.repeat, at: performance.now() }, shown.is === 'asking' || shown.is === 'listening');
     held.current = next.held;
@@ -220,9 +239,9 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     if (next.say) say(next.say);
     return next.swallow;
   };
-  // You've selected some of the words over the box, so the keyboard is nobody's: Esc and Enter are still this one's.
+  // You've selected some of the words over the box, so the keyboard is nobody's: Esc, Enter and the shortcut are still this one's.
   const fromWords = useEffectEvent((e: globalThis.KeyboardEvent) => {
-    if (e.target !== document.body || e.repeat || (e.key !== 'Escape' && e.key !== 'Enter')) return;
+    if (e.target !== document.body || key(e, 'down') || e.repeat || (e.key !== 'Escape' && e.key !== 'Enter')) return;
     e.preventDefault();
     if (e.key === 'Escape') say('cancel');
     else if (shown.is === 'listening') say('done');
@@ -237,12 +256,32 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     if (shown.is === 'failed') say('cancel');
     else if (shown.is === 'busy' || shown.is === 'unheard' || shown.is === 'slow') setShown({ is: 'off' });
   };
+  /** While the card is there, from the box and the microphone: the first Tab goes to it, the next ones where they always do. Esc puts it away. */
+  const cardKey = (e: KeyboardEvent<HTMLElement>): boolean => {
+    if (on || !asksForModel || e.nativeEvent.isComposing) return false;
+    if (e.key === 'Tab' && !e.shiftKey && toCard === 0) setToCard(1);
+    else if (e.key === 'Escape') {
+      setAsks(false);
+      setToCard(0);
+    } else return false;
+    e.preventDefault();
+    return true;
+  };
   return {
     shown,
     on,
     say,
+    cardKey,
+    asksForModel,
+    toCard,
+    closeCard: (focus = true) => {
+      setAsks(false);
+      setToCard(0);
+      if (focus) input.current?.focus();
+    },
     onKeyDown: (e) => {
       if (key(e, 'down')) return true;
+      if (cardKey(e)) return true;
       if (!on) {
         // A problem's line, or words that are offered: the first Esc is theirs, the next a reply's or a card's.
         if (e.key !== 'Escape' || !['failed', 'busy', 'unheard', 'slow'].includes(shown.is)) return false;
@@ -285,10 +324,19 @@ export function DictateButton({ dictating, platform }: { dictating: Dictating; p
       className={styles.iconButton}
       aria-label="Dictate"
       title={`Dictate (hold ${formatKeys('Ctrl+Shift+D', platform)})`}
-      onPointerDown={(e) => e.button === 0 && dictating.say('start')}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        still(e.currentTarget);
+        dictating.say('start');
+      }}
       onMouseDown={keep}
+      onKeyDown={dictating.cardKey}
       // Only the keyboard's and a screen reader's own: a pointer's press has started it.
-      onClick={(e) => e.detail === 0 && dictating.say('start')}
+      onClick={(e) => {
+        if (e.detail !== 0) return;
+        still(e.currentTarget);
+        dictating.say('start', e.currentTarget);
+      }}
     >
       <Mic size={16} strokeWidth={1.75} />
     </button>

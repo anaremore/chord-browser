@@ -1,0 +1,323 @@
+/**
+ * The speech model's card and its rows in Settings, pressed the wrong way (S21 slice 4, the reviews of #822): the real components and frames, with main's
+ * answers about the models the test's own. Whatever is pressed twice, held down or double-clicked, one thing happens, and it's the first (still.ts).
+ */
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { SpeechModelState, SpeechModelsView } from '@chord/core';
+import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { fakeClaude, isSettings, isShell, launch, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
+import { failOnMainErrors } from './main-errors';
+
+failOnMainErrors();
+
+let root: string;
+let app: ElectronApplication;
+let shell: Page;
+let settings: Page;
+let panel: Locator;
+let box: Locator;
+
+const NONE: SpeechModelState = { is: 'none' };
+const LIVE = { none: NONE, fetching: { is: 'fetching', have: 240e6, total: 660e6 }, stopped: { is: 'stopped', why: 'you', have: 240e6, total: 660e6 }, broke: { is: 'stopped', why: 'broke', have: 240e6, total: 660e6 }, room: { is: 'room', needs: 1.5e9, have: 0 }, full: { is: 'room', needs: 1.5e9, have: 240e6 }, damaged: { is: 'damaged' }, ready: { is: 'ready' } } as const satisfies Record<string, SpeechModelState>;
+const view = (live: SpeechModelState, more: Partial<SpeechModelsView> = {}): SpeechModelsView => ({ states: { live, after: NONE }, wants: 'live', used: live.is === 'ready' ? 'live' : null, writing: null, short: null, ...more });
+
+test.beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), 'chord-presses-'));
+  mkdirSync(join(root, 'config'));
+  app = await launch({ CHORD_HOME_URL: 'data:text/html,<title>Home</title>', CHORD_ASSISTANT_CLAUDE: fakeClaude, CHORD_ASSISTANT_CODEX: join(root, 'no-codex'), CLAUDE_CONFIG_DIR: join(root, 'config'), CHORD_SPEECH_MODELS: join(root, 'models') }, { profile: join(root, 'profile') });
+  shell = await pageWhere(app, isShell);
+  await windowsHaveKeys(app);
+  await runAction(shell, 'app.settings');
+  settings = await pageWhere(app, isSettings);
+  await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
+  await runAction(shell, 'assistant.toggle');
+  panel = shell.getByRole('complementary', { name: 'Assistant' });
+  await panel.getByRole('button', { name: 'Use this' }).first().click();
+  await panel.getByRole('button', { name: 'Got it' }).click();
+  box = panel.getByRole('textbox', { name: 'Message' });
+  // Main's part, as it answers: a change at once, or a moment later, as a removal has it.
+  await app.evaluate(({ ipcMain, webContents }) => {
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (event: unknown, payload: unknown) => unknown> })._invokeHandlers;
+    const own = globalThis as unknown as { did: string[]; models: unknown; refuses: boolean; late: number; tell(next: unknown): void };
+    own.did = [];
+    own.refuses = false;
+    own.late = 0;
+    own.tell = (next) => {
+      own.models = next;
+      for (const contents of webContents.getAllWebContents()) if (/shell|settings/.test(contents.getURL())) contents.send('dictation:changed', next);
+    };
+    handlers.set('dictation:models', () => own.models);
+    handlers.set('dictation:do', (_event, action) => {
+      own.did.push(String(action));
+      return action === 'start' ? 'model' : null;
+    });
+    handlers.set('dictation:model', (_event, payload) => {
+      const { kind, action } = payload as { kind: string; action: string };
+      own.did.push(`${action} ${kind}`);
+      if (own.refuses) return false;
+      const now = own.models as { states: Record<string, object> };
+      const next = { ...now, used: null, states: { ...now.states, [kind]: action === 'download' ? { is: 'fetching', have: 240e6, total: 660e6 } : { is: 'none' } } };
+      if (own.late) setTimeout(() => own.tell(next), own.late);
+      else own.tell(next);
+      return true;
+    });
+    const send = handlers.get('assistant:do')!;
+    handlers.set('assistant:do', (event, payload) => {
+      if ((payload as { do: string }).do === 'send') own.did.push('sent');
+      return send(event, payload);
+    });
+  });
+});
+test.afterAll(async () => {
+  await app.close();
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+const tell = (next: SpeechModelsView, { late = 0, refuses = false } = {}) =>
+  app.evaluate(
+    (_electron, [models, ms, no]) => {
+      const own = globalThis as unknown as { late: number; refuses: boolean; tell(next: unknown): void };
+      own.late = ms;
+      own.refuses = no;
+      own.tell(models);
+    },
+    [next, late, refuses] as const,
+  );
+const did = () => app.evaluate(() => (globalThis as unknown as { did: string[] }).did.splice(0));
+const card = () => panel.getByRole('group').filter({ has: shell.getByText(/speech model|The download stopped|Talk instead of typing/) });
+const said = () => shell.getByTestId('announcer');
+const microphone = () => panel.getByRole('button', { name: 'Dictate' });
+
+/** The card with this in it, its first moment over, and a message you've half written. */
+async function open(next: SpeechModelsView): Promise<void> {
+  if (await card().count()) {
+    await box.focus();
+    await shell.keyboard.press('Escape');
+    await expect(card()).toHaveCount(0);
+  }
+  await tell(next);
+  await box.fill('half a message');
+  await shell.waitForTimeout(550);
+  await microphone().click();
+  await expect(card()).toBeVisible();
+  await shell.waitForTimeout(600);
+  await did();
+}
+
+const WAYS: Record<string, (page: Page, button: Locator) => Promise<void>> = {
+  ...Object.fromEntries(
+    [70, 150, 250].map((ms) => [
+      `Enter twice, ${ms} ms apart`,
+      async (page: Page) => {
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(ms);
+        await page.keyboard.press('Enter');
+      },
+    ]),
+  ),
+  'Enter held down': async (page) => {
+    for (let i = 0; i < 20; i++) {
+      await page.keyboard.down('Enter');
+      await page.waitForTimeout(35);
+    }
+    await page.keyboard.up('Enter');
+  },
+  'a double click': async (page, button) => {
+    const { x, y, width, height } = (await button.boundingBox())!;
+    await page.mouse.move(x + width / 2, y + height / 2);
+    for (const clickCount of [1, 2]) {
+      await page.mouse.down({ clickCount });
+      await page.mouse.up({ clickCount });
+      await page.waitForTimeout(90);
+    }
+  },
+};
+
+test.describe('one thing happens, and it’s the first', () => {
+  test.describe.configure({ timeout: 90_000 });
+  for (const [label, live, first] of [
+    ['Not now', LIVE.none, []],
+    ['Download', LIVE.none, ['download live']],
+    ['Close', LIVE.fetching, []],
+    ['Cancel', LIVE.fetching, ['cancel live']],
+    ['Remove it', LIVE.stopped, ['cancel live']],
+    ['Continue', LIVE.stopped, ['download live']],
+    ['Try again', LIVE.room, ['download live']],
+    ['Remove it', LIVE.full, ['cancel live']],
+    ['Download again', LIVE.damaged, ['download live']],
+  ] as const)
+    test(`the card’s ${label}${live === LIVE.full ? ', on a full disk' : ''}`, async () => {
+      for (const [how, press] of Object.entries(WAYS)) {
+        await open(view(live));
+        const button = card().getByRole('button', { name: label, exact: true });
+        await button.focus();
+        await press(shell, button);
+        await shell.waitForTimeout(250);
+        expect([how, await did(), await box.inputValue()]).toEqual([how, first, 'half a message']);
+      }
+    });
+
+  test('the microphone', async () => {
+    for (const [how, press] of Object.entries(WAYS)) {
+      await open(view(LIVE.none));
+      await box.focus();
+      await shell.keyboard.press('Escape');
+      await shell.waitForTimeout(550);
+      await microphone().focus();
+      await press(shell, microphone());
+      await expect(card()).toBeVisible();
+      expect([how, await did(), await box.inputValue()]).toEqual([how, ['start'], 'half a message']);
+    }
+  });
+
+  for (const [label, live, first] of [
+    ['Download', LIVE.none, 'download live'],
+    ['Cancel', LIVE.fetching, 'cancel live'],
+    ['Remove it', LIVE.stopped, 'cancel live'],
+    ['Continue', LIVE.stopped, 'download live'],
+    ['Remove it', LIVE.full, 'cancel live'],
+    ['Remove', LIVE.ready, 'remove live'],
+  ] as const)
+    test(`Settings’ ${label}${live === LIVE.full ? ', on a full disk' : ''}`, async () => {
+      // A removal takes a moment: what comes then is no one's press either.
+      for (const late of [0, 200])
+        for (const [how, press] of Object.entries(WAYS)) {
+          await tell(view(live), { late });
+          const button = settings.getByRole('button', { name: `${label}: Shows words as you talk`, exact: true });
+          await button.scrollIntoViewIfNeeded();
+          await settings.waitForTimeout(600);
+          await did();
+          await button.focus();
+          await press(settings, button);
+          await settings.waitForTimeout(late + 250);
+          expect([how, late, await did()]).toEqual([how, late, [first]]);
+        }
+    });
+});
+
+test('after that half second the next press counts, with the keyboard where it was left', async () => {
+  await tell(view(LIVE.ready));
+  const button = (label: string) => settings.getByRole('button', { name: `${label}: Shows words as you talk`, exact: true });
+  await settings.waitForTimeout(600);
+  await did();
+  await button('Remove').focus();
+  await settings.keyboard.press('Enter');
+  await expect(button('Download')).toBeFocused();
+  await settings.waitForTimeout(600);
+  await settings.keyboard.press('Enter');
+  await expect(button('Cancel')).toBeFocused();
+  expect(await did()).toEqual(['remove live', 'download live']);
+  // Where the button that's pressed goes away, too.
+  await tell(view(LIVE.stopped));
+  await settings.waitForTimeout(600);
+  await button('Continue').focus();
+  await settings.keyboard.press('Enter');
+  await expect(button('Cancel')).toBeFocused();
+});
+
+test('what you type goes on all the while, also right after the microphone by mouse; Enter sends once that half second is over', async () => {
+  await open(view(LIVE.none));
+  await box.focus();
+  await shell.keyboard.press('Escape');
+  await shell.waitForTimeout(550);
+  await panel.getByRole('button', { name: 'Close assistant' }).focus();
+  await microphone().click();
+  await shell.keyboard.type(' and more');
+  await expect(box).toHaveValue('half a message and more');
+  await shell.keyboard.press('Enter');
+  expect(await did()).toEqual(['start']);
+  await expect(card()).toBeVisible();
+  await shell.waitForTimeout(600);
+  await shell.keyboard.press('Enter');
+  await expect.poll(did).toEqual(['sent']);
+});
+
+test('it’s said that the card is there, and Tab goes to it from the box and from the microphone; Esc puts it away from either', async () => {
+  await open(view(LIVE.none));
+  await expect(said()).toHaveText('Dictation needs a speech model first. Press Tab to go to it.');
+  await expect(box).toBeFocused();
+  await shell.keyboard.press('Tab');
+  await expect(card()).toBeFocused();
+  await shell.keyboard.press('Escape');
+  await expect(card()).toHaveCount(0);
+  await expect(box).toBeFocused();
+  await shell.waitForTimeout(550);
+  await microphone().focus();
+  await shell.keyboard.press('Enter');
+  await expect(card()).toBeVisible();
+  await expect(microphone()).toBeFocused();
+  await shell.keyboard.press('Tab');
+  await expect(card()).toBeFocused();
+  await microphone().focus();
+  await shell.keyboard.press('Escape');
+  await expect(card()).toHaveCount(0);
+});
+
+test('it stops by itself: said, and why; a press that didn’t count is said, and not any more once the card is opened again', async () => {
+  await open(view(LIVE.fetching));
+  await expect(said()).toHaveText('Getting the speech model. Press Tab to go to it.');
+  await tell(view(LIVE.broke));
+  await expect(said()).toHaveText('The download stopped. Check your internet connection. Chord has 240 of 660 MB and picks up from there.');
+  await tell(view(LIVE.broke), { refuses: true });
+  await shell.waitForTimeout(600);
+  await card().getByRole('button', { name: 'Continue' }).click();
+  await expect(card().getByRole('alert')).toHaveText('That press didn’t count. Press it again.');
+  await open(view(LIVE.broke));
+  await expect(card().getByRole('alert')).toHaveCount(0);
+  // The same in Settings.
+  await tell(view(LIVE.none), { refuses: true });
+  const way = settings.locator('[data-still]').filter({ has: settings.getByRole('radio', { name: 'Shows words as you talk' }) });
+  await settings.waitForTimeout(600);
+  await way.getByRole('button', { name: /^Download/ }).click();
+  await expect(way.getByRole('status')).toHaveText('That press didn’t count. Press it again.');
+});
+
+test('another model is chosen while the card is open: it’s that one’s card, and its first half second again', async () => {
+  await open(view(LIVE.none));
+  await tell(view(LIVE.none, { wants: 'after' }));
+  await expect(card()).toContainText('when you stop talking');
+  const download = card().getByRole('button', { name: 'Download' });
+  await expect(download).toHaveAttribute('aria-disabled', 'true', { timeout: 400 });
+  await shell.waitForTimeout(600);
+  await download.click();
+  expect(await did()).toEqual(['download after']);
+  await tell(view(LIVE.none));
+});
+
+test('little memory is said before the download, with what it needs; *Download* says how much it is and what it accepts', async () => {
+  await open(view(LIVE.none, { short: 1.6e9 }));
+  await expect(card()).toContainText('This computer doesn’t have enough free memory to dictate right now. It needs 1.6 GB.');
+  const download = card().getByRole('button', { name: 'Download' });
+  await expect(download).toHaveAccessibleDescription(/660 MB download from Hugging Face.*By downloading it you accept NVIDIA’s license/);
+  await open(view(LIVE.none));
+  await expect(card()).not.toContainText('free memory');
+});
+
+test('in its first half second *Download* looks it', async () => {
+  await open(view(LIVE.none));
+  await box.focus();
+  await shell.keyboard.press('Escape');
+  await shell.waitForTimeout(550);
+  await microphone().click();
+  const download = card().getByRole('button', { name: 'Download' });
+  await expect(download).toHaveAttribute('aria-disabled', 'true', { timeout: 400 });
+  await expect(download).not.toHaveAttribute('aria-disabled');
+});
+
+test('a long message gives way to the card, and the card to one line of it', async () => {
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.setContentSize(1000, 480));
+  await open(view(LIVE.none));
+  await box.fill(Array.from({ length: 120 }, (_, i) => `word${i}`).join(' '));
+  const at = async (what: Locator) => (await what.boundingBox())!;
+  const [whole, own, line] = [await at(panel), await at(card()), await at(box)];
+  expect(line.y + line.height).toBeLessThanOrEqual(whole.y + whole.height);
+  expect(line.height).toBeGreaterThan(20);
+  // All of the card, while there's more than a line of the message.
+  expect(await card().evaluate((el) => [...el.children].every((part) => part.scrollHeight <= part.clientHeight + 1))).toBe(true);
+  for (const name of ['Download', 'Not now', 'NVIDIA’s license']) {
+    const part = await at(card().getByRole('button', { name }));
+    expect([name, part.y >= own.y, part.y + part.height <= own.y + own.height]).toEqual([name, true, true]);
+  }
+});

@@ -43,7 +43,7 @@ jobs:
         with:
           path: share
           enableCrossOsArchive: true
-          key: speech-models-${{ hashFiles('packages/core/src/speech-model*.ts', 'scripts/speech-model/share.mjs', 'scripts/speech-model/split.mjs') }}
+          key: speech-models-${{ hashFiles('packages/core/src/speech-model*.ts', 'scripts/speech-model/share.mjs', 'apps/desktop/src/main/dictation/split.ts') }}
       - run: node scripts/speech-model/share.mjs share
 
       - name: E2E
