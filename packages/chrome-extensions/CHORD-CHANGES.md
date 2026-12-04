@@ -121,12 +121,20 @@ its open pages go on.
 
 - **`src/browser/router.ts`**: `keepThrough()`, around that load: what its open pages listen for stays. `onGone()` tells the APIs as an extension is gone, and
   not as it's only loaded again. **`browser-action.ts`, `context-menus.ts`, `storage.ts`** ask that, where they asked `extension-unloaded`.
+- **`src/browser/api/permissions.ts`**: `onChanged()`, as what an extension has is read again. **`context-menus.ts`** drops the items of one that lost
+  `contextMenus`, and asks for it as a menu's built and as an item's clicked: without it, a click says nothing and gives no `activeTab`. **`notifications.ts`**
+  shows none whose icon was still being read as the permission went. What else is kept with a permission, each with a row in `test/loaded-again.test.ts`:
+  notifications, native hosts and the tabs `activeTab` was clicked on go at every load. `storage.session` is the extension's own data, out of its reach until it
+  has `storage` again. Who listens is asked at each send.
 - **`src/browser/index.ts`**: `loadAgain()`, and the pages it then brings back (`crx-loaded-again`, answered with `crx-brought-back` by that very
   frame). `permissionsChanged()` sends `permissions.onAdded` and `onRemoved`.
 - **`src/renderer/index.ts`**: `bringBack()`. An extension's page goes on after that load, but its `chrome.*` is dead. The page makes a hidden frame of Chromium's own
   empty page for the extension, whose APIs live, and its own calls go there. `chrome`, `chrome.tabs` and the events stay the objects they are. What the
-  page listens for on Chromium's events is listened for again; the library's own events are main's, and go on. An API that came is added, and one that was
-  taken back goes.
+  page listens for on Chromium's events is listened for again; the library's own events are main's, and go on. An API that came is added. One that was
+  taken back goes, with what listened there, and so does what it added to another (`runtime.connectNative`): given again, it's as in a page that's just opened. What
+  the page itself put on `chrome` stays.
+- **`src/renderer/event.ts`**: an event's callbacks are removed by a key. A function that goes over Electron's bridge is a new one each time, so `removeListener`
+  on the library's events did nothing: measured, a page still heard what it had stopped listening to. `hasListener()` and `hasListeners()` answer for them now.
 - **Only in pages at the top of a V3 extension that lists something optional.** In those pages, and in its worker, Chromium's events are wrapped from the start.
 - **What's sent from such a page** is from the frame's address (`…/_generated_background_page.html#` and the page's). In the extension's own pages and worker,
   `sender.url` is the page's and `sender.frameId` is 0.

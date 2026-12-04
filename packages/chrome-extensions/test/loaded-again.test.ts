@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Fn = (...args: unknown[]) => unknown
+const shown = vi.hoisted(() => [] as { closed: boolean }[])
 const electron = vi.hoisted(() => ({ handle: {} as Record<string, (...args: unknown[]) => unknown>, on: {} as Record<string, (...args: unknown[]) => unknown>, pages: [] as unknown[] }))
 vi.mock('electron', () => ({
   app: { on() {}, getPath: () => '/nowhere', isReady: () => true },
@@ -13,9 +14,15 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
   Menu: class {},
   MenuItem: class {
-    constructor(readonly options: { label?: string }) {}
+    constructor(readonly options: { label?: string; click?: () => void }) {}
   },
-  Notification: class {},
+  Notification: class {
+    closed = false
+    close = () => void (this.closed = true)
+    on() {}
+    once() {}
+    show = () => void shown.push(this)
+  },
   nativeImage: {},
   webContents: { getAllWebContents: () => electron.pages },
   webFrameMain: {},
@@ -35,7 +42,7 @@ const takeOut = (id: string) => {
   if (loaded.delete(id)) extensions().emit('extension-unloaded', {}, was)
 }
 const put = (id: string, manifest: object = MANIFEST) => {
-  const extension = { id, manifest, path: '/x', url: `chrome-extension://${id}/` }
+  const extension = { id, manifest, path: import.meta.dirname, url: `chrome-extension://${id}/` }
   loaded.set(id, extension)
   extensions().emit('extension-loaded', {}, extension)
 }
@@ -136,6 +143,124 @@ describe('what it set', () => {
     })
     const menus = (library as unknown as { api: { contextMenus: { menus: Map<string, unknown> } } }).api.contextMenus.menus
     expect([[...menus.keys()], (await has(its)).page]).toEqual([[A], 1])
+  })
+})
+
+describe('what it set with a permission it no longer has (Neon’s B1 on #867)', () => {
+  type Inside = {
+    ctx: {
+      router: { rules(): Record<'handlers' | 'events', Record<string, { permission: string }>>; sendEvent(...args: unknown[]): void }
+      permissions: { clicked: { has(id: string, tab: number, site: URL): boolean } }
+      store: object
+    }
+    api: { runtime: { hosts: { open: Set<unknown> } } }
+  }
+  const inside = () => library as unknown as Inside
+  const SITE = 'https://a.example/'
+  const tab = () => Object.assign(new EventEmitter(), { id: 7, session, isDestroyed: () => false, getURL: () => SITE })
+  type Tab = ReturnType<typeof tab>
+  const items = (on: Tab) => library.getContextMenuItems(on as never, { mediaType: 'none', pageURL: SITE } as never) as unknown as { options: { label: string; click: () => void } }[]
+  const clicked = () => inside().ctx.permissions.clicked.has(A, 7, new URL(SITE))
+  const eventsOf = (permission: string) => Object.entries(inside().ctx.router.rules().events).flatMap(([name, rule]) => (rule.permission === permission ? [name] : []))
+  const showing = (on: Tab) => Object.assign(inside().ctx.store, { getActiveTabOfCurrentWindow: () => on, tabDetailsCache: new Map([[7, { id: 7 }]]), getTabById: () => on })
+  const loadAs = (...permissions: string[]) =>
+    library.loadAgain(A, async () => {
+      takeOut(A)
+      put(A, { ...MANIFEST, permissions })
+    })
+
+  /** Each permission that anything in the library asks for: what's set with it, and what there is of that: with it, without it, and given again. */
+  const rows: Record<string, { set(its: ReturnType<typeof page>, on: Tab): unknown; left(on: Tab): unknown; is: [unknown, unknown, unknown] }> = {
+    contextMenus: {
+      set: (its) => call(its.event, A, 'contextMenus.create', { id: 'm', title: 'Kept', contexts: ['all'] }),
+      left: (on) => [items(on).map((i) => i.options.label), library.getActionMenuItems(A).length],
+      is: [[['Kept'], 1], [[], 0], [[], 0]],
+    },
+    notifications: {
+      set: (its) => call(its.event, A, 'notifications.create', 'n', { type: 'basic', title: 'N', message: 'n', iconUrl: 'data:image/png;base64,' }),
+      left: () => shown.filter((n) => !n.closed).length,
+      is: [1, 0, 0],
+    },
+    nativeMessaging: {
+      set: (its) => void call(its.event, A, 'runtime.connectNative', '11111111-1111-1111-1111-111111111111', 'app.example').catch(() => undefined),
+      left: () => inside().api.runtime.hosts.open.size,
+      is: [1, 0, 0],
+    },
+    // Its own data, as `storage.local` is: out of its reach without the permission, and there again with it.
+    storage: {
+      set: (its) => call(its.event, A, 'storage.session.set', { kept: 1 }),
+      left: () => call(page(A).event, A, 'storage.session.get', null).catch((error: Error) => error.message),
+      is: [{ kept: 1 }, 'storage.session.get requires an extension with storage permissions', { kept: 1 }],
+    },
+    activeTab: {
+      set: (_its, on) => library.activateAction(A, on as never, { x: 0, y: 0, width: 1, height: 1 }),
+      left: clicked,
+      is: [true, false, false],
+    },
+    // Nothing's kept for these but who listens, and that's asked as each is sent.
+    cookies: { set: () => undefined, left: () => null, is: [null, null, null] },
+    webNavigation: { set: () => undefined, left: () => null, is: [null, null, null] },
+  }
+
+  it('every permission is in the table', () => {
+    const { handlers, events } = inside().ctx.router.rules()
+    const asked = [...Object.values(handlers), ...Object.values(events)].map((rule) => rule.permission).filter((permission) => permission !== 'none')
+    expect(Object.keys(rows).sort()).toEqual([...new Set([...asked, 'activeTab'])].sort())
+  })
+
+  it.each(Object.entries(rows))('%s', async (permission, { set: sets, left, is }) => {
+    shown.length = 0
+    takeOut(A)
+    put(A, { ...MANIFEST, permissions: [permission] })
+    const its = page(A)
+    const on = tab()
+    showing(on)
+    for (const name of eventsOf(permission)) listen(its.event, A, name)
+    /** What's there, and which of its events its page is told as each is sent. */
+    const there = async () => {
+      const what = await left(on)
+      its.sent.length = 0
+      for (const name of eventsOf(permission)) inside().ctx.router.sendEvent(A, name, {})
+      return [what, its.sent.map(([channel]) => channel)]
+    }
+    const channels = eventsOf(permission).map((name) => `crx-${name}`)
+    await sets(its, on)
+    expect(await there()).toEqual([is[0], channels])
+    await loadAs()
+    expect(await there()).toEqual([is[1], []])
+    await loadAs(permission)
+    expect(await there()).toEqual([is[2], channels])
+  })
+
+  it('a notification whose icon is still being read as `notifications` goes isn’t shown', async () => {
+    shown.length = 0
+    takeOut(A)
+    put(A, { ...MANIFEST, permissions: ['notifications'] })
+    const create = () => call(page(A).event, A, 'notifications.create', 'n', { type: 'basic', title: 'N', message: 'n', iconUrl: 'loaded-again.test.ts' })
+    await create()
+    const second = expect(create()).rejects.toThrow('requires an extension with notifications permissions')
+    await loadAs()
+    await second
+    expect(shown.length).toBe(1)
+  })
+
+  it('a menu that’s open as `contextMenus` goes: a click on its item says nothing, and gives no `activeTab`', async () => {
+    takeOut(A)
+    put(A, { ...MANIFEST, permissions: ['contextMenus', 'activeTab'] })
+    const its = page(A)
+    const on = tab()
+    showing(on)
+    listen(its.event, A, 'contextMenus.onClicked')
+    await call(its.event, A, 'contextMenus.create', { id: 'm', title: 'Kept', contexts: ['all'] })
+    const [item] = items(on)
+    const click = () => {
+      its.sent.length = 0
+      item!.options.click()
+      return [its.sent.length, clicked()]
+    }
+    expect(click()).toEqual([1, true])
+    await loadAs('activeTab')
+    expect(click()).toEqual([0, false])
   })
 })
 

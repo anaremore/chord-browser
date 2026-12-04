@@ -31,7 +31,7 @@ const { PermissionsAPI } = await import('../src/browser/api/permissions')
 const A = 'a'.repeat(32)
 const B = 'b'.repeat(32)
 const extension = (id: string, more: object = {}) => ({ id, name: id[0]!.toUpperCase(), url: `chrome-extension://${id}/`, path: '/x', manifest: { manifest_version: 3, action: { default_popup: 'own.html' }, ...more } })
-const extensions: Record<string, ReturnType<typeof extension>> = { [A]: extension(A, { host_permissions: ['https://a.test/*'] }), [B]: extension(B, { content_scripts: [{ matches: ['<all_urls>'] }] }) }
+const extensions: Record<string, ReturnType<typeof extension>> = { [A]: extension(A, { permissions: ['contextMenus'], host_permissions: ['https://a.test/*'] }), [B]: extension(B, { permissions: ['contextMenus'], content_scripts: [{ matches: ['<all_urls>'] }] }) }
 
 let handlers: Record<string, (...args: never[]) => unknown>
 let sent: unknown[][]

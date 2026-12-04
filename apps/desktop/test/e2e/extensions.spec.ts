@@ -808,7 +808,7 @@ test('what’s given to an extension while it’s used is what Chromium gives it
 
 test('an extension’s open pages go on as it’s given more, and as it’s taken back: the same objects, what they listen for, and what it set (#732)', async () => {
   test.setTimeout(150_000);
-  const asks = { permissions: ['storage', 'scripting', 'contextMenus', 'tabs'], optional_permissions: ['alarms', 'power', 'cookies'], optional_host_permissions: ['http://127.0.0.1/*'], background: { service_worker: 'sw.js' }, action: { default_popup: 'p.html?popup' } };
+  const asks = { permissions: ['storage', 'scripting', 'contextMenus', 'tabs'], optional_permissions: ['alarms', 'power', 'cookies', 'nativeMessaging'], optional_host_permissions: ['http://127.0.0.1/*'], background: { service_worker: 'sw.js' }, action: { default_popup: 'p.html?popup' } };
   const files = {
     'sw.js': `chrome.runtime.onConnect.addListener((port) => port.onMessage.addListener((m) => port.postMessage(m + ' from ' + port.sender.url)));
       chrome.runtime.onMessage.addListener((what, sender, answer) => {
@@ -830,6 +830,8 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
       const twice = () => heard.push('removed, and called');
       chrome.runtime.onMessage.addListener(twice);
       chrome.runtime.onMessage.removeListener(twice);
+      chrome.permissions.onAdded.addListener(twice);
+      chrome.permissions.onAdded.removeListener(twice);
       chrome.runtime.onMessage.addListener((what) => void heard.push('message ' + what));
       chrome.storage.onChanged.addListener((changes, area) => { for (const name of Object.keys(changes)) heard.push(area + ' ' + name + '=' + changes[name].newValue); });
       chrome.permissions.onAdded.addListener((what) => heard.push('added ' + JSON.stringify(what)));
@@ -841,7 +843,7 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
     app.evaluate((_electron, [of, id, given]) => (globalThis as unknown as { chordTestHooks: Record<string, (id: string, given: unknown) => Promise<unknown>> }).chordTestHooks[of]!(id, given), [name, store.id, what] as const);
   const own = `chrome-extension://${store.id}`;
   /** `chrome`, as a page of its has it: whatever is asked of it. */
-  type Api = ((...args: unknown[]) => Promise<never>) & { readonly lastError?: { message: string } } & { readonly [name in 'runtime' | 'storage' | 'tabs' | 'scripting' | 'permissions' | 'onMessage' | 'onDisconnect' | 'addListener' | 'sendMessage' | 'connect' | 'disconnect' | 'postMessage' | 'session' | 'local' | 'get' | 'set' | 'remove' | 'query' | 'executeScript' | 'request' | 'id' | 'alarms' | 'power' | 'cookies' | 'chrome']: Api };
+  type Api = ((...args: unknown[]) => Promise<never>) & { readonly lastError?: { message: string } } & { readonly [name in 'runtime' | 'storage' | 'tabs' | 'scripting' | 'permissions' | 'onMessage' | 'onDisconnect' | 'addListener' | 'sendMessage' | 'connect' | 'disconnect' | 'postMessage' | 'session' | 'local' | 'get' | 'set' | 'remove' | 'query' | 'executeScript' | 'request' | 'id' | 'alarms' | 'power' | 'cookies' | 'chrome' | 'onAlarm' | 'hasListeners']: Api };
   type Its = { its: { kept: Api; heard: string[]; typed: string }; chrome: Api };
   try {
     await store.add(app);
@@ -888,6 +890,15 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
     await shell.getByRole('button', { name: /^Only Rules/ }).first().click();
     const popup = await pageWhere(app, (url) => url === `${own}/p.html?popup`);
     await popup.locator('#note').fill('half a note');
+    /** All that's on its `chrome`, two levels down. Once it's brought back, also what its objects' classes had. */
+    const names = () =>
+      page.evaluate(() => {
+        const its = (o: unknown): string[] => (typeof o === 'object' && o !== null ? Object.getOwnPropertyNames(o) : []);
+        const { chrome } = globalThis as unknown as { chrome: Record<string, unknown> };
+        return its(chrome).flatMap((api) => [api, ...its(chrome[api]).map((name) => `${api}.${name}`)]).filter((name) => name !== 'runtime.lastError');
+      });
+    const atFirst = await names();
+    expect(atFirst.length).toBeGreaterThan(50);
     const before = await look();
     const inPopup = (like: typeof before) => JSON.parse(JSON.stringify(like).replaceAll(`${own}/p.html`, `${own}/p.html?popup`)) as typeof before;
     expect(await look(popup)).toEqual(inPopup(before));
@@ -929,18 +940,40 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
     expect(menu).toContain('Kept item');
 
     // A second time, and the third takes it back: one frame, and each still heard once.
-    expect(await hook('extensionGive', { sites: [], permissions: ['power'] })).toBe(true);
+    /** Whether it can listen for an alarm, whether anything does by then, and whether it can ask for an app of yours (`nativeMessaging`). */
+    const alarms = () =>
+      page.evaluate(() => {
+        const { alarms, runtime } = (globalThis as unknown as Its).chrome;
+        if (!alarms) return [null, 'connectNative' in runtime];
+        const before = alarms.onAlarm.hasListeners() as unknown;
+        void alarms.onAlarm.addListener(() => undefined);
+        return [before, alarms.onAlarm.hasListeners() as unknown, 'connectNative' in runtime];
+      });
+    expect(await alarms()).toEqual([false, true, false]);
+    expect(await hook('extensionGive', { sites: [], permissions: ['power', 'nativeMessaging'] })).toBe(true);
+    expect(await alarms()).toEqual([true, true, true]);
     expect(await look()).toEqual({ ...after, apis: ['alarms', 'power', 'cookies'] });
     expect((await calls()).filter((h) => !/^added|workerHeard/.test(h))).toEqual(CALLS);
-    await hook('extensionTakeBack', { sites: ['http://127.0.0.1/*'], permissions: ['alarms', 'power'] });
+    await hook('extensionTakeBack', { sites: ['http://127.0.0.1/*'], permissions: ['alarms', 'power', 'nativeMessaging'] });
     const less = await look();
     console.log('[#732 pages] taken back', JSON.stringify(less));
     expect(less).toEqual({ ...after, worker: { url: `${own}/p.html`, frame: 0, alarms: false }, runs: less.runs, reads: less.reads, apis: ['cookies'] });
     expect([String(less.runs).startsWith('fails'), String(less.reads).startsWith('fails')]).toEqual([true, true]);
-    expect(await calls()).toEqual([...CALLS, `removed ${JSON.stringify({ origins: ['http://127.0.0.1/*'], permissions: ['alarms', 'power'] })}`].sort());
+    expect(await calls()).toEqual([...CALLS, `removed ${JSON.stringify({ origins: ['http://127.0.0.1/*'], permissions: ['alarms', 'power', 'nativeMessaging'] })}`].sort());
 
     // So is a page whose own rules allow no frames: the extension's own isn't asked about.
     expect(await look(other)).toEqual({ ...(JSON.parse(JSON.stringify(less).replaceAll('p.html', 'q.html')) as typeof less), typed: ['half a note', undefined], worker: { url: `${own}/q.html`, frame: 0, alarms: false }, runs: expect.stringContaining('fails') as unknown });
+
+    // It has all that it had at first, and nothing of what went.
+    const now = await names();
+    expect(atFirst.filter((name) => !now.includes(name))).toEqual([]);
+    expect(now.filter((name) => /^(alarms|power)|native/i.test(name))).toEqual([]);
+
+    // Given it again: as in a page that's just opened.
+    expect(await alarms()).toEqual([null, false]);
+    expect(await hook('extensionGive', { sites: [], permissions: ['alarms'] })).toBe(true);
+    expect(await alarms()).toEqual([false, true, false]);
+    expect(await heard()).not.toContain('removed, and called');
   } finally {
     await app.close();
     store.close();
