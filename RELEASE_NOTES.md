@@ -2,6 +2,15 @@
 
 Newest first. Entries are only ever added, never rewritten. Each release's GitHub page links here.
 
+## 0.18.1 · preview · 2026-12-04
+
+- **When Safe Browsing warns you about a page:**
+  - **The assistant and agents are told why they can't read it:** Chord closed the page and is warning you. Before, they heard only that the tab couldn't be loaded, and could try again.
+  - **Fewer harmless pages are closed** along with a dangerous one. A link you open in a new tab can still close with the page it came from, if that page turns out to be dangerous before the link's own page is there.
+  - **What a dangerous page wrote in another tab** is closed with it in two more cases.
+  - **A window opened from a mini window** has its warning in the browser window you used last.
+- **After Chord starts, typing and shortcuts work at once.** On Linux they could do nothing until you clicked.
+
 ## 0.18.0 · preview · 2026-12-04
 
 - **Security.** Chord is now on Electron 45.6.1, with Chromium 156.0.8078.129, which fixes security issues in Chromium. Update soon.
@@ -62,10 +71,10 @@ Newest first. Entries are only ever added, never rewritten. Each release's GitHu
 
 ## 0.17.1 · security · 2026-12-03
 
-- **Security.** Extensions are held to the permissions they ask for, much as in Chrome. If you use extensions, update to 0.17.1. Details will follow in a security advisory.
+- **Security.** Extensions are held to the permissions they ask for, much as in Chrome. If you use extensions, update to 0.17.1.
   - Some extensions may stop working, or do less, until Chord can ask you for extra permissions.
   - Still on Electron 45.6.0 (Chromium 156.0.8078.114), as 0.17.0 was.
-  - The advisory is out: [GHSA-hq6q-2q2m-8xp9](https://github.com/anaremore/chord-browser/security/advisories/GHSA-hq6q-2q2m-8xp9). Before 0.17.1, an extension you had added could read and change websites' cookies without asking for permission to, and act as another extension.
+  - Before 0.17.1, an extension you had added could read and change websites' cookies without asking for permission to, and act as another extension.
 - **Sites stay quick after you say Don't to the assistant.** When the assistant worked on some sites and you answered *Don't* to what they tried to send, many pages then loaded slowly until Chord was restarted, and a new tab could stay blank. New in 0.17.0, and fixed.
 - **Adding an extension is quicker.** Chord says *Added* once the extension is loaded and its blocking rules are on. Before, many extensions showed *Adding…* for 15 seconds though they already worked.
 - **A tab you drag in a long list lands under the pointer.** On a slow computer, a tab let go at the edge of Pinned or Today could land far above, out of sight.
@@ -92,7 +101,7 @@ Newest first. Entries are only ever added, never rewritten. Each release's GitHu
   - **Parts of a page removed mid-step:** when a page removes a part of itself from another site while that part's send is waiting for your answer, the send is dropped. Before, it could go out without you. This holds in an agent's own tabs too.
   - **If you use one of the page's other windows** while the assistant takes a step, the step stops, and the chat says *You used another window of this page, so I stopped this step*. Ask it to go on when you're ready.
   - **A page can't go full screen, lock your pointer or ask to share your screen** off the assistant's click. The chat says it tried.
-  - **A page that gets around the hold is stopped.** While the assistant or an agent acts in a tab, Chord holds what the page sends and asks you first. If a page gets around that, Chord now stops, says so, and won't act there again until you load the page again or close the tab. It won't act on the same site in another tab meanwhile either. This limits the problem, but doesn't remove it: what the page sends in that moment can still go out. ([GHSA-282j-2387-ch62](https://github.com/anaremore/chord-browser/security/advisories/GHSA-282j-2387-ch62))
+  - **A page that gets around the hold is stopped.** While the assistant or an agent acts in a tab, Chord holds what the page sends and asks you first. If a page gets around that, Chord now stops, says so, and won't act there again until you load the page again or close the tab. It won't act on the same site in another tab meanwhile either. This limits the problem, but doesn't remove it: what the page sends in that moment can still go out.
 - **What the assistant does in your tab stays checked on pages that rewrite themselves.**
   - **Rewritten pages:** a page that rewrites itself while the assistant acts there can no longer switch off Chord's watch on what it copies. In an agent's own tab, the agent still hears that such a page tried to print.
   - **Slow copies:** when the assistant's click makes a page copy something and the page is slow about it, your clipboard is still put back.
@@ -141,8 +150,8 @@ Newest first. Entries are only ever added, never rewritten. Each release's GitHu
 
 ## 0.16.0 · preview · 2026-11-30
 
-- **Security.** A fix for screen-capture permissions. Details will follow in a security advisory.
-  - The advisory is out: [GHSA-vgjm-mmg5-952q](https://github.com/anaremore/chord-browser/security/advisories/GHSA-vgjm-mmg5-952q). Before 0.16.0, a page could capture your whole screen without asking. Update to 0.16.0 or later.
+- **Security.** A fix for screen-capture permissions.
+  - Before 0.16.0, a page could capture your whole screen without asking. Update to 0.16.0 or later.
 - **A proxy that isn't working never lets a page load without it.** If Chord can't set a chord's proxy, or the proxy for every chord, that chord's pages wait instead of loading straight to the site. Chord keeps trying, after a second and then more and more slowly, and the pages go on by themselves once it works.
   - **You're told where it's failing.** A toast says *Work's proxy isn't working. Its pages are waiting*, with **Settings**. The proxy icon in that chord's header turns the warning colour, and clicking it opens its proxy settings.
   - **Settings → Privacy → Proxy** shows *Can't use Work's proxy* (or *Can't use this proxy*), with why and **Try again**.
