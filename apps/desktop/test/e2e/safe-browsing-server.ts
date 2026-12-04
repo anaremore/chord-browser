@@ -27,6 +27,10 @@ export interface FakeSafeBrowsing {
   requests: SafeBrowsingRequest[];
   /** Put an expression ("host/path") on a list, before Chord downloads the lists. */
   flag(expression: string, threat: number): void;
+  /** hashes.search' answers wait for this, if there is one. */
+  held: Promise<void> | null;
+  /** How often hashes.search has answered. */
+  answers: number;
   close(): Promise<void>;
 }
 
@@ -57,19 +61,21 @@ export async function startSafeBrowsingServer({ noise = 0 }: { noise?: number } 
     };
   };
 
-  const server: Server = createServer((req, res) => {
+  const server: Server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://stand-in');
     requests.push({ path: url.pathname, params: url.searchParams, headers: req.headers });
     let body: Uint8Array | null = null;
     if (url.pathname === '/v5/hashLists:batchGet') {
       body = encodeBatchGet(url.searchParams.getAll('names').map(list));
     } else if (url.pathname === '/v5/hashes:search') {
+      if (fake.held) await fake.held;
       const asked = new Set(url.searchParams.getAll('hashPrefixes').map((p) => Buffer.from(p, 'base64').readUInt32BE(0)));
       const fullHashes = [...threats]
         .map(([hex, threat]) => ({ hash: Buffer.from(hex, 'hex'), threat }))
         .filter(({ hash }) => asked.has(prefixOf(hash)))
         .map(({ hash, threat }) => ({ fullHash: hash, details: [{ threatType: threat, attributes: [] }] }));
       body = encodeSearch({ fullHashes, cacheDurationMs: 300_000 });
+      fake.answers++;
     }
     if (!body) {
       res.writeHead(404);
@@ -80,10 +86,13 @@ export async function startSafeBrowsingServer({ noise = 0 }: { noise?: number } 
     res.end(Buffer.from(body));
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  return {
+  const fake: FakeSafeBrowsing = {
+    held: null,
+    answers: 0,
     origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     requests,
     flag: (expression, threat) => threats.set(createHash('sha256').update(expression).digest('hex'), threat),
     close: () => new Promise<void>((done) => server.close(() => done())),
   };
+  return fake;
 }
