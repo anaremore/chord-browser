@@ -1,52 +1,7 @@
 {
-  "version": "0.18.0",
-  "tag": "v0.18.0",
-  "url": "https://github.com/anaremore/chord-browser/releases/tag/v0.18.0",
-  "published": "2026-12-04T04:35:30Z",
-  "files": {
-    "win-x64": {
-      "name": "Chord-0.18.0-win-x64-setup.exe",
-      "size": 156912304
-    },
-    "win-arm64": {
-      "name": "Chord-0.18.0-win-arm64-setup.exe",
-      "size": 150941800
-    },
-    "mac-arm64": {
-      "name": "Chord-0.18.0-mac-arm64.dmg",
-      "size": 131800837
-    },
-    "mac-x64": {
-      "name": "Chord-0.18.0-mac-x64.dmg",
-      "size": 139226004
-    },
-    "deb-amd64": {
-      "name": "Chord-0.18.0-linux-amd64.deb",
-      "size": 110876640
-    },
-    "deb-arm64": {
-      "name": "Chord-0.18.0-linux-arm64.deb",
-      "size": 105658800
-    },
-    "rpm-x86_64": {
-      "name": "Chord-0.18.0-linux-x86_64.rpm",
-      "size": 98851333
-    },
-    "rpm-aarch64": {
-      "name": "Chord-0.18.0-linux-aarch64.rpm",
-      "size": 93784941
-    },
-    "appimage-x86_64": {
-      "name": "Chord-0.18.0-linux-x86_64.AppImage",
-      "size": 128818099
-    },
-    "appimage-arm64": {
-      "name": "Chord-0.18.0-linux-arm64.AppImage",
-      "size": 128879623
-    },
-    "checksums": {
-      "name": "SHA256SUMS.txt",
-      "size": 2268
-    }
-  }
+  "version": "0.18.1",
+  "tag": "v0.18.1",
+  "url": "https://github.com/anaremore/chord-browser/releases/tag/v0.18.1",
+  "published": "2026-12-04T19:47:01Z",
+  "files": {}
 }
