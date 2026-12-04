@@ -134,8 +134,11 @@ const frames = (): WebFrameMain[] =>
 
 /** How long one got going has for its first page, for its worker, and to be loaded again: a healthy one took 8 s on a busy computer. */
 const FIRST_PAGE_MS = 15_000;
-/** How long its process has to be heard to end, once told: it was 5 ms in the container, and a starved computer can take seconds. */
-const GONE_MS = 15_000;
+/**
+ * How long its process has to be heard to end, once told, by the clock: it was 5 ms in the container, and a starved computer can take
+ * seconds. By the clock and not by Chord's running time, as it's been told already: a starved computer must not make it give up early.
+ */
+const GONE_MS = 60_000;
 const WORKER_MS = 15_000;
 const LOAD_AGAIN_MS = 30_000;
 
@@ -380,7 +383,7 @@ export class ExtensionHost {
               // It counts as its one time whenever its end is heard, or if it never is: it's never told to end twice.
               const gone = new Promise<boolean>((resolve) => contents.once('render-process-gone', () => resolve(true)));
               contents.forcefullyCrashRenderer();
-              return Boolean(await waited(gone, GONE_MS, () => this.pages.isClosed));
+              return Boolean(await within(gone, GONE_MS));
             },
           };
         },

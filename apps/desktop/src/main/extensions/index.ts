@@ -191,7 +191,7 @@ export class Extensions {
   private pendingAnchor: { extensionId: string; windowId: WindowId; anchor: Rect } | null = null;
   /** A popup that just closed because its own button was pressed: the click shouldn't reopen it. */
   private lastBlurClose: { windowId: WindowId; extensionId: string; at: number } | null = null;
-  /** When you were last told that an extension isn't answering: at each press that comes to nothing, but once for two windows' at once. */
+  /** When you were last told in a window that an extension isn't answering: at each press that comes to nothing, but once for those that fail together. */
   private readonly saidStuck = new Map<string, number>();
   private readonly barSent = new Map<WindowId, string>();
   private readonly iconCache = new Map<string, string | null>();
@@ -357,8 +357,10 @@ export class Extensions {
           wasEnded: () => this.host(profileId, false)?.wasEnded(extensionId) ?? false,
           stillStuck: () => {
             const key = extensionKey(profileId, extensionId);
-            if (Date.now() - (this.saidStuck.get(key) ?? -Infinity) < SAID_AGAIN_MS) return;
-            this.saidStuck.set(key, Date.now());
+            // In each window that waited, as a note is seen there only; once there for presses that fail together.
+            const said = `${key} ${w.id}`;
+            if (Date.now() - (this.saidStuck.get(said) ?? -Infinity) < SAID_AGAIN_MS) return;
+            this.saidStuck.set(said, Date.now());
             this.deps.toast(w.id, `${this.deps.state().extensions[key]?.name ?? 'The extension'} isn’t answering. Quit Chord and open it again to use it.`);
           },
           openTab: (link) => this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: link }),

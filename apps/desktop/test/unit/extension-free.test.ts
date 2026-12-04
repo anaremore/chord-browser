@@ -158,13 +158,13 @@ describe('a stuck extension', () => {
     expect(pages.some((p) => p.ended)).toBe(false);
   });
 
-  it('its process is heard to end late: that was its one time, and it’s got going all the same', async () => {
+  it.each([['4 s', 4_000], ['30 s', 30_000]])('its process is heard to end after %s: that was its one time, and it’s got going all the same', async (_after, ms) => {
     const t = host();
-    goneAfter = 4_000;
+    goneAfter = ms;
     const presses = [t.look(), t.look(), t.look()];
     await vi.advanceTimersByTimeAsync(COMES_MS + LOOK_MS + 3_000);
     presses.push(t.look());
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(ms + 60_000);
     expect(await Promise.all(presses)).toEqual([true, true, true, true]);
     expect(pages.filter((p) => p.ended)).toHaveLength(1);
     expect(t.h.wasEnded('one')).toBe(true);
@@ -175,7 +175,7 @@ describe('a stuck extension', () => {
     const t = host();
     goes = false;
     const was = t.look();
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(COMES_MS + LOOK_MS + 61_000);
     expect(await was).toBe(false);
     expect(await t.look()).toBe(false);
     expect(pages.filter((p) => p.ended)).toHaveLength(1);

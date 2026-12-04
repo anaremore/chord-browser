@@ -39,7 +39,8 @@ export interface ExtensionPopupOptions {
 
 /** One whose process was ended for being stuck, how long its page is given to come then. */
 const AGAIN_MS = 10_000;
-const SAY_BY_MS = 60_000;
+/** How many waits of AGAIN_MS in which Chord hardly ran before it's said all the same: each is five late steps, so a few seconds at least. */
+const STARVED_ROUNDS = 6;
 
 /** How far outside the window a popup waits while it measures itself. */
 const OFFSTAGE_GAP = 100;
@@ -169,15 +170,18 @@ export class ExtensionPopup implements FloatingView {
       this.close();
     });
     /** One whose process was ended has that long to come. No more is done for it then, so it's said. */
-    const orSay = async (): Promise<void> => {
-      // On a computer that gives Chord no time, a minute by the clock all the same: the popup isn't left open and empty for good.
-      const until = Date.now() + SAY_BY_MS;
-      while (!(await whileRunning(AGAIN_MS, () => came || this.closed))) {
-        if (came || this.closed) return;
-        if (Date.now() > until) break;
-      }
+    const say = (): void => {
       this.close();
       this.options.stillStuck();
+    };
+    const orSay = async (): Promise<void> => {
+      // A computer that gives Chord no time again and again (a sleep is one break, and the wait just starts again): said all the
+      // same, so the popup isn't left open and empty for good.
+      for (let starved = 0; !(await whileRunning(AGAIN_MS, () => came || this.closed)); ) {
+        if (came || this.closed) return;
+        if (++starved === STARVED_ROUNDS) break;
+      }
+      say();
     };
     if (!first) return void orSay();
     void this.options.freeIfStuck(() => came).then((yes) => {
@@ -188,8 +192,11 @@ export class ExtensionPopup implements FloatingView {
         this.again = true;
         contents.off('did-navigate', arrived);
         load();
+      } else if (this.options.wasEnded()) {
+        // Its process was told to end, and the rest didn't happen (it wasn't heard to, it was taken out): it's said.
+        if (refused) say();
+        else void orSay();
       } else if (refused) this.close();
-      else if (this.options.wasEnded()) void orSay();
     });
   }
 

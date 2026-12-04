@@ -185,7 +185,7 @@ describe('one whose process was ended before', () => {
     expect(t.stillStuck).not.toHaveBeenCalled();
   });
 
-  it('on a computer that gives Chord no time: said after a minute all the same', async () => {
+  it('on a computer that gives Chord no time: said after six starved waits all the same', async () => {
     const t = open();
     t.end();
     t.free(false);
@@ -198,6 +198,35 @@ describe('one whose process was ended before', () => {
     } finally {
       vi.mocked(Date.now).mockRestore();
     }
+    expect(t.popup.isClosed).toBe(true);
+    expect(t.stillStuck).toHaveBeenCalledOnce();
+  });
+
+  it('after a long sleep: waits its 10 s again, and isn’t said at once', async () => {
+    const t = open();
+    t.end();
+    t.free(false);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const spy = vi.spyOn(Date, 'now');
+    const now = spy.getMockImplementation() ?? (() => 0);
+    let jump = 2 * 60 * 60_000;
+    spy.mockImplementation(() => Date.prototype.getTime.call(new Date()) + jump);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(t.popup.isClosed).toBe(false);
+    spy.mockRestore();
+    void now;
+    jump = 0;
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(t.stillStuck).toHaveBeenCalledOnce();
+  });
+
+  it('its process was told to end, and its page refused, with nothing after: closed with the note', async () => {
+    const t = open();
+    t.end();
+    loads[0]!.refuse();
+    await tick();
+    t.free(false);
+    await tick();
     expect(t.popup.isClosed).toBe(true);
     expect(t.stillStuck).toHaveBeenCalledOnce();
   });
