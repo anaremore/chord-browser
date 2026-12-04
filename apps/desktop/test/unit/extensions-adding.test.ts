@@ -112,7 +112,6 @@ function chord(asks: Manifest = NOTES) {
     toast: (windowId: string, message: string) => (t.toasts.push(`${windowId}: ${message}`), true),
     cardsChanged: () => void t.drawn.push(['home', 'work'].map((w) => t.card(w)?.name ?? null)),
     showCard: (windowId: string, keyboard: boolean) => void t.shown.push([windowId, keyboard]),
-    language: () => 'en-US',
     saved: async () => true,
     changed: () => undefined,
   } as never);
@@ -189,7 +188,7 @@ describe('adding an extension', () => {
     const [path] = [...disk.folders.keys()] as [string];
     disk.folders.set(path, { ...disk.folders.get(path), ...ALL });
     t.extensions.adding.respond('home', t.card()!.id, 'add');
-    expect(await added).toEqual({ ok: false, error: 'Its files were changed while you were asked.' });
+    expect(await added).toEqual({ ok: false, error: 'Its files changed while Chord was asking you. Try again.' });
     expect([t.loads, t.state.extensions, t.folders()]).toEqual([[], {}, []]);
   });
 

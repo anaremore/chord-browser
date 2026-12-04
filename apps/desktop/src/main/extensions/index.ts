@@ -107,8 +107,6 @@ export interface ExtensionsDeps {
   cardsChanged(): void;
   /** This window in front, if you're in Chord. `keyboard`: and that in its cards. */
   showCard(windowId: WindowId, keyboard: boolean): void;
-  /** Chord's language, as an extension's messages are chosen by. */
-  language(): string;
   openSettings(section: string): void;
   /** What's been dispatched so far is on the disk: false if it can't be written now. */
   saved(): Promise<boolean>;
@@ -594,11 +592,11 @@ export class Extensions {
     }
   }
 
-  /** A normal window that shows a chord of this profile, the last used first; else the last used one. */
   private hasChord(profileId: string): boolean {
     return Object.values(this.deps.state().chords).some((c) => c.profileId === profileId);
   }
 
+  /** A normal window that shows a chord of this profile, the last used first; else the last used one. */
   private windowOfProfile(profileId: string): WindowId | undefined {
     const { windows, chords } = this.deps.state();
     const last = this.deps.lastWindow();
@@ -920,7 +918,7 @@ export class Extensions {
     const asks = requiredAccess(manifest);
     let add = false;
     try {
-      add = await this.adding.ask({ profileId, id, name: packageName(path, manifest, this.deps.language()), icon: manifestIcon(path, manifest, ACTION_ICON_PX), asks }, windowId);
+      add = await this.adding.ask({ profileId, id, name: packageName(path, manifest), icon: manifestIcon(path, manifest, ACTION_ICON_PX), asks }, windowId);
     } finally {
       if (!add) {
         this.declined.add(key);
@@ -942,7 +940,7 @@ export class Extensions {
       let rulesets: InstalledExtension['rulesets'];
       try {
         // The card can wait for long, and another program on this computer can change files.
-        if (JSON.stringify(readManifest(path)) !== JSON.stringify(manifest)) throw new Error('Its files were changed while you were asked.');
+        if (JSON.stringify(readManifest(path)) !== JSON.stringify(manifest)) throw new Error('Its files changed while Chord was asking you. Try again.');
         rulesets = await this.presetRulesets(host, id, version, path, null);
         ext = await host.load(path, id);
       } catch (error) {

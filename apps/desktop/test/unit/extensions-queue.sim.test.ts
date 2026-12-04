@@ -406,7 +406,6 @@ function world(sim: Sim) {
         toast: () => sim.rng.chance(0.9),
         cardsChanged: () => undefined,
         showCard: () => undefined,
-        language: () => 'en-US',
         saved: async () => {
           await wait(400);
           if (!t.calm && sim.rng.chance(0.1)) return false;

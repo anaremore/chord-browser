@@ -962,7 +962,6 @@ export class Browser {
         }
         if (keyboard) w.focusPopover();
       },
-      language: () => app.getLocale(),
       openSettings: (section) => this.openSettings(section),
       saved: () => options.saved(),
       changed: () => this.settingsWindow?.update(this.settingsSnapshot()),

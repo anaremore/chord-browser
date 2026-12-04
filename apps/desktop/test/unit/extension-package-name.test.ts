@@ -11,29 +11,26 @@ beforeAll(() => {
   dir = join(base, 'extension');
   const put = (folder: string, text: string) => (mkdirSync(join(dir, folder), { recursive: true }), writeFileSync(join(dir, folder, 'messages.json'), text));
   put('_locales/en', JSON.stringify({ Name: { message: 'Note Clipper' }, only: { message: 'Only here' }, of: { message: 'Clipper for $WHO$, $none$', placeholders: { who: { content: 'you' } } }, odd: { message: 3 } }));
-  put('_locales/pt_BR', `\uFEFF${JSON.stringify({ name: { message: 'Recortes' } })}`);
-  put('_locales/pt', JSON.stringify({ name: { message: 'Recortes de Portugal' } }));
+  put('_locales/pt_BR', `\uFEFF${JSON.stringify({ name: { message: 'Recortes' }, here: { message: 'Só aqui' } })}`);
   put('_locales/de', '{ not json');
-  put('../elsewhere', JSON.stringify({ name: { message: 'Not its own' } }));
+  put('../elsewhere', JSON.stringify({ here: { message: 'Not its own' } }));
 });
 afterAll(() => rmSync(join(dir, '..'), { recursive: true, force: true }));
 
-it.each<[string, Record<string, unknown>, string, string]>([
-  ['plain', { name: 'Note Clipper' }, 'en-US', 'Note Clipper'],
-  ['none', {}, 'en-US', ''],
-  ['one that isn’t a text', { name: 3 }, 'en-US', ''],
-  ['its language’s region', { name: '__MSG_name__', default_locale: 'en' }, 'pt-BR', 'Recortes'],
-  ['its language', { name: '__MSG_name__', default_locale: 'en' }, 'pt-PT', 'Recortes de Portugal'],
-  ['its default, with the key’s letters written otherwise', { name: '__MSG_NAME__', default_locale: 'en' }, 'fr', 'Note Clipper'],
-  ['its default, for what its language hasn’t', { name: '__MSG_only__', default_locale: 'en' }, 'pt-BR', 'Only here'],
-  ['its default, in other letters than its folder', { name: '__MSG_name__', default_locale: 'PT-br' }, 'fr', 'Recortes'],
-  ['a name with a dash is none to Chromium', { name: '__MSG_na-me__', default_locale: 'en' }, 'en', '__MSG_na-me__'],
-  ['messages that can’t be read', { name: '__MSG_name__', default_locale: 'en' }, 'de', 'Note Clipper'],
-  ['more than the one', { name: '__MSG_name__: __MSG_only__', default_locale: 'en' }, 'en', 'Note Clipper: Only here'],
-  ['with places in it', { name: '__MSG_of__', default_locale: 'en' }, 'en', 'Clipper for you, '],
-  ['none by that key', { name: '__MSG_nothing__', default_locale: 'en' }, 'en', '__MSG_nothing__'],
-  ['one that isn’t a text there', { name: '__MSG_odd__', default_locale: 'en' }, 'en', '__MSG_odd__'],
-  ['a default that isn’t a language: never a path', { name: '__MSG_name__', default_locale: '../../elsewhere' }, 'fr', '__MSG_name__'],
-])('%s', (_what, manifest, language, name) => {
-  expect(packageName(dir, manifest, language)).toBe(name);
+it.each<[string, Record<string, unknown>, string]>([
+  ['plain', { name: 'Note Clipper' }, 'Note Clipper'],
+  ['none', {}, ''],
+  ['one that isn’t a text', { name: 3 }, ''],
+  ['in English, though its default is another', { name: '__MSG_name__', default_locale: 'pt_BR' }, 'Note Clipper'],
+  ['with the key’s letters written otherwise', { name: '__MSG_NAME__', default_locale: 'en' }, 'Note Clipper'],
+  ['its default, for what there isn’t in English', { name: '__MSG_here__', default_locale: 'pt_BR' }, 'Só aqui'],
+  ['more than the one', { name: '__MSG_name__: __MSG_only__', default_locale: 'en' }, 'Note Clipper: Only here'],
+  ['with places in it', { name: '__MSG_of__', default_locale: 'en' }, 'Clipper for you, '],
+  ['none by that key', { name: '__MSG_nothing__', default_locale: 'en' }, '__MSG_nothing__'],
+  ['a name with a dash is none to Chromium', { name: '__MSG_na-me__', default_locale: 'en' }, '__MSG_na-me__'],
+  ['one that isn’t a text there', { name: '__MSG_odd__', default_locale: 'en' }, '__MSG_odd__'],
+  ['messages that can’t be read', { name: '__MSG_here__', default_locale: 'de' }, '__MSG_here__'],
+  ['a default that isn’t a language: never a path', { name: '__MSG_here__', default_locale: '../../elsewhere' }, '__MSG_here__'],
+])('%s', (_what, manifest, name) => {
+  expect(packageName(dir, manifest)).toBe(name);
 });

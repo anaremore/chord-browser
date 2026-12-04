@@ -153,7 +153,6 @@ function chord(has: Manifest = A, over: Partial<InstalledExtension> = {}) {
         cardsChanged: () => undefined,
         showCard: (windowId: string) => void t.shown.push(windowId),
         saved: async () => true,
-        language: () => 'en-US',
         changed: () => undefined,
       } as never);
       // The toolbar isn’t here.

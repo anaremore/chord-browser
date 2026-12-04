@@ -577,9 +577,10 @@ test('an extension that loads itself again and can’t, as its folder can’t be
 test('adding an extension asks first (#591): what it asks for, before any of it is loaded; the keyboard stays where it is; Cancel leaves nothing', async () => {
   const store = await storeWith(
     { name: '__MSG_title__', default_locale: 'en', permissions: ['storage', 'cookies'], host_permissions: ['<all_urls>'], content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['c.js'] }] },
-    { 'c.js': "document.documentElement.dataset.helper = 'here';", '_locales/en/messages.json': JSON.stringify({ Title: { message: 'Page Helper' } }) },
+    { 'c.js': "document.documentElement.dataset.helper = 'here';", '_locales/en/messages.json': JSON.stringify({ Title: { message: 'Page Helper' } }), '_locales/pt_BR/messages.json': JSON.stringify({ Title: { message: 'Ajudante' } }) },
   );
-  const app = await store.start();
+  // In Portuguese (as Linux is told), where its name is its English one all the same: the card's and the installed one's.
+  const app = await store.start({ LANGUAGE: 'pt_BR', LC_ALL: 'pt_BR.UTF-8' });
   const installed = () => app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getAllExtensions().map((e) => e.name), store.origin);
   const folders = () => (existsSync(join(store.profile, 'Extensions', 'default', store.id)) ? readdirSync(join(store.profile, 'Extensions', 'default', store.id)) : []);
   try {

@@ -1359,7 +1359,7 @@ Chrome extension support is a **Phase 1 requirement** (decided 2026-10-22), buil
 - **Adding one asks you first** (#591, `main/extensions/adding.ts`): its package is checked and unpacked, and a card says what it asks for, in the same words. Nothing of it is loaded before your yes, and what's added is what the card showed. *Cancel* deletes its files.
   - **Where:** in the window you added it from; from Settings, in one that shows a chord with those sign-ins, else the one you used last. Never in a private one. The window closing is a no.
   - **It comes a while after your click,** so it never takes the keyboard from what you're typing, nor comes over another program: it's announced, and F6 goes to it.
-  - **Its name** is read from its own messages as Chromium will (`package-name.ts`), as it isn't loaded yet.
+  - **Its name** is read from its own messages as Chromium will (`package-name.ts`), as it isn't loaded yet: in English, else in its default language. Electron doesn't tell Chromium Chord's (measured), so that's an extension's name everywhere in Chord.
   - **It doesn't hold a turn** while it waits for you, so Undo of the same one goes on, and it can even be updated. *Add* then puts the one on the card in its place only if that's newer.
 - **The install step:** on install or update, Chord sends `runtime.onInstalled`, once per version, remembered across crashes.
 - **Its rulesets** (#686), as Chrome sets them and Electron doesn't: at each new version, exactly the ones its manifest enables are on; within a version, which are on is the extension's own.

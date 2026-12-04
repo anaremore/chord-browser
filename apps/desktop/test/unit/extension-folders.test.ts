@@ -134,7 +134,6 @@ function extensions() {
     ensureTab: () => undefined,
     toast: () => {},
     openSettings: () => {},
-    language: () => 'en-US',
     changed: () => {},
   } as never);
   // Added with a yes: the card is extensions-adding.test.ts's.

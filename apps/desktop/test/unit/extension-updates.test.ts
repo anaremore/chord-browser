@@ -174,7 +174,6 @@ function setup({ updateDeadlineMs = 30_000 } = {}) {
     toast: () => true,
     cardsChanged: () => {},
     showCard: () => {},
-    language: () => 'en-US',
     openSettings: () => {},
     saved: () => saved(),
     changed: () => {},
