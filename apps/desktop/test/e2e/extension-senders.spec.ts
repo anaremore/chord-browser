@@ -272,13 +272,15 @@ test('storage.session in content scripts: closed until its extension opens it, a
     await set('Two', `await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }); await chrome.storage.session.set({ k: 'two' });`);
     await expect.poll(() => said('changesTwo')).toEqual(['two']);
     expect(await said('changesOne')).toEqual(['after']);
-    // Loaded again (as for a proxy's change): closed, until its worker opens it again.
+    // Loaded again (as for a proxy's change): closed, until its worker opens it again. Its content script is in only two turns
+    // of Chromium's file queue after that, so the reload waits for them as Chord's pages do (extensions/scripts-ready.ts).
     const again = () =>
       app.evaluate(async (_electron, id) => {
         const { testSession: s } = globalThis as unknown as { testSession: Electron.Session };
         const { path } = s.extensions.getExtension(id!)!;
         s.extensions.removeExtension(id!);
         await s.extensions.loadExtension(path);
+        for (let i = 0; i < 2; i++) await s.extensions.loadExtension(`${process.execPath}/nothing`).catch(() => undefined);
       }, ids['One']);
     await again();
     await page.reload();
