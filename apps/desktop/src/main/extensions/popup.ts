@@ -14,6 +14,7 @@ import { toWindowRect, type AppWindow, type FloatingView } from '../window';
 import { POPUP_MAX, popupPosition, popupSize } from './geometry';
 import { openableFrom } from './links';
 import { parseSizeMessage, SIZER_SCRIPT, SIZER_WORLD } from './sizer';
+import { whileRunning } from './stuck';
 import { onlyOwnLoads } from '../own-loads';
 import { pageOf } from '../view-page';
 
@@ -36,7 +37,7 @@ export interface ExtensionPopupOptions {
   stillStuck(): void;
 }
 
-/** One got going again, how long its page is given to come then. */
+/** One whose process was ended for being stuck, how long its page is given to come then. */
 const AGAIN_MS = 10_000;
 
 /** How far outside the window a popup waits while it measures itself. */
@@ -49,9 +50,8 @@ export class ExtensionPopup implements FloatingView {
   private shown = false;
   private size = { ...POPUP_MAX };
   private showTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Its page is asked for a second time, and how long it's given. */
+  /** Its page is asked for a second time. */
   private again = false;
-  private againTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly host: AppWindow,
@@ -156,10 +156,7 @@ export class ExtensionPopup implements FloatingView {
     let came = false;
     let refused = false;
     let was: boolean | undefined;
-    const arrived = (): void => {
-      came = true;
-      clearTimeout(this.againTimer);
-    };
+    const arrived = (): void => void (came = true);
     contents.once('did-navigate', arrived);
     contents.loadURL(this.options.url).catch(() => {
       refused = true;
@@ -170,22 +167,23 @@ export class ExtensionPopup implements FloatingView {
       came = true;
       this.close();
     });
-    if (!first) {
-      this.againTimer = setTimeout(() => {
-        if (came || this.closed) return;
-        this.close();
-        this.options.stillStuck();
-      }, AGAIN_MS);
-      return;
-    }
+    /** One whose process was ended has that long to come. No more is done for it then, so it's said. */
+    const orSay = async (): Promise<void> => {
+      while (!(await whileRunning(AGAIN_MS, () => came || this.closed))) if (came || this.closed) return;
+      this.close();
+      this.options.stillStuck();
+    };
+    if (!first) return void orSay();
     void this.options.freeIfStuck(() => came).then((yes) => {
       was = yes;
-      if (this.closed || contents.isDestroyed()) return;
+      // It came meanwhile: one that joined a look, after the process was ended.
+      if (came || this.closed || contents.isDestroyed()) return;
       if (yes) {
         this.again = true;
         contents.off('did-navigate', arrived);
         load();
       } else if (refused) this.close();
+      else if (this.options.wasEnded()) void orSay();
     });
   }
 
@@ -210,7 +208,6 @@ export class ExtensionPopup implements FloatingView {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.showTimer);
-    clearTimeout(this.againTimer);
     this.host.releaseFloating(this);
     const contents = pageOf(this.view);
     if (contents) {

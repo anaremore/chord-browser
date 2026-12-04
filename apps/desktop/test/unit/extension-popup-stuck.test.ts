@@ -94,6 +94,16 @@ describe('its first page', () => {
   });
 });
 
+it('a popup that came by itself while another’s look was still going isn’t loaded again', async () => {
+  const t = open();
+  t.end();
+  t.page.emit('did-navigate');
+  t.free(true);
+  await tick();
+  expect(loads).toHaveLength(1);
+  expect(t.popup.isClosed).toBe(false);
+});
+
 describe('its second, once the extension isn’t stuck any more', () => {
   async function again(options?: Parameters<typeof open>[0]) {
     const t = open(options);
@@ -109,7 +119,7 @@ describe('its second, once the extension isn’t stuck any more', () => {
     loads[0]!.refuse();
     await tick();
     expect(t.popup.isClosed).toBe(false);
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(10_200);
     expect(t.stillStuck).toHaveBeenCalledOnce();
     expect(t.popup.isClosed).toBe(true);
   });
@@ -131,8 +141,8 @@ describe('its second, once the extension isn’t stuck any more', () => {
   it('comes: no note, and nothing left to wait for', async () => {
     const t = await again();
     t.page.emit('did-navigate');
+    await vi.advanceTimersByTimeAsync(200);
     expect(vi.getTimerCount()).toBe(0);
-    await vi.advanceTimersByTimeAsync(20_000);
     expect(t.stillStuck).not.toHaveBeenCalled();
     expect(t.popup.isClosed).toBe(false);
   });
@@ -149,7 +159,29 @@ describe('its second, once the extension isn’t stuck any more', () => {
   it('closed by you: no note, and nothing left to wait for', async () => {
     const t = await again();
     t.popup.close();
+    await vi.advanceTimersByTimeAsync(200);
     expect(vi.getTimerCount()).toBe(0);
+    expect(t.stillStuck).not.toHaveBeenCalled();
+  });
+});
+
+describe('one whose process was ended before', () => {
+  it('and that doesn’t come is closed, with the note', async () => {
+    const t = open();
+    t.end();
+    t.free(false);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(t.popup.isClosed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(t.popup.isClosed).toBe(true);
+    expect(t.stillStuck).toHaveBeenCalledOnce();
+  });
+
+  it('a healthy one, only slow, is left to come', async () => {
+    const t = open();
+    t.free(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.popup.isClosed).toBe(false);
     expect(t.stillStuck).not.toHaveBeenCalled();
   });
 });

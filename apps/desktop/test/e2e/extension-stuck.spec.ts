@@ -65,18 +65,31 @@ test('an extension that’s stuck opens from its button all the same, and its wo
   });
   const press = join(root, 'press.cjs');
   writeFileSync(press, PRESS);
-  const out = join(root, 'out.json');
-  const env: Record<string, string | undefined> = { ...process.env, CHORD_USER_DATA: join(root, 'profile'), CHORD_HOME_URL: 'data:text/html,<title>Home</title>', CHORD_LOAD_EXTENSION: [...others, stuck].join(delimiter), PRESS_OUT: out };
-  delete env['ELECTRON_RUN_AS_NODE'];
   const electron = createRequire(join(appDir, 'package.json'))('electron') as unknown as string;
-  const chord = spawn(electron, ['-r', press, appDir, '--no-first-run'], { env, cwd: appDir, stdio: 'ignore' });
+  /** One launch of its own, and what came of the press. */
+  const launch = async (n: number) => {
+    const out = join(root, `out-${n}.json`);
+    const env: Record<string, string | undefined> = { ...process.env, CHORD_USER_DATA: join(root, `profile-${n}`), CHORD_HOME_URL: 'data:text/html,<title>Home</title>', CHORD_LOAD_EXTENSION: [...others, stuck].join(delimiter), PRESS_OUT: out };
+    delete env['ELECTRON_RUN_AS_NODE'];
+    const chord = spawn(electron, ['-r', press, appDir, '--no-first-run'], { env, cwd: appDir, stdio: 'ignore' });
+    try {
+      await expect.poll(() => existsSync(out), { timeout: 120_000 }).toBe(true);
+      return JSON.parse(readFileSync(out, 'utf8')) as { freed: boolean; came: number | null; worker: string | null };
+    } finally {
+      chord.kill('SIGKILL');
+    }
+  };
   try {
-    await expect.poll(() => existsSync(out), { timeout: 120_000 }).toBe(true);
-    const said = JSON.parse(readFileSync(out, 'utf8')) as { freed: boolean; came: number | null; worker: string | null };
-    console.log(`[#836] ${JSON.stringify(said)}`);
-    expect(said).toMatchObject({ came: expect.any(Number), worker: 'hello from its worker' });
+    // About one launch in ten it isn't stuck, and then this shows nothing: another, then.
+    let freed = false;
+    for (let n = 0; n < 5 && !freed; n++) {
+      const said = await launch(n);
+      console.log(`[#836] ${JSON.stringify(said)}`);
+      expect(said).toMatchObject({ came: expect.any(Number), worker: 'hello from its worker' });
+      ({ freed } = said);
+    }
+    expect(freed, 'stuck in one launch of five').toBe(true);
   } finally {
-    chord.kill('SIGKILL');
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

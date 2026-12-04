@@ -32,6 +32,7 @@ function open(waits: Array<ReturnType<typeof held>>) {
     openTab: vi.fn(),
     onClosed: vi.fn(),
     freeIfStuck: async () => false,
+    wasEnded: () => false,
     proxyReady: (s: object) => (asked.push(s), waits.find((w) => !w.over)?.promise ?? null),
   } as never);
   const page = (popup.view as unknown as FakeView).page as FakeContents;
@@ -62,7 +63,7 @@ describe('the toolbar’s extension popup waits for its session (#287)', () => {
     const failed = Promise.reject(new Error('no'));
     failed.catch(() => {});
     const host = { showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
-    const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), onClosed: vi.fn(), freeIfStuck: async () => false, proxyReady: () => failed } as never);
+    const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), onClosed: vi.fn(), freeIfStuck: async () => false, wasEnded: () => false, proxyReady: () => failed } as never);
     await tick();
     expect(((popup.view as unknown as FakeView).page as FakeContents).loadURL).toHaveBeenCalledOnce();
   });

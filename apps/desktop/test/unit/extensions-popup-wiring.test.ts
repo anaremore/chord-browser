@@ -42,21 +42,25 @@ describe('the toolbar’s extension popup and an extension that’s stuck (#836)
   /** A popup of extension 'x', on record or not; what loading it again does. */
   function popup({ record = true, load = async () => undefined as unknown, updating = false } = {}) {
     made.length = 0;
+    const held: string[] = [];
     const state = { extensions: record ? { 'default:x': { id: 'x', profileId: 'default', name: 'Note Clipper', path: '/x' } } : {} };
     const changed = vi.fn();
     const toast = vi.fn();
     const extensions = new Extensions({ profileSession: () => ({}), nodeFor: () => 'n1', dispatch: vi.fn(), state: () => state, changed, toast } as never);
     const host = { get: () => ({}), load: vi.fn(load), unload: vi.fn(), wasEnded: () => true, freeIfStuck: vi.fn((_id: string, _came: () => boolean, loadAgain: () => Promise<boolean>) => loadAgain()) };
-    const inner = { windowForBase: () => ({ id: 'w1' }), host: () => host, sync: vi.fn(), finishInstall: vi.fn(async () => undefined) };
+    const inner = { windowForBase: () => ({ id: 'w1' }), host: () => host, sync: vi.fn(), finishInstall: vi.fn(async () => undefined), holdForScripts: vi.fn((_host: unknown, there: Promise<void>) => void there.then(() => held.push('over'))) };
     Object.assign(extensions, inner);
     if (updating) (extensions as unknown as { updating: Map<string, unknown> }).updating.set(Object.keys(state.extensions)[0]!, Promise.resolve());
     (extensions as unknown as { callbacks(p: string): { openPopup(o: object): void } }).callbacks('default').openPopup({ extensionId: 'x', tab: { session: {} }, window: {}, url: 'chrome-extension://x/popup.html' });
-    return { options: made[0]!, host, changed, toast, sync: inner.sync };
+    return { options: made[0]!, host, changed, toast, sync: inner.sync, hold: inner.holdForScripts, held };
   }
 
   it('loaded again: it says so, and what’s shown of extensions follows', async () => {
     const t = popup();
     expect(await t.options.freeIfStuck(() => false)).toBe(true);
+    // Pages that load meanwhile wait for its scripts, from before it's taken out until it's there.
+    expect(t.hold.mock.invocationCallOrder[0]).toBeLessThan(t.host.unload.mock.invocationCallOrder[0]!);
+    expect(t.held).toEqual(['over']);
     expect(t.host.unload).toHaveBeenCalledOnce();
     expect(t.host.load).toHaveBeenCalledWith('/x');
     expect(t.sync).toHaveBeenCalled();
@@ -81,6 +85,8 @@ describe('the toolbar’s extension popup and an extension that’s stuck (#836)
     const t = popup();
     t.options.stillStuck();
     expect(t.toast).toHaveBeenCalledWith('w1', 'Note Clipper isn’t answering. Quit Chord and open it again to use it.');
+    t.options.stillStuck();
+    expect(t.toast, 'once until Chord quits').toHaveBeenCalledOnce();
     const gone = popup({ record: false });
     gone.options.stillStuck();
     expect(gone.toast).toHaveBeenCalledWith('w1', 'The extension isn’t answering. Quit Chord and open it again to use it.');

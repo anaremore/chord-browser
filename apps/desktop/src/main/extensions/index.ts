@@ -188,6 +188,8 @@ export class Extensions {
   /** The button a popup is about to open under (set just before the library asks Chord to show it). */
   private pendingAnchor: { extensionId: string; windowId: WindowId; anchor: Rect } | null = null;
   /** A popup that just closed because its own button was pressed: the click shouldn't reopen it. */
+  /** Extensions that you were told aren't answering: once each until Chord quits. */
+  private readonly saidStuck = new Set<string>();
   private lastBlurClose: { windowId: WindowId; extensionId: string; at: number } | null = null;
   private readonly barSent = new Map<WindowId, string>();
   private readonly iconCache = new Map<string, string | null>();
@@ -338,14 +340,25 @@ export class Extensions {
             const host = this.host(profileId, false);
             if (!host) return false;
             return host.freeIfStuck(extensionId, came, async () => {
-              const loaded = await this.loadAgain(host, extensionKey(profileId, extensionId), 'after it was stuck');
-              this.sync();
-              this.deps.changed();
-              return loaded;
+              // Pages that load meanwhile wait for its scripts, as when a session's are all loaded again (restartIn).
+              let there: () => void = () => undefined;
+              this.holdForScripts(host, new Promise((resolve) => (there = resolve)));
+              try {
+                return await this.loadAgain(host, extensionKey(profileId, extensionId), 'after it was stuck');
+              } finally {
+                there();
+                this.sync();
+                this.deps.changed();
+              }
             });
           },
           wasEnded: () => this.host(profileId, false)?.wasEnded(extensionId) ?? false,
-          stillStuck: () => this.deps.toast(w.id, `${this.deps.state().extensions[extensionKey(profileId, extensionId)]?.name ?? 'The extension'} isn’t answering. Quit Chord and open it again to use it.`),
+          stillStuck: () => {
+            const key = extensionKey(profileId, extensionId);
+            if (this.saidStuck.has(key)) return;
+            this.saidStuck.add(key);
+            this.deps.toast(w.id, `${this.deps.state().extensions[key]?.name ?? 'The extension'} isn’t answering. Quit Chord and open it again to use it.`);
+          },
           openTab: (link) => this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: link }),
           onClosed: (reason) => {
             if (this.popups.get(w.id) === popup) this.popups.delete(w.id);

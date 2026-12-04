@@ -9,7 +9,7 @@ import { ElectronChromeExtensions } from '@chord/chrome-extensions';
 import { app, webContents, type BaseWindow, type ContextMenuParams, type MenuItem, type Session, type WebContents, type WebFrameMain } from 'electron';
 import { ExtensionPages } from '../extension-page';
 import { proxies } from '../proxy';
-import { endIfStuck, whileRunning } from './stuck';
+import { endIfStuck, waited, whileRunning } from './stuck';
 
 /** What a tab looks like to `chrome.tabs`, beyond what the library reads from the page itself. */
 interface TabFacts {
@@ -131,6 +131,11 @@ const frames = (): WebFrameMain[] =>
       return [];
     }
   });
+
+/** How long one got going has for its first page, for its worker, and to be loaded again: a healthy one took 8 s on a busy computer. */
+const FIRST_PAGE_MS = 15_000;
+const WORKER_MS = 15_000;
+const LOAD_AGAIN_MS = 30_000;
 
 /** How often one ruleset is tried in one page: a changed file is refused once, for its old checksum, then taken. */
 const INDEX_TRIES = 3;
@@ -368,10 +373,14 @@ export class ExtensionHost {
             pid: () => contents.getOSProcessId(),
             processId: () => contents.getProcessId(),
             end: async () => {
+              // Said first: the load's own tries to start its worker end with it.
               this.ended.set(id, this.loads.get(id));
-              const gone = new Promise<void>((resolve) => contents.once('render-process-gone', () => resolve()));
+              const gone = new Promise<boolean>((resolve) => contents.once('render-process-gone', () => resolve(true)));
               contents.forcefullyCrashRenderer();
-              await within(gone, 3_000);
+              if (await waited(gone, 3_000, over)) return true;
+              // It's still there, as far as anyone heard: its one time isn't used up.
+              this.ended.delete(id);
+              return false;
             },
           };
         },
@@ -382,19 +391,21 @@ export class ExtensionHost {
     console.warn(`Extension ${id} was stuck: its process was ended, and has a new one`);
     if (over()) return false;
     // Its worker went with it. It starts again once a page of the extension's is there: a process started by the worker could be
-    // stuck the same way. One that was still being registered isn't there to start, and takes loading the extension again, into
-    // the process the page keeps.
-    const page = this.pages.empty(id);
+    // stuck the same way. One that was still being registered isn't there to start, and says so; that takes loading the extension
+    // again, into the process the page keeps. One that's only slow is waited for, and never loaded again for it.
+    const page = this.pages.empty(id, { withoutWorker: true });
     try {
-      await within(page.answered.catch(() => undefined), 5_000);
+      const here = await waited(page.answered.then(() => true, () => false), FIRST_PAGE_MS, over);
       if (over()) return false;
-      const started = await within(this.startWorkerOf(id).then(() => true, () => false), 3_000);
+      // No process of its own to start it in: its page is asked for, and says how it is.
+      if (!here) return true;
+      const start = this.startWorkerOf(id).then(() => true, () => false);
+      const started = await waited(start, WORKER_MS, over);
       if (over()) return false;
-      if (started) this.workers.set(id, Promise.resolve(true));
+      if (started !== false) this.workers.set(id, start);
       // Not loaded again (an update is under way, or it's gone, or it wouldn't): there's nothing to ask a page of.
-      else if (!(await loadAgain())) return false;
-      // Or not: whoever asked has waited long enough.
-      await within(Promise.resolve(this.workers.get(id)), 3_000);
+      else if (!(await waited(loadAgain(), LOAD_AGAIN_MS, () => this.pages.isClosed))) return false;
+      else await waited(Promise.resolve(this.workers.get(id)), 3_000, () => this.pages.isClosed);
     } finally {
       page.close();
     }

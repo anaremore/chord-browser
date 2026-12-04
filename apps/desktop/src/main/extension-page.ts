@@ -81,18 +81,30 @@ export class ExtensionPages {
   }
 
   /**
-   * The empty page itself, asked for at once, for whoever wants only to know whether the extension answers (extensions/stuck.ts).
-   * Kept as the others are until it's closed, by its `close` or as Chord quits. For Manifest V3 only, as `blank` is. It throws
-   * once Chord is quitting.
+   * The empty page itself, for whoever wants only to know whether the extension answers, or to have a process for it
+   * (extensions/stuck.ts). Kept as the others are until it's closed, by its `close` or as Chord quits. For Manifest V3 only, as
+   * `blank` is. It throws once Chord is quitting.
+   *
+   * `withoutWorker`: its service worker, which would be started to answer for that address if it answers for any, isn't. Not to
+   * look at one that may be stuck: that takes a page at `about:blank` first, in a process of its own, and the process looked at
+   * then is the wrong one. A worker that does answer there isn't stuck.
    */
-  empty(extensionId: string): EmptyPage {
+  empty(extensionId: string, { withoutWorker = false }: { withoutWorker?: boolean } = {}): EmptyPage {
     if (this.closed) throw new Error('Chord is quitting');
     const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } });
     this.open.add(view);
     const { webContents: contents } = view;
+    const still = () => {
+      if (this.closed || contents.isDestroyed()) throw new Error('No longer wanted');
+    };
+    const ask = async () => {
+      if (withoutWorker) await this.leaveOutWorker(contents, still);
+      still();
+      await contents.loadURL(`chrome-extension://${extensionId}/_generated_background_page.html`);
+    };
     return {
       contents,
-      answered: contents.loadURL(`chrome-extension://${extensionId}/_generated_background_page.html`),
+      answered: ask(),
       close: () => {
         this.open.delete(view);
         if (!contents.isDestroyed()) contents.close();

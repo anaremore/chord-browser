@@ -17,8 +17,8 @@ export const LOOK_MS = 4_000;
 const IDLE_S = 0.02;
 
 export interface StuckDeps {
-  /** An empty page of the extension's own, out of sight. `answered` settles once it's there or refused; `end` ends its process. */
-  empty(): { answered: Promise<unknown>; pid: () => number; processId: () => number; end(): Promise<void>; close(): void };
+  /** An empty page of the extension's own, out of sight. `answered` settles once it's there or refused; `end` ends its process, and says whether it went. */
+  empty(): { answered: Promise<unknown>; pid: () => number; processId: () => number; end(): Promise<boolean>; close(): void };
   /** The processor time a process has had, in seconds, or null if it isn't known. */
   worked(pid: number): number | null;
   /** Whether anything is there that would go with its process, or says the extension is well: Chromium's own number for it, or null while it isn't known. */
@@ -42,8 +42,7 @@ export async function endIfStuck({ empty, worked, inUse, wait }: StuckDeps, over
     if (!(await wait(LOOK_MS - 500)) || over()) return false;
     const after = worked(pid);
     if (answered || pid !== page.pid() || before === null || after === null || after - before > IDLE_S || inUse(page.processId())) return false;
-    await page.end();
-    return true;
+    return await page.end();
   } finally {
     page.close();
   }
@@ -74,4 +73,15 @@ export async function whileRunning(
     else left = ms;
   }
   return true;
+}
+
+/**
+ * What `promise` comes to, or undefined once Chord has had `ms` of running without it, or as soon as it's `over`. A time that counts
+ * only while Chord runs: one that slept in between has waited no longer.
+ */
+export function waited<T>(promise: Promise<T>, ms: number, over: () => boolean): Promise<T | undefined> {
+  let settled = false;
+  const end = () => void (settled = true);
+  promise.then(end, end);
+  return Promise.race([promise, whileRunning(ms, () => settled || over()).then(() => undefined)]);
 }
