@@ -48,7 +48,8 @@ export class ExtensionStore extends EventEmitter {
   }
 
   addWindow(window: Electron.BaseWindow) {
-    if (this.windows.has(window)) return
+    // Chord (#858): one that has closed has said so already, and nothing would take it out again.
+    if (this.windows.has(window) || window.isDestroyed()) return
 
     this.windows.add(window)
 
@@ -65,6 +66,7 @@ export class ExtensionStore extends EventEmitter {
     }
 
     const win = await this.impl.createWindow(details)
+    if (win.isDestroyed()) throw new Error('The window has closed')
 
     this.addWindow(win)
 
@@ -82,8 +84,10 @@ export class ExtensionStore extends EventEmitter {
     }
   }
 
-  forgetWindow(window: Electron.BaseWindow) {
+  /** Chord (#849, #858): it has closed. `windowId`: its own, which it can't say any more. */
+  forgetWindow(window: Electron.BaseWindow, windowId: number) {
     this.windows.delete(window)
+    if (this.lastFocusedWindowId === windowId) this.lastFocusedWindowId = undefined
   }
 
   getTabById(tabId: number) {
