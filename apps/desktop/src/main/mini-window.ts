@@ -311,6 +311,12 @@ export class MiniWindows {
     return gone;
   }
 
+  /** The page of the mini window that is this OS window. */
+  contentsIn(window: BaseWindow): WebContents | undefined {
+    for (const mini of this.open.values()) if (mini.window === window) return pageOf(mini.page);
+    return undefined;
+  }
+
   /** The OS window of the mini window this contents is in. */
   windowFor(contents: WebContents): BaseWindow | undefined {
     return this.forContents(contents)?.window;

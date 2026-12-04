@@ -81,6 +81,8 @@ export interface ExtensionsDeps {
   windows(): Iterable<AppWindow>;
   windowById(windowId: WindowId): AppWindow | undefined;
   lastWindow(): AppWindow | undefined;
+  /** An extension's own window was made: Chord's reserved keys reach it, to close it and such (#840). */
+  wireOwnWindow?(contents: WebContents): void;
   /** The Chord window a tab belongs to (showing it, or showing its chord). */
   windowOfNode(nodeId: NodeId): WindowId | undefined;
   nodeFor(contents: WebContents): NodeId | undefined;
@@ -345,6 +347,11 @@ export class Extensions {
     };
   }
 
+  /** Whether this is a window an extension made for a page of its own. */
+  isOwnWindow(window: unknown): boolean {
+    return this.popupWindows.has(window as BrowserWindow);
+  }
+
   /** `windows.create({type: 'popup'})`: a password manager's pop-out, say. A small window on the profile's session. */
   private openPopupWindow(profileId: string, url: string, details: { width?: number; height?: number; focused?: boolean }): BrowserWindow {
     const win = new BrowserWindow({
@@ -355,6 +362,7 @@ export class Extensions {
       webPreferences: { session: this.deps.profileSession(profileId), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
     });
     this.popupWindows.add(win);
+    this.deps.wireOwnWindow?.(win.webContents);
     win.on('closed', () => this.popupWindows.delete(win));
     win.webContents.setWindowOpenHandler(({ url: link }) => {
       const w = this.deps.lastWindow();
