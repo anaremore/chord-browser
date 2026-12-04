@@ -1,7 +1,7 @@
 /**
  * A page that Safe Browsing lists is closed, and the warning stands in its place (safe-browsing/guard.ts): whatever the page is doing, in
- * a tab, a split, Peek, a mini window, a popup or a private window, for an agent, and after a restart. The service's answers come after
- * 1.5 s, as on a slow line, so the page is there before them.
+ * a tab, a split, Peek, a mini window, a popup or a private window, for an agent, and after a restart. The service's answers wait
+ * till the page is there and has done what it does (answeredOnceSeen), never for a time.
  */
 import { mkdtempSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -29,9 +29,9 @@ test.beforeAll(async () => {
   const hold = `<script>addEventListener('beforeunload',e=>{e.preventDefault(); e.returnValue='x';});</script>`;
   const button = `<button id="b" style="position:fixed;inset:0;width:100%;height:100%">Page</button>`;
   const more: Partial<Record<Name, string>> = {
-    'goes-nowhere': `setTimeout(()=>location.href='/never',900)`,
-    'goes-empty': `setTimeout(()=>location.href='/empty',900)`,
-    'goes-next': `setTimeout(()=>location.href='/next',1400)`,
+    'goes-nowhere': `setTimeout(()=>location.href='/never?by-page',300)`,
+    'goes-empty': `setTimeout(()=>location.href='/empty?by-page',300)`,
+    'goes-next': `setTimeout(()=>location.href='/slow-next',300)`,
     'in-unload': `addEventListener('beforeunload',()=>{location.href='/next'; const end=Date.now()+200; while(Date.now()<end);})`,
     again: `const h=e=>{e.preventDefault();e.returnValue='x';setTimeout(()=>{addEventListener('beforeunload',h=>{h.preventDefault();h.returnValue='x'})},0)};addEventListener('beforeunload',h);setInterval(()=>{onbeforeunload=e=>{e.returnValue='y';return 'y'}},10)`,
     pushes: `b1=document.getElementById('b');b1.onclick=()=>{for(let i=0;i<5;i++)history.pushState(0,'','?'+i)}`,
@@ -43,7 +43,7 @@ test.beforeAll(async () => {
     sends: `document.getElementById('b').onclick=()=>{const w=window.open('/fine?sent','','width=400,height=300');setTimeout(()=>{w.location='about:blank';setTimeout(()=>w.document.write('<title>Own</title><p>own</p>'),300)},700)}`,
     noopener: `document.getElementById('b').onclick=()=>window.open(URL.createObjectURL(new Blob(['<title>Own</title><p>own</p>'],{type:'text/html'})),'','noopener,width=400,height=300')`,
     back: `setTimeout(()=>{opener.location=URL.createObjectURL(new Blob(['<title>Own</title><p>own</p>'],{type:'text/html'}))},700)`,
-    hangs: `document.getElementById('b').onclick=()=>setTimeout(()=>{for(;;);},600)`,
+    hangs: `document.getElementById('b').onclick=()=>fetch('/beat?/hanging').then(()=>{for(;;);})`,
   };
   const server = createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0]!;
@@ -66,15 +66,20 @@ test.beforeAll(async () => {
     if (bad === 'cut') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': '100000' });
       res.write(`<title>Bad cut</title>${button}${beat}${hold}${' '.repeat(2000)}`);
-      setTimeout(() => res.destroy(), 600);
+      setTimeout(() => {
+        res.destroy();
+        log.push({ t: Date.now(), path: '/cut-off' });
+      }, 600);
       return;
     }
     if (bad) return send(200, `<title>Bad ${bad}</title>${button}${beat}${bad === 'worker' ? '' : hold}<script>${(more[bad] ?? '').replace('ORIGIN', site.origin)}</script>`);
     if (path === '/framed') return send(200, `<title>Framed</title>${button}${beat}${hold}<script>document.getElementById('b').onclick=()=>setTimeout(()=>{const f=document.createElement('iframe');f.src='/bad-late-frame';document.body.append(f)},500)</script>`);
     if (path === '/agents') return send(200, '<title>Agents</title><h1>Agents</h1><label>Name <input></label><button>Press me</button>');
     if (path === '/fine-opener') return send(200, `<title>Fine opener</title>${button.replace('<button', '<button onclick="window.open(\'/bad-back\',\'\',\'width=400,height=300\')"')}`);
-    if (path === '/opens') return send(200, `<title>Opens</title><button id="b" onclick="const w=window.open('/bad-opened','_blank');setTimeout(()=>setInterval(()=>{w.location.href='/next?by-opener'},700),3200)">open</button>`);
+    if (path === '/opens') return send(200, `<title>Opens</title><button id="b" onclick="const w=window.open('/bad-opened','_blank');window.tries=0;window.again=()=>setInterval(()=>{window.tries++;w.location.href='/next?by-opener'},200)">open</button>`);
     if (path === '/links') return send(200, `<title>Links</title><a id="peek" href="${site.other}/bad-peek">peek</a><button id="popup" onclick="window.open('/bad-popup','','width=400,height=300')">popup</button>`);
+    // It's on its way when the answer comes.
+    if (path === '/slow-next') return void setTimeout(() => send(200, '<title>Next</title>'), 8000);
     if (path === '/before' && slowBefore) return void setTimeout(() => send(200, '<title>Before</title><h1>Before</h1>'), slowBefore);
     send(200, `<title>${path === '/' ? 'Home' : path[1]!.toUpperCase() + path.slice(2)}</title><h1>${path}</h1>`);
   });
@@ -83,7 +88,6 @@ test.beforeAll(async () => {
   site = { server, origin: `http://127.0.0.1:${port}`, other: `http://localhost:${port}` };
   sb = await startSafeBrowsingServer();
   for (const host of ['127.0.0.1', 'localhost']) for (const name of NAMES) sb.flag(`${host}/bad-${name}`, THREAT.phishing);
-  sb.searchMs = 1500;
 });
 test.afterAll(async () => {
   site.server.closeAllConnections();
@@ -113,21 +117,64 @@ async function restart(profile: string): Promise<{ app: ElectronApplication; she
 const listed = (app: ElectronApplication) =>
   expect.poll(() => app.evaluate(() => (globalThis as never as { chordTestHooks?: { safeBrowsing(): { status: { entries: number } } } }).chordTestHooks?.safeBrowsing().status.entries ?? 0), { timeout: 20_000 }).toBeGreaterThan(0);
 
+/** The service's answers wait till what's to be seen has been: never on how fast the machine is. */
+async function answeredOnceSeen(see: () => Promise<void>): Promise<void> {
+  let go = () => {};
+  sb.held = new Promise<void>((done) => (go = done));
+  try {
+    await see();
+  } finally {
+    sb.held = null;
+    go();
+  }
+}
+
+/** It's there, on screen, and drawn with `selector` in it. */
+async function drawn(app: ElectronApplication, url: string, selector: string): Promise<void> {
+  await expect.poll(() => urls(app), { timeout: 15_000 }).toContain(url);
+  const look = `new Promise((d) => document.visibilityState === 'visible' && document.querySelector(${JSON.stringify(selector)}) ? requestAnimationFrame(() => requestAnimationFrame(() => d(true))) : d(false))`;
+  await expect.poll(() => app.evaluate(({ webContents }, [u, l]) => webContents.getAllWebContents().find((c) => c.getURL() === u)?.executeJavaScript(l) ?? false, [url, look] as const), { timeout: 15_000 }).toBe(true);
+}
 /** A click of yours in the page at `url`, once it's there. */
 async function click(app: ElectronApplication, url: string): Promise<void> {
-  await expect.poll(() => urls(app)).toContain(url);
-  await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript('Boolean(document.getElementById("b"))'), url)).toBe(true);
+  await drawn(app, url, '#b');
   await clickLink(app, url, '#b');
 }
-/** While this runs, the page is never loaded without its warning, once the warning has been up. Until it's gone. */
+/** The server was asked for something like it (a page's own doing), since `from`. */
+const asked = (what: string, from = 0) => expect.poll(() => log.slice(from).some((l) => l.path.includes(what)), { timeout: 15_000 }).toBe(true);
+/** It's alive: it has loaded this often since (it does so every 100 ms). */
+const alive = (url: string, times = 3) => {
+  const since = Date.now();
+  return expect.poll(() => beats(new URL(url).pathname, since), { timeout: 15_000 }).toBeGreaterThanOrEqual(times);
+};
+/** The warning comes up and the page goes: it does nothing more, and the warning stays. */
 async function goneUnder(app: ElectronApplication, shell: Page, url: string): Promise<void> {
   await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });
-  const up = Date.now();
-  await expect.poll(() => urls(app), { timeout: 5000 }).not.toContain(url);
-  await shell.waitForTimeout(600);
-  expect(beats(new URL(url).pathname, up + 1200)).toBe(0);
+  await expect.poll(() => urls(app), { timeout: 15_000 }).not.toContain(url);
+  // What it had sent by then may still come in.
+  await shell.waitForTimeout(300);
+  const since = Date.now();
+  await shell.waitForTimeout(700);
+  expect(beats(new URL(url).pathname, since)).toBe(0);
   await expect(warningIn(shell)).toBeVisible();
 }
+/** Back to safety was pressed: till the page is gone, the warning stands before it. */
+async function neverBare(app: ElectronApplication, shell: Page, url: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const up = (await warningIn(shell).count()) > 0;
+        // Looked for after the warning was: it can't have been there without it.
+        const there = (await urls(app)).includes(url);
+        expect(there && !up, 'it’s there without its warning').toBe(false);
+        return there;
+      },
+      { timeout: 20_000, intervals: [50] },
+    )
+    .toBe(false);
+}
+/** A window that has just opened answers. */
+const ready = (shell: Page) => expect.poll(() => where(shell).then((w) => Boolean(w.windowId && w.tabId !== undefined)).catch(() => false), { timeout: 15_000 }).toBe(true);
 const open = async (shell: Page, path: string, background = false) => dispatch(shell, { t: 'tab.open', windowId: (await where(shell)).windowId, url: `${site.origin}${path}`, background });
 /** In the tab you're on, as a link or the address bar would. */
 const goTo = async (shell: Page, path: string) => {
@@ -136,8 +183,7 @@ const goTo = async (shell: Page, path: string) => {
 };
 async function afterBefore(app: ElectronApplication, shell: Page, path: string): Promise<string> {
   await open(shell, '/before');
-  await expect.poll(() => urls(app)).toContain(`${site.origin}/before`);
-  await shell.waitForTimeout(300);
+  await drawn(app, `${site.origin}/before`, 'h1');
   await goTo(shell, path);
   return `${site.origin}${path}`;
 }
@@ -148,21 +194,32 @@ test('in your tab: it goes whatever it says and does, and Back to safety is the 
   try {
     for (const name of ['after', 'goes-nowhere', 'goes-empty', 'goes-next', 'in-unload', 'again', 'pushes', 'cut'] as const)
       await test.step(name, async () => {
-        const url = await afterBefore(app, shell, `/bad-${name}`);
-        await click(app, url);
+        const from = log.length;
+        const url = `${site.origin}/bad-${name}`;
+        await answeredOnceSeen(async () => {
+          await afterBefore(app, shell, `/bad-${name}`);
+          await click(app, url);
+          const does = ({ 'goes-nowhere': '/never?by-page', 'goes-empty': '/empty?by-page', 'goes-next': '/slow-next', cut: '/cut-off' } as Partial<Record<Name, string>>)[name];
+          if (does) await asked(does, from);
+          if (name === 'pushes') await expect.poll(() => urls(app)).toContain(`${url}?4`);
+          else await alive(url);
+        });
         await goneUnder(app, shell, url);
         await safety(shell).click();
         await expect(warningIn(shell)).toHaveCount(0);
-        await shell.waitForTimeout(400);
+        await drawn(app, `${site.origin}/before`, 'h1');
         expect((await urls(app)).filter((u) => /bad|next|never|empty/.test(u)), name).toEqual([]);
-        expect(await urls(app), name).toContain(`${site.origin}/before`);
         await runAction(shell, 'tab.close');
         await expect.poll(() => urls(app)).not.toContain(`${site.origin}/before`);
       });
 
     await test.step('a frame that’s flagged long after', async () => {
-      const url = await afterBefore(app, shell, '/framed');
-      await click(app, url);
+      const url = `${site.origin}/framed`;
+      await answeredOnceSeen(async () => {
+        await afterBefore(app, shell, '/framed');
+        await click(app, url);
+        await asked('/bad-late-frame');
+      });
       await goneUnder(app, shell, url);
       // Back, as a key or the toolbar's button does it, is Back to safety.
       await shell.getByRole('button', { name: 'Back', exact: true }).click();
@@ -171,20 +228,29 @@ test('in your tab: it goes whatever it says and does, and Back to safety is the 
     });
 
     await test.step('only you take it down: a worker of the page’s site sends the tab on, and the page that opened it', async () => {
-      const url = await afterBefore(app, shell, '/bad-worker');
-      await click(app, url);
+      const url = `${site.origin}/bad-worker`;
+      await answeredOnceSeen(async () => {
+        await afterBefore(app, shell, '/bad-worker');
+        await click(app, url);
+        await asked('by-worker');
+      });
       await goneUnder(app, shell, url);
+      // It tries 12 times, every 100 ms.
       await shell.waitForTimeout(1500);
-      expect(log.filter((l) => l.path.includes('by-worker')).length).toBeGreaterThan(0);
       await expect(warningIn(shell)).toBeVisible();
       await safety(shell).click();
       await expect(warningIn(shell)).toHaveCount(0);
       expect(await urls(app)).not.toContain(url);
 
-      await open(shell, '/opens');
-      await click(app, `${site.origin}/opens`);
+      await answeredOnceSeen(async () => {
+        await open(shell, '/opens');
+        await click(app, `${site.origin}/opens`);
+        await drawn(app, `${site.origin}/bad-opened`, '#b');
+      });
       await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });
-      await shell.waitForTimeout(3500);
+      const inOpener = (code: string) => app.evaluate(({ webContents }, [u, c]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(c) as Promise<number>, [`${site.origin}/opens`, code] as const);
+      await inOpener('again()');
+      await expect.poll(() => inOpener('tries'), { timeout: 15_000 }).toBeGreaterThanOrEqual(3);
       // Its window is closed, for the page that opened it too.
       expect(log.filter((l) => l.path.includes('by-opener')).length).toBe(0);
       await expect(warningIn(shell)).toBeVisible();
@@ -194,8 +260,10 @@ test('in your tab: it goes whatever it says and does, and Back to safety is the 
     });
 
     await test.step('first in its tab: Back to safety closes it', async () => {
-      await open(shell, '/bad-first');
-      await click(app, `${site.origin}/bad-first`);
+      await answeredOnceSeen(async () => {
+        await open(shell, '/bad-first');
+        await click(app, `${site.origin}/bad-first`);
+      });
       await goneUnder(app, shell, `${site.origin}/bad-first`);
       await safety(shell).click();
       await expect(warningIn(shell)).toHaveCount(0);
@@ -210,39 +278,33 @@ test('Back to safety pressed while it’s still there, and one that hangs', asyn
   test.setTimeout(180_000);
   const { app, shell } = await start();
   try {
-    await test.step('the page before takes 4 s: the warning stays till it has come', async () => {
-      const url = await afterBefore(app, shell, '/bad-slow-back');
-      slowBefore = 4000;
-      await click(app, url);
-      await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });
-      await safety(shell).click();
-      for (let i = 0; i < 100; i++) {
-        const there = (await urls(app)).includes(url);
-        const up = await warningIn(shell).count();
-        if (!there) break;
-        // It may have gone between the two looks.
-        if (!up) expect(await urls(app)).not.toContain(url);
-        await shell.waitForTimeout(50);
+    await test.step('the page before takes 4 s: the warning stays till it’s gone', async () => {
+      const url = `${site.origin}/bad-slow-back`;
+      await answeredOnceSeen(async () => {
+        await afterBefore(app, shell, '/bad-slow-back');
+        await click(app, url);
+      });
+      try {
+        slowBefore = 4000;
+        await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });
+        await safety(shell).click();
+        await neverBare(app, shell, url);
+        await expect(warningIn(shell)).toHaveCount(0);
+        await expect.poll(() => urls(app), { timeout: 15_000 }).toContain(`${site.origin}/before`);
+      } finally {
+        slowBefore = 0;
       }
-      await expect(warningIn(shell)).toHaveCount(0);
-      expect(await urls(app)).toContain(`${site.origin}/before`);
-      slowBefore = 0;
     });
     await test.step('it hangs: the page before comes, or its tab closes, and it’s never seen again', async () => {
-      const url = await afterBefore(app, shell, '/bad-hangs');
-      await click(app, url);
+      const url = `${site.origin}/bad-hangs`;
+      await answeredOnceSeen(async () => {
+        await afterBefore(app, shell, '/bad-hangs');
+        await click(app, url);
+        await asked('/hanging');
+      });
       await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });
       await safety(shell).click();
-      const at = Date.now();
-      for (let i = 0; i < 300; i++) {
-        const there = (await urls(app)).includes(url);
-        const up = await warningIn(shell).count();
-        if (!there) break;
-        if (!up) expect(await urls(app)).not.toContain(url);
-        await shell.waitForTimeout(50);
-      }
-      expect(Date.now() - at).toBeLessThan(5000);
-      expect(await urls(app)).not.toContain(url);
+      await neverBare(app, shell, url);
       await expect(warningIn(shell)).toHaveCount(0);
     });
   } finally {
@@ -255,12 +317,17 @@ test('you, meanwhile: another tab, a split, somewhere else, and Visit anyway', a
   const { app, shell } = await start();
   try {
     await test.step('you’re on another tab when the answer comes', async () => {
-      const url = await afterBefore(app, shell, '/bad-away');
-      const { windowId, tabId } = await where(shell);
-      await click(app, url);
-      await open(shell, '/other');
-      await shell.waitForTimeout(2500);
-      expect(await urls(app)).not.toContain(url);
+      const url = `${site.origin}/bad-away`;
+      let at = { windowId: '', tabId: '' as string | null };
+      await answeredOnceSeen(async () => {
+        await afterBefore(app, shell, '/bad-away');
+        at = await where(shell);
+        await click(app, url);
+        await open(shell, '/other');
+        await drawn(app, `${site.origin}/other`, 'h1');
+      });
+      const { windowId, tabId } = at;
+      await expect.poll(() => urls(app), { timeout: 15_000 }).not.toContain(url);
       await dispatch(shell, { t: 'tab.activate', windowId, nodeId: tabId });
       await expect(warningIn(shell)).toBeVisible();
       await safety(shell).click();
@@ -269,35 +336,42 @@ test('you, meanwhile: another tab, a split, somewhere else, and Visit anyway', a
     await test.step('it’s put in a split before the answer comes', async () => {
       await open(shell, '/other');
       const { tabId: other } = await where(shell);
-      const url = await afterBefore(app, shell, '/bad-split');
-      const { windowId, tabId } = await where(shell);
-      await click(app, url);
-      await dispatch(shell, { t: 'split.add', windowId, withId: other, nodeId: tabId, direction: 'row' });
+      const url = `${site.origin}/bad-split`;
+      await answeredOnceSeen(async () => {
+        await afterBefore(app, shell, '/bad-split');
+        const { windowId, tabId } = await where(shell);
+        await click(app, url);
+        await dispatch(shell, { t: 'split.add', windowId, withId: other, nodeId: tabId, direction: 'row' });
+        await expect.poll(async () => (await urls(app)).filter((u) => [url, `${site.origin}/other`].includes(u)).length).toBeGreaterThanOrEqual(2);
+      });
       await goneUnder(app, shell, url);
       await safety(shell).click();
       await expect(warningIn(shell)).toHaveCount(0);
       expect((await urls(app)).filter((u) => u.includes('bad'))).toEqual([]);
     });
     await test.step('you go somewhere else while it’s there', async () => {
-      const url = await afterBefore(app, shell, '/bad-elsewhere');
-      slowBefore = 3000;
-      await click(app, url);
+      const url = `${site.origin}/bad-elsewhere`;
+      await answeredOnceSeen(async () => {
+        await afterBefore(app, shell, '/bad-elsewhere');
+        await click(app, url);
+      });
       await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });
       await goTo(shell, '/next');
       await expect.poll(() => urls(app)).toContain(`${site.origin}/next`);
       await expect(warningIn(shell)).toHaveCount(0);
       expect(await urls(app)).not.toContain(url);
-      slowBefore = 0;
     });
     await test.step('Visit anyway', async () => {
-      const url = await afterBefore(app, shell, '/bad-anyway');
-      await click(app, url);
+      const url = `${site.origin}/bad-anyway`;
+      await answeredOnceSeen(async () => {
+        await afterBefore(app, shell, '/bad-anyway');
+        await click(app, url);
+      });
       await goneUnder(app, shell, url);
       await warningIn(shell).getByText('Details', { exact: true }).click();
       await warningIn(shell).getByRole('button', { name: 'Visit anyway' }).click();
       await expect(warningIn(shell)).toHaveCount(0);
-      await expect.poll(() => urls(app)).toContain(url);
-      await shell.waitForTimeout(2000);
+      await alive(url, 10);
       expect(await urls(app)).toContain(url);
       await expect(warningIn(shell)).toHaveCount(0);
     });
@@ -312,11 +386,12 @@ test('Peek, a popup window, a private window and a mini window', async () => {
   let running = true;
   try {
     await test.step('a popup window: it closes, and the warning is in a tab', async () => {
-      await open(shell, '/links');
-      await expect.poll(() => urls(app)).toContain(`${site.origin}/links`);
-      await shell.waitForTimeout(500);
-      await clickLink(app, `${site.origin}/links`, '#popup');
-      await click(app, `${site.origin}/bad-popup`);
+      await answeredOnceSeen(async () => {
+        await open(shell, '/links');
+        await drawn(app, `${site.origin}/links`, '#popup');
+        await clickLink(app, `${site.origin}/links`, '#popup');
+        await click(app, `${site.origin}/bad-popup`);
+      });
       await goneUnder(app, shell, `${site.origin}/bad-popup`);
       await safety(shell).click();
       await expect(warningIn(shell)).toHaveCount(0);
@@ -325,9 +400,11 @@ test('Peek, a popup window, a private window and a mini window', async () => {
       await open(shell, '/links');
       const { windowId, tabId } = await where(shell);
       await dispatch(shell, { t: 'tab.pin', windowId, nodeId: tabId });
-      await shell.waitForTimeout(800);
-      await clickLink(app, `${site.origin}/links`, '#peek');
-      await click(app, `${site.other}/bad-peek`);
+      await drawn(app, `${site.origin}/links`, '#peek');
+      await answeredOnceSeen(async () => {
+        await clickLink(app, `${site.origin}/links`, '#peek');
+        await click(app, `${site.other}/bad-peek`);
+      });
       await goneUnder(app, shell, `${site.other}/bad-peek`);
       const overlay = await pageWhere(app, isOverlay);
       await expect(overlay.getByRole('dialog', { name: /^Peek/ })).toHaveCount(0);
@@ -337,9 +414,11 @@ test('Peek, a popup window, a private window and a mini window', async () => {
     await test.step('a private window', async () => {
       await runAction(shell, 'window.newPrivate');
       const own = await newPage(app, isShell, [shell]);
-      await own.waitForTimeout(1500);
-      await dispatch(own, { t: 'tab.open', windowId: (await where(own)).windowId, url: `${site.origin}/bad-private` });
-      await click(app, `${site.origin}/bad-private`);
+      await ready(own);
+      await answeredOnceSeen(async () => {
+        await dispatch(own, { t: 'tab.open', windowId: (await where(own)).windowId, url: `${site.origin}/bad-private` });
+        await click(app, `${site.origin}/bad-private`);
+      });
       await goneUnder(app, own, `${site.origin}/bad-private`);
       await safety(own).click();
       await expect(warningIn(own)).toHaveCount(0);
@@ -347,13 +426,19 @@ test('Peek, a popup window, a private window and a mini window', async () => {
     await app.close();
     running = false;
     await test.step('a mini window', async () => {
+      let go = () => {};
+      sb.held = new Promise<void>((done) => (go = done));
       const second = await start(['--single-argument', `${site.origin}/bad-mini`], profile);
       try {
         await pageWhere(second.app, isMini);
         await click(second.app, `${site.origin}/bad-mini`);
+        sb.held = null;
+        go();
         const own = await pageWhere(second.app, isShell);
         await goneUnder(second.app, own, `${site.origin}/bad-mini`);
       } finally {
+        sb.held = null;
+        go();
         await second.app.close();
       }
     });
@@ -370,12 +455,15 @@ test('a page that comes after another was set out for: still the one that’s wa
       await test.step(`${name}: ${gap} ms after it, the answer in ${ms}`, async () => {
         sb.searchMs = ms;
         const bad = `${site.other}/bad-late-${name}`;
-        await afterBefore(app, shell, `/lure-${name}-${gap}`);
-        if (name === 'you') {
-          await shell.waitForTimeout(650);
-          await goTo(shell, '/empty');
-        }
+        const from = log.length;
+        await answeredOnceSeen(async () => {
+          await afterBefore(app, shell, `/lure-${name}-${gap}`);
+          await asked(`/bad-late-${name}`, from);
+          if (name === 'you') await goTo(shell, '/empty?you');
+          await asked(name === 'you' ? '/empty?you' : '/never', from);
+        });
         await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });
+        // The page that came late had 1.2 s to come in.
         await shell.waitForTimeout(1500);
         const there = await app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed()).flatMap((w) => [w.getURL(), w.mainFrame.url]));
         expect(there).not.toContain(bad);
@@ -385,7 +473,7 @@ test('a page that comes after another was set out for: still the one that’s wa
         await runAction(shell, 'tab.close');
       });
   } finally {
-    sb.searchMs = 1500;
+    sb.searchMs = 0;
     await app.close();
   }
 });
@@ -398,25 +486,28 @@ test('the history: Visit anyway, then Back; and Chord started again with a warni
   try {
     // On the site's other host: this one isn't checked again till a restart.
     await open(shell, '/before');
-    await expect.poll(() => urls(app)).toContain(`${site.origin}/before`);
-    await shell.waitForTimeout(300);
+    await drawn(app, `${site.origin}/before`, 'h1');
     const url = `${site.other}/bad-two`;
     const at = await where(shell);
-    await dispatch(shell, { t: 'tab.navigate', windowId: at.windowId, nodeId: at.tabId, url });
-    await click(app, url);
+    await answeredOnceSeen(async () => {
+      await dispatch(shell, { t: 'tab.navigate', windowId: at.windowId, nodeId: at.tabId, url });
+      await click(app, url);
+    });
     await goneUnder(app, shell, url);
     await warningIn(shell).getByText('Details', { exact: true }).click();
     await warningIn(shell).getByRole('button', { name: 'Visit anyway' }).click();
-    await expect.poll(() => urls(app)).toContain(url);
-    await shell.waitForTimeout(800);
+    await drawn(app, url, '#b');
     await runAction(shell, 'nav.back');
     await expect.poll(() => urls(app)).toContain(`${site.origin}/before`);
     expect(await urls(app)).not.toContain(url);
     await expect(warningIn(shell)).toHaveCount(0);
 
     // Reload and a click on its tab under a warning: nothing.
-    const again = await afterBefore(app, shell, '/bad-restart');
-    await click(app, again);
+    const again = `${site.origin}/bad-restart`;
+    await answeredOnceSeen(async () => {
+      await afterBefore(app, shell, '/bad-restart');
+      await click(app, again);
+    });
     await goneUnder(app, shell, again);
     for (const action of ['nav.reload', 'nav.hardReload', 'nav.forward']) await runAction(shell, action);
     const { tabId, windowId } = await where(shell);
@@ -428,16 +519,14 @@ test('the history: Visit anyway, then Back; and Chord started again with a warni
     await app.close();
 
     ({ app, shell } = await restart(profile));
-    await shell.waitForTimeout(3000);
     // The page before it is back.
-    expect(await urls(app)).toContain(`${site.origin}/before`);
+    await drawn(app, `${site.origin}/before`, 'h1');
     await expect(warningIn(shell)).toHaveCount(0);
     expect((await urls(app)).filter((u) => u.includes('bad-restart'))).toEqual([]);
 
     // First in its tab: its address is the tab's, and it's warned of again.
     await open(shell, '/bad-restart-first');
     await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });
-    await shell.waitForTimeout(800);
     await app.close();
     ({ app, shell } = await restart(profile));
     await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });
@@ -446,18 +535,6 @@ test('the history: Visit anyway, then Back; and Chord started again with a warni
     await app.close().catch(() => undefined);
   }
 });
-
-/** The service's answers wait till what's to be seen has been: never on how fast the machine is. */
-async function answeredOnceSeen(see: () => Promise<void>): Promise<void> {
-  let go = () => {};
-  sb.held = new Promise<void>((done) => (go = done));
-  try {
-    await see();
-  } finally {
-    sb.held = null;
-    go();
-  }
-}
 
 test('what a page wrote itself goes with it: in its place, in a tab and in a window; it’s asked about once', async () => {
   test.setTimeout(180_000);
@@ -521,13 +598,12 @@ test('what a page wrote itself goes with it: in its place, in a tab and in a win
     await test.step('Visit anyway in a private window is that window’s', async () => {
       await runAction(shell, 'window.newPrivate');
       const own = await newPage(app, isShell, [shell]);
-      await own.waitForTimeout(1500);
+      await ready(own);
       await dispatch(own, { t: 'tab.open', windowId: (await where(own)).windowId, url: `${site.origin}/bad-mine` });
       await expect(warningIn(own)).toBeVisible({ timeout: 15_000 });
       await warningIn(own).getByText('Details', { exact: true }).click();
       await warningIn(own).getByRole('button', { name: 'Visit anyway' }).click();
-      await expect.poll(() => urls(app)).toContain(`${site.origin}/bad-mine`);
-      await own.waitForTimeout(2500);
+      await alive(`${site.origin}/bad-mine`, 10);
       await expect(warningIn(own)).toHaveCount(0);
       await open(shell, '/bad-mine');
       await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });

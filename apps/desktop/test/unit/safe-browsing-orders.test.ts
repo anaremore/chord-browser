@@ -454,3 +454,53 @@ it('written content with nobody named, in a page that nobody opened: that pageâ€
   await t.say();
   expect(t.warn).toHaveBeenCalledOnce();
 });
+
+it('a page opened by one of the same site writes itself, and is loaded again, or gone back to: still itself, not its openerâ€™s', async () => {
+  const [own, next] = ['blob:https://land.test/1', 'blob:https://land.test/2'];
+  for (const again of [[own], [next, own]]) {
+    const t = setup();
+    t.starts(`${LAND}home`);
+    t.comes(`${LAND}home`);
+    const made = t.another();
+    made.starts(BAD);
+    made.redirected(LAND);
+    made.comes(LAND);
+    made.stops();
+    made.starts(own, true);
+    made.comes(own);
+    made.stops();
+    // Nobody is named for the last one: you did it, or its history.
+    for (const url of again) {
+      made.starts(url, url === next);
+      made.comes(url);
+      made.stops();
+    }
+    await t.say();
+    expect(t.warn.mock.calls.map(([id]) => id), again.join()).toEqual(['n2']);
+  }
+});
+
+describe('one address, led to and set out for as well', () => {
+  it.each(['is called off', 'comes too'])('the second %s: what the first came by counts', async (second) => {
+    const t = setup();
+    t.starts(BAD);
+    t.redirected(LAND);
+    t.starts(LAND);
+    if (second === 'is called off') t.calledOff(LAND);
+    t.comes(LAND);
+    if (second === 'comes too') t.comes(LAND);
+    await t.say();
+    expect(t.warn).toHaveBeenCalledOnce();
+  });
+
+  it('the one that was led to is called off before the other sets out: nothing counts but the address itself', async () => {
+    const t = setup();
+    t.starts(BAD);
+    t.redirected(LAND);
+    t.calledOff(LAND);
+    t.starts(LAND);
+    t.comes(LAND);
+    await t.say();
+    expect(t.warn).not.toHaveBeenCalled();
+  });
+});
