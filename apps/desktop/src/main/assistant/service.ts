@@ -81,10 +81,6 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   type WindowId,
   assistantGoOutline,
   assistantFlatFind,
-  ASSISTANT_DRAFT_MAX,
-  lateEdit,
-  spokenAt,
-  withEdit,
   type LateWords,
   type SpokenAt,
 } from '@chord/core';
@@ -99,6 +95,7 @@ import { pageOf } from '../view-page';
 import type { SessionEvents, AssistantSession, MadeImage, ProviderError, SessionImage, ToolOutput } from './adapter';
 import { ClaudeSession } from './claude';
 import { CodexSession } from './codex';
+import { Drafts } from './drafts';
 import { OllamaSession } from './ollama';
 import { claudeConfigDir, claudeProjectFolder, detect, detectInWsl, detectOllama, mayBeInWsl, notInstalled, ollamaBase, openSignIn, rememberedInWsl, type Detected, type Launch, type ProviderStatus } from './detect';
 import { ControlAgent, type ControlCard } from '../control/gate';
@@ -309,8 +306,6 @@ const WEB_PAGE = /^https?:\/\/[^\s/]/i;
 /** Development and tests: a shorter idle window, so "start fresh, offer Continue" can be seen. */
 const IDLE_MS = (!app.isPackaged && Number(process.env['CHORD_ASSISTANT_IDLE_MS'])) || undefined;
 const PUSH_MS = 33;
-/** So many of what `dictated` put in a chat's text are there for its box to take in. */
-const LATE_KEPT = 10;
 /** How often a message looks for its session again, when the chat's app changes each time it has one. */
 const DELIVERIES = 5;
 
@@ -334,15 +329,7 @@ export class AssistantService {
   private readonly continueFrom = new Map<string, { id: string; title: string } | null>();
   private readonly panels = new Map<WindowId, Panel>();
   private readonly live = new Map<string, Live>();
-  private drafts: Record<string, string> = {};
-  /** What `dictated` put in them last, for the boxes that show those chats. */
-  private readonly late = new Map<string, AssistantView['late']>();
-  /** Where what's being said now is in them. */
-  private readonly said = new Map<string, SpokenAt>();
-  /** When one was sent last, by `draftN`. */
-  private readonly sent = new Map<string, number>();
-  /** Counts up with each of those. */
-  private draftN = 0;
+  private readonly drafts = new Drafts();
   private recent = new Map<string, { id: string; title: string; lastUsedAt: number }[]>();
   private pushTimer: ReturnType<typeof setTimeout> | undefined;
   /** Windows whose panel was just opened or closed: their next push slides it, and the page's frame glides. */
@@ -455,7 +442,7 @@ export class AssistantService {
   private dropChordless(): void {
     const { chords, deletedChords, syncUndo } = this.browser.store.state;
     const kept = new Set([...Object.keys(chords), ...deletedChords.map((d) => d.chord.id), ...syncUndo.map((d) => d.chord.id)]);
-    this.dropDrafts(...Object.keys(this.drafts).filter((key) => key.startsWith('fresh:') && !kept.has(key.slice('fresh:'.length))));
+    this.dropDrafts(...Object.keys(this.drafts.texts).filter((key) => key.startsWith('fresh:') && !kept.has(key.slice('fresh:'.length))));
   }
 
   private async init(): Promise<void> {
@@ -463,7 +450,7 @@ export class AssistantService {
     await mkdir(join(this.root, 'instructions'), { recursive: true });
     try {
       const saved = JSON.parse(await readFile(join(this.root, 'panel.json'), 'utf8')) as { drafts?: Record<string, string>; firstUseSeen?: boolean; localFirstUseSeen?: boolean; wsl?: SavedWsl; left?: unknown };
-      this.drafts = saved.drafts ?? {};
+      this.drafts.texts = saved.drafts ?? {};
       this.firstUseSeen = Boolean(saved.firstUseSeen);
       this.localFirstUseSeen = Boolean(saved.localFirstUseSeen);
       this.left = leftCopies(saved.left);
@@ -565,8 +552,8 @@ export class AssistantService {
 
   /** These chats' drafts are over, on disk too: what was sent, or went with its chat, comes back nowhere. */
   private dropDrafts(...chats: string[]): void {
-    const had = chats.filter((chat) => chat in this.drafts);
-    for (const chat of had) delete this.drafts[chat];
+    const had = chats.filter((chat) => chat in this.drafts.texts);
+    for (const chat of chats) this.drafts.forget(chat);
     if (had.length) void this.savePanel();
   }
 
@@ -1122,8 +1109,8 @@ export class AssistantService {
       attachable,
       readTabIds: [...state.read].filter((id) => nodeOf(store, id)),
       error: state.lastError,
-      draft: this.drafts[this.chatKey(state)] ?? '',
-      late: this.late.get(this.chatKey(state)) ?? [],
+      draft: this.drafts.texts[this.chatKey(state)] ?? '',
+      late: this.drafts.lateIn(this.chatKey(state)),
       context: state.context,
       pendingImages: this.boxOf(state, windowId).images.map((p) => ({ id: p.image.id })),
       imageThumbs: await this.thumbsFor(windowId, state, full),
@@ -1465,11 +1452,8 @@ export class AssistantService {
         if (action.threadId && this.chatNow(action.threadId) !== this.chatKey(state)) return this.keepDraft(action.threadId, action.text, action.late);
         // The box's own message: its text is no draft any more, from now on and not once it's on its way. What's typed next is.
         if (action.threadId) {
-          const key = this.chatKey(state);
-          this.dropDrafts(key);
-          this.sent.set(key, ++this.draftN);
-          // Words that came as you pressed Enter weren't in it.
-          if (this.later(key, action.late).length > 0) this.keepDraft(action.threadId, '', action.late);
+          this.drafts.send(this.chatKey(state), action.late);
+          void this.savePanel();
         }
         return this.send(windowId, this.canGoOn(state), action.text);
       case 'stop':
@@ -1614,29 +1598,13 @@ export class AssistantService {
   private keepDraft(chat: string, text: string, late?: number, said?: { from: number; words: string }): void {
     const key = this.chatNow(chat);
     if (this.gone.has(key)) return;
-    let from = said?.from ?? 0;
-    for (const words of this.later(key, late)) {
-      const edit = lateEdit(text, words);
-      if (!edit) continue;
-      text = withEdit(text, edit);
-      if (edit.to <= from) from += edit.text.length - (edit.to - edit.from);
-    }
-    if (said) this.said.set(key, spokenAt(text, from, said.words, ++this.draftN));
-    this.drafts[key] = text.slice(0, ASSISTANT_DRAFT_MAX);
+    this.drafts.keep(key, text, late, said);
     void this.savePanel();
-  }
-
-  /** What `dictated` put in a chat's text, and its box hasn't taken in yet: you dictate in it, or it's on its way there. */
-  private later(key: string, late = Infinity): AssistantView['late'] {
-    return (this.late.get(key) ?? []).filter(({ n }) => n > late);
   }
 
   /** Where what you're saying in this chat (as `chatIn` says it) is in its unsent text. Asked once, as its box goes: what's said there next is another's. */
   saidIn(chat: string): SpokenAt | null {
-    const key = this.keyOf.get(chat) ?? '';
-    const at = this.said.get(key) ?? null;
-    this.said.delete(key);
-    return at;
+    return this.drafts.saidIn(this.keyOf.get(chat) ?? '');
   }
 
   /**
@@ -1646,21 +1614,11 @@ export class AssistantService {
    */
   dictated(chat: string, words: LateWords): boolean {
     const key = this.keyOf.get(chat);
-    // What came of them went with a message since.
-    if (!key || this.gone.has(key) || (words.at && words.at.n < (this.sent.get(key) ?? 0))) return true;
-    const text = this.drafts[key] ?? '';
-    let edit = lateEdit(text, words);
-    if (!edit) return true;
-    const over = withEdit(text, edit).length - ASSISTANT_DRAFT_MAX;
-    if (over > 0) {
-      words = { ...words, text: words.text.slice(0, Math.max(0, words.text.length - over)), period: false };
-      edit = lateEdit(text, words)!;
-    }
-    this.drafts[key] = withEdit(text, edit).slice(0, ASSISTANT_DRAFT_MAX);
-    this.late.set(key, [...(this.late.get(key) ?? []).slice(1 - LATE_KEPT), { ...words, n: ++this.draftN }]);
+    if (!key || this.gone.has(key)) return true;
+    const all = this.drafts.dictated(key, words);
     void this.savePanel();
     this.schedulePush();
-    return over <= 0;
+    return all;
   }
 
   private newNote(state: ThreadState): string | null {
@@ -1763,16 +1721,10 @@ export class AssistantService {
       this.became.set(name, thread.id);
       this.was.set(thread.id, name);
       this.keyOf.set(state.name, thread.id);
-      for (const kept of [this.late, this.said, this.sent] as Map<string, unknown>[]) {
-        const had = kept.get(`fresh:${state.chordId}`);
-        if (had !== undefined) kept.set(thread.id, had);
-        kept.delete(`fresh:${state.chordId}`);
-      }
       this.named.set(state.chordId, (this.named.get(state.chordId) ?? 0) + 1);
       // Text that wasn't the message (a suggestion was pressed, say) is still this chat's.
-      const left = this.drafts[`fresh:${state.chordId}`];
-      if (left) this.drafts[thread.id] = left;
-      this.dropDrafts(`fresh:${state.chordId}`);
+      this.drafts.moved(`fresh:${state.chordId}`, thread.id);
+      void this.savePanel();
       this.continueFrom.set(state.chordId, null);
       await this.saveThread(thread);
     }
@@ -2654,7 +2606,6 @@ export class AssistantService {
   /** A chat is going: whatever it has under way ends here, also a message whose app is still starting, and what waits behind it. */
   private end(threadId: string): void {
     this.gone.add(threadId);
-    for (const kept of [this.late, this.said, this.sent]) kept.delete(threadId);
     const state = this.threads.get(threadId);
     if (!state) return this.drop(threadId);
     state.queue = [];
@@ -2714,14 +2665,14 @@ export class AssistantService {
     }
     for (const id of [...this.live.keys()]) this.end(id);
     // What's still being written down is nobody's any more.
-    for (const kept of [this.keyOf, this.late, this.said, this.sent]) kept.clear();
+    this.keyOf.clear();
     this.showing.clear();
     const removed = (await this.persistence.assistant({ op: 'deleteAll' }).catch(() => ({ removed: [] }))).removed ?? [];
     this.leaveChats(removed);
     await rm(join(this.root, 'images'), { recursive: true, force: true }).catch(() => {});
     this.thumbs.clear();
     this.recent.clear();
-    this.drafts = {};
+    this.drafts.clear();
     void this.savePanel();
     this.schedulePush();
   }
@@ -2955,7 +2906,7 @@ export class AssistantService {
     const left = this.left.map(({ provider, id }) => ({ provider, id }));
     const file = join(this.root, 'panel.json');
     // Whole or not at all: it has the drafts, and what's still to be deleted.
-    await writeFile(`${file}.tmp`, JSON.stringify({ drafts: this.drafts, firstUseSeen: this.firstUseSeen, localFirstUseSeen: this.localFirstUseSeen, wsl, left }), { encoding: 'utf8', mode: 0o600 })
+    await writeFile(`${file}.tmp`, JSON.stringify({ drafts: this.drafts.texts, firstUseSeen: this.firstUseSeen, localFirstUseSeen: this.localFirstUseSeen, wsl, left }), { encoding: 'utf8', mode: 0o600 })
       .then(() => rename(`${file}.tmp`, file))
       .catch(() => undefined);
   }

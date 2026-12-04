@@ -1226,7 +1226,7 @@ describe('what’s typed belongs to the chat it was typed in (#775), also when i
     inner.current = state;
     show('c1');
     expect((await t.view()).draft).toBe('for the first chord, more');
-    expect(JSON.stringify((t.service as unknown as { drafts: object }).drafts)).not.toContain('the private one');
+    expect(JSON.stringify((t.service as unknown as { drafts: { texts: object } }).drafts.texts)).not.toContain('the private one');
   });
 
   it('a new chat gets its id with its first message: what’s saved or sent in its old name is its own, and the view says it’s the same', async () => {
@@ -1272,7 +1272,7 @@ describe('what’s typed belongs to the chat it was typed in (#775), also when i
     expect(during).toEqual([null]);
     expect(await t.view()).toMatchObject({ thread: { id: null }, messages: [] });
     await t.save('for b, later', t.b);
-    expect(JSON.stringify((t.service as unknown as { drafts: object }).drafts)).not.toContain('for b');
+    expect(JSON.stringify((t.service as unknown as { drafts: { texts: object } }).drafts.texts)).not.toContain('for b');
     expect((await t.view()).draft).toBe('');
   });
 
@@ -1424,7 +1424,7 @@ describe('what’s typed belongs to the chat it was typed in (#775), also when i
       inner.current = { ...state, syncUndo: undo ? ([{ chord: { ...state.chords['c1']!, id: 'synced' } }] as never) : [] };
       const again = t.start();
       await again.inner.opened;
-      expect((again.service as unknown as { drafts: object }).drafts).toEqual({ 'fresh:c1': 'mine', ...(undo ? { 'fresh:synced': `for ${SECRET}` } : {}) });
+      expect((again.service as unknown as { drafts: { texts: object } }).drafts.texts).toEqual({ 'fresh:c1': 'mine', ...(undo ? { 'fresh:synced': `for ${SECRET}` } : {}) });
     }
   });
 });
@@ -1503,8 +1503,8 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
     await app.act({ do: 'delete', threadId: id });
     says(a, 'nobody’s');
     says('no chat', 'nobody’s');
-    const kept = app.service as unknown as { drafts: object; late: Map<string, object> };
-    expect(JSON.stringify([kept.drafts, ...kept.late.values()])).not.toMatch(/nobody|one two/);
+    const kept = (app.service as unknown as { drafts: { texts: object; late: Map<string, object> } }).drafts;
+    expect(JSON.stringify([kept.texts, ...kept.late.values()])).not.toMatch(/nobody|one two/);
     await app.service.clearAll();
     expect(kept.late.size).toBe(0);
   });
@@ -1592,7 +1592,7 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
     await b.send('One', 0);
     await b.app.service.clearAll();
     expect([b.comes('', 'said before'), await b.draft(), b.app.service.saidIn(b.name)]).toEqual([true, '', null]);
-    expect(JSON.stringify((b.app.service as unknown as { drafts: object }).drafts)).toBe('{}');
+    expect(JSON.stringify((b.app.service as unknown as { drafts: { texts: object } }).drafts.texts)).toBe('{}');
   });
 
   it('there’s no room for all of them: as much as there is, and it’s said', async () => {
