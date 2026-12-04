@@ -197,6 +197,12 @@ const makeDictation = () =>
       models: speechModels(),
       model: () => modelNow(),
       tidies: () => Boolean(browser?.store.state.settings.assistant.tidyDictation),
+      keep: (chat, words) => assistant?.dictated(chat, words),
+      lost: (windowId, why) =>
+        (browser?.allWindows.find((w) => w.id === windowId) ?? browser?.allWindows.find((w) => !w.isPrivate))?.toast({
+          id: 'dictation:lost',
+          message: why === 'memory' ? 'There wasn’t enough free memory to write down all you said.' : 'Chord couldn’t write down all you said.',
+        }),
       after: () => {
         if (modelsHere(speechModels()).here.includes('after')) browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: 'after' } } });
         else browser?.openSettings('assistant');

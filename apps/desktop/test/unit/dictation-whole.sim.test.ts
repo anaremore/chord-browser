@@ -3,14 +3,15 @@
  * pages are faked: slow to load, slow at each step, silent, crashing, slow to go or never going. So are the microphone and the windows.
  *
  * What must hold whatever the order: never two pages or two microphones; a microphone only while it says it listens; it's over, or has said that
- * it failed, within a limit; every word is there, once and in order, when nothing was said; and nothing is left running, or remembered, after.
+ * it failed, within a limit; every word is there, once and in order, when nothing was said; and nothing is left running, or remembered, after. All
+ * of that holds for a box that goes while you talk, too: its chat's text has the words.
  */
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_KINDS, DICTATION_MODEL_IDS, type DictationKind } from '@chord/core';
+import { DICTATION_KINDS, DICTATION_MODEL_IDS, lateEdit, type DictationKind } from '@chord/core';
 import type { SpeechModel } from '@chord/core/speech-models';
 import { afterAll, beforeAll, it, vi } from 'vitest';
 import type { EnginePiece } from '../../src/main/dictation/engine';
@@ -121,10 +122,19 @@ async function run(sim: Sim): Promise<void> {
     proxies: null as never,
     presses,
     window: () => ({ id: 'w1', shell: { webContents }, window: { isFocused: () => true }, isPrivate: false }) as never,
-    chat: () => 'c1',
+    chat: () => chat,
     models,
     model: () => modelInUse(kind, { here: DICTATION_KINDS, suits: kind }),
     tidies: () => true,
+    keep: (to, words) => {
+      invariant(to === 'c1' && chat === null, 'words for a chat whose box is there');
+      look();
+      const edit = lateEdit(box, words);
+      invariant(edit !== null, `“${words.was}” isn’t in “${box}”`);
+      sim.log(`kept: ${JSON.stringify(words)}`);
+      box = box.slice(0, edit!.from) + edit!.text + box.slice(edit!.to);
+    },
+    lost: () => void (failed = lost = true),
     engine: '/e',
     microphone: '/m',
     worker: '/w.js',
@@ -139,9 +149,12 @@ async function run(sim: Sim): Promise<void> {
     },
   })!;
 
+  /** Null: its panel is closed. */
+  let chat: string | null = 'c1';
   let box = '';
   let sign: { is?: string; kept?: boolean } = { is: 'off' };
   let failed = false;
+  let lost = false;
   const look = () => {
     for (const [channel, payload] of webContents.sent.splice(0)) {
       if (channel === 'dictation:sign') {
@@ -163,10 +176,11 @@ async function run(sim: Sim): Promise<void> {
   for (let round = 0; round < 3; round++) {
     webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
     box = '';
-    failed = false;
+    failed = lost = false;
+    chat = 'c1';
     let meddled = false;
-    /** What was in the box as it was ended before you were done, and whether that stays. */
-    let ended: { box: string; stays: boolean } | null = null;
+    /** Ended before you were done, with nothing of it to stay. */
+    let ended = false;
     const began = pages.flatMap(({ sent }) => sent).length;
     const started = service.act('w1', 'start');
     const live = kind === 'live';
@@ -181,7 +195,7 @@ async function run(sim: Sim): Promise<void> {
     if (rng.chance(0.2)) {
       sim.log('left');
       service.blur('w1');
-      ended = { box: '', stays: false };
+      ended = true;
       meddled = true;
     }
     heard.started();
@@ -191,11 +205,19 @@ async function run(sim: Sim): Promise<void> {
       heard.samples(new Int16Array(1600).fill(3000));
       samples += 1600;
       await time(100);
+      if (rng.chance(0.004)) {
+        sim.log('the panel is closed');
+        chat = null;
+        service.shown('w1');
+        look();
+        invariant((sign.is as string) === 'off' && !made.microphones.at(-1)!.open, 'the panel is closed, and it listens');
+        break;
+      }
       if (!rng.chance(0.004)) continue;
-      meddled = true;
       const what = rng.pick(['cancel', 'stopAll', 'model', 'after', 'low'] as const);
       sim.log(what);
-      const had = { box, stays: what === 'stopAll' };
+      // (Stopping everything is done: every word is there.)
+      meddled ||= what !== 'stopAll';
       if (what === 'cancel' || what === 'after') service.act('w1', what);
       else if (what === 'stopAll') service.stopAll();
       else if (what === 'low') made.low = !made.low;
@@ -204,7 +226,7 @@ async function run(sim: Sim): Promise<void> {
         changed();
       }
       await time(0);
-      if (!ended && (what === 'cancel' || what === 'stopAll')) ended = had;
+      ended ||= what === 'cancel';
     }
     if (sign.is === 'listening') {
       sim.log('done');
@@ -213,7 +235,7 @@ async function run(sim: Sim): Promise<void> {
     }
     let tries = 0;
     let waited = 0;
-    while (sign.is !== 'off' && waited < OVER_MS) {
+    while ((sign.is !== 'off' || service.writing) && waited < OVER_MS) {
       const ms = waited < 120_000 ? 500 : 5000;
       await time(ms);
       waited += ms;
@@ -223,15 +245,16 @@ async function run(sim: Sim): Promise<void> {
       service.act('w1', 'again');
       look();
     }
-    invariant(sign.is === 'off', `it’s still ${sign.is} two hours after Done`);
+    invariant(sign.is === 'off' && !service.writing, `it’s still ${sign.is}, and written by ${service.writing}, two hours after Done`);
     const words = box.trim() ? box.trim().split(/\s+/) : [];
-    // Ended with no Done: the box is as it was, or has what had come, and nothing comes after.
-    if (ended) invariant(box === (ended.stays ? ended.box : ''), `ended, and the box has “${box}”, not “${ended.stays ? ended.box : ''}”`);
+    // Ended with no Done: the box is as it was, and nothing comes after.
+    if (ended) invariant(box === '', `ended, and the box has “${box}”`);
     if (!meddled) {
       let steps = 0;
       if (live) while (stepCame(steps, samples, true)) steps++;
       else steps = Math.max(-1, ...pages.flatMap(({ sent }) => sent).slice(began).map(({ piece }) => piece)) + 1;
-      invariant(words.every((word, i) => word === `w${i}`), `each word once and in order: ${words.join(' ')}`);
+      // (It said that some are missing: then those that are there.)
+      invariant(words.every((word, i) => (lost ? i === 0 || Number(word.slice(1)) > Number(words[i - 1]!.slice(1)) : word === `w${i}`)), `each word once and in order: ${words.join(' ')}`);
       invariant(failed || words.length === steps, `${words.length} of ${steps} words, and it said nothing`);
     }
     await time(rng.int(6) * 1000);

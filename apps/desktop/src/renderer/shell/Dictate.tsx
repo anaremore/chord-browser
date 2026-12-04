@@ -2,7 +2,7 @@
  * The message box's microphone (S21; docs/decisions/S21-dictation: the mock's A, the box itself is the sign). Main decides everything:
  * this shows what it says (`dictation:sign`), and asks. It never has the microphone or the sound, only how loud it is.
  */
-import { DICTATION_MAX_SECONDS, formatKeys, heldKey, wordsAt, type DictationAction, type HeldKey, type Platform } from '@chord/core';
+import { DICTATION_MAX_SECONDS, ended, formatKeys, heldKey, wordsAt, type DictationAction, type HeldKey, type Platform } from '@chord/core';
 import { Check, Mic, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
 import { announce } from './announce';
@@ -10,7 +10,7 @@ import { api } from './api';
 import { over, still } from '../shared/still';
 import styles from './Assistant.module.css';
 import { lineFor, SOON, SOON_LINE, type Shown } from './dictation-line';
-import { ended, inserted, listening, said, withWords, type LiveWords } from './live-words';
+import { inserted, listening, said, withWords, type LiveWords } from './live-words';
 
 const BARS = 17;
 export interface Dictating {

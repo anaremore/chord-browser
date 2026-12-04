@@ -5,9 +5,10 @@
  *
  * What must hold: a step's words are put once, in order, none before the ones that come before them, in the window and chat they were said
  * in, while it's shown there; never for a step with no speech in it or in the nine before; cancelled while it goes on, what came is taken
- * out again, and never otherwise; and when it ends by itself, all of them are in the box.
+ * out again, and never otherwise; and when it ends by itself, all of them are in the box. When its box goes before that, the rest of them come for
+ * its chat's text, with what they're to go in the place of.
  */
-import { DICTATION_RATE, type DictationSign } from '@chord/core';
+import { DICTATION_RATE, type DictationSign, type LateWords } from '@chord/core';
 import { describe, it, vi } from 'vitest';
 import { EngineError, type EnginePiece, type Written } from '../../src/main/dictation/engine';
 import { Dictation, KEPT_MS, LAST_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
@@ -26,8 +27,13 @@ interface Talk {
   ended: 'taken back' | null;
   /** You left its window while the system asked, and aren't back: what it hears is nobody's. */
   alone: boolean;
-  /** You've stopped everything or left the chat: what came by then stays. */
+  /** Dictation is off, or you've left the chat: what came by then stays. */
   stays: boolean;
+  /** Its box went, with something to write down. `ended`: that was ended too. */
+  away: 'going' | 'ended' | null;
+  /** What came for its chat's text. */
+  late: LateWords | null;
+  failed: boolean;
 }
 
 async function run(sim: Sim): Promise<void> {
@@ -57,7 +63,7 @@ async function run(sim: Sim): Promise<void> {
     {
       may: () => true,
       capture: (heard) => {
-        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, steps: new Map(), box: [], ended: null, alone: false, stays: false };
+        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, steps: new Map(), box: [], ended: null, alone: false, stays: false, away: null, late: null, failed: false };
         talks.push(talk);
         return { finish: () => undefined, close: () => void (talk.closed = true) };
       },
@@ -79,7 +85,10 @@ async function run(sim: Sim): Promise<void> {
             if (!talk.steps.has(piece)) talk.steps.set(piece, { text: rng.chance(0.7) ? ` ${which}.${piece}` : '', speech: rng.chance(speaks), took: rng.pick([100, 1500, 5000]) });
             return new Promise<Written>((done, fail) => {
               const { text, speech, took } = talk.steps.get(piece)!;
-              answers.push({ says: () => done({ text: gone.has(session) && text ? ' late' : text, speech, took }), fails: () => fail(new EngineError('crashed')) });
+              answers.push({ says: () => done({ text: gone.has(session) && text ? ' late' : text, speech, took }), fails: () => {
+                if (talk.away) talk.failed = true;
+                fail(new EngineError('crashed'));
+              } });
             });
           },
         };
@@ -124,6 +133,15 @@ async function run(sim: Sim): Promise<void> {
         check(place.window === talk.place.window && talk.box.length > 0 && talk.ended === null, 'taken out there, and once');
         talk.ended = 'taken back';
       },
+      keep: (place, words) => {
+        log(`  kept: ${JSON.stringify(words)}`);
+        const talk = talks[Number(words.text.trim().split('.')[0])]!;
+        check(talk.away === 'going' && talk.late === null && place.chat === talk.place.chat, 'for the chat it was said in, once, and only with no box');
+        check(words.was.trim() === talk.box.map((n) => `${talks.indexOf(talk)}.${n}`).join(' '), `what’s in the text already: “${words.was}”`);
+        talk.late = words;
+      },
+      lost: () => check(talks.some((talk) => talk.away === 'going' && talk.failed), 'all of it was written down'),
+      rested: () => void 0,
     },
     { packaged: false },
   )!;
@@ -178,8 +196,20 @@ async function run(sim: Sim): Promise<void> {
     ['done', () => dictation.done(window())],
     ['the last of it is in', () => talks.at(-1)?.heard.finished()],
     ['Esc', () => void (rng.chance(0.5) && end(() => dictation.cancel(window())))],
-    ['another chat', () => keep(() => void (rng.chance(0.3) && dictation.moved(window(), rng.pick(['c1', 'c2', null]))))],
-    ['stop everything', () => keep(() => void (rng.chance(0.2) && dictation.cancelAll()))],
+    ['its box goes', () => {
+      if (!rng.chance(0.3)) return;
+      const [w, chat, now] = [window(), rng.pick(['c1', 'c2', null, 'gone']), talks.at(-1)];
+      const sign = signs.get(w);
+      const heard = sign?.is === 'listening' || sign?.is === 'working' || (sign?.is === 'failed' && sign.kept);
+      if (now && heard && !now.alone && now.place.chat !== chat) now.away = 'going';
+      keep(() => (chat === 'gone' ? dictation.gone(w) : dictation.moved(w, chat)));
+    }],
+    ['stop everything', () => void (rng.chance(0.2) && keep(() => dictation.stop()))],
+    ['dictation is off', () => {
+      if (!rng.chance(0.1)) return;
+      for (const talk of talks) if (talk.away) talk.away = 'ended';
+      keep(() => dictation.cancelAll());
+    }],
     ['the computer locks', () => void (rng.chance(0.3) && dictation.lock())],
     ['the computer sleeps', () => void (rng.chance(0.1) && end(() => dictation.sleep()))],
     ['the window loses the keyboard', () => void (rng.chance(0.3) && blur(window()))],
@@ -212,7 +242,16 @@ async function run(sim: Sim): Promise<void> {
   if (last && last.ended === null && sign?.is === 'failed' && (sign.why === 'part' || sign.why === 'nothing')) {
     for (const [n, { text }] of last.steps) invariant(!text || last.box.includes(n) === counts(last, n), `step ${n} is ${last.box.includes(n) ? '' : 'not '}in the box`);
   }
+  // So is every word of those whose box went, in their chat's text.
+  for (const [i, talk] of talks.entries()) {
+    if (talk.away !== 'going' || talk.failed) continue;
+    const there = talk.late?.text ?? talk.box.map((n) => `${i}.${n}`).join(' ');
+    const all = [...talk.steps].filter(([n, { text }]) => text && counts(talk, n)).map(([n]) => n).sort((a, b) => a - b);
+    invariant(there === all.map((n) => `${i}.${n}`).join(' '), `its box went, and its chat has “${there}” of ${all.join()}`);
+    invariant(talk.sent === 0 || stepEnd(Math.max(-1, ...talk.steps.keys())) >= talk.sent + TAIL, 'its box went, with sound left');
+  }
   await sim.advance(KEPT_MS);
+  invariant(!dictation.writes, 'one is still written down');
   invariant(signs.size === 0 && vi.getTimerCount() === 0, 'nothing left');
 }
 

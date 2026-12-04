@@ -1,6 +1,6 @@
 /** The message box's side of dictation (S21): the shortcut's keys, and where the words go. */
 import { describe, expect, it } from 'vitest';
-import { DICTATION_TAP_MS, heldKey, wordsAt, type HeldKey, type HeldKeyEvent } from '../src/dictation';
+import { DICTATION_TAP_MS, ended, heldKey, lateEdit, wordsAt, type HeldKey, type HeldKeyEvent } from '../src/dictation';
 
 const IDLE: HeldKey = { letter: false, since: null };
 type Key = Partial<HeldKeyEvent> & Pick<HeldKeyEvent, 'type' | 'code'>;
@@ -60,4 +60,34 @@ it.each([
   ['the dogs\'', 'b', '', ' b'],
 ])('words go at the cursor with the spaces that are missing: %j + %j + %j', (before, words, after, put) => {
   expect(wordsAt(before, words, after)).toBe(put);
+});
+
+it.each([
+  ['', true, 'one.'],
+  ['  ', true, 'one.'],
+  [' and two', true, 'one'],
+  ['\n\nBest, A.', true, 'one'],
+  ['.', true, 'one'],
+  ['', false, 'one'],
+])('a period at their end, before %j: %s', (after, period, text) => expect(ended('one', period, after)).toBe(text));
+
+describe('words that come after their box has gone', () => {
+  const put = (text: string, was: string, words: string, period = false) => {
+    const edit = lateEdit(text, { was, text: words, period });
+    return edit && text.slice(0, edit.from) + edit.text + text.slice(edit.to);
+  };
+  it.each([
+    // All of them, at its end.
+    ['', '', 'One two', false, 'One two'],
+    ['Typed:', '', 'one two', true, 'Typed: one two.'],
+    ['Typed\n', '', 'one', false, 'Typed\none'],
+    // In the place of those that were there, wherever that is.
+    ['Say one um two', 'one um two', 'one two three', true, 'Say one two three.'],
+    ['Say one two to them', 'one two', 'one two three', true, 'Say one two three to them'],
+    // The last time it says them.
+    ['one, and one', 'one', 'one two', false, 'one, and one two'],
+    // You've changed or sent it since: it's yours.
+    ['Say none', 'one two', 'one two three', false, null],
+    ['', 'one two', 'one two three', false, null],
+  ])('%j, with %j in it, and %j comes: %s', (text, was, words, period, is) => expect(put(text, was, words, period)).toBe(is));
 });

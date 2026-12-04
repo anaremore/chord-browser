@@ -22,9 +22,6 @@ export const listening = (chat: string, value: string, from: number, to: number)
 /** The first words get a space before them where one is missing. Those that follow come with their own, or are the rest of a word. */
 export const said = (live: LiveWords, text: string): LiveWords => ({ ...live, words: live.words === '' ? wordsAt(live.before, text, '') : live.words + text });
 
-/** The words with a period at their end, if one belongs there and nothing in the box comes after them. */
-export const ended = (text: string, period: boolean, after: string): string => (period && !after.trim() ? `${text}.` : text);
-
 /** What goes in the box: the words, and a space where one is missing before what's after them. */
 export const inserted = ({ words, after }: LiveWords): string => words && wordsAt('', words, after);
 

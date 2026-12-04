@@ -45,6 +45,7 @@ import {
   type AssistantProvider,
   type Platform,
   type TimelineRow,
+  lateEdit,
 } from '@chord/core';
 import type { AssistantAction, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
 import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, TriangleAlert, X } from 'lucide-react';
@@ -891,7 +892,9 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
   const [share, setShare] = useBoxShare();
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // A different chat brings its own draft.
-  const { chat, draft } = view;
+  const { chat, draft, late } = view;
+  /** The last of `late` that's in the box. */
+  const lateSeen = useRef(late.at(-1)?.n ?? 0);
   /** Typed and not saved yet, with the chat it was typed in: saved there, whichever chat is shown by then. */
   const unsaved = useRef<{ text: string; threadId: string } | null>(null);
   /** The chat whose text the box has. */
@@ -903,10 +906,19 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
   };
   useEffect(() => {
     // The first message gave a new chat its id: it's the same one, with what you've typed since.
-    if (view.was === null || view.was !== boxOf.current) setText(draft);
+    if (view.was === null || view.was !== boxOf.current) {
+      setText(draft);
+      // They're in it.
+      lateSeen.current = Math.max(lateSeen.current, view.late.at(-1)?.n ?? 0);
+    }
     boxOf.current = chat;
     return save;
   }, [chat]);
+  // Opened again with text in it: you go on after that. (A new box has its cursor before it.)
+  useLayoutEffect(() => {
+    const box = input.current;
+    box?.setSelectionRange(box.value.length, box.value.length);
+  }, []);
   // As the panel starts to close, not once it has slid out: it may be open again by then.
   const present = useIsPresent();
   useEffect(() => {
@@ -929,6 +941,23 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
     save();
   };
   const dictating = useDictation({ has: view.dictation, input, chat, was: view.was, put: dictated, keep });
+  // What you said here before you left, written down since: main has put it in the chat's text, and the box's own may be newer. Not over words that show as you talk: after them.
+  const comesLate = useEffectEvent(() => {
+    const box = input.current;
+    const news = late.filter(({ n }) => n > lateSeen.current);
+    if (!box || dictating.on || news.length === 0) return;
+    lateSeen.current = news.at(-1)!.n;
+    const atEnd = box.selectionStart === box.value.length;
+    for (const words of news) {
+      const edit = lateEdit(box.value, words);
+      // What you're typing, and where, stays.
+      if (edit) box.setRangeText(edit.text, edit.from, edit.to, 'preserve');
+    }
+    if (atEnd) box.setSelectionRange(box.value.length, box.value.length);
+    dictated(box.value);
+    announce('Done');
+  });
+  useEffect(() => comesLate(), [late, dictating.on]);
   const leaveDictation = useEffectEvent(() => dictating.leave());
   useEffect(() => {
     // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.

@@ -35,6 +35,9 @@ let box: Locator;
 /** A worker that finds no speech in any sound, and writes words for it all the same. */
 const HEARS_NONE = WORKER.replace('speech: true', 'speech: false');
 
+/** One that takes its time. */
+const SLOW_WORKER = WORKER.replace(/port\.postMessage\((\{ says: 'tokens'.*?\})\);/, 'setTimeout(() => port.postMessage($1), 4000);');
+
 /** One that writes as you talk: a word for each step of the sound, as that model does (the last is the rest of the word before it). */
 const LIVE_WORKER = WORKER.replace('data.piece === 0 ? [0, 1, 2, 3, 4] : []', '[[0], [1], [2], [3], [4]][data.piece] ?? []');
 
@@ -139,7 +142,7 @@ test('the button, Enter, and the words in the box: yours to check, and to undo',
   await expect(box).toHaveValue('Compare this');
 });
 
-test('the shortcut: held it ends as you let go, tapped it stays; Esc keeps nothing, and neither does closing the panel', async () => {
+test('the shortcut: held it ends as you let go, tapped it stays; Esc keeps nothing, and closing the panel keeps all of it', async () => {
   await open(true);
   await box.focus();
   await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.focus());
@@ -162,12 +165,32 @@ test('the shortcut: held it ends as you let go, tapped it stays; Esc keeps nothi
 
   // The panel closes while it listens.
   await press('D', HOLD);
-  await expect(panel.getByText('Listening')).toBeVisible();
+  await expect(panel.getByText('0:01')).toBeVisible();
   await runAction(shell, 'assistant.toggle');
   await expect.poll(microphones).toBe(0);
   await runAction(shell, 'assistant.toggle');
-  await expect(box).toHaveValue('with the other one. with the other one.');
+  await expect(box).toHaveValue('with the other one. with the other one. with the other one.');
   await expect(panel.getByRole('button', { name: 'Dictate' })).toBeVisible();
+});
+
+test('you’re back before it’s written down: the words come in the box, after what you’ve typed since', async () => {
+  await open(true, { worker: SLOW_WORKER });
+  const draft = () => shell.evaluate(() => (window as unknown as { chord: { assistant: { view(): Promise<{ draft: string }> } } }).chord.assistant.view().then((view) => view.draft));
+  await box.fill('First,');
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await runAction(shell, 'assistant.toggle');
+  await expect.poll(microphones).toBe(0);
+  await expect(panel).toBeHidden();
+  await runAction(shell, 'assistant.toggle');
+  await expect(box).toHaveValue('First,');
+  await expect(box).toBeFocused();
+  await box.pressSequentially(' and more');
+  await expect(box).toHaveValue('First, and more with the other one.', { timeout: 15_000 });
+  await expect.poll(draft).toBe('First, and more with the other one.');
+  await box.pressSequentially(' Then');
+  await expect(box).toHaveValue('First, and more with the other one. Then');
+  await expect.poll(draft).toBe('First, and more with the other one. Then');
 });
 
 test('held down, Enter is Done and Esc is Cancel, and no more than that; so with a card waiting', async () => {
@@ -209,7 +232,7 @@ test('held down, Enter is Done and Esc is Cancel, and no more than that; so with
   await expect(card).toHaveCount(0);
 });
 
-test('another chat and Ctrl+. end it, and nothing is written down; ✕ and ✓ leave the keyboard in the box', async () => {
+test('another chat and Ctrl+. are Done: what you said is in the box you said it in; ✕ and ✓ leave the keyboard there', async () => {
   await open(true);
   const listen = async () => {
     await click(panel.getByRole('button', { name: 'Dictate' }));
@@ -222,7 +245,8 @@ test('another chat and Ctrl+. end it, and nothing is written down; ✕ and ✓ l
   };
   await listen();
   await runAction(shell, 'agents.stopAll');
-  await over();
+  await expect(box).toHaveValue('with the other one.');
+  await expect.poll(microphones).toBe(0);
   // A chat with a message in it, and then a new one from its menu.
   await box.fill('hello');
   await press('Enter');
@@ -232,6 +256,15 @@ test('another chat and Ctrl+. end it, and nothing is written down; ✕ and ✓ l
   await panel.getByRole('button', { name: 'Chats' }).click();
   await panel.getByRole('menuitem', { name: 'New chat' }).click();
   await over();
+  // The other chat's, and you can talk in this one at once.
+  await listen();
+  await click(panel.getByRole('button', { name: 'Done dictating' }));
+  await expect(box).toHaveValue('with the other one.');
+  await panel.getByRole('button', { name: 'Chats' }).click();
+  await panel.getByRole('menuitem', { name: /hello/ }).click();
+  await expect(panel.getByText('Hello from the fake.')).toBeVisible();
+  await expect(box).toHaveValue('with the other one.');
+  await box.fill('');
 
   await listen();
   await click(panel.getByRole('button', { name: 'Cancel dictation' }));

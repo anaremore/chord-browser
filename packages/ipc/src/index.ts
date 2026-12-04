@@ -72,6 +72,7 @@ import {
   type ChordThemeSpec,
   type ProxySettings as CoreProxySettings,
   type State,
+  type LateWords,
 } from '@chord/core';
 import type { LoginSummary, PasswordImportChoices, PasswordImportResult, PasswordImportSummary, PasswordImportUndone } from '@chord/core';
 import { z } from 'zod';
@@ -1550,6 +1551,8 @@ export interface AssistantView {
   readTabIds: string[];
   error: { kind: string; message: string } | null;
   draft: string;
+  /** Words main has put in that text itself since: what you dictated before you left the chat, written down after. Each once, by its number. */
+  late: (LateWords & { n: number })[];
   /** How full the chat's context is, when the provider's CLI reports it (null hides the meter). */
   context: AssistantContextUsage | null;
   /** Images waiting in the composer, to go with the next message (a pasted image, a screenshot). */

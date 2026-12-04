@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind, type DictationSign, type SpeechModelAction, type SpeechModelStates } from '@chord/core';
+import { DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind, type DictationSign, type LateWords, type SpeechModelAction, type SpeechModelStates } from '@chord/core';
 import { SPEECH_TOKENS } from '@chord/core/speech-model';
 import { NEMOTRON, PARAKEET, type SpeechModel } from '@chord/core/speech-models';
 import { app, powerMonitor, shell, type WebContents } from 'electron';
@@ -37,6 +37,10 @@ export interface DictationServiceDeps {
   model(): DictationKind | null;
   /** *Tidy up what I say*. */
   tidies(): boolean;
+  /** Words that were written down once their box had gone: they're this chat's unsent text. */
+  keep(chat: string, words: LateWords): void;
+  /** The same, and not all of it could be. */
+  lost(windowId: string, why: 'engine' | 'memory'): void;
   /** The other way to write is chosen, if its model is here; otherwise Settings is opened where it's chosen. */
   after(): void;
   /** One you asked for is here: it's the one that's used now. */
@@ -192,7 +196,8 @@ export class DictationService {
           });
         },
         capture: (heard) => openMicrophone({ app: deps.microphone, proxies: deps.proxies }, heard),
-        writer: () => engines.get(deps.model()!),
+        // One that's still written down without its box has its engine to the end, whatever you chose since.
+        writer: () => engines.get((session?.writes ? engines.kind : null) ?? deps.model()!),
         tidies: deps.tidies,
         show: (place, sign) => {
           try {
@@ -211,6 +216,13 @@ export class DictationService {
         },
         takeBack: (place) => {
           if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back', period: false });
+        },
+        keep: (place, words) => deps.keep(place.chat, words),
+        lost: (place, why) => deps.lost(place.window, why),
+        // What waited for it: another model, and *Remove*.
+        rested: () => {
+          deps.changed();
+          queueMicrotask(() => service.modelChanged());
         },
       },
       { packaged: app.isPackaged },
@@ -283,7 +295,7 @@ export class DictationService {
 
   /** You're dictating, in some window: the model that writes it down. */
   get writing(): DictationKind | null {
-    return this.session.busy ? this.engines.kind : null;
+    return this.session.writes ? this.engines.kind : null;
   }
 
   /** How much memory loading one takes, when there isn't that much free. */
@@ -314,7 +326,7 @@ export class DictationService {
     void this.engines.stop();
   }
 
-  /** A window's panel may show another chat now, or none: a dictation for the one before is over. */
+  /** A window's panel may show another chat now, or none: a dictation for the one before is done. */
   shown(windowId: string): void {
     this.session.moved(windowId, this.deps.chat(windowId));
   }
@@ -329,18 +341,18 @@ export class DictationService {
 
   /** Its window closed, or its shell crashed or loads again. */
   gone(windowId: string): void {
-    this.session.cancel(windowId);
+    this.session.gone(windowId);
   }
 
   /** Another model may be used from now on: you chose it, or it has just come. A dictation that's under way is written to its end first, and one that failed can be tried again. */
   modelChanged(): void {
-    if (this.open || this.engines.kind === null || this.engines.kind === this.deps.model()) return;
+    if (this.open || this.session.writes || this.engines.kind === null || this.engines.kind === this.deps.model()) return;
     void this.engines.stop();
   }
 
   /** Ctrl+. / ⌘. */
   stopAll(): void {
-    this.session.cancelAll();
+    this.session.stop();
   }
 
   /** Over at once: the microphone closed, the sound wiped, nothing written down, and none starts. Resolves once the engine's process is gone. */

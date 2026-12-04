@@ -1457,4 +1457,51 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
     await app.act(pickClaude);
     expect([fresh, next]).not.toContain(chat());
   });
+
+  it('words that were said in one and written down after you left it: that chat’s, and a box that shows it by then has them once', async () => {
+    const t = setup();
+    const app = t.start();
+    await app.inner.opened;
+    await app.act({ do: 'toggle' });
+    const now = () => app.service.chatIn('w1' as never)!;
+    const says = (chat: string, text: string, was = '', period = false) => app.service.dictated(chat, { was, text, period });
+    const save = async (text: string) => app.act({ do: 'draft', text, threadId: (await app.view()).chat });
+    await app.act({ do: 'new' });
+    const a = now();
+    await app.act({ do: 'send', text: 'One' });
+    await settle();
+    await t.answer('ollama', 'Yes.');
+    const id = (await app.view()).thread!.id!;
+    await save('Typed');
+    await app.act({ do: 'new' });
+    says(a, 'one two');
+    expect(await app.view()).toMatchObject({ draft: '', late: [] });
+    await app.act({ do: 'open', threadId: id });
+    const first = await app.view();
+    expect([first.draft, first.late]).toEqual(['Typed one two', [{ was: '', text: 'one two', period: false, n: expect.any(Number) as number }]]);
+    // In the place of what showed as it was said.
+    says(a, 'one three', 'one two', true);
+    const then = await app.view();
+    expect([then.draft, then.late.map(({ n }) => n > first.late[0]!.n)]).toEqual(['Typed one three.', [false, true]]);
+    // Sent, or changed, since: it's yours.
+    await save('');
+    says(a, 'one three four', 'one three');
+    expect([(await app.view()).draft, (await app.view()).late.length]).toEqual(['', 2]);
+    // A new chat, and another one after it: what's unsent in it is the chord's new chat's, and stays with it as it gets its id.
+    await app.act({ do: 'new' });
+    const b = now();
+    await app.act({ do: 'new' });
+    says(b, 'four');
+    expect((await app.view()).draft).toBe('four');
+    const c = now();
+    await app.act({ do: 'send', text: 'Two', threadId: (await app.view()).chat });
+    await settle();
+    says(c, 'five');
+    expect(await app.view()).toMatchObject({ thread: { id: expect.any(String) as string }, draft: 'five' });
+    // One that's deleted has none; nor has one nobody knows.
+    await app.act({ do: 'delete', threadId: id });
+    says(a, 'nobody’s');
+    says('no chat', 'nobody’s');
+    expect(JSON.stringify((app.service as unknown as { drafts: object }).drafts)).not.toContain('nobody');
+  });
 });

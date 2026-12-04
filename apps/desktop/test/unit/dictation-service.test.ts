@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 function setup() {
-  const world = { chats: { w1: 'c1', w2: 'c2' } as Record<string, string | null>, focused: true, shellFocused: true, private: false, destroyed: false, kind: 'after' as DictationKind, asked: 0, on: true, changes: 0, here: [] as DictationKind[], choices: 0 };
+  const world = { chats: { w1: 'c1', w2: 'c2' } as Record<string, string | null>, focused: true, shellFocused: true, private: false, destroyed: false, kind: 'after' as DictationKind, asked: 0, kept: [] as unknown[], on: true, changes: 0, here: [] as DictationKind[], choices: 0 };
   const presses = new Presses();
   const windows = Object.fromEntries(
     ['w1', 'w2'].map((id) => {
@@ -73,7 +73,7 @@ function setup() {
       return [id, { id, shell: { webContents }, window: { isFocused: () => world.focused }, get isPrivate() { return world.private; } }];
     }),
   );
-  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), tidies: () => false, engine: '/engine', microphone: '/microphone', worker: '/worker.js', after: () => void world.asked++, on: () => world.on, changed: () => void world.changes++, here: (kind: DictationKind) => void world.here.push(kind), choices: () => void world.choices++, test: { origin: 'http://127.0.0.1:1', models: MODELS } };
+  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), tidies: () => false, engine: '/engine', microphone: '/microphone', worker: '/worker.js', after: () => void world.asked++, keep: (...all: unknown[]) => void world.kept.push(all), lost: (...all: unknown[]) => void world.kept.push(all), on: () => world.on, changed: () => void world.changes++, here: (kind: DictationKind) => void world.here.push(kind), choices: () => void world.choices++, test: { origin: 'http://127.0.0.1:1', models: MODELS } };
   const service = DictationService.make(deps)!;
   const press = (id = 'w1') => windows[id]!.shell.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
   const signs = (id = 'w1') => windows[id]!.shell.webContents.sent.filter(([channel]) => channel === 'dictation:sign').map(([, sign]) => sign.is);
@@ -148,7 +148,7 @@ describe('what ends it', () => {
     ['another chat', (t) => ((t.world.chats['w1'] = 'c9'), t.service.shown('w1')), 'off'],
     ['the panel closed', (t) => ((t.world.chats['w1'] = null), t.service.shown('w1')), 'off'],
     ['its window gone', (t) => t.service.gone('w1'), 'off'],
-    ['Ctrl+.', (t) => t.service.stopAll(), 'off'],
+    ['Ctrl+.', (t) => t.service.stopAll(), 'working'],
     ['quitting', (t) => t.service.quit(), 'off'],
     ['letting go', (t) => void t.service.act('w1', 'letGo'), 'working'],
     ['the window left', (t) => t.service.blur('w1'), 'working'],
@@ -188,6 +188,41 @@ it('the chat changed without a word of it: the words go nowhere, and are kept fo
   t.service.act('w1', 'again');
   await vi.advanceTimersByTimeAsync(0);
   expect([t.words(), t.signs().at(-1)]).toEqual([['hello there'], 'off']);
+});
+
+it('the same, and then it’s told: they’re the chat’s they were said in, with nothing to try again', async () => {
+  const t = setup();
+  t.talk();
+  t.service.act('w1', 'done');
+  t.heard().finished();
+  t.world.chats['w1'] = 'c9';
+  await t.write();
+  t.service.shown('w1');
+  await vi.advanceTimersByTimeAsync(0);
+  expect([t.words(), t.world.kept, t.signs().at(-1)]).toEqual([[], [['c1', { was: '', text: 'hello there', period: false }]], 'off']);
+});
+
+it('the panel is closed while you talk: the engine stays till it’s written down, whichever model is chosen and whoever talks next', async () => {
+  const t = setup();
+  t.talk();
+  const first = made.engines.at(-1)!;
+  t.world.chats['w1'] = null;
+  t.service.shown('w1');
+  t.world.kind = 'live';
+  t.service.modelChanged();
+  await vi.advanceTimersByTimeAsync(0);
+  expect([t.service.writing, first.told]).toEqual(['after', 0]);
+  t.world.chats['w1'] = 'c3';
+  t.talk();
+  expect([made.engines.length, first.told]).toEqual([1, 0]);
+  t.service.act('w1', 'cancel');
+  await vi.advanceTimersByTimeAsync(0);
+  expect([t.service.writing, first.told]).toEqual(['after', 0]);
+  const { changes } = t.world;
+  await t.write();
+  expect([t.world.kept, t.service.writing, first.told, t.world.changes > changes]).toEqual([[['c1', { was: '', text: 'hello there', period: false }]], null, 1, true]);
+  first.ended();
+  await vi.advanceTimersByTimeAsync(0);
 });
 
 it('words with no speech behind them: offered, and put by *Put it in*', async () => {
@@ -348,7 +383,7 @@ it('another model is chosen, and the last one’s process won’t go: the next n
   await vi.advanceTimersByTimeAsync(0);
 });
 
-it('the window closes in the middle: it’s over, and another model is taken at once', async () => {
+it('the window closes in the middle: the microphone does too, it’s written down, and then another model is taken', async () => {
   const t = setup();
   t.talk();
   t.world.destroyed = true;
@@ -356,7 +391,9 @@ it('the window closes in the middle: it’s over, and another model is taken at 
   expect(t.microphone().closed).toBe(1);
   t.world.kind = 'live';
   t.service.modelChanged();
-  expect(made.engines[0]!.told).toBe(1);
+  expect(made.engines[0]!.told).toBe(0);
+  await t.write();
+  expect([t.world.kept.length, made.engines[0]!.told]).toEqual([1, 1]);
   made.engines[0]!.ended();
   await vi.advanceTimersByTimeAsync(0);
 });

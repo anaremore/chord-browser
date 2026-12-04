@@ -142,6 +142,25 @@ export function heldKey(held: HeldKey, event: HeldKeyEvent, on: boolean): { held
   return { held: after, say: held.since !== null && event.at - held.since > DICTATION_TAP_MS ? 'letGo' : null, swallow: false };
 }
 
+/** Words that were written down once their box had gone, for its chat's unsent text (#861). `was`: what of them was there already, as they came. `period`: one belongs at their end, if nothing comes after them. */
+export interface LateWords {
+  was: string;
+  text: string;
+  period: boolean;
+}
+
+/** The words with a period at their end, if one belongs there and nothing in the box comes after them. */
+export const ended = (text: string, period: boolean, after: string): string => (period && !after.trim() ? `${text}.` : text);
+
+/** Where they go in a text: in place of what was there of them, or at its end. Null if you've changed or sent that since. */
+export function lateEdit(text: string, late: LateWords): { from: number; to: number; text: string } | null {
+  const from = late.was ? text.lastIndexOf(late.was) : text.length;
+  if (from < 0) return null;
+  const to = from + late.was.length;
+  const after = text.slice(to);
+  return { from, to, text: wordsAt(text.slice(0, from), ended(late.text, late.period, after), after) };
+}
+
 /** Words into a message at the cursor, with a space on either side where one is missing. */
 export function wordsAt(before: string, words: string, after: string): string {
   // A straight quote opens after a space, and closes before one.

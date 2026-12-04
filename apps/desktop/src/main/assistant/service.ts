@@ -81,6 +81,8 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   type WindowId,
   assistantGoOutline,
   assistantFlatFind,
+  lateEdit,
+  type LateWords,
 } from '@chord/core';
 import type { AssistantAction, AssistantView, Toast } from '@chord/ipc';
 import { durations, easing } from '@chord/tokens';
@@ -327,6 +329,9 @@ export class AssistantService {
   private readonly panels = new Map<WindowId, Panel>();
   private readonly live = new Map<string, Live>();
   private drafts: Record<string, string> = {};
+  /** What `dictated` put in them last, for the boxes that show those chats. */
+  private readonly late = new Map<string, AssistantView['late']>();
+  private lateN = 0;
   private recent = new Map<string, { id: string; title: string; lastUsedAt: number }[]>();
   private pushTimer: ReturnType<typeof setTimeout> | undefined;
   /** Windows whose panel was just opened or closed: their next push slides it, and the page's frame glides. */
@@ -563,10 +568,14 @@ export class AssistantService {
   }
 
   private chats = 0;
+  /** What each chat's draft is kept by, by its running name (`chatIn`), also once it isn't in memory any more. */
+  private readonly keyOf = new Map<string, string>();
 
   private blank(chordId: string, thread: AssistantThread | null): ThreadState {
+    const name = String(++this.chats);
+    this.keyOf.set(name, thread?.id ?? `fresh:${chordId}`);
     const state: ThreadState = {
-      name: String(++this.chats),
+      name,
       chordId,
       thread,
       messages: [],
@@ -1065,7 +1074,7 @@ export class AssistantService {
       dictation: this.dictation.has(),
     };
     if (!chordId || privateWindow)
-      return { ...base, thread: null, chat: '', was: null, continueFrom: null, note: null, threads: [], messages: [], busy: false, startedAt: null, loading: null, queue: [], attachments: [], attachable: [], readTabIds: [], error: null, draft: '', context: null, pendingImages: [], imageThumbs: {}, tabNames: {} };
+      return { ...base, thread: null, chat: '', was: null, continueFrom: null, note: null, threads: [], messages: [], busy: false, startedAt: null, loading: null, queue: [], attachments: [], attachable: [], readTabIds: [], error: null, draft: '', late: [], context: null, pendingImages: [], imageThumbs: {}, tabNames: {} };
     const state = await this.stateFor(chordId);
     const store = this.browser.store.state;
     const attachable = settings.readsNothing
@@ -1103,6 +1112,7 @@ export class AssistantService {
       readTabIds: [...state.read].filter((id) => nodeOf(store, id)),
       error: state.lastError,
       draft: this.drafts[this.chatKey(state)] ?? '',
+      late: this.late.get(this.chatKey(state)) ?? [],
       context: state.context,
       pendingImages: this.boxOf(state, windowId).images.map((p) => ({ id: p.image.id })),
       imageThumbs: await this.thumbsFor(windowId, state, full),
@@ -1591,6 +1601,22 @@ export class AssistantService {
     void this.savePanel();
   }
 
+  /**
+   * What you said in a chat whose box had gone by the time it was written down (dictation, #861): it's that chat's unsent text. A box that shows the chat
+   * by now has a text of its own, which may be newer: it gets the words too (`late`), and keeps the whole as ever. `chat`: as `chatIn` says it.
+   */
+  dictated(chat: string, words: LateWords): void {
+    const key = this.keyOf.get(chat);
+    if (!key) return;
+    const text = this.drafts[key] ?? '';
+    const edit = lateEdit(text, words);
+    if (this.gone.has(key) || !edit) return;
+    this.drafts[key] = (text.slice(0, edit.from) + edit.text + text.slice(edit.to)).slice(0, 20_000);
+    this.late.set(key, [...(this.late.get(key) ?? []).slice(-4), { ...words, n: ++this.lateN }]);
+    void this.savePanel();
+    this.schedulePush();
+  }
+
   private newNote(state: ThreadState): string | null {
     return state.picked ? newCloudChat(state.picked.after, ASSISTANT_PROVIDER_NAMES[state.picked.provider]) : null;
   }
@@ -1690,6 +1716,7 @@ export class AssistantService {
       const name = this.newName(state.chordId);
       this.became.set(name, thread.id);
       this.was.set(thread.id, name);
+      this.keyOf.set(state.name, thread.id);
       this.named.set(state.chordId, (this.named.get(state.chordId) ?? 0) + 1);
       // Text that wasn't the message (a suggestion was pressed, say) is still this chat's.
       const left = this.drafts[`fresh:${state.chordId}`];
