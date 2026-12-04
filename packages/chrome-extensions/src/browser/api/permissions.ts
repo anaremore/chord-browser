@@ -200,6 +200,7 @@ export class PermissionsAPI {
 
   constructor(private ctx: Omit<ExtensionContext, 'permissions'>) {
     const handle = this.ctx.router.apiHandler()
+    this.ctx.router.apiEvents()(['permissions.onAdded', 'permissions.onRemoved'], { permission: 'none' })
     handle('permissions.contains', this.contains, { permission: 'none' })
     handle('permissions.getAll', this.getAll, { permission: 'none' })
     handle('permissions.remove', this.remove, { permission: 'none' })

@@ -112,7 +112,26 @@ Extensions are told apart, and given what they ask for, as in Chrome.
 - in a window an extension made or its action's popup (Chord opens those pages' links itself, `apps/desktop/src/main/extensions/links.ts`):
   - a page another extension lists for websites only (`matches`) isn't opened, nor any extension's from a website shown there;
   - a website framed inside the extension's own page can have that extension's own pages opened: which frame asked isn't known;
-- an API behind an optional permission (`contextMenus`, `notifications`, `webNavigation`, `cookies`, native messaging) isn't there.
+- an API behind an optional permission (`contextMenus`, `notifications`, `webNavigation`, `cookies`, native messaging) isn't there until it's given.
+
+### Loaded again as it's given more (#732)
+
+Chord gives an extension more by loading it again, with what it was given among what its manifest requires. The library keeps what it set through that, and
+its open pages go on.
+
+- **`src/browser/router.ts`**: `keepThrough()`, around that load: what its open pages listen for stays. `onGone()` tells the APIs as an extension is gone, and
+  not as it's only loaded again. **`browser-action.ts`, `context-menus.ts`, `storage.ts`** ask that, where they asked `extension-unloaded`.
+- **`src/browser/index.ts`**: `loadAgain()`, and the pages it then brings back (`crx-loaded-again`, answered with `crx-brought-back` by that very
+  frame). `permissionsChanged()` sends `permissions.onAdded` and `onRemoved`.
+- **`src/renderer/index.ts`**: `bringBack()`. An extension's page goes on after that load, but its `chrome.*` is dead. The page makes a hidden frame of Chromium's own
+  empty page for the extension, whose APIs live, and its own calls go there. `chrome`, `chrome.tabs` and the events stay the objects they are. What the
+  page listens for on Chromium's events is listened for again; the library's own events are main's, and go on. An API that came is added, and one that was
+  taken back goes.
+- **Only in pages at the top of a V3 extension that lists something optional.** In those pages, and in its worker, Chromium's events are wrapped from the start.
+- **What's sent from such a page** is from the frame's address (`…/_generated_background_page.html#` and the page's). In the extension's own pages and worker,
+  `sender.url` is the page's and `sender.frameId` is 0.
+- **Limits:** a content script sees the frame's address. What a call answers with is the frame's: an array is one, but not an `instanceof Array` of the
+  page's. A page that writes itself anew (`document.open()`) loses the frame, and is dead again. The extension's frames inside other pages aren't brought back.
 
 ### A tab's address, title and icon (#743)
 

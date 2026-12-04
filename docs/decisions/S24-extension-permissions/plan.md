@@ -152,11 +152,13 @@ listens again for what the page listened for. Everything in it is the extension'
 - **An API that came with the yes is added** (`cookies`, `notifications`, `webNavigation`, `contextMenus`, native messaging), and the library
   makes those, not the frame.
 - **Only for extensions that can ask:** pages of a V3 extension that lists something optional. No other page's listeners are wrapped.
-- **A page that can't be brought back is left as it is:** one whose own rules allow no frames, or one that doesn't answer within 3 s. Chord
+- **A page that can't be brought back is left as it is:** one that doesn't answer in time, say. One whose own rules allow no frames is brought back too, as
+  an extension's own frame isn't asked about (measured). Chord
   never reloads an extension's page by itself, because it can hold a half-written note. A toast offers *Reload*.
 - The popup stays open while the card is up, though the focus leaves it.
-- **The messages such a page sends** come from the hidden frame, so `sender.url` may be the frame's address and not the page's. The slice
-  measures that. If it's so, the library puts the page's own address there, or it's a stated limit.
+- **The messages such a page sends** come from the hidden frame, and `sender.url` is the frame's address (measured; only the page Chromium makes itself has living
+  APIs, no empty frame does). So the frame's address has the page's in it, and the library gives whoever of the extension hears it the page's, and frame 0.
+  A content script still sees the frame's.
 
 **The library keeps, through that load only:** `storage.session` and who may read it, menu items, the button's badge, icon and
 title, and what open pages listen for.

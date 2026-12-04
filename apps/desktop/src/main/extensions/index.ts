@@ -809,35 +809,45 @@ export class Extensions {
         return false;
       }
       if (!this.stillCurrent(e) || !host.get(id)) return false;
-      host.unload(id);
-      try {
-        await staged?.put();
-        // Removed meanwhile: nothing of it runs again.
-        if (!this.stillCurrent(e)) return false;
-        await host.load(e.path, id);
-        if (!this.stillCurrent(e)) {
+      const load = async () => {
+        host.unload(id);
+        try {
+          await staged?.put();
+          // Removed meanwhile: nothing of it runs again.
+          if (!this.stillCurrent(e)) return false;
+          await host.load(e.path, id);
+          if (!this.stillCurrent(e)) {
+            host.unload(id);
+            return false;
+          }
+          // To what it has by now: a turn that took too long isn't waited for (queue.ts).
+          this.unsaved.set(key, added);
+          this.recordGiven(key, (now) => givenTogether(now, added));
+          if (!(await this.deps.saved())) throw new Error('It couldn’t be written down.');
+          await staged?.keep();
+          const now = this.deps.state().extensions[key];
+          if (!now) return false;
+          // An install step its unload cut short is this load's to do (#571).
+          void this.finishInstall(now);
+          return true;
+        } catch (error) {
+          console.error(`Giving ${e.name} (${e.id}) what you allowed failed:`, error);
+          this.forgetUnsaved(key);
           host.unload(id);
+          // The manifest that was there, which needs no room on a full disk.
+          await staged?.undo().catch(() => undefined);
+          const now = this.deps.state().extensions[key];
+          if (now) await this.loadTakenOut(host, now);
           return false;
         }
-        // To what it has by now: a turn that took too long isn't waited for (queue.ts).
-        this.unsaved.set(key, added);
-        this.recordGiven(key, (now) => givenTogether(now, added));
-        if (!(await this.deps.saved())) throw new Error('It couldn’t be written down.');
-        await staged?.keep();
-        const now = this.deps.state().extensions[key];
-        if (!now) return false;
-        // An install step its unload cut short is this load's to do (#571).
-        void this.finishInstall(now);
-        return true;
-      } catch (error) {
-        console.error(`Giving ${e.name} (${e.id}) what you allowed failed:`, error);
-        this.forgetUnsaved(key);
-        host.unload(id);
-        // The manifest that was there, which needs no room on a full disk.
-        await staged?.undo().catch(() => undefined);
-        const now = this.deps.state().extensions[key];
-        if (now) await this.loadTakenOut(host, now);
-        return false;
+      };
+      try {
+        // Its open pages are brought back either way: they were cut off as it was taken out.
+        const loaded = await host.inOneGo(id, load, () => this.readyAgain(host, id));
+        // Removed meanwhile: nobody's left to have it.
+        const done = loaded && this.deps.state().extensions[key] !== undefined;
+        if (done) host.permissionsChanged(id, 'onAdded', added);
+        return done;
       } finally {
         this.unsaved.delete(key);
       }
@@ -856,9 +866,18 @@ export class Extensions {
       this.recordGiven(key, (now) => givenWithout(now, less));
       const saved = await this.deps.saved();
       const host = this.host(profileId, false);
-      if (host) await this.loadAgain(host, key);
+      if (host) {
+        await host.inOneGo(id, () => this.loadAgain(host, key), () => this.readyAgain(host, id));
+        host.permissionsChanged(id, 'onRemoved', givenBut(was, givenWithout(was, less)));
+      }
       return saved;
     });
+  }
+
+  /** Its worker is up, and Chromium has read its scripts in pages (#721): then what's allowed works at once. */
+  private readyAgain(host: ExtensionHost, id: string): Promise<unknown> {
+    this.holdForScripts(host);
+    return Promise.all([host.workerRan(id), this.scripts.pending(host.session)]);
   }
 
   /** What an extension is being given, in its record and not yet answered: it goes from there with a no, and before it's removed, so Undo hasn't got it either. */

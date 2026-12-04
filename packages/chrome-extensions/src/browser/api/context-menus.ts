@@ -90,12 +90,7 @@ export class ContextMenusAPI {
     handle('contextMenus.remove', this.remove, { permission: 'contextMenus' })
     handle('contextMenus.removeAll', this.removeAll, { permission: 'contextMenus' })
 
-    const sessionExtensions = ctx.session.extensions || ctx.session
-    sessionExtensions.on('extension-unloaded', (event, extension) => {
-      if (this.menus.has(extension.id)) {
-        this.menus.delete(extension.id)
-      }
-    })
+    ctx.router.onGone((extensionId) => void this.menus.delete(extensionId))
 
     this.ctx.store.buildMenuItems = this.buildMenuItemsForExtension.bind(this)
   }

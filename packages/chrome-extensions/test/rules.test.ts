@@ -57,6 +57,7 @@ it('every event', () => {
     'contextMenus.onClicked': 'contextMenus, tabs as it may see them',
     'cookies.onChanged': 'cookies',
     ...all(['notifications.onClicked', 'notifications.onClosed'], 'notifications'),
+    ...all(['permissions.onAdded', 'permissions.onRemoved'], 'none'),
     'storage.session.onChanged': 'storage, content scripts',
     ...all(['tabs.onCreated', 'tabs.onUpdated'], 'none, tabs as it may see them'),
     ...all(['tabs.onActivated', 'tabs.onRemoved'], 'none'),
@@ -82,5 +83,5 @@ it('each call the extension side makes has a handler', () => {
 
 it('the channels main listens on are these alone', () => {
   const channels = [...sources('browser').matchAll(/(?:ipcMain|\bipc)\.(?:handle|on)\(\s*([^,]+),/g)].map((m) => m[1]!.trim())
-  expect([...new Set(channels)].sort()).toEqual(["'crx-add-listener'", "'crx-msg'", "'crx-remove-listener'", 'channel'])
+  expect([...new Set(channels)].sort()).toEqual(["'crx-add-listener'", "'crx-brought-back'", "'crx-msg'", "'crx-remove-listener'", 'channel'])
 })

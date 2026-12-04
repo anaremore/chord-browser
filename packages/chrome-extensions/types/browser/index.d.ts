@@ -70,6 +70,24 @@ export declare class ElectronChromeExtensions extends EventEmitter {
      */
     dispatchRuntimeInstalled(extensionId: string, details: chrome.runtime.InstalledDetails): Promise<boolean>;
     /**
+     * Chord (#732): `load` takes an extension out and loads it again, as it's given more or has it taken back. What it set is kept through that. The
+     * answer brings its open pages back, once its worker is there to answer them: those that can't be are left as they are, and are what it says.
+     */
+    loadAgain<T>(extensionId: string, load: () => Promise<T>): Promise<{
+        loaded: T;
+        bringBack: () => Promise<Electron.WebContents[]>;
+    }>;
+    /** Chord (#732): its own pages that are open, at the top of a tab, a popup or a window, each as the document it is now. */
+    private openPages;
+    private asks;
+    /** Chord (#732): true once a page has its APIs back, or is another document by now. */
+    private bringBack;
+    /** Chord (#732): tells an extension's pages and worker what it was given, or had taken back. */
+    permissionsChanged(extensionId: string, how: 'onAdded' | 'onRemoved', permissions: {
+        permissions: string[];
+        origins: string[];
+    }): void;
+    /**
      * Chord: every extension action's state (title, badge, popup, per-tab
      * overrides) and the active tab, as the library's own toolbar reads it.
      * 'browser-action-updated' fires when any of it changes.

@@ -63,6 +63,7 @@ beforeEach(() => {
     emit: () => true,
     router: {
       apiHandler: () => (name: string, run: never) => void (handlers[name] = run),
+      onGone: () => undefined,
       apiEvents: () => () => undefined,
       sendEvent: (...args: unknown[]) => void sent.push(args),
       broadcastEvent: (...args: unknown[]) => void sent.push(args),

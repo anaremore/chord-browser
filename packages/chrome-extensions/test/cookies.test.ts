@@ -151,7 +151,7 @@ describe('chrome.cookies', () => {
 
   it('a change is heard only by those that may see the cookie', () => {
     // The permission is the router's to ask.
-    expect(events).toEqual({ 'cookies.onChanged': 'cookies' })
+    expect(events).toMatchObject({ 'cookies.onChanged': 'cookies' })
     const heard = (cookie: Jar) => {
       sent = []
       store.emit('changed', {}, cookie, 'explicit', false)
