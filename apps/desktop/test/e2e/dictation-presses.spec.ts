@@ -240,26 +240,27 @@ test('the microphone counts at once where it was before the change: you may have
   await press(await at());
   await expect.poll(did).toEqual(['start']);
   await expect(card()).toBeVisible();
-  // The panel has just got another width: it's where it is now that counts. Moved since the change, it doesn't.
-  const widen = (by: number) =>
-    panel.evaluate((el, px) => {
-      const wide = el.getBoundingClientRect().width;
-      (el as HTMLElement).style.setProperty('inline-size', `${wide + px}px`, 'important');
-      return el.getBoundingClientRect().width - wide;
+  // The window has just got another height: it's where it is now that counts. Moved since the change, it doesn't.
+  const taller = async (by: number) => {
+    const was = await at();
+    await app.evaluate(({ BaseWindow, webContents }, px) => {
+      const contents = webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!;
+      const window = BaseWindow.getAllWindows().find((one) => one.contentView.children.some((child) => (child as { webContents?: unknown }).webContents === contents))!;
+      const [width, height] = window.getContentSize() as [number, number];
+      window.setContentSize(width, height + px);
     }, by);
+    await expect.poll(async () => Math.round((await at()).y - was.y)).toBe(by);
+  };
   for (const when of ['before', 'since'] as const) {
     await open(view(LIVE.fetching));
-    const was = await at();
-    if (when === 'before') expect(Math.abs(await widen(60))).toBeGreaterThan(10);
+    if (when === 'before') await taller(-60);
     await tell(view(LIVE.ready));
     await expect(here).toBeVisible();
-    if (when === 'since') expect(Math.abs(await widen(60))).toBeGreaterThan(10);
-    const now = await at();
-    expect([when, now.x === was.x]).toEqual([when, false]);
-    await press(now);
-    await shell.waitForTimeout(150);
+    if (when === 'since') await taller(-60);
+    await press(await at());
+    await shell.waitForTimeout(100);
     expect([when, await did()]).toEqual([when, when === 'before' ? ['start'] : []]);
-    await panel.evaluate((el) => (el as HTMLElement).style.removeProperty('inline-size'));
+    await taller(60);
   }
 });
 
