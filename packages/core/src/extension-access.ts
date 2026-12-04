@@ -34,6 +34,8 @@ const HOST = /^(\[[\da-f:.]+\]|[a-z\d_-]+(\.[a-z\d_-]+)*)$/;
  * one on the way. And it has to come out of itself the same, so what's written out is always read back.
  */
 function canonicalHost(host: string): string | null {
+  // Longer than any name there can be: looked at before a name of any length is read.
+  if (host.length > 253) return null;
   // What an address would read as something else (`good.example@evil.example`), or undo (`%2e`).
   // eslint-disable-next-line no-control-regex
   if (/[\u0000- "#%/<>?@\\^`{|}\u007f]/.test(host) || (host.includes(':') && !host.startsWith('['))) return null;
@@ -45,7 +47,7 @@ function canonicalHost(host: string): string | null {
     }
   };
   const name = read(host);
-  return HOST.test(name) && read(name) === name ? name : null;
+  return name.length <= 253 && HOST.test(name) && read(name) === name ? name : null;
 }
 
 /** A pattern's parts; `file` for one of this computer's files, which gives nothing in Chord; null for one that can't be read. */
@@ -73,18 +75,49 @@ export const writePattern = (p: SitePattern): string => `${p.scheme}://${p.host 
 /** One with numbers, which can have `*.` before it. An IPv6 one can't. */
 const isAddress = (host: string) => /^\d+(\.\d+){3}$/.test(host);
 
-/** Whether everything `b` covers, `a` does. */
-function covers(a: SitePattern, b: SitePattern): boolean {
-  if (a.scheme !== '*' && a.scheme !== b.scheme) return false;
-  if (a.port !== '*' && a.port !== b.port) return false;
-  if (a.host === '') return true;
-  if (!a.subdomains) return !b.subdomains && a.host === b.host;
-  return a.host === b.host || b.host.endsWith(`.${a.host}`);
-}
+/**
+ * Patterns, by their hosts and ports. Whether they cover another costs the same however many they are: an extension's own lists can have thousands (S3 on #877).
+ * One covers another if its host is the same, or has it under it, with its port or any, and is reached in all its ways.
+ */
+class Sites {
+  /** How each is reached. */
+  private readonly schemes = new Map<string, Set<SitePattern['scheme']>>();
 
-/** Whether these patterns together cover it: `http:` and `https:` can come from two. */
-const coveredBy = (patterns: readonly SitePattern[], b: SitePattern): boolean =>
-  b.scheme === '*' ? (['http', 'https'] as const).every((scheme) => patterns.some((a) => covers(a, { ...b, scheme }))) : patterns.some((a) => covers(a, b));
+  constructor(patterns: Iterable<SitePattern>) {
+    for (const p of patterns) {
+      const at = Sites.at(p.host === '' ? '' : `${p.subdomains ? '*.' : ''}${p.host}`, p.port);
+      const schemes = this.schemes.get(at);
+      if (schemes) schemes.add(p.scheme);
+      else this.schemes.set(at, new Set([p.scheme]));
+    }
+  }
+
+  /** Whether these together cover it: `http:` and `https:` can come from two. */
+  cover(p: SitePattern): boolean {
+    const by = new Set(this.around(p).flatMap((schemes) => [...schemes]));
+    return by.has('*') || (p.scheme === '*' ? by.has('http') && by.has('https') : by.has(p.scheme));
+  }
+
+  /** Whether one of them, beside itself, covers it. */
+  hasWider(p: SitePattern): boolean {
+    const [itself, ...wider] = this.around(p);
+    return wider.some((schemes) => schemes.has('*') || schemes.has(p.scheme)) || (p.scheme !== '*' && itself!.has('*'));
+  }
+
+  private static readonly at = (host: string, port: string) => `${host} ${port}`;
+
+  /** How they're reached, for each place that has it in it: its own first. */
+  private around({ host, subdomains, port }: SitePattern): ReadonlySet<SitePattern['scheme']>[] {
+    const hosts: string[] = [];
+    if (host !== '') {
+      if (!subdomains) hosts.push(host);
+      for (let at = 0; at >= 0; at = host.indexOf('.', at + 1)) hosts.push(`*.${host.slice(at === 0 ? 0 : at + 1)}`);
+    }
+    hosts.push('');
+    return (port === '*' ? ['*'] : [port, '*']).flatMap((p) => hosts.map((h) => this.schemes.get(Sites.at(h, p)) ?? NO_SCHEMES));
+  }
+}
+const NO_SCHEMES: ReadonlySet<SitePattern['scheme']> = new Set();
 
 /* ---------- What a manifest asks for ---------- */
 
@@ -153,11 +186,11 @@ export const NONE: ExtensionAccess = { sites: [], unread: [], permissions: [], d
 
 /** What `asked` has that `agreed` doesn't, by meaning: less, or the same in other words, is nothing new. */
 export function moreThan(agreed: ExtensionAccess, asked: ExtensionAccess): ExtensionAccess {
-  const had = read(agreed.sites);
-  const everywhere = coveredBy(had, EVERY_SITE);
+  const had = new Sites(read(agreed.sites));
+  const everywhere = had.cover(EVERY_SITE);
   const shown = new Set(agreed.permissions.map(meaningOf));
   return {
-    sites: asked.sites.filter((site) => !coveredBy(had, read([site])[0]!)),
+    sites: asked.sites.filter((site) => !had.cover(read([site])[0]!)),
     unread: asked.unread.filter((text) => !agreed.unread.includes(text)),
     // One whose line is there already says nothing new (`tabs`, then `webNavigation`), nor one that every site gives anyway.
     permissions: asked.permissions.filter((name) => {
@@ -246,40 +279,109 @@ const isWritten = (site: string) => {
   return p !== null && p !== 'file' && writePattern(p) === site;
 };
 
-/** Whether Chord can give it all of these: its own manifest (V3) lists each as optional, and none of them does nothing in Chord. Never half of them. */
-export function canGive(own: Manifest, asked: Given): boolean {
-  if (own['manifest_version'] !== 3) return false;
-  const names = permissionNames(own['optional_permissions']);
-  const sites = sitesOf(own['optional_host_permissions']);
+/** What Chord can give it, one by one: its own manifest (V3) lists it as optional, and it does something in Chord. */
+function givable(own: Manifest): { site(site: string): boolean; name(name: string): boolean } {
+  const v3 = own['manifest_version'] === 3;
+  const names = new Set(permissionNames(own['optional_permissions']));
+  const sites = new Sites(sitesOf(own['optional_host_permissions']));
   // One Chord doesn't know can't be said on a card asked for while in use: nobody could tell what they give.
   const means = (name: string) => !['nothing', 'unknown'].includes(meaningOf(name) as string);
-  return asked.permissions.every((name) => names.includes(name) && means(name) && !NEVER_OPTIONAL.has(name)) && asked.sites.every((site) => isWritten(site) && coveredBy(sites, parsePattern(site) as SitePattern));
+  return {
+    site: (site) => v3 && isWritten(site) && sites.cover(parsePattern(site) as SitePattern),
+    name: (name) => v3 && names.has(name) && means(name) && !NEVER_OPTIONAL.has(name),
+  };
+}
+
+/** Whether it can give it all of these. Never half of them. */
+export function canGive(own: Manifest, asked: Given): boolean {
+  const can = givable(own);
+  return own['manifest_version'] === 3 && asked.permissions.every(can.name) && asked.sites.every(can.site);
 }
 
 /** What of it an update keeps: what the new version still lists as optional. What it requires now is agreed to with the rest of it. */
 export function stillGiven(own: Manifest, given: Given): Given {
-  const required = sitesOf(own['host_permissions']);
-  const names = permissionNames(own['permissions']);
+  const can = givable(own);
+  const required = new Sites(sitesOf(own['host_permissions']));
+  const names = new Set(permissionNames(own['permissions']));
   return {
-    sites: given.sites.filter((site) => canGive(own, { sites: [site], permissions: [] }) && !coveredBy(required, parsePattern(site) as SitePattern)),
-    permissions: given.permissions.filter((name) => canGive(own, { sites: [], permissions: [name] }) && !names.includes(name)),
+    sites: given.sites.filter((site) => can.site(site) && !required.cover(parsePattern(site) as SitePattern)),
+    permissions: given.permissions.filter((name) => can.name(name) && !names.has(name)),
   };
 }
 
 /** Whether it requires any of these by itself, so it can't be without them. Not a site its scripts run in, when that's all: the rest of the site can still go. */
 export function requiresAny(own: Manifest, what: Given): boolean {
-  const required = sitesOf(own['host_permissions']);
-  const names = permissionNames(own['permissions']);
-  return what.sites.some((site) => isWritten(site) && coveredBy(required, parsePattern(site) as SitePattern)) || what.permissions.some((name) => names.includes(name));
+  const required = new Sites(sitesOf(own['host_permissions']));
+  const names = new Set(permissionNames(own['permissions']));
+  return what.sites.some((site) => isWritten(site) && required.cover(parsePattern(site) as SitePattern)) || what.permissions.some((name) => names.has(name));
 }
 
 export const givenTogether = (a: Given, b: Given): Given => ({ sites: sorted([...a.sites, ...b.sites]), permissions: sorted([...a.permissions, ...b.permissions]) });
 /** Without these, and without what's only a part of one of them. */
 export const givenWithout = (given: Given, less: Given): Given => {
-  const gone = sitesOf(less.sites);
-  return { sites: given.sites.filter((site) => !coveredBy(gone, parsePattern(site) as SitePattern)), permissions: given.permissions.filter((name) => !less.permissions.includes(name)) };
+  const gone = new Sites(sitesOf(less.sites));
+  return { sites: given.sites.filter((site) => !gone.cover(parsePattern(site) as SitePattern)), permissions: given.permissions.filter((name) => !less.permissions.includes(name)) };
 };
 export const isNotGiven = (given: Given): boolean => given.sites.length + given.permissions.length === 0;
+
+/* ---------- What it asks for while it's used ---------- */
+
+/** Chrome's own words, which extensions look for. */
+export const NOT_LISTED = 'Only permissions specified in the manifest may be requested.';
+
+/** At most this much in one ask: more than anybody reads, and few enough that reading it holds nothing up. */
+const MOST = { things: 1_000, characters: 100_000 };
+export const TOO_MUCH = "Chord can't give an extension that much at once";
+
+/** What `permissions.request` was called with: copies of its lists, each in order and with nothing twice. Nothing of it is looked at before its size is. */
+export function readRequest(called: unknown): { permissions: string[]; origins: string[] } | { error: string } {
+  // A text, a number or a list has neither list, and would be an ask for nothing: a yes.
+  if (typeof called !== 'object' || called === null || Array.isArray(called)) return { error: NOT_LISTED };
+  const { permissions, origins } = called as { permissions?: unknown; origins?: unknown };
+  const lists = [permissions ?? [], origins ?? []];
+  if (!lists.every(Array.isArray)) return { error: NOT_LISTED };
+  if (lists[0]!.length + lists[1]!.length > MOST.things) return { error: TOO_MUCH };
+  const all = lists.flat(1) as unknown[];
+  if (!all.every((v) => typeof v === 'string')) return { error: NOT_LISTED };
+  if (all.reduce((sum, text) => sum + text.length, 0) > MOST.characters) return { error: TOO_MUCH };
+  return { permissions: sorted(lists[0] as string[]), origins: sorted(lists[1] as string[]) };
+}
+
+/** An ask Chord could say yes to. */
+export interface Ask {
+  /** What it hasn't got of it, which is what a yes gives. Nothing: it has it all. */
+  fresh: Given;
+  /** What's to be said of that on a card, beside `had`. Nothing, as for `alarms`: what has no line at an install or an update has none here. */
+  more: ExtensionAccess;
+  had: ExtensionAccess;
+}
+
+/**
+ * What `permissions.request` was called with, read from the manifest that's loaded (with what it was given): an ask, or the error it's answered with. All of it
+ * or nothing: with one that isn't optional, or that does nothing in Chord, none of it is asked about.
+ */
+export function askedFor(file: Manifest, called: unknown): Ask | { error: string } {
+  const request = readRequest(called);
+  if ('error' in request) return request;
+  const own = ownManifest(file);
+  const patterns = request.origins.map(parsePattern);
+  if (patterns.includes(null)) return { error: NOT_LISTED };
+  const required = { sites: new Sites(sitesOf(file['host_permissions'])), names: new Set(permissionNames(file['permissions'])) };
+  const new_ = (patterns.filter((p) => p !== 'file') as SitePattern[]).filter((p) => !required.sites.cover(p));
+  const asked = new Sites(new_);
+  const fresh: Given = {
+    // One that another of them covers gives nothing more, and isn't named on a card either.
+    sites: sorted(new_.filter((p) => !asked.hasWider(p)).map(writePattern)),
+    permissions: request.permissions.filter((name) => !required.names.has(name)),
+  };
+  const listed = new Set(permissionNames(own['optional_permissions']));
+  const can = givable(own);
+  if (fresh.permissions.some((name) => !listed.has(name) || NEVER_OPTIONAL.has(name)) || !fresh.sites.every(can.site)) return { error: NOT_LISTED };
+  const cant = [...fresh.permissions.filter((name) => !can.name(name)), ...request.origins.filter((_site, i) => patterns[i] === 'file')];
+  if (cant.length > 0) return { error: `Chord can't give an extension this: ${cant.join(', ')}` };
+  const had = requiredAccess(file);
+  return { fresh, more: moreThan(had, accessOf({ patterns: fresh.sites, permissions: fresh.permissions })), had };
+}
 
 /* ---------- What you agreed to, and an update that waits ---------- */
 
@@ -437,9 +539,10 @@ const asSentence = (note: string | null) => note && `${note[0]!.toUpperCase()}${
 function named(patterns: readonly SitePattern[]): { p: SitePattern; name: string; note: string | null }[] {
   // By the whole of it: two long ones can be shown alike, and are two.
   const each = new Map<string, { p: SitePattern; schemes: Set<string> }>();
+  const all = new Sites(patterns);
   for (const p of patterns) {
     // One that another covers says nothing of its own.
-    if (patterns.some((other) => other !== p && covers(other, p))) continue;
+    if (all.hasWider(p)) continue;
     const key = writePattern({ ...p, scheme: '*' });
     const entry = each.get(key) ?? { p, schemes: new Set() };
     for (const scheme of p.scheme === '*' ? ['http', 'https'] : [p.scheme]) entry.schemes.add(scheme);
@@ -462,7 +565,8 @@ export function accessLines(access: ExtensionAccess, had: ExtensionAccess = NONE
   const everywhere = (patterns: readonly SitePattern[]) => new Set(patterns.filter((p) => p.host === '' && p.port === '*').flatMap((p) => (p.scheme === '*' ? ['http', 'https'] : [p.scheme])));
   const every = everywhere(sites).size > 0 ? everywhere([...sites, ...read(had.sites)]) : new Set<string>();
   if (every.size > 0) add({ icon: 'site', text: 'Read and change everything on every site', lot: true, detail: every.has('https') ? 'Including what you type there' : asSentence(ONLY_OPEN) });
-  const left = named(every.has('https') ? [] : sites).filter((n) => n.p.host !== '' || n.p.port !== '*');
+  // Every secure site, and the open ones of one by name: that's more than every secure site.
+  const left = named(sites.filter((p) => !(p.scheme === '*' ? ['http', 'https'] : [p.scheme]).every((scheme) => every.has(scheme)))).filter((n) => n.p.host !== '' || n.p.port !== '*');
   const isWide = (p: SitePattern) => p.host === '' || isEnding(p);
   for (const { p, note } of left.filter((n) => isWide(n.p))) {
     const port = p.port === '*' ? '' : ` on port ${p.port}`;
