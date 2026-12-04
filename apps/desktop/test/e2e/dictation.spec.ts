@@ -505,6 +505,8 @@ test('too slow, and the other model isn’t here: its card is in the box, and ti
   await expect(card).toContainText('It needs its own speech model: a 670 MB download');
   await panel.screenshot({ path: join(capturesDir, 'dictation-slow-card.png') });
   expect((await app.windows()).some((page) => page.url().includes('settings'))).toBe(false);
+  // Not in its first half second (still.ts).
+  await shell.waitForTimeout(600);
   await click(card.getByRole('button', { name: 'Not now' }));
   await expect(card).toHaveCount(0);
   await box.fill('');

@@ -137,8 +137,8 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
     if (state.is === 'ready' && asks)
       return (
         <>
-          {ask('Keep it', false)}
           {button('Remove it', 'remove', writing)}
+          {ask('Keep it', false)}
         </>
       );
     if (state.is === 'ready') return ask('Remove', true, writing);

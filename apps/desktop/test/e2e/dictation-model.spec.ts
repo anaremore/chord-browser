@@ -406,6 +406,7 @@ test('Settings: each model by itself, one download at a time, the one you asked 
   await expect(ways.getByRole('radio', { name: AFTER })).toBeChecked();
   expect(existsSync(folder('live'))).toBe(false);
   // Chosen all the same, and not here: the other is used until it is, and the microphone works.
+  await settings.waitForTimeout(600);
   await ways.getByRole('radio', { name: LIVE }).click();
   await expect(ways.getByRole('radio', { name: LIVE })).toBeChecked();
   await expect(ways).toContainText('Used once it’s downloaded. Until then the other one is.');

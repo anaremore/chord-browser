@@ -178,7 +178,8 @@ test.describe('one thing happens, and it’s the first', () => {
     ['Remove it', LIVE.stopped, 'cancel live'],
     ['Continue', LIVE.stopped, 'download live'],
     ['Remove it', LIVE.full, 'cancel live'],
-    ['Remove', LIVE.ready, 'remove live'],
+    // It asks first.
+    ['Remove', LIVE.ready, null],
   ] as const)
     test(`Settings’ ${label}${live === LIVE.full ? ', on a full disk' : ''}`, async () => {
       // A removal takes a moment: what comes then is no one's press either.
@@ -192,7 +193,10 @@ test.describe('one thing happens, and it’s the first', () => {
           await button.focus();
           await press(settings, button);
           await settings.waitForTimeout(late + 250);
-          expect([how, late, await did()]).toEqual([how, late, [first]]);
+          expect([how, late, await did()]).toEqual([how, late, first === null ? [] : [first]]);
+          if (first !== null) continue;
+          await settings.waitForTimeout(600);
+          await settings.getByRole('button', { name: 'Keep it: Shows words as you talk' }).click();
         }
     });
 });
@@ -203,6 +207,11 @@ test('after that half second the next press counts, with the keyboard where it w
   await settings.waitForTimeout(600);
   await did();
   await button('Remove').focus();
+  await settings.keyboard.press('Enter');
+  await expect(button('Keep it')).toBeFocused();
+  await settings.waitForTimeout(600);
+  await settings.keyboard.press('Shift+Tab');
+  await expect(button('Remove it')).toBeFocused();
   await settings.keyboard.press('Enter');
   await expect(button('Download')).toBeFocused();
   await settings.waitForTimeout(600);
