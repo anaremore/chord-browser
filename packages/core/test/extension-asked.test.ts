@@ -21,6 +21,7 @@ describe('askedFor', () => {
     ['over both, where one is open only and one secure', { origins: ['*://a.example/*'] }, gives(['*://a.example/*']), ['Read and change a.example']],
     ['every secure site', { origins: ['https://*/*'] }, gives(['https://*/*']), ['Read and change everything on every site']],
     ['…with one of them: that gives nothing more, and isn’t named', { origins: ['https://a.example/*', 'https://*/*', 'https://*.b.example/*'] }, gives(['https://*/*']), ['Read and change everything on every site']],
+    ['two that are the same site: one of them stays', { origins: ['https://a.example/x', 'https://a.example/y/*'] }, gives(['https://a.example/*']), ['Read and change a.example']],
     ['the same site in each way it’s reached', { origins: ['*://a.example/*', 'https://a.example/*', 'http://a.example/*'] }, gives(['*://a.example/*']), ['Read and change a.example']],
     ['one way each', { origins: ['https://a.example/*', 'http://a.example/*'] }, gives(['http://a.example/*', 'https://a.example/*']), ['Read and change a.example']],
     ['a permission twice, with one it has', { permissions: ['tabs', 'storage', 'tabs'] }, gives([], ['tabs']), ['See every page you open']],
