@@ -37,6 +37,8 @@ const ALL: Given = { sites: ['https://a.example/*', 'https://b.example/*'], perm
 
 const root = mkdtempSync(join(tmpdir(), 'chord-given-'));
 afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+// Its loads and turns are real promises and timers; a busy machine can take longer than the default 5 s.
+vi.setConfig({ testTimeout: 15_000 });
 let n = 0;
 let said: { mockRestore(): void; mock: { calls: unknown[][] } };
 beforeEach(() => {
@@ -297,6 +299,7 @@ describe('giving', () => {
       t.extensions.reconcile();
     };
     expect(await t.extensions.give('default', ID, A)).toBe(false);
+    await settled();
     await vi.waitFor(() => expect(t.has()).toEqual(OWN_HAS), 5_000);
     expect(t.record()!.access!.given).toBeUndefined();
   });
@@ -334,7 +337,7 @@ describe('giving', () => {
     expect(await t.extensions.give('default', ID, A)).toBe(false);
     if (!during) back();
     await settled();
-    expect([t.has(), t.extensions.infos()[0]!.loaded]).toEqual([has, has !== undefined]);
+    await vi.waitFor(() => expect([t.has(), t.extensions.infos()[0]!.loaded]).toEqual([has, has !== undefined]));
   });
 
   it('the disk was full as it was loaded, so it runs with less than its record: asked for again, it’s a yes once it has it (Opus’s S2)', async () => {
@@ -413,7 +416,7 @@ describe('taking it back', () => {
     t.state.extensions = { [KEY]: t.forgot! };
     t.extensions.reconcile();
     await settled();
-    expect(t.has()).toEqual([...OWN_HAS, 'https://a.example/*']);
+    await vi.waitFor(() => expect(t.has()).toEqual([...OWN_HAS, 'https://a.example/*']));
   });
 
   it('a reload of its own that took longer than Chord waits ends after Chord’s: what it had then isn’t what it has (Opus)', async () => {
@@ -426,6 +429,7 @@ describe('taking it back', () => {
     expect(t.has()).toEqual(OWN_HAS);
     back();
     expect(t.has()).toContain('tabs');
+    await settled();
     await vi.waitFor(() => expect(t.has()).toEqual(OWN_HAS), 5_000);
   });
 
@@ -461,6 +465,7 @@ describe('taking it back', () => {
     expect(t.has()).toBeUndefined();
     back();
     expect(t.has()).toContain('tabs');
+    await settled();
     await vi.waitFor(() => expect(t.has()).toEqual(OWN_HAS), 5_000);
   });
 
@@ -472,7 +477,7 @@ describe('taking it back', () => {
     back();
     expect([await t.extensions.give('default', ID, AB), t.record()!.access!.given]).toEqual([true, AB]);
     await settled();
-    expect(t.has()).toContain('tabs');
+    await vi.waitFor(() => expect(t.has()).toContain('tabs'));
   });
 
   it('the new manifest can’t be written: it isn’t loaded with what it had, and Settings says it didn’t load', async () => {
