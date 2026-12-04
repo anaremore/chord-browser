@@ -214,9 +214,13 @@ describe('how it ends', () => {
     answers = whole;
     expect((await fetched({ signal: before.signal })).how).toBe('stopped');
     expect(asked).toEqual([]);
-    for (const answer of [() => undefined, (_: unknown, response: ServerResponse) => void response.writeHead(200).write(FILE.subarray(0, 1000))]) {
+    for (const some of [0, 1000]) {
       const stop = new AbortController();
-      answers = (request, response) => (answer(request, response), void setTimeout(() => stop.abort(), 20));
+      answers = (_request, response) => {
+        if (some > 0) response.writeHead(200).write(FILE.subarray(0, some));
+        // In the middle: what has come is in the file.
+        void vi.waitFor(() => expect(some === 0 || there().length === some).toBe(true), { timeout: 30_000, interval: 5 }).finally(() => stop.abort());
+      };
       expect((await fetched({ signal: stop.signal })).how).toBe('stopped');
     }
     expect(there().equals(FILE.subarray(0, 1000))).toBe(true);
