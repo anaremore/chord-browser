@@ -23,6 +23,10 @@ interface Talk {
   written: Set<number>;
   behind: number;
   paced: boolean;
+  /** What a step may take: one engine is quick for all of them. */
+  takes: number[];
+  /** Its words were ten seconds behind, and haven't caught up since. */
+  late: boolean;
   /** What each step says and whether there's speech in it: the same however often it's written down. */
   steps: Map<number, Written>;
   /** In the box, by step. */
@@ -53,6 +57,12 @@ async function run(sim: Sim): Promise<void> {
     what();
     ending = false;
   };
+  /** How far its words are behind what was said, in seconds. While you're not in its window none of them go in the box. */
+  const behind = (talk: Talk) => {
+    let done = 0;
+    while (!talk.alone && talk.written.has(done)) done++;
+    return (talk.sent - done * STEP) / DICTATION_RATE;
+  };
   let starting: DictationPlace | null = null;
   /** Whether the words of a step go in the box: main's rule, said again here. */
   const counts = (talk: Talk, n: number) => Array.from({ length: 10 }, (_, i) => talk.steps.get(n - i)).some((step) => step?.speech);
@@ -61,7 +71,7 @@ async function run(sim: Sim): Promise<void> {
     {
       may: () => true,
       capture: (heard) => {
-        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, written: new Set(), behind: 0, paced: false, steps: new Map(), box: [], ended: null, alone: false, stays: false };
+        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, written: new Set(), behind: 0, paced: false, takes: rng.pick([[100], [100, 900], [100, 1500, 5000]]), late: false, steps: new Map(), box: [], ended: null, alone: false, stays: false };
         talks.push(talk);
         return { finish: () => undefined, close: () => void (talk.closed = true) };
       },
@@ -80,7 +90,7 @@ async function run(sim: Sim): Promise<void> {
             // Each sample says where it was said.
             const at = samples.findIndex((value) => value !== 0);
             if (at >= 0) check(samples[at] === (((piece === 0 ? at - LEAD : stepEnd(piece - 1) + at) % 30_000) + 1), `the sound of step ${piece}`);
-            if (!talk.steps.has(piece)) talk.steps.set(piece, { text: rng.chance(0.7) ? ` ${which}.${piece}` : '', speech: rng.chance(speaks), took: rng.pick([100, 1500, 5000]) });
+            if (!talk.steps.has(piece)) talk.steps.set(piece, { text: rng.chance(0.7) ? ` ${which}.${piece}` : '', speech: rng.chance(speaks), took: rng.pick(talk.takes) });
             return new Promise<Written>((done, fail) => {
               const { text, speech, took } = talk.steps.get(piece)!;
               answers.push({ says: () => {
@@ -88,6 +98,7 @@ async function run(sim: Sim): Promise<void> {
                   talk.written.add(piece);
                   if (piece > 0) talk.behind = took > 1120 ? talk.behind + 1 : 0;
                   talk.paced ||= talk.behind >= 3 || (piece > 0 && took >= 3 * 1120);
+                  if (behind(talk) <= CAUGHT_UP_SECONDS) talk.late = false;
                 }
                 done({ text: gone.has(session) && text ? ' late' : text, speech, took });
               }, fails: () => fail(new EngineError('crashed')) });
@@ -109,12 +120,13 @@ async function run(sim: Sim): Promise<void> {
           check((talk.ended === null) === stays, stays ? 'what came was taken out' : 'what came was left there');
         }
         // Too slow: said once its words are far behind, and not once they've caught up, unless it's slow for each of them.
-        if (sign.is === 'listening' && talk && !talk.alone && sign.seconds > 0) {
-          let done = 0;
-          while (talk.written.has(done)) done++;
-          const behind = sign.seconds - (done * STEP) / DICTATION_RATE;
-          if (behind >= LAG_SECONDS) check(!!sign.slow, `${behind} s behind, and not a word of it`);
-          if (throws === 0 && behind <= CAUGHT_UP_SECONDS && !talk.paced) check(!sign.slow, `${behind} s behind, and too slow all the same`);
+        if (sign.is === 'listening' && talk && sign.seconds > 0) {
+          const now = behind(talk);
+          if (now >= LAG_SECONDS) talk.late = true;
+          if (now <= CAUGHT_UP_SECONDS) talk.late = false;
+          if (talk.late) check(!!sign.slow, `${now} s behind, and not a word of it`);
+          // (A box that can't take words holds up what follows.)
+          else if (throws === 0 && !talk.paced) check(!sign.slow, `${now} s behind, and too slow all the same`);
         }
         if (sign.is === 'off') signs.delete(place.window);
         else signs.set(place.window, sign);

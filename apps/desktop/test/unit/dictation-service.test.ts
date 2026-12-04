@@ -556,10 +556,16 @@ describe('the speech models', () => {
         t.world.chats['w1'] = 'c1';
       }
       expect(t.signs().at(-1), how).toBe('failed');
+      // *Remove*, which ends its engine.
+      void (t.service as unknown as { engines: { end(kind: DictationKind): Promise<boolean> } }).engines.end('after');
+      made.engines.at(-1)!.ended();
       rmSync(model, { recursive: true });
+      const engines = made.engines.length;
       expect(t.service.act('w1', 'again'), how).toBe(null);
       await vi.advanceTimersByTimeAsync(0);
       expect(t.words().at(-1), how).toMatch(/^hello/);
+      // None starts for it: nobody would end that one.
+      expect(made.engines.length, how).toBe(engines);
       mkdirSync(model);
       for (const { name } of SMALL_MODEL.files) writeFileSync(join(model, name), name === 'tokens.txt' ? LIST : '');
     }

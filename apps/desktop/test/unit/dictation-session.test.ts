@@ -637,6 +637,17 @@ describe('when it couldn’t be written down', () => {
     u.world.coming = false;
     vi.advanceTimersByTime(KEPT_MS);
     expect([u.sign()!.is, kept()]).toEqual(['off', 0]);
+    // Words that are offered don't wait for a model.
+    const offered = setup();
+    offered.talk(2);
+    offered.done();
+    offered.given[0]!.says('Yeah.', false);
+    await settle();
+    offered.world.coming = true;
+    vi.advanceTimersByTime(KEPT_MS - 1);
+    expect(offered.sign()).toMatchObject({ is: 'failed', why: 'nothing', left: 'Yeah.' });
+    vi.advanceTimersByTime(1);
+    expect(offered.sign()).toEqual({ is: 'off' });
     // With nothing kept, or nothing at all, it's nobody's.
     u.dictation.arrived();
     expect(vi.getTimerCount()).toBe(0);
@@ -1305,6 +1316,23 @@ describe('words as you talk', () => {
       expect('slow' in t.sign()!).toBe(took !== 300);
       t.dictation.cancel('w1');
     }
+  });
+
+  it('you’re done while they’re far behind: it’s said as the rest is written, till they’ve caught up', async () => {
+    const t = steps();
+    t.talk(LAG_SECONDS + 2);
+    t.done();
+    expect(t.sign()).toEqual({ is: 'working', slow: true });
+    const signs: boolean[] = [];
+    for (const given of t.given.slice(0, -1)) {
+      given.says(' a', true, 300);
+      await settle();
+      expect(t.sign()!.is).toBe('working');
+      signs.push('slow' in t.sign()!);
+    }
+    expect(signs.indexOf(false)).toBeGreaterThan(5);
+    expect(signs.lastIndexOf(true)).toBe(signs.indexOf(false) - 1);
+    expect(signs.length - signs.indexOf(false)).toBeLessThan(4);
   });
 
   it('you’ve chosen what to do about it: it isn’t said any more, however slow the rest is', async () => {

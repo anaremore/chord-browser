@@ -326,16 +326,19 @@ export class Dictation {
       return true;
     }
     if (session.problem === null) return false;
-    if (this.waits(window)) this.renew(session);
+    const waits = this.waits(window);
+    if (waits) this.renew(session);
     this.clear(session);
     session.is = 'working';
     session.problem = null;
     if (!this.show(session, { is: 'working' })) return false;
-    quietly(() => session.writer.warm(session.id));
-    for (const piece of session.pieces) if (piece.text === null) this.write(session, piece);
-    this.cut(session, true);
-    quietly(() => session.writer.finish(session.id));
-    // All of it may be written down, and only not in the box.
+    if (waits) {
+      quietly(() => session.writer.warm(session.id));
+      for (const piece of session.pieces) if (piece.text === null) this.write(session, piece);
+      this.cut(session, true);
+      quietly(() => session.writer.finish(session.id));
+    }
+    // All of it may be written down, and only not in the box: then there's nothing for an engine, and the last one's model may be gone.
     this.settle(session);
     return true;
   }

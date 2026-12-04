@@ -964,7 +964,7 @@ S21 (#695; the owner's yes to the mock on 2026-12-02, and to words as you talk a
 
 *Try again* writes down the sound that was kept, which is up to two minutes' worth, for two minutes; with none kept it starts over.
 - **Only what isn't written down yet** is, and it goes on where it ended. With the other model (you've switched since, or got that one) all of it is written down anew, and takes the place of what had come.
-- **With no model any more** (it was damaged, so Chord removed it) the first-use card opens. The sound is kept while a model is being downloaded, and two minutes more; an hour at most.
+- **With no model any more** (it was damaged, so Chord removed it) the first-use card opens. The sound is kept while a model is being downloaded, and two minutes more; an hour at most. It's in memory alone, also while the screen is locked, and goes when the computer sleeps or Chord quits.
 
 **How long it waits.** For the last of your sound two seconds at most, once you're done; on a busy computer something you say in that time may get into the box too. For a microphone that sends nothing, five seconds: then it's closed, and what was heard is written down. A busy computer is late with both. For the engine: a minute to load, half a minute for each piece, and a minute with no answer once you're done.
 
