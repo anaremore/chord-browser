@@ -29,9 +29,9 @@ test.beforeAll(async () => {
   const hold = `<script>addEventListener('beforeunload',e=>{e.preventDefault(); e.returnValue='x';});</script>`;
   const button = `<button id="b" style="position:fixed;inset:0;width:100%;height:100%">Page</button>`;
   const more: Partial<Record<Name, string>> = {
-    'goes-nowhere': `setTimeout(()=>location.href='/never?by-page',300)`,
-    'goes-empty': `setTimeout(()=>location.href='/empty?by-page',300)`,
-    'goes-next': `setTimeout(()=>location.href='/slow-next',300)`,
+    'goes-nowhere': `document.getElementById('b').onclick=()=>{location.href='/never?by-page'}`,
+    'goes-empty': `document.getElementById('b').onclick=()=>{location.href='/empty?by-page'}`,
+    'goes-next': `document.getElementById('b').onclick=()=>{location.href='/slow-next'}`,
     'in-unload': `addEventListener('beforeunload',()=>{location.href='/next'; const end=Date.now()+200; while(Date.now()<end);})`,
     again: `const h=e=>{e.preventDefault();e.returnValue='x';setTimeout(()=>{addEventListener('beforeunload',h=>{h.preventDefault();h.returnValue='x'})},0)};addEventListener('beforeunload',h);setInterval(()=>{onbeforeunload=e=>{e.returnValue='y';return 'y'}},10)`,
     pushes: `b1=document.getElementById('b');b1.onclick=()=>{for(let i=0;i<5;i++)history.pushState(0,'','?'+i)}`,
@@ -72,7 +72,7 @@ test.beforeAll(async () => {
       }, 600);
       return;
     }
-    if (bad) return send(200, `<title>Bad ${bad}</title>${button}${beat}${bad === 'worker' ? '' : hold}<script>${(more[bad] ?? '').replace('ORIGIN', site.origin)}</script>`);
+    if (bad) return send(200, `<title>Bad ${bad}</title>${button}${beat}${/^(worker|goes-)/.test(bad) ? '' : hold}<script>${(more[bad] ?? '').replace('ORIGIN', site.origin)}</script>`);
     if (path === '/framed') return send(200, `<title>Framed</title>${button}${beat}${hold}<script>document.getElementById('b').onclick=()=>setTimeout(()=>{const f=document.createElement('iframe');f.src='/bad-late-frame';document.body.append(f)},500)</script>`);
     if (path === '/agents') return send(200, '<title>Agents</title><h1>Agents</h1><label>Name <input></label><button>Press me</button>');
     if (path === '/fine-opener') return send(200, `<title>Fine opener</title>${button.replace('<button', '<button onclick="window.open(\'/bad-back\',\'\',\'width=400,height=300\')"')}`);
@@ -129,11 +129,12 @@ async function answeredOnceSeen(see: () => Promise<void>): Promise<void> {
   }
 }
 
-/** It's there, on screen, and drawn with `selector` in it. */
+/** It's there (in one of the tabs at that address), on screen, and drawn with `selector` in it. */
 async function drawn(app: ElectronApplication, url: string, selector: string): Promise<void> {
   await expect.poll(() => urls(app), { timeout: 15_000 }).toContain(url);
-  const look = `new Promise((d) => document.visibilityState === 'visible' && document.querySelector(${JSON.stringify(selector)}) ? requestAnimationFrame(() => requestAnimationFrame(() => d(true))) : d(false))`;
-  await expect.poll(() => app.evaluate(({ webContents }, [u, l]) => webContents.getAllWebContents().find((c) => c.getURL() === u)?.executeJavaScript(l) ?? false, [url, look] as const), { timeout: 15_000 }).toBe(true);
+  // Another tab's page isn't drawn: it never answers that, so it's a no.
+  const look = `new Promise((d) => { setTimeout(d, 500, false); if (document.querySelector(${JSON.stringify(selector)})) requestAnimationFrame(() => requestAnimationFrame(() => d(true))); })`;
+  await expect.poll(() => app.evaluate(async ({ webContents }, [u, l]) => (await Promise.all(webContents.getAllWebContents().filter((c) => !c.isDestroyed() && c.getURL() === u).map((c) => c.executeJavaScript(l) as Promise<boolean>))).some(Boolean), [url, look] as const), { timeout: 15_000 }).toBe(true);
 }
 /** A click of yours in the page at `url`, once it's there. */
 async function click(app: ElectronApplication, url: string): Promise<void> {
@@ -397,12 +398,12 @@ test('Peek, a popup window, a private window and a mini window', async () => {
       await expect(warningIn(shell)).toHaveCount(0);
     });
     await test.step('Peek', async () => {
-      await open(shell, '/links');
+      await open(shell, '/links?peek');
       const { windowId, tabId } = await where(shell);
       await dispatch(shell, { t: 'tab.pin', windowId, nodeId: tabId });
-      await drawn(app, `${site.origin}/links`, '#peek');
+      await drawn(app, `${site.origin}/links?peek`, '#peek');
       await answeredOnceSeen(async () => {
-        await clickLink(app, `${site.origin}/links`, '#peek');
+        await clickLink(app, `${site.origin}/links?peek`, '#peek');
         await click(app, `${site.other}/bad-peek`);
       });
       await goneUnder(app, shell, `${site.other}/bad-peek`);
