@@ -1,6 +1,6 @@
 /** What `permissions.request` is called with (#732, S24's checklist, C1, C8a, D1): what a yes would give, what a card says of it, or the error. */
 import { describe, expect, it } from 'vitest';
-import { accessLines, askedFor, canGive, givenTogether, NOT_GIVEN, NOT_LISTED, ownManifest, withGiven, type Ask, type Given } from '../src/extension-access';
+import { accessLines, askedFor, canGive, givenTogether, NOT_GIVEN, NOT_LISTED, ownManifest, TOO_MUCH, withGiven, type Ask, type Given } from '../src/extension-access';
 
 const OWN = {
   manifest_version: 3,
@@ -32,7 +32,7 @@ describe('askedFor', () => {
     ['all it has', { permissions: ['storage'], origins: ['https://have.example/*'] }, NOT_GIVEN, []],
     ['nothing', {}, NOT_GIVEN, []],
     ['nothing, as it can come through', { permissions: null, origins: undefined }, NOT_GIVEN, []],
-    ['…nor this', undefined, NOT_GIVEN, []],
+    ['every secure site, and an open one by name: both are said (Fable on #877)', { origins: ['https://*/*', 'http://a.example/*'] }, gives(['http://a.example/*', 'https://*/*']), ['Read and change everything on every site', 'Read and change a.example']],
   ])('%s', (_what, request, gives, says) => {
     const asked = askedFor(OWN, request);
     expect([fresh(asked), lines(asked)]).toEqual([gives, says]);
@@ -51,6 +51,15 @@ describe('askedFor', () => {
     ['a site among the permissions', { permissions: ['https://a.example/*'] }],
     ['no lists', { permissions: 'tabs' }],
     ['what isn’t a text', { origins: [{ toString: 'x' }] }],
+    ['a list in a list', { origins: [['https://a.example/*']] }],
+    // With neither list, it would be an ask for nothing, which is a yes (Fable on #877).
+    ['a text', 'tabs'],
+    ['a list', ['tabs']],
+    ['an empty list', []],
+    ['a number', 1],
+    ['true', true],
+    ['null', null],
+    ['nothing at all', undefined],
   ])('%s: Chrome’s error', (_what, request) => {
     expect(askedFor(OWN, request)).toEqual({ error: NOT_LISTED });
   });
@@ -61,6 +70,16 @@ describe('askedFor', () => {
     ['this computer’s files', { origins: ['https://a.example/*', 'file:///*'], permissions: ['bookmarks'] }, 'bookmarks, file:///*'],
   ])('%s: none of it, and the error says which', (_what, request, which) => {
     expect(askedFor(OWN, request)).toEqual({ error: `Chord can't give an extension this: ${which}` });
+  });
+
+  it('so much at once is refused, and none of it is read (S3 on #877)', () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `https://s${i}.example/*`);
+    expect((askedFor(OWN, { origins: many(999), permissions: ['tabs'] }) as Ask).fresh.sites).toHaveLength(999);
+    expect(askedFor(OWN, { origins: many(999), permissions: ['tabs', 'cookies'] })).toEqual({ error: TOO_MUCH });
+    const unread = new Proxy(many(1_001), { get: (list, key) => (key === 'length' ? list.length : expect.unreachable(`read: ${String(key)}`)) });
+    expect(askedFor(OWN, { origins: unread })).toEqual({ error: TOO_MUCH });
+    const path = (length: number) => ({ origins: [`https://a.example/${'x'.repeat(length - 18)}`] });
+    expect([fresh(askedFor(OWN, path(100_000))), askedFor(OWN, path(100_001))]).toEqual([gives(['https://a.example/*']), { error: TOO_MUCH }]);
   });
 
   it('only what’s new beside what it was given, and what that makes of it', () => {
