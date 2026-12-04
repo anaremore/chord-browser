@@ -3,12 +3,13 @@
  * your own CLIs it uses, what it may read without asking, sites it never
  * reads, and how long chats are kept.
  */
-import { DEFAULT_SETTINGS, ASSISTANT_PROVIDER_NAMES, ASSISTANT_READS_NOTHING, ASSISTANT_SCOPE_HINTS, ASSISTANT_SCOPE_NAMES, ASSISTANT_SCOPES, LOCAL_WARNING, modelSize, OLLAMA_DOWNLOAD, OLLAMA_MODELS, type AssistantKeep, type AssistantScope } from '@chord/core';
+import { DEFAULT_SETTINGS, ASSISTANT_PROVIDER_NAMES, ASSISTANT_READS_NOTHING, ASSISTANT_SCOPE_HINTS, ASSISTANT_SCOPE_NAMES, ASSISTANT_SCOPES, LOCAL_WARNING, modelSize, OLLAMA_DOWNLOAD, OLLAMA_MODELS, type AssistantKeep, type AssistantScope, type Platform } from '@chord/core';
 import type { AssistantProviderInfo, SettingsSnapshot } from '@chord/ipc';
 import { Check, X } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
 import { api } from './api';
 import { RadioGroup, ResetButton, Row, SectionHeader, Segmented, Switch } from './controls';
+import { Dictation } from './Dictation';
 import styles from './Settings.module.css';
 
 /** What the assistant can read, least to most: Settings' "Nothing", then the scopes a chat can also choose. */
@@ -24,7 +25,7 @@ function ollamaDescription(models: AssistantProviderInfo['models']): string {
   return `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer. Nothing you ask leaves it.`;
 }
 
-export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) {
+export function AssistantSettings({ snapshot, platform }: { snapshot: SettingsSnapshot; platform: Platform }) {
   const assistant = snapshot.settings.assistant;
   const [providers, setProviders] = useState<AssistantProviderInfo[]>([]);
   const [site, setSite] = useState('');
@@ -231,6 +232,8 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
           </div>
         </>
       )}
+
+      {snapshot.dictation && <Dictation settings={snapshot.settings} platform={platform} />}
 
       <h2 className={styles.groupTitle}>Chats</h2>
       <div className={styles.group}>

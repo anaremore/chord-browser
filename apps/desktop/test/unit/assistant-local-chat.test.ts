@@ -164,14 +164,18 @@ function setup(saved: { thread: AssistantThread; messages: AssistantMessage[] }[
   const of = (p: string) => (made as Fake[]).filter((s) => s.provider === p);
   /** Everything a cloud app was ever given. */
   const cloud = () => [...of('claude'), ...of('codex')].flatMap((s) => [...s.sent, s.resumeId ?? '']).join('\n');
-  const answer = async (p: string, text: string, status = 'done') => {
+  /** The app's answer and the end of its turn, with no wait for what Chord then does. */
+  const say = (p: string, text: string, status = 'done') => {
     const s = of(p).at(-1)!;
     s.events.onText(text);
     s.busy = false;
     s.events.onTurnEnd({ status, ...(status === 'error' ? { error: { kind: 'other', message: 'no' } } : {}) });
+  };
+  const answer = async (p: string, text: string, status = 'done') => {
+    say(p, text, status);
     await settle();
   };
-  return { store, threads, extra, start, of, cloud, answer };
+  return { store, threads, extra, start, of, cloud, say, answer };
 }
 /** Every service a test started, for `settle` to ask. */
 const started: { threads: Map<string, { thread: { id: string } | null; sending: boolean; streaming: unknown; queue: string[] }>; live: Map<string, { session: { busy: boolean } }> }[] = [];
@@ -582,6 +586,50 @@ describe('one card for one read of a long page', () => {
     t.store.dispatch({ t: 'tab.updated', nodeId: onScreen, url: 'https://elsewhere.example/' });
     await read(tab, true);
     expect(ran.map((r) => r.asks)).toEqual([true, true, false, false, true, true, true, true, true, true, true]);
+  });
+});
+
+describe('a tab with no page in it (#818)', () => {
+  it.each([
+    ['couldn’t be loaded', { error: { code: -105, url: 'https://on-screen.example/' } }, { error: null }],
+    ['crashed', { crashed: true }, { crashed: false }],
+    ['may be dangerous (Safe Browsing)', { threat: { kind: 'phishing', url: 'https://on-screen.example/', frameUrl: null } }, { threat: null }],
+    ['can’t be opened with its sandbox', { sandboxBlocked: true }, { sandboxBlocked: false }],
+  ])('one that %s isn’t read, offered or sent, on screen or added; it’s back as its page is', async (_what, gone, back) => {
+    const t = setup();
+    const app = t.start();
+    await app.inner.opened;
+    const onScreen = t.store.state.windows['w1']!.activeTab['c1']!;
+    const reading = async () => (await app.view()).attachments.map((a) => a.nodeId);
+    const offered = async () => (await app.view()).attachable.map((a) => a.nodeId);
+    await app.act({ do: 'attach', nodeId: t.extra });
+    expect(await reading()).toEqual([onScreen, t.extra]);
+
+    let pushes = 0;
+    (app.service as unknown as { schedulePush(): void }).schedulePush = () => void pushes++;
+    const pushed = (live: object, nodeId: string) => {
+      pushes = 0;
+      t.store.dispatch({ t: 'tab.live', nodeId, live });
+      return pushes > 0;
+    };
+    expect(pushed(gone, onScreen)).toBe(true);
+    expect(await reading()).toEqual([t.extra]);
+    expect(await offered()).toEqual([t.extra]);
+    expect(pushed(gone, t.extra)).toBe(true);
+    expect(await reading()).toEqual([]);
+    expect(await offered()).toEqual([]);
+    // What else changes in a tab all the time isn't the box's.
+    expect(pushed({ loading: true }, onScreen)).toBe(false);
+    expect(pushed({ loading: false }, onScreen)).toBe(false);
+    expect(pushed({ audible: true }, onScreen)).toBe(false);
+    await app.act({ do: 'send', text: 'What did you say before?' });
+    await settle();
+    expect(t.of('ollama')[0]!.sent.join()).toContain('What did you say before?');
+    expect(t.of('ollama')[0]!.sent.join()).not.toContain('.example');
+    await t.answer('ollama', 'This.');
+
+    expect(pushed(back, onScreen)).toBe(true);
+    expect(await reading()).toEqual([onScreen]);
   });
 });
 
@@ -1035,11 +1083,18 @@ describe('an import (or its Undo) while chats are open (#772)', () => {
     // The second's answer is being saved as another import lands: the third waits its turn, and is sent.
     let next = () => {};
     const saving = new Promise<void>((r) => (next = r));
+    let asked = () => {};
+    const underWay = new Promise<void>((r) => (asked = r));
     own.persistence.assistant = async (op) => {
-      if (op.op === 'saveMessage' && op.message!.body.role === 'assistant') await saving;
+      if (op.op === 'saveMessage' && op.message!.body.role === 'assistant') {
+        asked();
+        await saving;
+      }
       return real(op);
     };
-    await t.answer(provider, 'Two.');
+    // Not `answer`: its wait for rest can't end while the save is held, and so ran to its cap, 4.6 s on Windows.
+    t.say(provider, 'Two.');
+    await underWay;
     await app.service.importChanged();
     next();
     own.persistence.assistant = real;
