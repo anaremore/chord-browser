@@ -102,7 +102,7 @@ vi.mock('@chord/chrome-extensions', () => ({
       super();
       this.engine = session.extensions;
     }
-    getActionState = () => ({ actions: [] });
+    getActionState = () => ({ actions: [] }); loadAgain = async (_id: string, load: () => Promise<unknown>) => ({ loaded: await load(), bringBack: async () => [] }); permissionsChanged() {}
     dispatchRuntimeInstalled = (id: string) => this.engine.hear(id);
     addTab() {}
     selectTab() {}

@@ -49,6 +49,7 @@ describe('around an extension’s load (#471 r1)', () => {
       loading: new Set(),
       comingBack: new Map(),
       unloadable: new Set(),
+      untold: new Map(),
       turns: new ExtensionQueue(() => 60_000, () => undefined),
       starting: false,
       sync: vi.fn(),

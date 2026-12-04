@@ -72,6 +72,18 @@ export declare class ExtensionRouter {
     permissions?: {
         has(extensionId: string, permission: chrome.runtime.ManifestPermissions): boolean;
     };
+    /** Chord (#732): extensions taken out and loaded again in one go, as they're given more or have it taken back. */
+    private loadingAgain;
+    private goneCallbacks;
+    /** Chord: told as an extension is gone, for what it had set to go with it. Not as it's only being loaded again. */
+    onGone(callback: (extensionId: string) => void): void;
+    isLoadingAgain(extensionId: string): boolean;
+    /**
+     * Chord (#732): `load` takes an extension out and loads it again. What it set (its menus, its button, `storage.session`, what its open pages listen
+     * for) is kept through that, for this one load: if the extension isn't there at the end, all of it goes.
+     */
+    keepThrough<T>(extensionId: string, load: () => Promise<T>): Promise<T>;
+    private gone;
     /**
      * Collection of all extension hosts in the session.
      *

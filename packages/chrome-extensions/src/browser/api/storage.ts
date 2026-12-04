@@ -29,13 +29,12 @@ export class StorageAPI {
       },
     })
 
-    const sessionExtensions = ctx.session.extensions || ctx.session
-    sessionExtensions.on('extension-unloaded', (_event, extension) => {
-      this.openToContent.delete(extension.id)
-      const sessionArea = this.sessionAreas.get(extension.id)
+    ctx.router.onGone((extensionId) => {
+      this.openToContent.delete(extensionId)
+      const sessionArea = this.sessionAreas.get(extensionId)
       if (sessionArea) {
         sessionArea.resetCache()
-        this.sessionAreas.delete(extension.id)
+        this.sessionAreas.delete(extensionId)
       }
     })
   }

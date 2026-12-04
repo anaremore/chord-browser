@@ -152,18 +152,25 @@ listens again for what the page listened for. Everything in it is the extension'
 - **An API that came with the yes is added** (`cookies`, `notifications`, `webNavigation`, `contextMenus`, native messaging), and the library
   makes those, not the frame.
 - **Only for extensions that can ask:** pages of a V3 extension that lists something optional. No other page's listeners are wrapped.
-- **A page that can't be brought back is left as it is:** one whose own rules allow no frames, or one that doesn't answer within 3 s. Chord
+- **A page that can't be brought back is left as it is:** one that doesn't answer in time, say. One whose own rules allow no frames is brought back too, as
+  an extension's own frame isn't asked about (measured). Chord
   never reloads an extension's page by itself, because it can hold a half-written note. A toast offers *Reload*.
 - The popup stays open while the card is up, though the focus leaves it.
-- **The messages such a page sends** come from the hidden frame, so `sender.url` may be the frame's address and not the page's. The slice
-  measures that. If it's so, the library puts the page's own address there, or it's a stated limit.
+- **The messages such a page sends** come from the hidden frame, and `sender.url` is the frame's address (measured; only the page Chromium makes itself has living
+  APIs, no empty frame does). So the frame's address has the page's in it, and the library gives whoever of the extension hears it the page's, and frame 0.
+  A content script still sees the frame's. **A limit:** a worker that answers with `tabs.sendMessage(tab, …, { frameId: sender.frameId })` doesn't reach such a page, as what
+  listens is in the hidden frame (measured). Without `frameId`, or with `documentId`, it does. So do ports and the message's own answer.
+- **A page that was loaded again meanwhile,** or opened after its extension was taken out, has living APIs of its own, and is left alone.
+- **It says again what it listens for** as it's brought back. If the extension went in an ordinary way before that (an update, a reload of its own), its pages were cut off and
+  Chord had forgotten that.
 
 **The library keeps, through that load only:** `storage.session` and who may read it, menu items, the button's badge, icon and
-title, and what open pages listen for.
+title, and what open pages listen for. What was set with a permission that's gone by then goes with it: its menu items do, and a page's events of an API that was
+taken back, so an API that's given again is as in a page that's just opened.
 
 **What's lost:** what the worker kept in memory, its open ports and answers on their way, and a running native host. Chromium stops
 an idle worker by itself too, so an extension has to cope with most of that. If the *worker* asked, the code after the question
-doesn't go on. It hears `onAdded`.
+doesn't go on. It hears `onAdded`, once its worker is up, however long that takes. Its pages hear it then too.
 
 **Its scripts in open tabs stop** until each tab reloads. That already happens at every update, unseen. After a yes you're right
 there, so **a toast comes whenever it had scripts in any open tab**. With one such tab it's the approved one, with that tab's site:
@@ -173,7 +180,8 @@ runs by itself on a site it was just given works at once (measured).
 ## Taking it back
 
 - ***Remove* in Settings,** with Undo. **The other way round from a yes:** the record first, on the disk, and then the load. A crash between
-  them leaves less. It then hears `onRemoved`.
+  them leaves less. It then hears `onRemoved`. If it was loading itself again just then, nothing of it was there to hear, so it's told once it's back with its
+  worker up, and not of what it's been given again since.
 - **By the extension itself** (`permissions.remove`): the record at once, and what Chord's library checks. It isn't loaded again for that, so
   Chromium's part goes at its next load, at the latest when Chord starts. It's the extension giving something up, so nothing is lost by that.
 - **Only what you allowed while using it.** What its manifest requires goes with the extension.
