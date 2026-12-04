@@ -138,8 +138,6 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
   useEffect(() => {
     let last = '';
     let long: ReturnType<typeof setTimeout> | undefined;
-    /** How often words have come as you talk. */
-    let came = 0;
     /** `text` in place of what's from `from` to `to` in the box, as typing does it, so one Undo takes it out. Not while you're typing somewhere else by now: that keeps the keyboard, and the words are in the box's text. */
     const write = (box: HTMLTextAreaElement, from: number, to: number, text: string, after: string) => {
       const { value } = box;
@@ -190,11 +188,10 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       // Stopped isn't done, and it isn't said twice: whoever stopped it knows.
       if (sign.is === 'off' && settle() && !sign.stopped) announce('Done');
       if (sign.is === 'failed') settle();
-      if (sign.is === 'asking') came = 0;
       if (sign.is === 'asking' || sign.is === 'off') goesOn.current = null;
       setShown(sign.is === 'failed' ? sign : sign.is === 'listening' ? { is: 'listening', soon, slow, waits } : sign.is === 'working' ? { is: 'working', slow } : { is: sign.is !== 'off' ? sign.is : slow ? 'slow' : sign.left ? 'left' : 'off' });
     });
-    const offWords = api.dictation.onWords(({ text, how, period }) => {
+    const offWords = api.dictation.onWords(({ text, how, period, n }) => {
       const box = input.current;
       if (!box) return;
       const { selectionStart: from, selectionEnd: to, value } = box;
@@ -218,7 +215,7 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       show(next);
       // Now, and not at the end: the panel may close the next moment, or Chord.
       keepIn(withWords(next), next.chat);
-      if (how === 'more') void api.dictation.has(++came);
+      if (how === 'more') void api.dictation.has(n);
     });
     // One you asked for has come, with the card open or not.
     let before: SpeechModelsView | null = null;

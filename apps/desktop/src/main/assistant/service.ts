@@ -1610,11 +1610,12 @@ export class AssistantService {
   /**
    * What you said in a chat whose box had gone by the time it was written down (dictation, #861): they're at the end of that chat's unsent text. A box that shows
    * the chat by now gets them too (`late`). `chat`: as `chatIn` says it.
-   * False: there was no room for all of them.
+   * False: they aren't all there. Nothing's said about a chat you deleted.
    */
   dictated(chat: string, words: LateWords): boolean {
     const key = this.drafts.keyOf(chat);
-    if (!key || this.gone.has(key)) return true;
+    if (key === undefined) return false;
+    if (key === null || this.gone.has(key)) return true;
     const all = this.drafts.dictated(key, words);
     void this.savePanel();
     this.schedulePush();
@@ -2666,12 +2667,13 @@ export class AssistantService {
     for (const id of [...this.live.keys()]) this.end(id);
     // What's still being written down is nobody's any more.
     this.showing.clear();
+    // Before the first wait: a view that's built meanwhile makes new chats, and those are yours to dictate in.
+    this.drafts.clear();
     const removed = (await this.persistence.assistant({ op: 'deleteAll' }).catch(() => ({ removed: [] }))).removed ?? [];
     this.leaveChats(removed);
     await rm(join(this.root, 'images'), { recursive: true, force: true }).catch(() => {});
     this.thumbs.clear();
     this.recent.clear();
-    this.drafts.clear();
     void this.savePanel();
     this.schedulePush();
   }

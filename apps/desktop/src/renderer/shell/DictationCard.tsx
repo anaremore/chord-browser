@@ -236,6 +236,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       </>,
       { under: terms(true) },
     );
+  const neither = view.unwritten && unwritten(view.unwritten);
   return part(
     'Talk instead of typing',
     <>
@@ -243,7 +244,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       <p id={what}>
         It needs a speech model first: a <b>{way.size}</b> download from Hugging Face, once. {memory}
       </p>
-      {view.unwritten && <p>{unwritten(view.unwritten)}</p>}
+      {neither && <p>{neither}</p>}
       {view.short !== null && <p>{shortOfMemory(view.short)}</p>}
     </>,
     <>

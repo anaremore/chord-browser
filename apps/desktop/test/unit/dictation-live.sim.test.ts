@@ -30,6 +30,8 @@ interface Talk {
   lagging: boolean;
   /** How many of the words in its box are saved: they outlive a window that goes. */
   saved: number;
+  /** The number of the last that came there. */
+  n: number;
   /** What each step says and whether there's speech in it: the same however often it's written down. */
   steps: Map<number, Written>;
   /** In the box, by step. */
@@ -80,7 +82,7 @@ async function run(sim: Sim): Promise<void> {
     {
       may: () => true,
       capture: (heard) => {
-        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, written: new Set(), behind: 0, paced: false, takes: rng.pick([[100], [100, 900], [100, 1500, 5000]]), lagging: false, saved: 0, steps: new Map(), box: [], ended: null, alone: false, stays: false, away: null, late: null, failed: false };
+        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, written: new Set(), behind: 0, paced: false, takes: rng.pick([[100], [100, 900], [100, 1500, 5000]]), lagging: false, saved: 0, n: 0, steps: new Map(), box: [], ended: null, alone: false, stays: false, away: null, late: null, failed: false };
         talks.push(talk);
         return { finish: () => undefined, close: () => void (talk.closed = true) };
       },
@@ -145,7 +147,7 @@ async function run(sim: Sim): Promise<void> {
         if (sign.is === 'off') signs.delete(place.window);
         else signs.set(place.window, sign);
       },
-      put: (place, text, how) => {
+      put: (place, text, how, _, n = 0) => {
         if (rng.chance(throws)) throw new Error('no box');
         log(`  ${how}: ${text}`);
         const talk = talks.at(-1)!;
@@ -154,13 +156,14 @@ async function run(sim: Sim): Promise<void> {
         check(['listening', 'working'].includes(is(place.window)), `put while it’s ${is(place.window)}`);
         check(how === 'more', 'step by step');
         check(!talk.alone, 'shown, and you aren’t in its window');
+        talk.n = n;
         for (const word of text.trim().split(' ')) {
-          const [who, n] = word.split('.').map(Number) as [number, number];
+          const [who, step] = word.split('.').map(Number) as [number, number];
           check(who === talks.length - 1, `another’s words: ${word}`);
-          check(n > (talk.box.at(-1) ?? -1), `${n} once, and in order`);
-          check(counts(talk, n), `${n} has no speech near it`);
-          for (let before = (talk.box.at(-1) ?? -1) + 1; before < n; before++) check(!talk.steps.get(before)!.text || !counts(talk, before), `${before} was left out before ${n}`);
-          talk.box.push(n);
+          check(step > (talk.box.at(-1) ?? -1), `${step} once, and in order`);
+          check(counts(talk, step), `${step} has no speech near it`);
+          for (let before = (talk.box.at(-1) ?? -1) + 1; before < step; before++) check(!talk.steps.get(before)!.text || !counts(talk, before), `${before} was left out before ${step}`);
+          talk.box.push(step);
         }
       },
       tidies: () => true,
@@ -238,7 +241,9 @@ async function run(sim: Sim): Promise<void> {
       const now = talks.at(-1);
       if (!now || now.away) return;
       now.saved = now.box.length;
-      dictation.has(now.place.window, now.box.length);
+      dictation.has(now.place.window, now.n);
+      // One of the last dictation's, which comes late.
+      if (rng.chance(0.2)) dictation.has(now.place.window, talks.at(-2)?.n ?? 0);
     }],
     ['done', () => dictation.done(window())],
     ['a busy computer: you’re done, and the sound comes late, its first too', () => {

@@ -221,14 +221,14 @@ export class DictationService {
             if (sign.is !== 'listening' && sign.is !== 'working') deps.changed();
           }
         },
-        put: (place, text, how, period) => {
+        put: (place, text, how, period, n = 0) => {
           const contents = shellOf(place);
           if (deps.chat(place.window) !== place.chat) throw new Error('another chat is open');
-          send(contents, 'dictation:words', { text, how, period });
+          send(contents, 'dictation:words', { text, how, period, n });
         },
         coming: () => DICTATION_KINDS.some((kind) => ['fetching', 'making'].includes(models.states[kind].is)),
         takeBack: (place) => {
-          if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back', period: false });
+          if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back', period: false, n: 0 });
         },
         keep: (place, words) => deps.keep(place.chat, words),
         lost: (place, why) => deps.lost(place.window, why),
@@ -266,6 +266,7 @@ export class DictationService {
 
   /** The box's card is shown, for the model you want. The press that did it is used up, here and in the preload: it downloads nothing. */
   private card(windowId: string): 'model' {
+    this.toldDamaged = this.wantsDamaged();
     const shell = this.deps.window(windowId)?.shell.webContents;
     if (shell) this.deps.presses.take(shell);
     return 'model';
@@ -273,10 +274,12 @@ export class DictationService {
 
   /** There's no model to write it down with, or the one you want was damaged, and you haven't been told. */
   private needsCard(): boolean {
-    const damaged = this.modelStates[this.deps.wants()].is === 'damaged';
-    const tell = damaged && !this.toldDamaged;
-    this.toldDamaged = damaged;
-    return tell || this.deps.model() === null;
+    this.toldDamaged &&= this.wantsDamaged();
+    return (this.wantsDamaged() && !this.toldDamaged) || this.deps.model() === null;
+  }
+
+  private wantsDamaged(): boolean {
+    return this.modelStates[this.deps.wants()].is === 'damaged';
   }
 
   /** `model`: the box's card is shown (`card`). */
@@ -369,9 +372,9 @@ export class DictationService {
     this.session.focus(windowId);
   }
 
-  /** The box has saved its text with so many of the words that went there as you talk. */
-  has(windowId: string, times: number): void {
-    this.session.has(windowId, times);
+  /** The box has saved its text with the words that went there as you talk, as far as number `n`. */
+  has(windowId: string, n: number): void {
+    this.session.has(windowId, n);
   }
 
   /** Its window closed, or its shell crashed or loads again. */
