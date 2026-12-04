@@ -29,10 +29,12 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { send } from '../ipc';
 import { onlyOwnLoads } from '../own-loads';
 import type { AppWindow } from '../window';
+import { AddCards } from './adding';
 import { extensionIdFrom } from './crx';
 import { HeldUpdates, type UpdateOutcome } from './held';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { openableFrom } from './links';
+import { packageName } from './package-name';
 import { ExtensionPopup } from './popup';
 import { ExtensionQueue } from './queue';
 import { writeRulesOnly } from './rules-only';
@@ -116,8 +118,8 @@ export interface ExtensionsDeps {
   toast(windowId: WindowId, message: string, action?: Toast['action'], id?: string): boolean;
   /** The windows' cards may have changed (a held update's). */
   cardsChanged(): void;
-  /** This window in front, and the keyboard in its cards. */
-  showCard(windowId: WindowId): void;
+  /** This window in front, if you're in Chord. `keyboard`: and that in its cards. */
+  showCard(windowId: WindowId, keyboard: boolean): void;
   openSettings(section: string): void;
   /** What's been dispatched so far is on the disk: false if it can't be written now. */
   saved(): Promise<boolean>;
@@ -178,7 +180,7 @@ const folderHasRulesets = (dir: string): boolean => {
 function manifestIcon(dir: string, manifest: ManifestShape, px: number): string | null {
   const icons = Object.entries(manifest.icons ?? {})
     .map(([s, path]) => [Number(s), path] as const)
-    .filter(([s]) => Number.isFinite(s))
+    .filter((icon): icon is [number, string] => Number.isFinite(icon[0]) && typeof icon[1] === 'string')
     .sort((a, b) => a[0] - b[0]);
   const pick = icons.find(([s]) => s >= px) ?? icons.at(-1);
   if (!pick) return null;
@@ -224,6 +226,8 @@ export class Extensions {
   private readonly barSent = new Map<WindowId, string>();
   private readonly iconCache = new Map<string, string | null>();
   private readonly installing = new Map<string, Promise<InstallResult>>();
+  /** Those of them you said no to. */
+  private readonly declined = new Set<string>();
   /**
    * Updates in flight (by extensionKey). Reconcile leaves these alone, and an
    * install of the same extension (removed, then added again) waits for it:
@@ -250,6 +254,8 @@ export class Extensions {
 
   /** Updates that ask for more than you agreed to (#591). */
   readonly held: HeldUpdates;
+  /** Ones you're adding, until you've said yes (#591). */
+  readonly adding: AddCards;
 
   /** When each session's extensions have their content scripts: what its pages wait for (#714). */
   private readonly scripts: ScriptsReady;
@@ -266,8 +272,22 @@ export class Extensions {
       hasFocus: (windowId) => deps.windowById(windowId)?.window.isFocused() ?? false,
       toast: (windowId, id, message, action) => deps.toast(windowId, message, action, id),
       cardsChanged: () => deps.cardsChanged(),
-      show: (windowId) => deps.showCard(windowId),
+      // You asked for it, so the keyboard is its to answer with.
+      show: (windowId) => deps.showCard(windowId, true),
       update: (e, allowed) => this.updateHeld(e, allowed),
+    });
+    this.adding = new AddCards({
+      windowFor: (profileId) => this.windowOfProfile(profileId),
+      isNormal: (windowId) => deps.windowById(windowId)?.isPrivate === false,
+      hasChord: (profileId) => this.hasChord(profileId),
+      chordOf: (profileId) => {
+        const chords = Object.values(deps.state().chords).filter((c) => c.profileId === profileId);
+        return chords.length === 1 ? chords[0]!.name : null;
+      },
+      cardsChanged: () => deps.cardsChanged(),
+      // It comes a while after your click, so what you're typing goes on.
+      show: (windowId) => deps.showCard(windowId, false),
+      openStore: (windowId, id) => deps.dispatch({ t: 'tab.open', windowId, url: `https://chromewebstore.google.com/detail/${id}` }),
     });
   }
 
@@ -537,6 +557,7 @@ export class Extensions {
     this.barSent.delete(windowId);
     this.popups.get(windowId)?.close();
     this.held.windowClosed(windowId);
+    this.adding.windowClosed(windowId);
   }
 
   barState(w: AppWindow): ExtensionsBarState {
@@ -629,6 +650,10 @@ export class Extensions {
       this.deps.dispatch({ t: 'tab.open', windowId: w.id, url });
       w.window.focus();
     }
+  }
+
+  private hasChord(profileId: string): boolean {
+    return Object.values(this.deps.state().chords).some((c) => c.profileId === profileId);
   }
 
   /** A normal window that shows a chord of this profile, the last used first; else the last used one. */
@@ -910,19 +935,25 @@ export class Extensions {
     const existing = this.deps.state().extensions[key];
     if (existing) return Promise.resolve({ ok: true, name: existing.name });
     const running = this.installing.get(key);
-    if (running) return running;
+    // You said no to that one, and its files are still going: asked for anew once they're gone.
+    if (running && this.declined.has(key)) return running.then(() => this.install(profileId, input, windowId));
+    if (running) {
+      this.adding.again(profileId, id);
+      return running;
+    }
     const updating = this.updating.get(key);
     const task = (updating ? within(updating.catch(() => null), this.deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS) : Promise.resolve())
-      .then(() => this.installFromStore(profileId, id))
-      .then((record): InstallResult => ({ ok: true, name: record.name }))
+      .then(() => this.installFromStore(profileId, id, windowId))
+      .then((record): InstallResult => (record ? { ok: true, name: record.name } : { ok: false, error: '', canceled: true }))
       .catch((error: unknown): InstallResult => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
       .then((result) => {
         this.installing.delete(key);
+        this.declined.delete(key);
         // Removed while it was being added, then Undo: reconcile left it to this, which is over (#686).
         this.reconcile();
         this.sync();
         this.deps.changed();
-        if (windowId) this.deps.toast(windowId, result.ok ? `Added ${result.name}` : `Couldn’t add the extension: ${result.error}`);
+        if (windowId && (result.ok || !result.canceled)) this.deps.toast(windowId, result.ok ? `Added ${result.name}` : `Couldn’t add the extension: ${result.error}`);
         return result;
       });
     this.installing.set(key, task);
@@ -930,27 +961,54 @@ export class Extensions {
     return task;
   }
 
-  private async installFromStore(profileId: string, id: string): Promise<InstalledExtension> {
+  /** Null if you didn't want it, once you saw what it asks for. */
+  private async installFromStore(profileId: string, id: string, windowId?: WindowId): Promise<InstalledExtension | null> {
     const [info] = await this.deps.webStore.check([{ id }]);
     if (!info || info.status !== 'ok' || !info.version || !info.codebase) {
       throw new Error(storeSaid(info?.status));
     }
     const path = await this.unpackFromStore(profileId, id, info.version, await this.deps.webStore.download(info), info.sha256);
-    const record = await this.turns.run(extensionKey(profileId, id), async () => {
+    return this.addUnpacked(profileId, id, info.version, path, windowId);
+  }
+
+  /** You're asked, with nothing of it loaded yet. Then it's in, agreed to with what the card showed. */
+  private async addUnpacked(profileId: string, id: string, version: string, path: string, windowId?: WindowId): Promise<InstalledExtension | null> {
+    const key = extensionKey(profileId, id);
+    const manifest = readManifest(path);
+    const asks = requiredAccess(manifest);
+    let add = false;
+    try {
+      add = await this.adding.ask({ profileId, id, name: packageName(path, manifest), icon: manifestIcon(path, manifest, ACTION_ICON_PX), asks }, windowId);
+    } finally {
+      if (!add) {
+        this.declined.add(key);
+        await this.removeFolder(path);
+      }
+    }
+    if (!add) return null;
+    const record = await this.turns.run(key, async () => {
       const host = this.host(profileId, true)!;
-      // Undo, as it was downloaded again: the one that's back makes way.
+      // Undo, as its card waited for you, and that one is as new, or has been updated since: it stays as it is.
+      const back = this.deps.state().extensions[key];
+      if (back && !isNewerVersion(version, back.version)) {
+        await this.removeFolder(path);
+        return back;
+      }
+      // An older one that's back makes way.
       if (host.get(id)) host.unload(id);
       let ext: Electron.Extension;
       let rulesets: InstalledExtension['rulesets'];
       try {
-        rulesets = await this.presetRulesets(host, id, info.version!, path, null);
+        // The card can wait for long, and another program on this computer can change files.
+        if (JSON.stringify(readManifest(path)) !== JSON.stringify(manifest)) throw new Error('Its files changed while Chord was asking you. Try again.');
+        rulesets = await this.presetRulesets(host, id, version, path, null);
         ext = await host.load(path, id);
       } catch (error) {
         await this.removeFolder(path);
         throw error;
       }
       const now = Date.now();
-      const added: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, ...(rulesets ? { rulesets } : {}), access: agreedTo(requiredAccess(readManifest(path))), pinned: true, installedAt: now, updatedAt: now };
+      const added: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, ...(rulesets ? { rulesets } : {}), access: agreedTo(asks), pinned: true, installedAt: now, updatedAt: now };
       this.deps.dispatch({ t: 'extension.record', extension: added });
       return added;
     });
@@ -983,6 +1041,7 @@ export class Extensions {
       await this.removeFolder(path);
       throw error;
     } finally {
+      // From here on it's on the disk, and so taken (extensionFolder).
       this.unpacking.delete(path);
     }
     return path;
@@ -1223,7 +1282,7 @@ export class Extensions {
       // can ask for something else, or for nothing.
       if (this.deps.state().extensions[key]?.access?.held?.version === info.version) continue;
       // Removed (or changed) since the check began, being installed again, or an earlier update of it still running: skip it.
-      if (!this.stillCurrent(e) || this.installing.has(key) || this.updating.has(key)) continue;
+      if (!this.stillCurrent(e) || this.updating.has(key)) continue;
       try {
         if ((await this.getUpdate(e, info, null)) === 'in') updated++;
       } catch (error) {
@@ -1461,7 +1520,7 @@ export class Extensions {
     if (this.starting) return;
     for (const e of Object.values(this.deps.state().extensions)) {
       const key = extensionKey(e.profileId, e.id);
-      if (this.unloadable.has(key) || this.comingBack.has(key) || this.loading.has(key) || this.installing.has(key) || this.updating.has(key)) continue;
+      if (this.unloadable.has(key) || this.comingBack.has(key) || this.loading.has(key) || this.updating.has(key)) continue;
       if (this.host(e.profileId, true)!.get(e.id)) continue;
       this.loading.add(key);
       void this.turns.run(key, () => this.loadInstalled(key)).finally(() => {

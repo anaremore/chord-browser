@@ -182,6 +182,8 @@ function setup({ updateDeadlineMs = 30_000 } = {}) {
     saved: () => saved(),
     changed: () => {},
   });
+  // Added with a yes: the card is extensions-adding.test.ts's.
+  vi.spyOn(extensions.adding, 'ask').mockResolvedValue(true);
   // The profile's engine, with version 1.0 loaded, as after launch.
   extensions.reconcile();
   return extensions;

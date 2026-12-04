@@ -62,7 +62,7 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | C9 | Two small ones that are a lot together (`cookies` with one bank; `scripting` alone, then a site) | `cookies` is *Use your sign-ins*, with the sites it has. A permission with no meaning of its own gets it as a site is given, and the card for the site says *Read and change* | unit |
 | C10 | The extension's name: long, with a line break, turned around, or written as a sentence (*Nothing. Press Allow*) or as a site's | One line, cut to 45 characters, control and direction characters taken out, in its own direction, and in the name's style. No more than two accents on a letter, and no blank that's a letter. What else is the extension's own (a pattern, a permission's name) is given apart from Chord's words, so a closing quote in it closes nothing: the card sets it in its own style. The card always says under it *You clicked something in it that needs this*. The buttons don't contain it | unit, E2E |
 | C11 | Its name or icon is a copy of a known extension's | *From the Chrome Web Store* opens its page there. Chord can't know which is the real one. A stated limit | none |
-| C12 | `__MSG_name__` changes the name with the language | Adding: read from the package in Chord's language. After that: the loaded extension's | unit |
+| C12 | `__MSG_name__` changes the name with the language | Adding: read from the package as Chromium will. After that: the loaded extension's | unit |
 | C13 | A manifest key that isn't a permission gives a site away: `externally_connectable` | It lets websites send the extension messages. It gives the extension nothing of theirs but what they send (read). Not listed | none |
 | C14 | `web_accessible_resources` | Websites can load its files, and see that it's there. It gives the extension nothing. Not listed, as in Chrome | none |
 | C15 | `chrome_url_overrides`, `chrome_settings_overrides` | They do nothing: `chrome://newtab` doesn't load (measured), and Chord's new tab, home page and search stay Chord's | none: if an Electron makes them work, this is *more* |
@@ -133,6 +133,21 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | F17 | A permission that starts to work in a later Chord counts as agreed, for an extension from before | What each extension has is written down the first time this Chord starts, by the names as they are that day | unit |
 | F18 | A card in a private window, or one nobody asked for | Only your *Review* opens it, in a normal window of that profile, or the last one used if none shows that profile | unit |
 | F19 | A key held down on *Review* presses a button of the card | *Keep the old version* has the keyboard, and a key's repeats press nothing | E2E |
+
+## F2. Adding one
+
+| | What could go wrong | What stops it | Test |
+| --- | --- | --- | --- |
+| H1 | Some of it runs, or its rules are set, before you've said yes | It's only downloaded, checked and unpacked. Its turn, which is where anything of it is loaded, comes after *Add* | unit; simulation: nothing runs that wasn't said yes to; E2E |
+| H2 | What's added isn't what the card showed: the store has another version by then | What was unpacked is what's shown and what's loaded. Its list is read once, and is what you've agreed to | unit |
+| H3 | The card comes seconds after your click, over what you're typing or about to click | It never takes the keyboard: it's announced, and F6 goes to it. It takes no clicks for a moment, as any card that comes | E2E: typing goes on in the page |
+| H4 | It's never answered: the window closes, or Chord quits | That's a no. The files go, at the latest as Chord starts again | unit |
+| H5 | It's asked for twice, or for another profile meanwhile, and one unpacks over the other's files | One Add of an extension in a profile at a time. A folder is kept from the unpack until it's in, or not | unit |
+| H6 | The name on the card isn't the one it'll have: `__MSG_name__` | Read from the package's own messages in English, then in its default language, as Chromium does in Electron (measured). Cleaned and cut. `default_locale` is the extension's text, so it's only ever a folder's name | unit: each way, and a path in `default_locale` |
+| H7 | Cancel, then *Undo* of one removed before, or the other way round | The card's no removes only the files it unpacked | unit, simulation |
+| H8 | *Undo*, and that one is updated, as the card waits: *Add* puts an older version in its place | It stays, unless the card's is newer | unit; found by the simulation |
+| H9 | The chord it's to be added to is deleted, or has another's sign-ins by the time you press *Add*: it's installed for nobody | The card goes with the chord, as a no | unit |
+| H10 | Another program changes its files while the card waits | Its manifest is read again in its turn, and a different one isn't added. Between that look and its load, and in its other files, it's not defended against: such a program can do worse (D5) | unit |
 
 ## G. Profiles, private windows, agents
 

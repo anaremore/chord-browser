@@ -608,7 +608,7 @@ export interface ExtensionsBarState {
 }
 
 /** How an install went. */
-export type InstallResult = { ok: true; name: string } | { ok: false; error: string };
+export type InstallResult = { ok: true; name: string } | { ok: false; error: string; canceled?: true };
 
 const extensionId = z.string().regex(/^[a-p]{32}$/);
 
@@ -617,6 +617,18 @@ export interface PermissionPrompt {
   id: number;
   host: string;
   permissions: SitePermission[];
+}
+
+/** Adding an extension (#591): what it asks for, in the words of core's extension-access.ts, before anything of it runs. */
+export interface ExtensionAddCard {
+  id: number;
+  name: string;
+  icon: string | null;
+  /** The chord it's added to, if that one alone has these sign-ins. */
+  chord: string | null;
+  lines: AccessLine[];
+  /** Something in it is a lot: then *Cancel* is the highlighted button. */
+  lot: boolean;
 }
 
 /** An extension's update that asks for more than you agreed to (#591): what's new in it, in the words of core's extension-access.ts. */
@@ -1034,6 +1046,7 @@ export interface PopoverState {
   find: FindState | null;
   permission: PermissionPrompt | null;
   appLink: AppLinkPrompt | null;
+  extensionAdd: ExtensionAddCard | null;
   extensionUpdate: ExtensionUpdateCard | null;
   share: SharePrompt | null;
   auth: AuthPrompt | null;
@@ -2256,9 +2269,11 @@ export const invokeChannels = {
     request: z.object({ id: z.number().int().min(1), decision: z.enum(['allow', 'block', 'dismiss']) }),
     response: z.void(),
   },
-  /** A link to another program: open it, or not now (or just OK, with no program for it). Main has its address. */
+  /** The answer to the card as you add an extension. `store` opens its page in the Chrome Web Store, and the card stays. */
+  'extensionAdd:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), answer: z.enum(['add', 'cancel', 'store']) }), response: z.void() },
   /** The answer to a held update's card: *Update*, or *Keep the old version*. */
   'extensionUpdate:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), update: z.boolean() }), response: z.void() },
+  /** A link to another program: open it, or not now (or just OK, with no program for it). Main has its address. */
   'appLink:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), open: z.boolean() }), response: z.void() },
   /**
    * A sign-in box's answer: what was typed, a saved sign-in by its place in the box's `accounts` (main sends its
@@ -2841,6 +2856,7 @@ export interface PopoverApi {
   };
   permission: { respond(id: number, decision: 'allow' | 'block' | 'dismiss'): Promise<void> };
   appLink: { respond(id: number, open: boolean): Promise<void> };
+  extensionAdd: { respond(id: number, answer: 'add' | 'cancel' | 'store'): Promise<void> };
   extensionUpdate: { respond(id: number, update: boolean): Promise<void> };
   /** The screen-share picker: a source to share (or SYSTEM_SHARE_SOURCE, the system's picker), or null to cancel. */
   share: { respond(id: number, sourceId: string | null, audio: boolean): Promise<void> };

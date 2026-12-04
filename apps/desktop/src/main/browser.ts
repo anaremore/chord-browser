@@ -1013,13 +1013,16 @@ export class Browser {
       ensureTab: (nodeId) => this.tabs.ensure(nodeId)?.webContents,
       toast: (windowId, message, action, id) => this.windows.get(windowId)?.toast({ id: id ?? `extension:${Date.now()}`, message, ...(action ? { action } : {}) }) ?? false,
       cardsChanged: () => this.syncPopovers(),
-      showCard: (windowId) => {
+      showCard: (windowId, keyboard) => {
         const w = this.windows.get(windowId);
         if (!w) return;
-        if (w.window.isMinimized()) w.window.restore();
-        w.window.focus();
-        // You asked for it, so the keyboard is its to answer with.
-        w.focusPopover();
+        // Never over another program you've gone to meanwhile. In front already: left alone, or the keyboard could move within it.
+        const front = BaseWindow.getFocusedWindow();
+        if (front && front !== w.window) {
+          if (w.window.isMinimized()) w.window.restore();
+          w.window.focus();
+        }
+        if (keyboard) w.focusPopover();
       },
       openSettings: (section) => this.openSettings(section),
       saved: () => options.saved(),
@@ -1177,6 +1180,7 @@ export class Browser {
       if (change.patches.some((p) => p.path[0] === 'chords' || (this.player.nodeId !== null && patchTouchesNode(p.path, this.player.nodeId)) || (p.path[0] === 'settings' && (p.path[1] === 'interface' || p.path[1] === 'uiScale')))) this.player.themeChanged();
       this.extensions.sync();
       if (change.patches.some((p) => p.path[0] === 'extensions')) this.extensions.reconcile();
+      if (change.patches.some((p) => p.path[0] === 'chords')) this.extensions.adding.chordsChanged();
       // Pictures of tabs that were closed, archived or unpinned go; turning previews off takes them all.
       // "Keep recent screenshots" turned off: the kept ones go.
       if (!change.state.settings.keepScreenshots && change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'keepScreenshots')) void this.options.screenshots.forgetAll();
@@ -1932,6 +1936,7 @@ export class Browser {
       permission: this.options.permissions.promptFor(activeTabId(state, w.id)),
       appLink: this.appLinks.promptFor(activeTabId(state, w.id)),
       // Only in a window that isn't private: extensions don't run there.
+      extensionAdd: w.isPrivate ? null : this.extensions.adding.cardFor(w.id),
       extensionUpdate: w.isPrivate ? null : this.extensions.held.cardFor(w.id),
       share: this.options.screenShare.promptFor(activeTabId(state, w.id)),
       // Peek's page is in front while it's open: its sign-in box first.
@@ -2195,6 +2200,12 @@ export class Browser {
   answerAppLink(sender: WebContents, id: number, open: boolean): void {
     const windowId = this.popoverWindow(sender, 'cards');
     if (windowId) this.appLinks.respond(activeTabId(this.store.state, windowId), id, open);
+  }
+
+  /** The answer to the card as you add an extension, from that window's own cards. */
+  answerExtensionAdd(sender: WebContents, id: number, answer: 'add' | 'cancel' | 'store'): void {
+    const windowId = this.popoverWindow(sender, 'cards');
+    if (windowId) this.extensions.adding.respond(windowId, id, answer);
   }
 
   /** The answer to a held update's card, from that window's own cards. */
@@ -2756,6 +2767,7 @@ export class Browser {
       find: null,
       permission: null,
       appLink: null,
+      extensionAdd: null,
       extensionUpdate: null,
       share: null,
       auth: null,
