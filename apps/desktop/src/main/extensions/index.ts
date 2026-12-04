@@ -380,6 +380,8 @@ export class Extensions {
     });
     this.popupWindows.add(win);
     this.deps.ownWindowMade(win);
+    // As Chrome does: there, with the keyboard left where it was. One nobody sees could wait for an answer for ever.
+    if (details.focused === false) win.showInactive();
     win.on('closed', () => this.popupWindows.delete(win));
     win.webContents.setWindowOpenHandler(({ url: link }) => {
       const w = this.deps.lastWindow();

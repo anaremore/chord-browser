@@ -408,6 +408,30 @@ test('its own window: each question is Chord’s card; with changes, closing it,
   }
 });
 
+test('its own window that isn’t to have the keyboard is there to be answered, and closed by its ✕ while its alert is up it goes, with its process free', async () => {
+  const { app, shell } = await open();
+  try {
+    const from = await popup(app, shell);
+    await from.evaluate(() => void (globalThis as unknown as { chrome: { windows: { create(o: object): Promise<unknown> } } }).chrome.windows.create({ url: 'own.html', type: 'popup', width: 420, height: 400, focused: false }));
+    const page = await pageWhere(app, (url) => ID.test(url) && url.endsWith('/own.html'));
+    await page.waitForLoadState();
+    const own = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().endsWith('/own.html')).map((w) => [w.isVisible(), w.isFocused()]));
+    await expect.poll(own).toEqual([[true, false]]);
+    void ask(page, 'alert', 'Seen by nobody');
+    await cardSaying(app, 'Seen by nobody');
+    await app.evaluate(({ BrowserWindow }) => void setTimeout(() => BrowserWindow.getAllWindows()[0]!.close(), 0));
+    await gone(app, '/own.html');
+    await noCard(app);
+    // Pages of one extension wait for each other while one asks: the next one's question comes, and is answered.
+    const again = await popup(app, shell);
+    const question = ask(again, 'confirm', 'And then');
+    await (await cardSaying(app, 'And then')).getByRole('button', { name: 'OK' }).click();
+    expect(await question.heard).toBe(true);
+  } finally {
+    await end(app);
+  }
+});
+
 test('its extension is taken out while its own window asks: the window stays, as it does with nothing asked, and its card can still be answered', async () => {
   const { app, shell } = await open();
   try {
