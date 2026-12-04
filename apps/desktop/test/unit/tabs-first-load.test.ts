@@ -618,7 +618,7 @@ describe('a page’s load waiting for its session (#189)', () => {
     const stop = vi.fn();
     Object.assign(t.page, { stop, session: { isPersistent: () => true } });
     let answer!: (v: unknown) => void;
-    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: (c: Command) => void t.commands.push(c), enabled: () => true, check: () => new Promise((r) => (answer = r)), isTab: () => true, warn: vi.fn(), handOver: vi.fn(), closeTab: vi.fn() } as never);
+    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: (c: Command) => void t.commands.push(c), enabled: () => true, check: () => new Promise((r) => (answer = r)), isTab: () => true, warn: vi.fn(), openerOf: () => undefined, handOver: vi.fn(), closeTab: vi.fn() } as never);
     (t.manager as unknown as { deps: { navigationQueued: unknown } }).deps.navigationQueued = (c: WebContents) => guard.navigationQueued(c);
     guard.attach(t.page as never, NODE);
     // The page heads to an address whose check is still out.
@@ -685,7 +685,7 @@ describe('a page’s load waiting for its session (#189)', () => {
     const t = setup(waits);
     const stop = vi.fn();
     Object.assign(t.page, { stop, session: { isPersistent: () => true } });
-    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: vi.fn(), enabled: () => true, check: async () => ({ verdict: 'safe' }), isTab: () => true, warn: vi.fn(), handOver: vi.fn(), closeTab: vi.fn() } as never);
+    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: vi.fn(), enabled: () => true, check: async () => ({ verdict: 'safe' }), isTab: () => true, warn: vi.fn(), openerOf: () => undefined, handOver: vi.fn(), closeTab: vi.fn() } as never);
     (t.manager as unknown as { deps: { navigationQueued: unknown } }).deps.navigationQueued = (c: WebContents) => guard.navigationQueued(c);
     guard.attach(t.page as never, NODE);
     t.page.emit('did-start-navigation', { url: FIRST, isMainFrame: true, isSameDocument: false });

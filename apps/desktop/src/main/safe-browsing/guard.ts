@@ -38,6 +38,8 @@ export interface GuardDeps {
   wake(nodeId: NodeId): void;
   /** The pages before the one that was flagged, if there are any. */
   before(nodeId: NodeId): NavState | null;
+  /** The page that opened this one and can still write in it. */
+  openerOf(contents: WebContents): WebContents | undefined;
   /** The session a tab's page loads in. */
   sessionOf(nodeId: NodeId): Session | null;
   /** "Back to safety" with nothing to go back to. */
@@ -69,6 +71,8 @@ interface Watch {
   bad: Ask[];
   /** The blank page that was last set out for is a page's own, to write in. */
   blank: boolean;
+  /** It was unsafe, and is closing: what it opens or writes meanwhile is unsafe too. */
+  over: boolean;
 }
 
 /** Electron keeps this many entries: past it, the first ones go. */
@@ -96,8 +100,8 @@ export class SafeBrowsingGuard {
   constructor(private readonly deps: GuardDeps) {}
 
   /** A tab's page, or a page that may become one (Peek, a mini window), under the tab's id. */
-  attach(contents: WebContents, nodeId: NodeId, maker?: WebContents): void {
-    this.watch(contents, maker, (watch, threat, arrived) => {
+  attach(contents: WebContents, nodeId: NodeId): void {
+    this.watch(contents, (watch, threat, arrived) => {
       const warn = () => this.deps.warn(nodeId, threat, this.safeBefore(contents, watch, arrived));
       if (this.deps.isTab(contents, nodeId)) warn();
       // Peek or a mini window: it closes, and the page opens as a tab, where the warning shows. One that's neither is on its
@@ -113,8 +117,8 @@ export class SafeBrowsingGuard {
   }
 
   /** A popup a page opened (sign-in, payment): flagged, it closes and the warning shows in a tab beside its opener. */
-  attachPopup(contents: WebContents, openerNodeId: NodeId, maker?: WebContents): void {
-    this.watch(contents, maker, (_watch, threat) => this.deps.handOver(contents, openerNodeId, threat.url));
+  attachPopup(contents: WebContents, openerNodeId: NodeId): void {
+    this.watch(contents, (_watch, threat) => this.deps.handOver(contents, openerNodeId, threat.url));
   }
 
   /** The answer about `url`, asked once at a time. */
@@ -124,12 +128,14 @@ export class SafeBrowsingGuard {
     return asked;
   }
 
-  private watch(contents: WebContents, maker: WebContents | undefined, onThreat: (watch: Watch, threat: PageThreat, arrived: boolean) => void): void {
-    const watch: Watch = { here: [], from: 0, out: [], next: [], by: [], bad: [], blank: false };
+  private watch(contents: WebContents, onThreat: (watch: Watch, threat: PageThreat, arrived: boolean) => void): void {
+    const watch: Watch = { here: [], from: 0, out: [], next: [], by: [], bad: [], blank: false, over: false };
     this.watches.set(contents, watch);
     const flagged = (threat: PageThreat, arrived: boolean) => {
       // Once: the page is gone with it.
-      if (!contents.isDestroyed() && this.watches.delete(contents)) onThreat(watch, threat, arrived);
+      if (contents.isDestroyed() || watch.over) return;
+      watch.over = true;
+      onThreat(watch, threat, arrived);
     };
     const unsafeHere = () => {
       const threat = watch.here.find((ask) => ask.threat)?.threat;
@@ -139,8 +145,17 @@ export class SafeBrowsingGuard {
       watch.here = asks;
       for (const ask of asks) ask.here.add(unsafeHere);
     };
-    // What a page opens is its own till something is fetched there.
-    nowHere([...((maker && this.watches.get(maker)?.here) ?? [])]);
+    /** What's blank, or written by a page, can be the opener's: its answer counts too. (The same list: it's the same page for its frames.) */
+    const openersToo = () => {
+      const opener = this.deps.openerOf(contents);
+      for (const ask of (opener && this.watches.get(opener)?.here) ?? []) {
+        if (!watch.here.includes(ask)) watch.here.push(ask);
+        ask.here.add(unsafeHere);
+      }
+    };
+    openersToo();
+    // Once it's made, if it's unsafe already.
+    if (watch.here.length > 0) setImmediate(unsafeHere);
 
     /** `then`: what an unsafe answer does. */
     const inspect = (url: string, then: (kind: PageThreat['kind']) => void) => {
@@ -197,7 +212,10 @@ export class SafeBrowsingGuard {
     const arrived = (url: string) => {
       // What the page wrote itself is still that page, and it begins where that does.
       calledOff(url);
-      if (OWN.test(url) || (BLANK.test(url) && watch.blank)) return;
+      if (OWN.test(url) || (BLANK.test(url) && watch.blank)) {
+        openersToo();
+        return unsafeHere();
+      }
       watch.from = contents.navigationHistory.getActiveIndex();
       nowHere([ask(url), ...watch.by]);
       unsafeHere();

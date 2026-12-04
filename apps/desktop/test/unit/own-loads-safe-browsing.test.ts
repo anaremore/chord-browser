@@ -23,6 +23,7 @@ function setup() {
     check: (urls: string[]) => (asked.push(...urls), new Promise((resolve) => (answer = resolve))),
     isTab: () => true,
     handOver: () => undefined,
+    openerOf: () => undefined,
   } as never);
   guard.attach(page.contents, 'n1' as never);
   return { page, live, asked, unsafe: () => answer({ verdict: 'unsafe', kind: 'phishing' }) };
