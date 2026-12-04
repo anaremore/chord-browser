@@ -193,6 +193,11 @@ export class DevTools {
     return this.open.get(nodeId)?.place ?? null;
   }
 
+  /** The window of their own a tab's DevTools are in, if they're in one. */
+  windowOf(nodeId: NodeId): BaseWindow | null {
+    return this.open.get(nodeId)?.window?.window ?? null;
+  }
+
   /** A tab's DevTools while they're docked: the window lays them out beside its page. */
   dockedView(nodeId: NodeId): WebContentsView | null {
     const entry = this.open.get(nodeId);

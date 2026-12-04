@@ -96,7 +96,7 @@ import { PageDialogs, startsAfresh } from './page-dialogs';
 import { lastGestureIn } from './popup-cap';
 import { userTabCatching } from './control/user-watch';
 import { yourLoadStarting } from './control/frame-sends';
-import { attachShortcuts, watchYourHands, type KeyboardHandlers } from './keyboard';
+import { attachShortcuts, chordTook, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
 import { IdleKeeper, keptAwake, type IdleTiming } from './idle';
 import { MiniWindows } from './mini-window';
@@ -743,8 +743,10 @@ export class Browser {
         this.windows.get(windowId)?.toast({ id: `opened-behind:${nodeId}`, message: 'Opened in a new tab', action: { label: 'Show', command: { t: 'tab.activate', windowId, nodeId } } }),
       onPopupCreated: (contents, openerNodeId) => {
         // #635 and #652's one rule: your key or click there, as the page sees it (never Chord's for the assistant).
-        contents.on('before-input-event', (_event, input) => {
-          if (usesTheTab(input) && !isAgentInput(contents)) this.userWindowInput?.(contents);
+        // Chord's reserved keys work in it (Close tab, Stop all agents), and one Chord takes isn't input there.
+        attachShortcuts(contents, this.keyboard);
+        contents.on('before-input-event', (event, input) => {
+          if (usesTheTab(input) && !isAgentInput(contents) && !chordTook(event)) this.userWindowInput?.(contents);
         });
         contents.on('before-mouse-event', (_event, mouse) => {
           if (clicksTheTab(mouse) && !isAgentInput(contents)) this.userWindowInput?.(contents);
@@ -1008,9 +1010,11 @@ export class Browser {
     this.siteZoom = new SiteZoom({
       state: () => this.store.state,
       dispatch: (command) => this.store.dispatch(command),
+      // A tab's by its chord. Any other page's (a popup, a window of an extension's) by its session: one that keeps nothing
+      // on disk is a private one, and its sites aren't written there either.
       isPrivate: (contents) => {
         const node = nodeOf(this.store.state, this.tabs.nodeFor(contents) ?? '');
-        return node ? isPrivateChord(this.store.state, node.chordId) : false;
+        return node ? isPrivateChord(this.store.state, node.chordId) : !contents.session.isPersistent();
       },
     });
     options.httpAuth.connect({
@@ -2271,15 +2275,20 @@ export class Browser {
    * developer tools Electron made a window for (a mini window's, Peek's), an extension's own, a popup a page opened.
    */
   private otherWindow(contents: WebContents | null, window: BaseWindow | null): OtherWindow | null {
+    if (window?.isDestroyed()) return null;
+    // The window in front says which it is. A page says only where there's no window to go by: the one with the keyboard
+    // may be another window's than the one in front.
+    const from = !window && contents && !contents.isDestroyed() ? contents : null;
     const settings = this.settingsWindow;
-    if (settings && (window === settings.window || contents === settings.view.webContents)) return { kind: 'settings', window: settings.window, page: pageOf(settings.view) ?? null };
-    const mini = window ? this.minis.contentsIn(window) : contents && this.minis.forContents(contents) ? contents : undefined;
-    const miniWindow = mini ? this.minis.windowFor(mini) : undefined;
-    if (mini && miniWindow) return { kind: 'mini', window: miniWindow, page: this.minis.contentsIn(miniWindow) ?? null };
-    const popup = window instanceof BrowserWindow ? window : contents && !window ? BrowserWindow.fromWebContents(contents) : null;
-    if (popup && (this.extensions.isOwnWindow(popup) || this.popupOpener.has(popup.webContents))) return { kind: 'page', window: popup, page: popup.webContents };
-    if (!window && contents?.getURL().startsWith('devtools://') && !this.devtools.nodeOf(contents)) {
-      const of = webContents.getAllWebContents().find((page) => page.devToolsWebContents === contents);
+    if (settings && (window ? window === settings.window : from !== null && from === settings.view.webContents)) return { kind: 'settings', window: settings.window, page: pageOf(settings.view) ?? null };
+    // Not one fading out after Open in: its page is a tab's by then.
+    const miniWindow = window ?? (from ? this.minis.windowFor(from) : undefined);
+    const miniPage = miniWindow ? this.minis.contentsIn(miniWindow) : undefined;
+    if (miniWindow && miniPage) return { kind: 'mini', window: miniWindow, page: miniPage };
+    const popup = window instanceof BrowserWindow ? window : from ? BrowserWindow.fromWebContents(from) : null;
+    if (popup && !popup.isDestroyed() && (this.extensions.isOwnWindow(popup) || this.popupOpener.has(popup.webContents))) return { kind: 'page', window: popup, page: popup.webContents };
+    if (from?.getURL().startsWith('devtools://') && !this.devtools.nodeOf(from)) {
+      const of = webContents.getAllWebContents().find((page) => page.devToolsWebContents === from);
       if (of) return { kind: 'devtools', window: null, page: null, close: () => of.closeDevTools() };
     }
     return null;
@@ -2331,11 +2340,19 @@ export class Browser {
     page.setZoomFactor(action === 'view.zoomReset' ? base : zoomStep(page.getZoomFactor() / base, step) * base);
   }
 
-  /** The app's own, pressed away from its browser windows: done in the one used last, brought forward for what opens in it. */
+  /**
+   * The app's own, pressed away from its browser windows: done in the one used last. A new tab and History open in it, so
+   * a normal one (a private window has no History), made if there's none, and brought forward.
+   */
   private runForTheApp(action: ActionId): void {
-    const w = this.lastNormalWindow() ?? this.lastWindow();
+    const opens = action === 'tab.new' || action === 'app.history';
+    let w = this.lastNormalWindow() ?? (opens ? undefined : this.lastWindow());
+    if (!w && opens) w = this.windows.get(this.newWindow());
     if (!w) return this.runWithNoWindow(action);
-    if (action === 'tab.new' || action === 'app.history') w.window.focus();
+    if (opens) {
+      if (w.window.isMinimized()) w.window.restore();
+      w.window.focus();
+    }
     this.runAction(action, w);
   }
 
@@ -2376,7 +2393,7 @@ export class Browser {
       const w = this.windows.get(this.windowShowing(nodeId) ?? '');
       return w ? this.runAction(action, w, contents) : false;
     }
-    return this.runElsewhere(action, { kind: 'devtools', window: BaseWindow.getFocusedWindow(), page: null, close: () => this.devtools.close(nodeId) });
+    return this.runElsewhere(action, { kind: 'devtools', window: this.devtools.windowOf(nodeId), page: null, close: () => this.devtools.close(nodeId) });
   }
 
   /** Inspect, from a page's right-click menu: a tab's developer tools where they live; Peek's or a mini window's, popped out. */
@@ -2429,8 +2446,9 @@ export class Browser {
   }
 
   /**
-   * A menu item, or a key no page kept (the menu's accelerators): in the window it came from, the one in front. Only
-   * with none in front (macOS: all minimized or closed) does it act on the browser window used last (#840).
+   * A menu item, or a key no page kept (the menu's accelerators): in the window it came from, the one in front. In any
+   * other, or with none in front (macOS: all minimized or closed; a folder, save or print dialog), only the app's own:
+   * no tab that isn't in front is acted on (#840).
    */
   private runInFocusedWindow(action: ActionId, from?: BaseWindow): void {
     const focused = from ?? BaseWindow.getFocusedWindow();
@@ -2438,14 +2456,11 @@ export class Browser {
     const own = [...this.windows.values()].find((x) => x.window === focused);
     if (own) return void this.runAction(action, own, contents);
     // Developer tools in a window of their own.
-    if (contents && this.devtools.nodeOf(contents)) return void this.run(action, contents);
+    const of = contents && !contents.isDestroyed() ? this.devtools.nodeOf(contents) : undefined;
+    if (contents && of && (!focused || focused === this.devtools.windowOf(of))) return void this.run(action, contents);
     const other = this.otherWindow(contents, focused);
     if (other) return void this.runElsewhere(action, other);
-    // Some other window in front: only the app's own.
-    if (focused) return void (elsewhere(action, 'settings') === 'app' && this.runForTheApp(action));
-    const last = this.lastWindow();
-    if (last) this.runAction(action, last, contents);
-    else this.runWithNoWindow(action);
+    if (elsewhere(action, 'settings') === 'app') this.runForTheApp(action);
   }
 
   /** The normal browser window used most recently: Settings acts on it, never on a private window. */

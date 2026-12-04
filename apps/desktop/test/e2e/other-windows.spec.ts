@@ -15,7 +15,49 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => site.server.close());
 
-const mod = process.platform === 'darwin' ? 'meta' : 'control';
+const mac = process.platform === 'darwin';
+const mod = mac ? 'meta' : 'control';
+/** Mute is ⌃M on macOS too: ⌘M minimizes there. View source and developer tools are macOS' own keys there. */
+const mute = ['m', ['control']] as const;
+const viewSource = ['u', mac ? ['meta', 'alt'] : ['control']] as const;
+const developerTools = mac ? (['i', ['meta', 'alt']] as const) : (['F12', []] as const);
+
+const presenting = (shell: Page) =>
+  shell.evaluate(async () => (await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { presenting: unknown } }> } } }).chord.state.snapshot()).state.presenting !== null);
+
+/** The hosts whose zoom is saved. */
+const zoomsSaved = (shell: Page) =>
+  shell.evaluate(async () => Object.keys((await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { siteZoom: Record<string, number> } }> } } }).chord.state.snapshot()).state.siteZoom));
+
+/**
+ * The app menu's item, clicked as the menu itself would with this window in front: a mini window, or none of Chord's
+ * (macOS with every window minimized, or a folder or print dialog in front).
+ */
+const clickMenu = (app: ElectronApplication, label: RegExp, front: 'none' | 'mini') =>
+  app.evaluate(
+    ({ Menu, BaseWindow }, [source, front]) => {
+      const find = (items: Electron.MenuItem[]): Electron.MenuItem | undefined => {
+        for (const item of items) {
+          if (new RegExp(source!, 'i').test(item.label)) return item;
+          const inside = item.submenu && find(item.submenu.items);
+          if (inside) return inside;
+        }
+        return undefined;
+      };
+      const item = find(Menu.getApplicationMenu()!.items);
+      if (!item) throw new Error(`no menu item ${source}`);
+      const window = front === 'mini' ? BaseWindow.getAllWindows().find((w) => !/^(Chord|Settings)/.test(w.getTitle()) && w.isVisible()) : undefined;
+      if (front === 'mini' && !window) throw new Error('no mini window');
+      const real = BaseWindow.getFocusedWindow;
+      if (front === 'none') BaseWindow.getFocusedWindow = () => null;
+      try {
+        (item.click as (event: object, window?: Electron.BaseWindow) => void)({}, window);
+      } finally {
+        BaseWindow.getFocusedWindow = real;
+      }
+    },
+    [label.source, front] as const,
+  );
 
 /** The tabs of every chord, each with where it is and whether it's muted. */
 const tabs = (shell: Page) =>
@@ -77,12 +119,11 @@ test('in Settings, Close tab closes Settings; nothing pressed there touches the 
     // Page-first keys go by the menu, reserved ones by Chord's own look at them: one pass over both.
     for (const [key, mods] of [
       ['d', [mod]],
-      ['m', [mod]],
+      mute,
       ['f', [mod]],
-      ['u', [mod]],
-      ['p', [mod, 'shift']],
+      viewSource,
       ['t', [mod, 'shift']],
-      ['F12', []],
+      developerTools,
       ['2', [mod, 'shift']],
       ['\\', [mod, 'shift']],
     ] as const) {
@@ -91,7 +132,9 @@ test('in Settings, Close tab closes Settings; nothing pressed there touches the 
     }
     // Presenting mode is the app's own: on, and off again.
     await send('p', [mod, 'shift']);
-    await shell.waitForTimeout(600);
+    await expect.poll(() => presenting(shell)).toBe(true);
+    await send('p', [mod, 'shift']);
+    await expect.poll(() => presenting(shell)).toBe(false);
     expect(await tabs(shell)).toEqual(['/ today', '/two today']);
     expect(await windows(app)).toEqual(before);
 
@@ -133,8 +176,8 @@ test('in a mini window, its keys act on its page and never on the tab behind', a
     await shell.waitForTimeout(800);
     const before = await windows(app);
     const send = (key: string, mods: string[]) => pressReal(app, `${site.other}/other`, key, mods);
-    for (const key of ['d', 'm', 'f']) {
-      await send(key, [mod]);
+    for (const [key, mods] of [['d', [mod]], mute, ['f', [mod]]] as const) {
+      await send(key, [...mods]);
       await shell.waitForTimeout(400);
     }
     await send('=', [mod]);
@@ -168,14 +211,96 @@ test('in an extension’s own window, Close tab closes that window', async () =>
     const url = own.url();
     await pressReal(app, url, '=', [mod]);
     await expect.poll(() => zoomOf(app, url)).toBe(1.1);
-    for (const key of ['d', 'm']) {
-      await pressReal(app, url, key, [mod]);
+    for (const [key, mods] of [['d', [mod]], mute] as const) {
+      await pressReal(app, url, key, [...mods]);
       await shell.waitForTimeout(400);
     }
     expect(await tabs(shell)).toEqual(['/ today', '/two today']);
     await pressReal(app, url, 'w', [mod]);
     await expect.poll(async () => (await windows(app)).popups).toBe(before.popups - 1);
     expect(await tabs(shell)).toEqual(['/ today', '/two today']);
+  } finally {
+    await app.close();
+  }
+});
+
+test('with no window of Chord’s in front, only the app’s own: no tab that isn’t in front is touched', async () => {
+  const { app, shell } = await two();
+  try {
+    await clickMenu(app, /^pin or unpin tab$/, 'none');
+    await shell.waitForTimeout(600);
+    expect(await tabs(shell)).toEqual(['/ today', '/two today']);
+    await clickMenu(app, /^new tab$/, 'none');
+    await expect((await pageWhere(app, isOverlay)).getByRole('combobox')).toBeVisible();
+  } finally {
+    await app.close();
+  }
+});
+
+test('a menu’s key goes by the window it came from, whatever page still has the keyboard', async () => {
+  const { app, shell } = await two();
+  try {
+    await app.evaluate(({ app: electronApp }, url) => void electronApp.emit('second-instance', { preventDefault() {} }, ['chord', '--single-argument', url], process.cwd(), {}), `${site.other}/other`);
+    await pageWhere(app, isMini);
+    await (await pageWhere(app, (u) => u === `${site.other}/other`)).waitForLoadState();
+    await runAction(shell, 'app.settings');
+    await (await pageWhere(app, isSettings)).waitForLoadState();
+    await shell.waitForTimeout(800);
+    const before = await windows(app);
+    await clickMenu(app, /^close (tab|window)$/, 'mini');
+    await expect.poll(async () => (await windows(app)).count).toBe(before.count - 1);
+    expect(app.windows().filter((p) => !p.isClosed() && isMini(p.url()))).toHaveLength(0);
+    expect(app.windows().filter((p) => !p.isClosed() && isSettings(p.url()))).toHaveLength(1);
+    expect(await tabs(shell)).toEqual(['/ today', '/two today']);
+  } finally {
+    await app.close();
+  }
+});
+
+test('with only a private window, New tab from Settings opens a normal one', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await runAction(shell, 'window.newPrivate');
+    await expect.poll(() => app.windows().filter((p) => !p.isClosed() && isShell(p.url())).length).toBe(2);
+    await runAction(shell, 'app.settings');
+    const settings = await pageWhere(app, isSettings);
+    await settings.waitForLoadState();
+    const browsers = () => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().map((w) => w.getTitle()).filter((t) => t.startsWith('Chord')).sort());
+    await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((w) => w.getTitle() === 'Chord')!.close());
+    await expect.poll(browsers).toEqual(['Chord (private window)']);
+    await pressReal(app, 'chord://settings', 't', [mod]);
+    await expect.poll(browsers).toEqual(['Chord', 'Chord (private window)']);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a private page’s own window: zoomed, its site isn’t written down; Close tab closes it', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await runAction(shell, 'window.newPrivate');
+    await expect.poll(() => app.windows().filter((p) => !p.isClosed() && isShell(p.url())).length).toBe(2);
+    const mine = app.windows().find((p) => p !== shell && !p.isClosed() && isShell(p.url()))!;
+    const { windowId } = await where(mine);
+    await dispatch(mine, { t: 'tab.open', windowId, url: `${site.other}/other` });
+    const page = await pageWhere(app, (u) => u === `${site.other}/other`);
+    await page.waitForLoadState();
+    // A click is yours, so the page may open a window of its own.
+    await page.evaluate(() => addEventListener('click', () => window.open('/other?own', 'own', 'width=420,height=420')));
+    await page.mouse.click(40, 40);
+    const own = await pageWhere(app, (u) => u.endsWith('/other?own'));
+    await own.waitForLoadState();
+    await shell.waitForTimeout(600);
+    const before = await windows(app);
+    const url = own.url();
+    await pressReal(app, url, '=', [mod]);
+    await expect.poll(() => zoomOf(app, url)).toBeGreaterThan(1);
+    await shell.waitForTimeout(500);
+    expect(await zoomsSaved(shell)).toEqual([]);
+    await pressReal(app, url, 'w', [mod]);
+    await expect.poll(async () => (await windows(app)).popups).toBe(before.popups - 1);
   } finally {
     await app.close();
   }

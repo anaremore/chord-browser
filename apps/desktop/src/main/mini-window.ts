@@ -313,7 +313,7 @@ export class MiniWindows {
 
   /** The page of the mini window that is this OS window. */
   contentsIn(window: BaseWindow): WebContents | undefined {
-    for (const mini of this.open.values()) if (mini.window === window) return pageOf(mini.page);
+    for (const mini of this.open.values()) if (mini.window === window && !mini.promoted) return pageOf(mini.page);
     return undefined;
   }
 
@@ -369,10 +369,6 @@ export class MiniWindows {
     const page = pageOf(mini.page);
     if (!page) return false;
     switch (action) {
-      case 'tab.close':
-      case 'window.close':
-        mini.window.close();
-        return true;
       // Through the tab manager's, as a tab's are (#300): a load waiting for its session is dropped first, and these wait
       // for it too; Back and Forward look again once it's ready.
       case 'nav.back':
