@@ -92,6 +92,8 @@ export interface ExtensionsDeps {
   lastWindow(): AppWindow | undefined;
   /** Chord quits: no window opens any more (quit.ts). */
   quitting?(): boolean;
+  /** An extension's own window was made: Chord's reserved keys reach it, to close it and such (#840). */
+  wireOwnWindow?(contents: WebContents): void;
   /** The Chord window a tab belongs to (showing it, or showing its chord). */
   windowOfNode(nodeId: NodeId): WindowId | undefined;
   nodeFor(contents: WebContents): NodeId | undefined;
@@ -373,6 +375,11 @@ export class Extensions {
     };
   }
 
+  /** Whether this is a window an extension made for a page of its own. */
+  isOwnWindow(window: unknown): boolean {
+    return this.popupWindows.has(window as BrowserWindow);
+  }
+
   /** `windows.create({type: 'popup'})`: a password manager's pop-out, say. A small window on the profile's session. */
   private openPopupWindow(profileId: string, url: string, details: { width?: number; height?: number; focused?: boolean }): BrowserWindow {
     const win = new BrowserWindow({
@@ -384,6 +391,8 @@ export class Extensions {
     });
     onlyOwnLoads(win.webContents, { on: () => !win.webContents.isDevToolsOpened() });
     this.popupWindows.set(win, { profileId, url });
+    // Before what listens for your input there: a key that Chord takes isn't input.
+    this.deps.wireOwnWindow?.(win.webContents);
     this.deps.ownWindowMade(win);
     // As Chrome does: there, with the keyboard left where it was. One nobody sees could wait for an answer for ever.
     if (details.focused === false) win.showInactive();

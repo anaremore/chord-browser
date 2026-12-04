@@ -48,3 +48,15 @@ describe('MiniWindows.showGuest (#613)', () => {
     expect(t.window.close).toHaveBeenCalled();
   });
 });
+
+describe('MiniWindows.contentsIn: whose page a mini window’s own keys act on (#840)', () => {
+  it.each([
+    ['its own', false, true],
+    ['none once it’s fading out after Open in: that page is a tab’s', true, false],
+  ])('%s', (_what, promoted, has) => {
+    const page = { isDestroyed: () => false };
+    const window = {};
+    const self = Object.assign(Object.create(MiniWindows.prototype) as object, { open: new Map([['m1', { window, promoted, page: { webContents: page } }]]) }) as unknown as InstanceType<typeof MiniWindows>;
+    expect(self.contentsIn(window as never)).toBe(has ? page : undefined);
+  });
+});
