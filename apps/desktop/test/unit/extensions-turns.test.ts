@@ -206,6 +206,7 @@ describe('a new proxy', () => {
     expect([t.loads, t.running(), t.settings.loaded]).toEqual([['/x/one'], ['one'], ['one']]);
     // That was for this route. The next time it does so, it's left as it is.
     t.electron.goes('one');
+    await t.pass(3);
     t.electron.put('/x/one');
     await t.pass(5_000);
     expect([t.loads, t.running()]).toEqual([['/x/one'], ['one']]);
@@ -220,6 +221,7 @@ describe('a new proxy', () => {
     await t.pass(4_000);
     expect([t.loads, t.running()]).toEqual([['/x/one'], ['one']]);
     t.electron.goes('one');
+    await t.pass(3);
     t.electron.put('/x/one');
     await t.pass(5_000);
     expect(t.loads).toEqual(['/x/one']);
@@ -370,6 +372,37 @@ describe('an extension that loads itself again', () => {
     void t.turns.run('default:one', async () => undefined);
     await t.pass(300);
     expect([t.running(), t.settings.loaded]).toEqual([[], []]);
+  });
+
+  it.each([true, false])('in over the one Chord has loaded meanwhile: from before that, so it’s loaded once more (Electron says the other goes: %s)', async (says) => {
+    const t = chord('one');
+    await t.launched();
+    t.electron.goes('one');
+    await t.pass(4_000);
+    expect(t.loads).toEqual(['/x/one']);
+    if (says) t.electron.goes('one');
+    t.electron.put('/x/one');
+    await t.pass(300);
+    expect([t.running(), t.loads]).toEqual([['one'], ['/x/one', '/x/one']]);
+    // And no more than once: the next one of its own is as ever.
+    t.electron.goes('one');
+    await t.pass(5);
+    t.electron.put('/x/one');
+    await t.pass(5_000);
+    expect(t.loads).toHaveLength(2);
+  });
+
+  it('the installed one won’t load, and an older one’s own reload ends after that: it doesn’t run, as Settings says', async () => {
+    const t = chord('one');
+    await t.launched();
+    t.electron.goes('one');
+    t.state.extensions['default:one'] = { ...t.record('one', '2'), path: '/y/one' };
+    t.holds.set('/y/one', '');
+    // Chord loads it after 3 s, which fails.
+    await t.pass(4_000);
+    t.electron.put('/x/one');
+    await t.pass(50);
+    expect([t.running(), t.loads]).toEqual([[], ['/y/one']]);
   });
 
   it('its install step, cut short as it went, is done for the one that’s in', async () => {

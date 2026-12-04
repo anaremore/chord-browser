@@ -48,7 +48,7 @@ vi.mock('node:fs/promises', async (original) => ({
   cp: async () => undefined,
   // Gone a file at a time: what's being deleted can't be loaded whole.
   rm: async (path: string) => {
-    if (disk.next.delete(disk.norm(path)) || path.endsWith('.chord-next')) return;
+    if (disk.next.delete(disk.norm(path)) || /\.chord-(next|was)$/.test(path)) return;
     const folder = disk.folders.get(disk.norm(path));
     if (folder) folder.going = true;
     disk.log(`  disk: deleting ${disk.norm(path)}`);
@@ -224,7 +224,8 @@ class Engine extends EventEmitter {
   private async read(path: string, by: string) {
     const at = disk.norm(path);
     // Itself again takes 2 to 5 ms in Electron (measured, 25,000 rules in it); on a busy disk, longer.
-    const ms = by === 'reload' && this.sim.rng.chance(0.8) ? this.sim.rng.int(6) : this.sim.rng.int(400);
+    // Now and then longer than Chord waits before it loads the extension itself.
+    const ms = by !== 'reload' ? this.sim.rng.int(400) : this.sim.rng.chance(0.75) ? this.sim.rng.int(6) : this.sim.rng.int(this.sim.rng.chance(0.2) ? 6_000 : 400);
     // Its files are read somewhere on the way, and it's in at the end.
     const read = this.sim.rng.int(ms + 1);
     await new Promise((done) => setTimeout(done, read));
@@ -339,17 +340,35 @@ function world(sim: Sim) {
     loaded: (u: Unit) => t.engines.get(u.profileId)!.loaded.get(u.id),
     /** What went wrong, in any session. */
     wrong: () => [...t.engines.values()].flatMap((e) => [...e.wrong, ...e.overlaps.map((l) => `Chord loaded it while it was loading it, or over one it loaded: ${l}`)]).join('; '),
-    /** What it can have that it was given while it's used, for each: from as you say yes, till it's taken back and that's done. */
-    gave: new Map<string, string[]>(),
-    /** Both: a new version that requires what it was given asks for nothing new. */
-    allYours: (key: string) => {
-      const gave = t.hasGave(key);
-      return together(t.mayHave(key), accessOf({ patterns: gave.filter((x) => x.includes('://')), permissions: gave.filter((x) => !x.includes('://')) }));
+    /** Given something, or some of it taken back, and not answered yet: any number at once, each in its turn. */
+    changes: new Map<string, { texts: string[]; back: boolean }[]>(),
+    changing: (key: string, back?: boolean) => (t.changes.get(key) ?? []).filter((c) => back === undefined || c.back === back).flatMap((c) => c.texts),
+    /** What it can have that it was given while it's used: what its record says, each change of which is looked at, and what's being changed now. */
+    mayHaveGiven: (key: string) => [...textsOf(state.extensions[key]?.access?.given), ...t.changing(key), ...(t.leaving.has(key) ? t.removedGiven.get(key)! : [])],
+    removedGiven: new Map<string, string[]>(),
+    /** What a give was answered with a no to, and it hasn't been given since. */
+    refused: new Map<string, Set<string>>(),
+    answeredYes: new Map<string, Set<string>>(),
+    /** What a give was answered with a yes to, with nothing changed since: a Chord that's killed starts with it. */
+    sure: new Map<string, { path: string; texts: string[] }>(),
+    /** Whether a version asks for nothing but what you've said yes to: what's agreed to, by meaning, and the very things it was given. */
+    isAgreed(key: string, asks: ExtensionAccess) {
+      const { sites, permissions, unread, devtools } = moreThan(t.mayHave(key), asks);
+      const given = t.mayHaveGiven(key);
+      return unread.length === 0 && !devtools && [...sites, ...permissions].every((text) => given.includes(text));
     },
-    hasGave: (key: string) => [...(t.gave.get(key) ?? []), ...(t.leaving.has(key) ? t.removedGave.get(key)! : [])],
-    removedGave: new Map<string, string[]>(),
-    /** Being given something, or having it taken back. */
-    giving: new Set<string>(),
+    /** What runs has nothing but what it brought and was given, at any moment. One that came in by itself is put right in a turn, or marked for it, till all's `settled`. */
+    looked(settled = false) {
+      for (const u of UNITS) {
+        const loaded = t.loaded(u);
+        t.engines.get(u.profileId)!.never(!textsOf(t.record(u)?.access?.given).some((text) => t.refused.get(u.key)?.has(text) && !t.changing(u.key).includes(text)), `its record has what was answered with a no: ${u.name}`);
+        if (!loaded || loaded.name === 'Rules') continue;
+        const may = [...requires(disk.own.get(loaded.path)!), ...t.mayHaveGiven(u.key)];
+        const { turns, hosts } = t.extensions as unknown as { turns: { last: Map<string, unknown> }; hosts: Map<string, { isAgain(id: string): boolean }> };
+        const onItsWay = !settled && loaded.itself && (turns.last.has(u.key) || hosts.get(u.profileId)!.isAgain(u.id));
+        t.engines.get(u.profileId)!.never(requires(loaded.manifest).every((text) => may.includes(text)) || onItsWay, `it has more than it was given: ${u.name}, ${requires(loaded.manifest).join(' ')}, not ${may.join(' ')}`);
+      }
+    },
     /** The disk was full for a moment: something may have less than its record says. */
     wasFull: false,
     /** Nothing fails any more: the network, the store and the loads all work. */
@@ -382,24 +401,40 @@ function world(sim: Sim) {
     },
     /** What each package that was unpacked as one was being added asks for, by its own manifest: an update's can be among them (Undo). */
     unpacked: new Map<string, string[]>(),
-    /** Given something, or some of it taken back: one such at a time for each, with the rest of what can happen to it. */
-    async give(u: Unit, more: Given, back: boolean) {
+    async change(u: Unit, what: Given, back: boolean) {
       const { extensions } = t;
-      const before = t.gave.get(u.key) ?? [];
-      t.giving.add(u.key);
-      if (!back) t.gave.set(u.key, [...new Set([...before, ...textsOf(more)])]);
-      const done = back ? await extensions.takeBack(u.profileId, u.id, more).then(() => true) : await extensions.give(u.profileId, u.id, more);
+      const one = { texts: textsOf(what), back };
+      t.sure.delete(u.key);
+      const all = [...(t.changes.get(u.key) ?? []), one];
+      t.changes.set(u.key, all);
+      const done = await (back ? extensions.takeBack(u.profileId, u.id, what) : extensions.give(u.profileId, u.id, what));
       // Chord was killed meanwhile.
       if (t.extensions !== extensions) return;
-      sim.log(`  ${back ? 'taken back' : done ? 'given' : 'not given'}: ${u.name} ${textsOf(more).join(' ')}`);
+      sim.log(`  ${back ? 'taken back' : 'given'}${done ? '' : ': no'}: ${u.name} ${one.texts.join(' ')}`);
+      const rest = t.changes.get(u.key)!;
+      const last = rest.at(-1) === one;
+      t.changes.set(u.key, rest.filter((c) => c !== one));
       const given = textsOf(t.record(u)?.access?.given);
-      const own = t.record(u) && disk.own.get(disk.norm(t.record(u)!.path));
-      if (!back && done) t.engines.get(u.profileId)!.never(textsOf(more).every((text) => given.includes(text)), `a yes that isn’t in its record: ${u.name}`);
-      if (back && t.record(u)) t.engines.get(u.profileId)!.never(!textsOf(more).some((text) => given.includes(text)), `taken back, and still in its record: ${u.name}`);
-      if (back && !t.wasFull) t.engines.get(u.profileId)!.never(!textsOf(more).some((text) => requires(t.loaded(u)?.manifest ?? {}).includes(text) && !requires(own ?? {}).includes(text)), `taken back, and it still has it: ${u.name}`);
-      if (t.record(u)) t.gave.set(u.key, given);
-      else t.gave.delete(u.key);
-      t.giving.delete(u.key);
+      // With another after it, it's that one's word.
+      const own = t.record(u) ? disk.own.get(disk.norm(t.record(u)!.path))! : {};
+      // What it requires isn't given once more.
+      const isOwn = (text: string) => requires(own).includes(text) || (text.includes('://') && isNothing(moreThan(requiredAccess(own), accessOf({ patterns: [text], permissions: [] }))));
+      if (last && t.record(u) && (back || done)) t.engines.get(u.profileId)!.never(one.texts.every((text) => given.includes(text) !== back || (!back && isOwn(text))), `${back ? 'taken back, and still' : 'a yes that isn’t'} in its record: ${u.name}`);
+      const refused = t.refused.get(u.key) ?? new Set();
+      t.refused.set(u.key, refused);
+      // Answered before this one, so it's there whatever comes of this.
+      const yesTo = t.answeredYes.get(u.key) ?? new Set(textsOf(state.extensions[u.key]?.access?.given).filter((text) => !one.texts.includes(text)));
+      t.answeredYes.set(u.key, yesTo);
+      const others = t.changing(u.key);
+      for (const text of one.texts) {
+        if (back || done || yesTo.has(text) || others.includes(text)) refused.delete(text);
+        else refused.add(text);
+        // Nothing's taken back from one that's removed: Undo brings it as it was.
+        if (back && t.record(u)) yesTo.delete(text);
+        else if (done && !back) yesTo.add(text);
+      }
+      if (last && !back && done && t.record(u)) t.sure.set(u.key, { path: t.record(u)!.path, texts: given });
+      t.looked();
     },
     card: () => (t.extensions.held as unknown as { cards: Map<string, { id: number; key: string; asks: ExtensionAccess }> }).cards.get(WINDOW.id),
     going: (u: Unit) => (t.extensions.held as unknown as { going: Set<string> }).going.has(u.key),
@@ -408,8 +443,6 @@ function world(sim: Sim) {
       if (!removed || t.record(u)) return;
       state.extensions = { ...state.extensions, [u.key]: removed };
       t.yes.set(u.key, together(t.yes.get(u.key) ?? NONE, t.removed.get(u.key)!));
-      // With what it's just being given, too.
-      t.gave.set(u.key, [...(t.gave.get(u.key) ?? []), ...t.removedGave.get(u.key)!]);
       state.removedExtensions = state.removedExtensions.filter((e) => e !== removed);
       t.extensions.reconcile();
     },
@@ -419,7 +452,7 @@ function world(sim: Sim) {
         engine.mayLoad = (id, path, has) => {
           const { key } = unitOf(profileId, id);
           const own = disk.own.get(path)!;
-          return isNothing(moreThan(t.allYours(key), requiredAccess(own))) && has.every((text) => requires(own).includes(text) || t.hasGave(key).includes(text));
+          return t.isAgreed(key, requiredAccess(own)) && has.every((text) => requires(own).includes(text) || t.mayHaveGiven(key).includes(text));
         };
         t.engines.set(profileId, engine);
         t.sessions.set(profileId, { extensions: engine, serviceWorkers: { startWorkerForScope: engine.startWorker }, isPersistent: () => true } as never);
@@ -434,20 +467,22 @@ function world(sim: Sim) {
             // What's agreed to is what the version that's in asks for: less than before, too.
             if (t.record(u)?.version !== version || t.record(u)?.path !== path) {
               const asks = requiredAccess(disk.own.get(disk.norm(path))!);
-              t.engines.get(profileId)!.never(isNothing(moreThan(t.allYours(u.key), asks)), `put in without a yes: ${u.name} ${version}`);
+              t.engines.get(profileId)!.never(t.isAgreed(u.key, asks), `put in without a yes: ${u.name} ${version}`);
               t.yes.set(u.key, asks);
-              // What a new version doesn't list any more is gone for good.
-              if (!t.giving.has(u.key)) t.gave.set(u.key, textsOf(command.extension.access?.given));
+              t.engines.get(profileId)!.never(textsOf(command.extension.access?.given).every((text) => textsOf(t.record(u)?.access?.given).includes(text)), `a new version was given what the one before wasn’t: ${u.name}`);
+            } else {
+              // What it was given changes only as you said: more, or, if that didn't work, not; and less.
+              const [was, now] = [t.record(u), command.extension].map((e) => textsOf(e?.access?.given)) as [string[], string[]];
+              t.engines.get(profileId)!.never(now.every((text) => was.includes(text) || t.changing(u.key, false).includes(text)), `its record says it was given what it wasn’t: ${u.name}`);
+              t.engines.get(profileId)!.never(was.every((text) => now.includes(text) || t.changing(u.key).includes(text)), `its record forgot what it was given: ${u.name}`);
             }
-            t.engines.get(profileId)!.never(textsOf(command.extension.access?.given).every((text) => (t.gave.get(u.key) ?? []).includes(text)), `its record says it was given what it wasn’t: ${u.name}`);
           }
           if (command.t === 'extension.record') state.extensions = { ...state.extensions, [unitOf(command.extension.profileId, command.extension.id).key]: command.extension };
           else if (command.t === 'extension.forget') {
             const { key } = unitOf(command.profileId, command.id);
             t.removed.set(key, t.yes.get(key) ?? NONE);
             t.yes.delete(key);
-            t.removedGave.set(key, t.gave.get(key) ?? []);
-            t.gave.delete(key);
+            t.removedGiven.set(key, textsOf(state.extensions[key]?.access?.given));
             const turn = (extensions as unknown as { turns: { last: Map<string, Promise<unknown>> } }).turns.last.get(key);
             if (turn) {
               t.leaving.add(key);
@@ -524,8 +559,14 @@ function world(sim: Sim) {
       state.extensions = t.written.extensions;
       t.yes = new Map(t.written.yes);
       // What isn't in the record wasn't given, whatever its folder says.
-      t.gave = new Map(Object.entries(state.extensions).map(([key, e]) => [key, textsOf(e.access?.given)]));
-      t.giving.clear();
+      t.changes.clear();
+      t.refused.clear();
+      t.answeredYes = new Map(Object.entries(state.extensions).map(([key, e]) => [key, new Set(textsOf(e.access?.given))]));
+      for (const [key, { path, texts }] of t.sure) {
+        const e = state.extensions[key];
+        if (e?.path === path) invariant(texts.every((text) => textsOf(e.access?.given).includes(text)), `a yes that’s gone as Chord was killed: ${key}`);
+      }
+      t.sure.clear();
       t.leaving.clear();
       t.launch();
     },
@@ -582,7 +623,7 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
           } else if (op === 'ads') engine.turnAds(!engine.adsIn);
           else if (op === 'reload') engine.reload(u.id);
           else if (op === 'add' || op === 'no thanks') t.answerAdd(op === 'add');
-          else if ((op === 'give' || op === 'take back') && !t.giving.has(u.key)) t.running.push(t.give(u, sim.rng.pick(GIVES), op === 'take back'));
+          else if (op === 'give' || op === 'take back') t.running.push(t.change(u, sim.rng.pick(GIVES), op === 'take back'));
           else if (op === 'review') t.extensions.held.review(u.profileId, u.id);
           else if (op === 'yes' || op === 'no') {
             if (!t.card()) t.extensions.held.review(u.profileId, u.id);
@@ -597,6 +638,7 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
           else if (op === 'pin' && t.record(u)) t.state.extensions = { ...t.state.extensions, [u.key]: { ...t.record(u)!, pinned: !t.record(u)!.pinned } };
           else if (op === 'quit' && sim.rng.chance(0.5)) await t.quit();
           await sim.advance(sim.rng.chance(0.15) ? sim.rng.int(6_000) : sim.rng.int(120));
+          t.looked();
           invariant(!t.wrong(), t.wrong());
         }
         await sim.settle(60_000);
@@ -609,11 +651,15 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
         void Promise.allSettled(t.running).then(() => (answered = true));
         await sim.settle(60_000);
         invariant(answered, 'whatever was asked is answered');
+        // Before any update, which would put a wrong one right.
+        t.looked(true);
+        invariant(!t.wrong(), t.wrong());
         // Once nothing fails any more, each is at the newest, or its update waits for you: none is left behind.
         t.calm = true;
         for (let i = 0; i < 5; i++) {
           void t.extensions.checkForUpdates();
           await sim.settle(60_000);
+          t.looked(true);
         }
         invariant(!t.wrong(), t.wrong());
         for (const { inFlight, torn } of t.engines.values()) {

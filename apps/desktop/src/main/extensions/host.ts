@@ -236,7 +236,9 @@ export class ExtensionHost {
     this.lib.on('browser-action-updated', () => callbacks.actionsChanged());
     // Acted on a turn later, never inside these: an extension taken out in the middle of Chromium saying so ends the whole browser.
     session.extensions.on('extension-loaded', (_event, ext) => {
-      this.outByItself.delete(ext.id);
+      // In over one that's running: its own reload took longer than Chord waits, and Chord has loaded it meanwhile. Its files were read before that, and it
+      // doesn't wait for the route. Chord's own load says so too, and then takes it back (electronLoads).
+      if ((!this.outByItself.delete(ext.id) || this.wentNow === ext.id) && this.mine.has(ext.id)) this.again.add(ext.id);
       this.cameMeanwhile.push(ext);
       setImmediate(() => this.whoseCame());
     });
@@ -244,6 +246,8 @@ export class ExtensionHost {
       // Its own only: Chord's ad blocking is an extension in this session too, and it's loaded elsewhere.
       if (this.unloading === ext.id || !this.mine.has(ext.id)) return;
       this.outByItself.add(ext.id);
+      this.wentNow = ext.id;
+      setImmediate(() => (this.wentNow = null));
       this.went(ext.id);
       setImmediate(() => callbacks.outside(ext.id, 'unloaded'));
     });
@@ -261,7 +265,9 @@ export class ExtensionHost {
    * if it never comes back (its folder can't be read), though nothing of it runs.
    */
   private readonly outByItself = new Set<string>();
-  /** Those of them that went before the session's route changed: as one comes in, it has to be loaded again. Until Chord loads it. */
+  /** The one that went out by itself in this very turn of the event loop. */
+  private wentNow: string | null = null;
+  /** Those that have to be loaded again once they're in: they went before the session's route changed, or came in over Chord's load. Until Chord loads them. */
   private readonly again = new Set<string>();
   /** The folder Chord asked for, by the path Electron made of it (a link followed, say). */
   private readonly asked = new Map<string, string>();

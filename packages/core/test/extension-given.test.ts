@@ -6,7 +6,7 @@ const OWN = {
   manifest_version: 3,
   name: 'Page Helper',
   permissions: ['storage'],
-  optional_permissions: ['tabs', 'alarms', 'cookies', 'downloads', { system: ['storage'] }],
+  optional_permissions: ['tabs', 'alarms', 'cookies', 'downloads', 'declarativeNetRequest', 'unlimitedStorage', 'somethingNew', { system: ['storage'] }],
   host_permissions: ['https://have.example/*'],
   optional_host_permissions: ['https://*/*', 'http://a.example/*'],
 };
@@ -57,6 +57,9 @@ describe('what can be given', () => {
     ['a permission, one with no line, and one written as an object', gives([], ['tabs', 'alarms', 'system.storage']), true],
     ['one it doesn’t list (D1)', gives([], ['history']), false],
     ['one that does nothing in Chord, with others (C8a)', gives([], ['tabs', 'downloads']), false],
+    ['what Chromium never takes as optional, though it’s listed', gives([], ['declarativeNetRequest']), false],
+    ['…nor this', gives([], ['unlimitedStorage']), false],
+    ['one Chord doesn’t know', gives([], ['somethingNew']), false],
     ['a site named as a permission', gives([], ['https://*/*']), false],
     ['half of it', gives(['https://a.example/*'], ['nativeMessaging']), false],
   ])('%s', (_what, asked, can) => {
@@ -97,12 +100,24 @@ describe('an update', () => {
     // Told of something, then given it: that isn't kept as told.
     expect(agreedNow({ ...more, told: { ...NONE, sites: ['https://a.example/*'] } }, more.agreed)).toEqual(access);
   });
+  it('what’s only covered by a wide one you gave it is new: it can be taken back, and what came in under it couldn’t (Opus’s S1)', () => {
+    const wide = { ...agreedTo(requiredAccess(OWN)), given: gives(['*://*/*'], ['tabs']) };
+    const next = requiredAccess({ host_permissions: ['https://have.example/*', 'https://bank.example/*'], permissions: ['webNavigation', 'declarativeNetRequestFeedback'], devtools_page: 'd.html' });
+    const held = { ...wide, held: heldUpdate(wide, '2', next, null, 5)! };
+    expect(heldLines(held, requiredAccess(OWN)).fresh.map((l) => l.text)).toEqual(['Read and change every site you open DevTools on', 'See the address of everything your pages load', 'See every page you open', 'Read and change bank.example']);
+    expect([isNews(held), isNews(toldOf(held))]).toEqual([true, false]);
+    // A yes to that card is to all of it, and the very things you gave it need none.
+    expect(heldUpdate(wide, '2', next, next, 5)).toBeNull();
+    expect(heldUpdate(wide, '2', requiredAccess({ host_permissions: ['*://*/*'], permissions: ['tabs'] }), null, 5)).toBeNull();
+    expect(heldUpdate(wide, '2', requiredAccess({ host_permissions: ['https://*/*'] }), null, 5)).not.toBeNull();
+  });
   it('what you gave it stays as nothing waits any more, and is as it’s said to be once one is in', () => {
     expect([agreedNow(access, NONE), agreedNow(access, NONE, NOT_GIVEN), agreedNow(access, NONE, SITE)]).toEqual([{ ...agreedTo(NONE), given: BOTH }, agreedTo(NONE), { ...agreedTo(NONE), given: SITE }]);
   });
   it('saved and read again: what can’t be read of it wasn’t given', () => {
     expect(savedAgreement(JSON.parse(JSON.stringify(access)))).toEqual(access);
     expect(savedAgreement({ ...access, given: { sites: ['https://a.example/path', '*://*.．/*', 'https://a.example/*'], permissions: 'tabs' } }).given).toEqual(SITE);
+    expect(savedAgreement({ ...access, given: { sites: [3, { a: 1 }, null], permissions: ['tabs', 3, null, {}] } }).given).toEqual(gives([], ['tabs']));
     for (const odd of [null, 3, 'x', [], {}, NOT_GIVEN]) expect(savedAgreement({ ...access, given: odd }), JSON.stringify(odd)).not.toHaveProperty('given');
   });
 });

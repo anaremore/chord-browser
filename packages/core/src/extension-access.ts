@@ -6,7 +6,7 @@
  * can't be read is kept as it's written, and is never dropped: it counts as a lot, and as new unless the very same text was agreed to.
  */
 import { GIVEN_KEY } from './extension-given-key';
-import { NAMES, type Meaning } from './extension-permissions';
+import { NAMES, NEVER_OPTIONAL, type Meaning } from './extension-permissions';
 import { hasOthersUnder } from './public-suffix';
 
 declare const URL: new (url: string) => { hostname: string };
@@ -103,6 +103,8 @@ export interface ExtensionAccess {
 const sorted = (values: Iterable<string>) => [...new Set(values)].sort();
 /** A list's own, each as a text: one that isn't a text is as it's written, which nothing reads or knows. */
 const texts = (value: unknown): string[] => (Array.isArray(value) ? value.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))) : []);
+/** Its texts alone. */
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
 /** Permissions: one can be an object too, with one key and its children. `{"system": ["storage"]}` is `system.storage`, and `{"<all_urls>": []}` every site (measured). */
 const permissionNames = (value: unknown): string[] =>
   (Array.isArray(value) ? (value as unknown[]) : []).flatMap((v) => {
@@ -211,7 +213,7 @@ const LISTS = [
 /** What a manifest says Chord put in it. */
 export function givenIn(file: Manifest): Given {
   const added = (typeof file[GIVEN_KEY] === 'object' ? file[GIVEN_KEY] : null) as Record<string, unknown> | null;
-  return { sites: texts(added?.['host_permissions']), permissions: texts(added?.['permissions']) };
+  return { sites: strings(added?.['host_permissions']), permissions: strings(added?.['permissions']) };
 }
 
 /** The extension's own manifest, from the one in its folder. */
@@ -249,7 +251,9 @@ export function canGive(own: Manifest, asked: Given): boolean {
   if (own['manifest_version'] !== 3) return false;
   const names = permissionNames(own['optional_permissions']);
   const sites = sitesOf(own['optional_host_permissions']);
-  return asked.permissions.every((name) => names.includes(name) && !looksLikePattern(name) && meaningOf(name) !== 'nothing') && asked.sites.every((site) => isWritten(site) && coveredBy(sites, parsePattern(site) as SitePattern));
+  // One Chord doesn't know can't be said on a card asked for while in use: nobody could tell what they give.
+  const means = (name: string) => !['nothing', 'unknown'].includes(meaningOf(name) as string);
+  return asked.permissions.every((name) => names.includes(name) && means(name) && !NEVER_OPTIONAL.has(name)) && asked.sites.every((site) => isWritten(site) && coveredBy(sites, parsePattern(site) as SitePattern));
 }
 
 /** What of it an update keeps: what the new version still lists as optional. What it requires now is agreed to with the rest of it. */
@@ -299,15 +303,21 @@ export interface ExtensionAgreement {
   given?: Given;
 }
 
-/** All you've said yes to: what it requires, and what you gave it while using it. */
-const allYours = ({ agreed, given }: ExtensionAgreement): ExtensionAccess => (given ? together(agreed, accessOf({ patterns: given.sites, permissions: given.permissions })) : agreed);
+/**
+ * What of `asks` you haven't agreed to: what's new by meaning, but for the very things you gave it while using it. Not what a wide one of those covers: what
+ * you gave can be taken back, and what came in under it as required couldn't.
+ */
+function newIn({ agreed, given = NOT_GIVEN }: ExtensionAgreement, asks: ExtensionAccess, and: ExtensionAccess = NONE): ExtensionAccess {
+  const more = moreThan(together(agreed, and), asks);
+  return { ...more, sites: more.sites.filter((site) => !given.sites.includes(site)), permissions: more.permissions.filter((name) => !given.permissions.includes(name)) };
+}
 
 export const agreedTo = (agreed: ExtensionAccess): ExtensionAgreement => ({ v: 1, agreed });
 
 /** Agreed to `agreed` from here, with nothing held. What you were told of and haven't agreed to isn't told again. `given`: what it keeps of what you gave it. */
 export function agreedNow(was: ExtensionAgreement | undefined, agreed: ExtensionAccess, given = was?.given): ExtensionAgreement {
   const now: ExtensionAgreement = { ...agreedTo(agreed), ...(given && !isNotGiven(given) ? { given } : {}) };
-  const told = was?.told ? moreThan(allYours(now), was.told) : NONE;
+  const told = was?.told ? newIn(now, was.told) : NONE;
   return { ...now, ...(isNothing(told) ? {} : { told }) };
 }
 
@@ -329,7 +339,7 @@ export function savedAgreement(value: unknown): ExtensionAgreement {
   const { version, since } = held;
   const told = readable(v['told']);
   const gave = (typeof v['given'] === 'object' && v['given'] !== null ? v['given'] : {}) as Record<string, unknown>;
-  const given: Given = { sites: sorted(texts(gave['sites']).filter(isWritten)), permissions: sorted(texts(gave['permissions'])) };
+  const given: Given = { sites: sorted(strings(gave['sites']).filter(isWritten)), permissions: sorted(strings(gave['permissions'])) };
   return {
     ...agreedTo(readable(v['agreed'])),
     ...(v['before'] === true ? { before: true } : {}),
@@ -341,15 +351,15 @@ export function savedAgreement(value: unknown): ExtensionAgreement {
 
 /** The update to hold, if this one asks for more than you agreed to; null to install it. `allowed`: what a card showed, and you said yes to. */
 export function heldUpdate(access: ExtensionAgreement, version: string, asks: ExtensionAccess, allowed: ExtensionAccess | null, now: number): HeldUpdate | null {
-  if (isNothing(moreThan(allowed ? together(allYours(access), allowed) : allYours(access), asks))) return null;
+  if (isNothing(newIn(access, asks, allowed ?? NONE))) return null;
   return { version, asks, since: access.held?.since ?? now };
 }
 
 /** Whether a held update asks for something you haven't been told of. */
-export const isNews = (access: ExtensionAgreement): boolean => access.held !== undefined && !isNothing(moreThan(together(allYours(access), access.told ?? NONE), access.held.asks));
+export const isNews = (access: ExtensionAgreement): boolean => access.held !== undefined && !isNothing(newIn(access, access.held.asks, access.told));
 
 /** The same, once you've been told: by a toast that was shown, or the card. */
-export const toldOf = (access: ExtensionAgreement): ExtensionAgreement => (access.held ? { ...access, told: together(access.told ?? NONE, moreThan(allYours(access), access.held.asks)) } : access);
+export const toldOf = (access: ExtensionAgreement): ExtensionAgreement => (access.held ? { ...access, told: together(access.told ?? NONE, newIn(access, access.held.asks)) } : access);
 
 /* ---------- Words ---------- */
 
@@ -481,9 +491,9 @@ export function accessLines(access: ExtensionAccess, had: ExtensionAccess = NONE
 export function heldLines(access: ExtensionAgreement, has: ExtensionAccess): { already: AccessLine[]; fresh: AccessLine[] } {
   const { held } = access;
   if (!held) return { already: [], fresh: [] };
-  const agreed = allYours(access);
-  const more = moreThan(agreed, held.asks);
-  const fresh = moreThan(together(agreed, has), held.asks);
+  const { agreed } = access;
+  const more = newIn(access, held.asks);
+  const fresh = newIn(access, held.asks, has);
   const already: ExtensionAccess = {
     sites: more.sites.filter((x) => !fresh.sites.includes(x)),
     unread: more.unread.filter((x) => !fresh.unread.includes(x)),

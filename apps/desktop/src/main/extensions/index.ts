@@ -134,6 +134,9 @@ const hasRulesets = (m: ManifestShape | undefined): boolean => m?.manifest_versi
 const storeSaid = (status: string | undefined): string =>
   status === 'ok' || status === 'noupdate' || status?.includes('unknown') ? 'The Chrome Web Store doesn’t have it.' : `The Chrome Web Store said “${status ?? 'nothing'}”.`;
 
+/** Of `all`, what isn't in `rest`. */
+const givenBut = (all: Given, rest: Given): Given => ({ sites: all.sites.filter((s) => !rest.sites.includes(s)), permissions: all.permissions.filter((p) => !rest.permissions.includes(p)) });
+
 /** Whether the store's answer is a version newer than the one that's installed. */
 const newerThan = (e: InstalledExtension, info: UpdateInfo | undefined): info is UpdateInfo & { version: string } => info?.status === 'ok' && Boolean(info.version) && isNewerVersion(info.version!, e.version);
 
@@ -785,19 +788,22 @@ export class Extensions {
    */
   give(profileId: string, id: string, more: Given): Promise<boolean> {
     const key = extensionKey(profileId, id);
-    return this.turns.run(key, async () => {
+    return this.givenTurn(key, async () => {
       const host = this.host(profileId, false);
       const e = this.deps.state().extensions[key];
       // Out, or loading itself again: it can't have asked just now.
       if (!host?.get(id) || e?.source !== 'store' || this.usedBy(e.path, key) !== null) return false;
-      const was = e.access?.given;
-      const given = givenTogether(was ?? NOT_GIVEN, more);
-      let put: Awaited<ReturnType<typeof stageGiven>>;
+      let added: Given;
+      let staged: Awaited<ReturnType<typeof stageGiven>>;
       try {
-        if (!canGive(readManifest(e.path), more)) return false;
+        const own = readManifest(e.path);
+        if (!canGive(own, more)) return false;
+        // What it hasn't got: neither given before, nor required. With nothing, it's a yes, and it goes on as it is.
+        added = givenBut(stillGiven(own, more), e.access?.given ?? NOT_GIVEN);
+        if (isNotGiven(added)) return true;
         const waiting = host.ready();
         if (waiting) await waiting;
-        put = await stageGiven(e.path, given);
+        staged = await stageGiven(e.path, givenTogether(e.access?.given ?? NOT_GIVEN, added));
       } catch (error) {
         console.error(`What ${e.name} (${e.id}) was to be given couldn't be written:`, error);
         return false;
@@ -805,14 +811,19 @@ export class Extensions {
       if (!this.stillCurrent(e) || !host.get(id)) return false;
       host.unload(id);
       try {
-        await put?.();
+        await staged?.put();
+        // Removed meanwhile: nothing of it runs again.
+        if (!this.stillCurrent(e)) return false;
         await host.load(e.path, id);
         if (!this.stillCurrent(e)) {
           host.unload(id);
           return false;
         }
-        this.recordGiven(key, given);
+        // To what it has by now: a turn that took too long isn't waited for (queue.ts).
+        this.unsaved.set(key, added);
+        this.recordGiven(key, (now) => givenTogether(now, added));
         if (!(await this.deps.saved())) throw new Error('It couldn’t be written down.');
+        await staged?.keep();
         const now = this.deps.state().extensions[key];
         if (!now) return false;
         // An install step its unload cut short is this load's to do (#571).
@@ -820,34 +831,58 @@ export class Extensions {
         return true;
       } catch (error) {
         console.error(`Giving ${e.name} (${e.id}) what you allowed failed:`, error);
-        this.recordGiven(key, was);
+        this.forgetUnsaved(key);
         host.unload(id);
+        // The manifest that was there, which needs no room on a full disk.
+        await staged?.undo().catch(() => undefined);
         const now = this.deps.state().extensions[key];
         if (now) await this.loadTakenOut(host, now);
         return false;
+      } finally {
+        this.unsaved.delete(key);
       }
     });
   }
 
-  /** You took back what you'd given it: the other way round. The record first, on the disk, then its load, so Chord killed between them starts with less. */
-  takeBack(profileId: string, id: string, less: Given): Promise<void> {
+  /**
+   * You took back what you'd given it: the other way round. The record first, on the disk, then its load, so Chord killed between them starts with less.
+   * It hasn't got it any more by the answer. False: that couldn't be written down yet, and a Chord killed now would start with it again.
+   */
+  takeBack(profileId: string, id: string, less: Given): Promise<boolean> {
     const key = extensionKey(profileId, id);
-    return this.turns.run(key, async () => {
+    return this.givenTurn(key, async () => {
       const was = this.deps.state().extensions[key]?.access?.given ?? NOT_GIVEN;
-      const given = givenWithout(was, less);
-      if (given.sites.length + given.permissions.length === was.sites.length + was.permissions.length) return;
-      this.recordGiven(key, given);
-      await this.deps.saved();
+      if (isNotGiven(givenBut(was, givenWithout(was, less)))) return true;
+      this.recordGiven(key, (now) => givenWithout(now, less));
+      const saved = await this.deps.saved();
       const host = this.host(profileId, false);
       if (host) await this.loadAgain(host, key);
+      return saved;
     });
   }
 
-  private recordGiven(key: string, given: Given | undefined): void {
+  /** What an extension is being given, in its record and not yet answered: it goes from there with a no, and before it's removed, so Undo hasn't got it either. */
+  private readonly unsaved = new Map<string, Given>();
+  private forgetUnsaved(key: string): void {
+    const added = this.unsaved.get(key);
+    if (added) this.recordGiven(key, (now) => givenBut(now, added));
+    this.unsaved.delete(key);
+  }
+
+  /** A turn that changes what it's given, which Settings then shows. */
+  private givenTurn(key: string, turn: () => Promise<boolean>): Promise<boolean> {
+    return this.turns.run(key, turn).finally(() => {
+      this.sync();
+      this.deps.changed();
+    });
+  }
+
+  private recordGiven(key: string, change: (now: Given) => Given): void {
     const e = this.deps.state().extensions[key];
     if (!e) return;
-    const { given: _was, ...access } = e.access ?? agreedTo(NONE);
-    this.deps.dispatch({ t: 'extension.record', extension: { ...e, access: { ...access, ...(given && !isNotGiven(given) ? { given } : {}) } } });
+    const { given: now = NOT_GIVEN, ...access } = e.access ?? agreedTo(NONE);
+    const given = change(now);
+    this.deps.dispatch({ t: 'extension.record', extension: { ...e, access: { ...access, ...(isNotGiven(given) ? {} : { given }) } } });
   }
 
   /** The store has nothing newer for it by now (what it said), so nothing waits for you. An error says nothing of that. */
@@ -1528,6 +1563,7 @@ export class Extensions {
    * unpacked folders are never deleted.
    */
   remove(profileId: string, id: string, windowId?: WindowId): void {
+    this.forgetUnsaved(extensionKey(profileId, id));
     const record = this.deps.state().extensions[extensionKey(profileId, id)];
     for (const [w, popup] of this.popups) {
       if (popup.extensionId === id) {
@@ -1601,7 +1637,10 @@ export class Extensions {
       return;
     }
     const from = host.loadedFrom(id);
-    if (from !== null && from !== e.path && !this.unloadable.has(key))
+    const another = from !== null && from !== e.path;
+    // The installed one won't load, and an older one's own reload ended after that: Settings says it isn't loaded, so it isn't.
+    if (another && this.unloadable.has(key)) host.unload(id);
+    else if (another)
       void this.turns.run(key, () => this.loadInstalled(key)).finally(() => {
         this.sync();
         this.deps.changed();
@@ -1626,7 +1665,8 @@ export class Extensions {
     this.dontWaitFor(key);
     const e = this.deps.state().extensions[key];
     const host = this.host(profileId, false);
-    // It went before its session's proxy failed or its route changed: loaded again as the others were.
+    // It went before its session's proxy failed or its route changed, or before something was taken back from it. Or Chord had loaded it meanwhile: what
+    // came is from before that.
     if (e && host?.isAgain(id)) {
       void this.turns.run(key, () => this.loadAgain(host, key)).finally(() => {
         this.sync();
