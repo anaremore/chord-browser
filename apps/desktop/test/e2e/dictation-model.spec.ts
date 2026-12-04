@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { DICTATION_MODEL_IDS } from '@chord/core';
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { SMALL, SMALL_MODEL } from '../unit/small-speech-model';
-import { appDir, capturesDir, closeSettings, fakeClaude, isSettings, isShell, launch, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
+import { appDir, capturesDir, closeSettings, fakeClaude, isSettings, isShell, launch, listenedFor, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -174,7 +174,7 @@ test('the card says what comes from where, nothing is asked for before Download,
 
   await click(microphone());
   // Some of it heard.
-  await expect(panel.getByText('0:01')).toBeVisible();
+  await listenedFor(panel, 1);
   await click(panel.getByRole('button', { name: 'Done dictating' }));
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('hello there');
   // Its folder is deleted by hand while Chord is open: the microphone asks again, and it can be had again.

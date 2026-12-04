@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
 import { contrast, mixOklab, oklabToOklch, oklchToRgb, over, rgbToOklch, WORST_MATERIAL, type Appearance, type Oklch, type Rgb } from '@chord/tokens';
-import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
+import { _electron as electron, expect, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { watchForMainErrors } from './main-errors';
 
 export const appDir = resolve(import.meta.dirname, '../..');
@@ -481,4 +481,17 @@ export async function audit(page: Page, label: string, options: AuditOptions): P
 export function expectClean(findings: Finding[]): void {
   const text = findings.map((f) => `${f.rule} (${f.impact}): ${f.help}\n  ${f.nodes.join('\n  ')}`).join('\n\n');
   expect(findings, text).toEqual([]);
+}
+
+/** It has listened for this long, or longer: each second shows for just that long, and Playwright looks once a second by then. */
+export async function listenedFor(panel: Locator, seconds: number, timeout = 10_000): Promise<void> {
+  const shown = async () => {
+    const [time] = await panel.getByText(/^\d+:\d\d$/).allTextContents();
+    const [minutes, rest] = (time ?? '-1:00').split(':').map(Number);
+    return minutes! * 60 + rest!;
+  };
+  // What else is there says why not.
+  await expect.poll(shown, { timeout, intervals: [100] }).toBeGreaterThanOrEqual(seconds).catch(async (error: Error) => {
+    throw new Error(`${error.message}\nThe panel says: ${(await panel.innerText().catch(String)).slice(-500)}`);
+  });
 }

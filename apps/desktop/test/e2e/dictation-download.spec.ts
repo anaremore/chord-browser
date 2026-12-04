@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DICTATION_MODEL_IDS } from '@chord/core';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { appDir, capturesDir, fakeClaude, isShell, launch, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
+import { appDir, capturesDir, fakeClaude, isShell, launch, listenedFor, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -80,7 +80,7 @@ test('the speech model is downloaded from where it’s published, and what’s s
     const box = panel.getByRole('textbox', { name: 'Message' });
     await box.fill('');
     await click(panel.getByRole('button', { name: 'Dictate' }));
-    await expect(panel.getByText(`0:${String(seconds).padStart(2, '0')}`)).toBeVisible({ timeout: 60_000 });
+    await listenedFor(panel, seconds, 60_000);
     const done = Date.now();
     await click(panel.getByRole('button', { name: 'Done dictating' }));
     await expect(box).toBeEditable({ timeout: 120_000 });
