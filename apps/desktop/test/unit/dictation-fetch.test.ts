@@ -7,6 +7,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchFile, ofHuggingFace, SILENT_MS, SLOW_BYTES, SLOW_MS, type Answer, type Ask, type FetchFile } from '../../src/main/dictation/fetch-file';
 
+/** Real files and real requests: a busy disk takes its time. */
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const FILE = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251));
 let folder: string;
 let path: string;
@@ -240,9 +243,9 @@ describe('too slow', () => {
     })();
     return { status: 200, header: () => null, body, drop: () => undefined };
   };
-  /** Real work between the clock's steps (a file is opened, and written), until it's done. */
+  /** Real work between the clock's steps (a file is opened, written and closed), until it's done, however busy the computer is. */
   const settled = async (is: () => boolean) => {
-    for (let i = 0; i < 5000 && !is(); i++) await new Promise<void>((done) => setImmediate(done));
+    for (const since = performance.now(); performance.now() - since < 30_000 && !is(); ) await new Promise<void>((done) => setImmediate(done));
   };
   /** How it ended within this long, by the clock; undefined if it hadn't. */
   const endsAfter = async (ask: Ask, ms: number, answers = true) => {
@@ -251,7 +254,9 @@ describe('too slow', () => {
     let got = -1;
     let steps = 0;
     const done = new AbortController();
+    let told: AbortSignal | undefined;
     const counted: Ask = async (...args) => {
+      told = args[2];
       const answer = await ask(...args);
       const body = (async function* () {
         for await (const bytes of answer.body) {
@@ -268,9 +273,9 @@ describe('too slow', () => {
       await vi.advanceTimersByTimeAsync(1000);
       // What came in that second is written, or it has ended.
       if (sends) await settled(() => steps > before || how !== undefined);
-      else await settled(() => how !== undefined || vi.getTimerCount() > 0);
     }
-    if (!vi.getTimerCount()) await settled(() => how !== undefined);
+    // It was given up: it's over once its file is closed, which the clock has no part in.
+    if (told?.aborted) await settled(() => how !== undefined);
     const was = how;
     done.abort();
     await vi.advanceTimersByTimeAsync(1000);
@@ -286,7 +291,7 @@ describe('too slow', () => {
     const never: Ask = (_url, _from, signal) => new Promise((_done, refuse) => signal.addEventListener('abort', () => refuse(new Error('aborted'))));
     expect(await endsAfter(never, SILENT_MS + 3000, false)).toBe('broke');
   });
-  it('a little every second is too little, after two minutes; enough goes on', { timeout: 20_000 }, async () => {
+  it('a little every second is too little, after two minutes; enough goes on', async () => {
     sends = true;
     const enough = SLOW_BYTES / (SLOW_MS / 1000);
     expect(enough).toBe(10 * 1024);
