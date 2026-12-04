@@ -1472,13 +1472,12 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('unattachImage'), id: z.string().regex(/^[0-9a-f]{24}$/) }),
   /** Edit and send again: that message's images go back in the composer. */
   z.object({ do: z.literal('reuseImages'), messageId: id }),
-  /** `late`: the last of the view's `late` that the box has taken in. `said`: where the words are that come as you talk. */
+  /** `late`: the last of the view's `late` that's in it. */
   z.object({
     do: z.literal('draft'),
     text: z.string().max(ASSISTANT_DRAFT_MAX),
     threadId: z.string().max(100).nullable().optional(),
     late: z.number().int().min(0).optional(),
-    said: z.object({ from: z.number().int().min(0).max(ASSISTANT_DRAFT_MAX), words: z.string().min(1).max(ASSISTANT_DRAFT_MAX) }).optional(),
   }),
   z.object({ do: z.literal('citation'), messageId: id, n: z.number().int().min(1).max(500) }),
   /** An image in the chat: copy it, or save it to Downloads. */
@@ -1559,7 +1558,7 @@ export interface AssistantView {
   readTabIds: string[];
   error: { kind: string; message: string } | null;
   draft: string;
-  /** Words main has put in that text itself since: what you dictated before you left the chat, written down after. Each once, by its number. */
+  /** Words main has put at that text's end itself: what you dictated before you left the chat, written down after. Each once, by its number. */
   late: (LateWords & { n: number })[];
   /** How full the chat's context is, when the provider's CLI reports it (null hides the meter). */
   context: AssistantContextUsage | null;

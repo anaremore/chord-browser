@@ -82,7 +82,6 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   assistantGoOutline,
   assistantFlatFind,
   type LateWords,
-  type SpokenAt,
 } from '@chord/core';
 import type { AssistantAction, AssistantView, Toast } from '@chord/ipc';
 import { durations, easing } from '@chord/tokens';
@@ -1430,7 +1429,7 @@ export class AssistantService {
         break;
       case 'draft':
         // Of the chat it was typed in, whichever chord and chat the window shows by now (a private one, too).
-        if (action.threadId) this.keepDraft(action.threadId, action.text, action.late, action.said);
+        if (action.threadId) this.keepDraft(action.threadId, action.text, action.late);
         break;
       default:
         if (!chordId || this.isPrivateChord(chordId)) {
@@ -1451,10 +1450,7 @@ export class AssistantService {
         // Written in a chat the panel has left since (Enter just as another app was picked): it stays that chat's draft.
         if (action.threadId && this.chatNow(action.threadId) !== this.chatKey(state)) return this.keepDraft(action.threadId, action.text, action.late);
         // The box's own message: its text is no draft any more, from now on and not once it's on its way. What's typed next is.
-        if (action.threadId) {
-          this.drafts.send(this.chatKey(state), action.late);
-          void this.savePanel();
-        }
+        if (action.threadId && this.drafts.send(this.chatKey(state), action.late)) void this.savePanel();
         return this.send(windowId, this.canGoOn(state), action.text);
       case 'stop':
         state.queue = [];
@@ -1595,21 +1591,16 @@ export class AssistantService {
   }
 
   /** Text of a chat's box: its own draft, whichever chat is shown. None for a chat that's deleted. */
-  private keepDraft(chat: string, text: string, late?: number, said?: { from: number; words: string }): void {
+  private keepDraft(chat: string, text: string, late?: number): void {
     const key = this.chatNow(chat);
     if (this.gone.has(key)) return;
-    this.drafts.keep(key, text, late, said);
+    this.drafts.keep(key, text, late);
     void this.savePanel();
   }
 
-  /** Where what you're saying in this chat (as `chatIn` says it) is in its unsent text. Asked once, as its box goes: what's said there next is another's. */
-  saidIn(chat: string): SpokenAt | null {
-    return this.drafts.saidIn(this.keyOf.get(chat) ?? '');
-  }
-
   /**
-   * What you said in a chat whose box had gone by the time it was written down (dictation, #861): it's that chat's unsent text. A box that shows the chat
-   * by now has a text of its own, which may be newer: it gets the words too (`late`), and keeps the whole as ever. `chat`: as `chatIn` says it.
+   * What you said in a chat whose box had gone by the time it was written down (dictation, #861): they're at the end of that chat's unsent text. A box that shows
+   * the chat by now gets them too (`late`). `chat`: as `chatIn` says it.
    * False: there was no room for all of them.
    */
   dictated(chat: string, words: LateWords): boolean {
@@ -1723,8 +1714,7 @@ export class AssistantService {
       this.keyOf.set(state.name, thread.id);
       this.named.set(state.chordId, (this.named.get(state.chordId) ?? 0) + 1);
       // Text that wasn't the message (a suggestion was pressed, say) is still this chat's.
-      this.drafts.moved(`fresh:${state.chordId}`, thread.id);
-      void this.savePanel();
+      if (this.drafts.moved(`fresh:${state.chordId}`, thread.id)) void this.savePanel();
       this.continueFrom.set(state.chordId, null);
       await this.saveThread(thread);
     }

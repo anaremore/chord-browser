@@ -188,9 +188,19 @@ test('you’re back before it’s written down: the words come in the box, after
   await box.pressSequentially(' and more');
   await expect(box).toHaveValue('First, and more with the other one.', { timeout: 15_000 });
   await expect.poll(draft).toBe('First, and more with the other one.');
-  await box.pressSequentially(' Then');
-  await expect(box).toHaveValue('First, and more with the other one. Then');
-  await expect.poll(draft).toBe('First, and more with the other one. Then');
+  // At its end, whatever it was by then, and the cursor is where you left it.
+  await box.pressSequentially(' then');
+  await expect(box).toHaveValue('First, and more then with the other one.');
+  await expect.poll(draft).toBe('First, and more then with the other one.');
+  // What you typed after they came can be undone, then they can, at once, and then what you'd typed before. (Typing is undone in a few steps.)
+  const undo = async () => {
+    await shell.evaluate(() => void document.execCommand('undo'));
+    return box.inputValue();
+  };
+  await expect.poll(undo).toBe('First, and more with the other one.');
+  expect(await undo()).toBe('First, and more');
+  await expect.poll(undo).toBe('First, ');
+  await expect.poll(draft).toBe('First, ');
   // Into an empty box, and deleted there at once: they're gone, and Enter sends nothing.
   await box.fill('');
   await click(panel.getByRole('button', { name: 'Dictate' }));
