@@ -44,18 +44,32 @@ export function afterPage(message: string): string {
   ].join(' ');
 }
 
+interface Range {
+  start: number;
+  end: number;
+  total: number;
+}
+
+/** Where a place is in a text, in whole percent: never 0 or 100 when it isn't the start or the end. */
+const percent = (at: number, total: number): number => (at <= 0 ? 0 : at >= total ? 100 : Math.max(1, Math.floor((at / total) * 100)));
+
 /**
  * What's said of a page that's there only in part, in Chord's own words and after everything else: a small model goes by what it
- * read last, and not by the numbers in the range. Without it, it says that the page doesn't have what's further down.
+ * read last, and not by the numbers in the range. Without it, it says that the page doesn't have what's further down, and takes a
+ * last part for the whole. `more`: it may read on.
  */
-export function restOfPage(page: { tab_id?: string; range: { start: number; end: number; total: number } }, tools: boolean): string {
+export function restOfPage(page: { tab_id?: string; range: Range }, more: boolean): string {
   const { start, end, total } = page.range;
-  if (end >= total) return '';
-  const part = `(That is only a part of the page: ${Math.round(((end - start) / total) * 100)}% of it, and there is more after it.`;
-  return tools
+  if (start <= 0 && end >= total) return '';
+  if (end >= total) return `(That is only the last part of the page, from ${percent(start, total)}% on. There is text before it.)`;
+  const part = start <= 0 ? `(That is only the first ${percent(end, total)}% of the page, and there is more after it.` : `(That is only a part of the page, from ${percent(start, total)}% to ${percent(end, total)}%, and there is more after it.`;
+  return more
     ? `${part} If it doesn't have what the user asks, read on before you answer: call read_tab with tab_id ${page.tab_id ?? 't1'} and start ${end}. Never say that the page doesn't have something when you haven't read all of it.)`
-    : `${part} If it doesn't have what the user asks, say that you could only read the first part of the page, never that the page doesn't have it.)`;
+    : `${part} If it doesn't have what the user asks, say which part of the page you read, never that the page doesn't have it.)`;
 }
+
+/** The same for what the user selected, when it's too long to be there whole. */
+export const restOfSelection = ({ range }: { range: Range }): string => (range.end >= range.total ? '' : `(That is only the first ${percent(range.end, range.total)}% of what the user selected.)`);
 
 /** What follows the list of tabs: their titles are web pages' text too. */
 export function afterTabs(message: string): string {
