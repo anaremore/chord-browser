@@ -4,6 +4,7 @@
  * extension isn't off for the whole wait.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { ExtensionQueue } from '../../src/main/extensions/queue';
 
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
@@ -29,6 +30,7 @@ describe('around an extension’s load (#471 r1)', () => {
     const host = {
       session: {},
       get: (id: string) => (loaded.has(id) ? {} : undefined),
+      loadedFrom: () => null,
       unload: vi.fn((id: string) => void loaded.delete(id)),
       load: vi.fn(async () => {
         await gate.promise;
@@ -43,7 +45,9 @@ describe('around an extension’s load (#471 r1)', () => {
       installing: new Set(),
       updating: new Set(),
       loading: new Set(),
+      comingBack: new Map(),
       unloadable: new Set(),
+      turns: new ExtensionQueue(() => 60_000, () => undefined),
       starting: false,
       sync: vi.fn(),
       host: () => host,
@@ -74,6 +78,7 @@ describe('around an extension’s load (#471 r1)', () => {
       removeFolder: vi.fn(async () => {}),
       usedBy: () => null,
       rulesetsTried: new Set(),
+      turns: new ExtensionQueue(() => 60_000, () => undefined),
       finishInstall: vi.fn(async () => {}),
     }) as unknown as { updateFromStore(e: object, v: string, crx: Buffer, sha: string | null): Promise<boolean> };
     const updating = self.updateFromStore(e, '2.0', Buffer.from(''), null);
@@ -82,6 +87,6 @@ describe('around an extension’s load (#471 r1)', () => {
     gate.resolve();
     await updating;
     expect(host.unload).toHaveBeenCalledWith('ext');
-    expect(host.load).toHaveBeenCalledWith('/x/ext/2_0');
+    expect(host.load).toHaveBeenCalledWith('/x/ext/2_0', 'ext');
   });
 });
