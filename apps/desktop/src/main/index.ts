@@ -633,6 +633,7 @@ function registerIpc(): void {
   handle('find:query', ({ text, forward }, sender) => browser!.findFor(sender)?.query(text, forward));
   handle('find:close', (_request, sender) => browser!.findFor(sender)?.close());
   handle('permission:respond', ({ id, decision }) => permissions.respond(id, decision));
+  handle('extensionAdd:respond', ({ id, answer }, sender) => browser!.answerExtensionAdd(sender, id, answer));
   handle('extensionUpdate:respond', ({ id, update }, sender) => browser!.answerExtensionUpdate(sender, id, update));
   handle('appLink:respond', ({ id, open }, sender) => browser!.answerAppLink(sender, id, open));
   handle('assistant:view', (_request, sender) => assistant!.view(senderWindow(sender).id, true));

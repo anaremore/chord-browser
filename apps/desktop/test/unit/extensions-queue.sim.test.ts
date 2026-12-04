@@ -2,7 +2,7 @@
  * Two extensions', and one of them in a second profile, loads, unloads and folders (main/extensions/index.ts, host.ts) through hundreds of random orders of what can
  * happen to them: added, updated, removed, Undo, their session's proxy changed, one loaded again by itself
  * (`chrome.runtime.reload()`, which Electron does without Chord, and which can fail), a proxy that's slow to take, downloads and
- * loads that are slow or fail, versions that ask for more (#591), with a yes or a no to them, and Chord quit in the middle of any
+ * loads that are slow or fail, versions that ask for more (#591), a yes or a no to them and to adding one, and Chord quit in the middle of any
  * of it and launched again. The real Extensions and ExtensionHost, over a stand-in Electron and a disk in memory. The template: sim-kit.ts.
  */
 import type { Command, InstalledExtension, State } from '@chord/core';
@@ -18,7 +18,7 @@ const SEEDS = Number(process.env['SIM_SEEDS']) || 600;
 const disk = vi.hoisted(() => {
   const folders = new Map<string, { manifest: Record<string, unknown>; going: boolean }>();
   const norm = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '');
-  return { folders, norm, slow: async (): Promise<void> => undefined, log: (_line: string): void => undefined };
+  return { folders, norm, slow: async (): Promise<void> => undefined, log: (_line: string): void => undefined, unpacking: (_dest: string, _asks: object): void => undefined };
 });
 vi.mock('node:fs', async (original) => ({
   ...(await original<object>()),
@@ -44,6 +44,7 @@ vi.mock('node:fs/promises', async (original) => ({
 }));
 vi.mock('../../src/main/extensions/unpack', () => ({
   unpackInWorker: async (_worker: string, { id, dest, version, crx }: { id: string; dest: string; version: string; crx: { rules: boolean; asks: object } }) => {
+    disk.unpacking(dest, crx.asks);
     await disk.slow();
     disk.folders.set(disk.norm(dest), { manifest: manifest(id, version, crx.rules, crx.asks), going: false });
   },
@@ -263,6 +264,11 @@ function world(sim: Sim) {
   const wait = (max?: number) => new Promise<void>((done) => setTimeout(done, sim.rng.latency(max)));
   disk.slow = () => new Promise<void>((done) => setTimeout(done, sim.rng.int(150)));
   disk.log = (line) => sim.log(line);
+  disk.unpacking = (dest, asks) => {
+    const [, , profileId, id] = disk.norm(dest).split('/');
+    const u = unitOf(profileId!, id!);
+    if (t.adding(u)) t.unpacked.set(u.key, [...(t.unpacked.get(u.key) ?? []), JSON.stringify(requiredAccess(asks as Record<string, unknown>))]);
+  };
   page.answer = async () => {
     await wait(sim.rng.chance(0.05) ? 8_000 : 200);
     return {};
@@ -295,6 +301,20 @@ function world(sim: Sim) {
     /** What you've said yes to having, for each: as it was added, or on a card. */
     yes: new Map<string, ExtensionAccess>(),
     adding: (u: Unit) => (t.extensions as unknown as { installing: Map<string, unknown> }).installing.has(u.key),
+    /** The card as you add one: your answer, and what it was about. */
+    answerAdd(add: boolean) {
+      const { adding } = t.extensions;
+      const card = adding.cardFor(WINDOW.id);
+      if (!card) return;
+      const [{ extension }] = (adding as unknown as { waiting: { extension: { profileId: string; id: string; asks: ExtensionAccess } }[] }).waiting as [{ extension: { profileId: string; id: string; asks: ExtensionAccess } }];
+      const { key } = unitOf(extension.profileId, extension.id);
+      t.engines.get(extension.profileId)!.never(t.unpacked.get(key)?.includes(JSON.stringify(extension.asks)) === true, `a card for what no package of it asks for: ${key}`);
+      if (add) t.yes.set(key, together(t.yes.get(key) ?? NONE, extension.asks));
+      sim.log(`  ${add ? 'added' : 'no thanks'}: ${key}`);
+      adding.respond(WINDOW.id, card.id, add ? 'add' : 'cancel');
+    },
+    /** What each package that was unpacked as one was being added asks for, by its own manifest: an update's can be among them (Undo). */
+    unpacked: new Map<string, string[]>(),
     card: () => (t.extensions.held as unknown as { cards: Map<string, { id: number; key: string; asks: ExtensionAccess }> }).cards.get(WINDOW.id),
     going: (u: Unit) => (t.extensions.held as unknown as { going: Set<string> }).going.has(u.key),
     undo(u: Unit) {
@@ -307,7 +327,7 @@ function world(sim: Sim) {
     launch() {
       for (const profileId of PROFILES) {
         const engine = new Engine(sim, () => t.calm);
-        engine.mayLoad = (id, asks) => t.adding(unitOf(profileId, id)) || isNothing(moreThan(t.yes.get(unitOf(profileId, id).key)!, asks));
+        engine.mayLoad = (id, asks) => isNothing(moreThan(t.yes.get(unitOf(profileId, id).key) ?? NONE, asks));
         t.engines.set(profileId, engine);
         t.sessions.set(profileId, { extensions: engine, serviceWorkers: { startWorkerForScope: engine.startWorker }, isPersistent: () => true } as never);
       }
@@ -321,7 +341,7 @@ function world(sim: Sim) {
             // What's agreed to is what the version that's in asks for: less than before, too.
             if (t.record(u)?.version !== version || t.record(u)?.path !== path) {
               const asks = requiredAccess(disk.folders.get(disk.norm(path))!.manifest);
-              if (!t.adding(u)) t.engines.get(profileId)!.never(isNothing(moreThan(t.yes.get(u.key)!, asks)), `put in without a yes: ${u.name} ${version}`);
+              t.engines.get(profileId)!.never(isNothing(moreThan(t.yes.get(u.key) ?? NONE, asks)), `put in without a yes: ${u.name} ${version}`);
               t.yes.set(u.key, asks);
             }
           }
@@ -368,6 +388,7 @@ function world(sim: Sim) {
         toast: () => sim.rng.chance(0.9),
         cardsChanged: () => undefined,
         showCard: () => undefined,
+        language: () => 'en-US',
         saved: async () => {
           await wait(400);
           if (!t.calm && sim.rng.chance(0.1)) return false;
@@ -413,7 +434,7 @@ function world(sim: Sim) {
   return t;
 }
 
-const OPS = ['install', 'check', 'remove', 'undo', 'proxy', 'reload', 'advance', 'pin', 'ads', 'quit', 'review', 'yes', 'yes', 'no'] as const;
+const OPS = ['install', 'check', 'remove', 'undo', 'proxy', 'reload', 'advance', 'pin', 'ads', 'quit', 'review', 'yes', 'yes', 'no', 'add', 'add', 'no thanks'] as const;
 
 describe('extensions’ loads, unloads and folders, in any order', () => {
   it('one at a time, and what’s loaded in the end is what’s installed, from a folder that’s whole', { timeout: 600_000 }, async () => {
@@ -451,6 +472,7 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
             for (const i of idle) invariant(!t.loaded(i), `a new route: ${i.name} is out at once, whatever the other is doing`);
           } else if (op === 'ads') engine.turnAds(!engine.adsIn);
           else if (op === 'reload') engine.reload(u.id);
+          else if (op === 'add' || op === 'no thanks') t.answerAdd(op === 'add');
           else if (op === 'review') t.extensions.held.review(u.profileId, u.id);
           else if (op === 'yes' || op === 'no') {
             if (!t.card()) t.extensions.held.review(u.profileId, u.id);
@@ -468,6 +490,11 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
           invariant(!t.wrong(), t.wrong());
         }
         await sim.settle(60_000);
+        // Whatever still waits for you is answered, one way or the other.
+        for (let i = 0; i < 10; i++) {
+          t.answerAdd(sim.rng.chance(0.5));
+          await sim.settle(20_000);
+        }
         let answered = false;
         void Promise.allSettled(t.running).then(() => (answered = true));
         await sim.settle(60_000);

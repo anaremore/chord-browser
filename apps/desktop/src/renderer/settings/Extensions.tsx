@@ -28,6 +28,8 @@ function AddExtension() {
     if (result.ok) {
       setInput('');
       setStatus({ kind: 'done', text: `Added ${result.name}.` });
+    } else if (result.canceled) {
+      setStatus({ kind: 'idle' });
     } else {
       setStatus({ kind: 'error', text: result.error });
     }

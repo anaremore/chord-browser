@@ -134,6 +134,19 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | F18 | A card in a private window, or one nobody asked for | Only your *Review* opens it, in a normal window of that profile, or the last one used if none shows that profile | unit |
 | F19 | A key held down on *Review* presses a button of the card | *Keep the old version* has the keyboard, and a key's repeats press nothing | E2E |
 
+## F2. Adding one
+
+| | What could go wrong | What stops it | Test |
+| --- | --- | --- | --- |
+| H1 | Some of it runs, or its rules are set, before you've said yes | It's only downloaded, checked and unpacked. Its turn, which is where anything of it is loaded, comes after *Add* | unit; simulation: nothing runs that wasn't said yes to; E2E |
+| H2 | What's added isn't what the card showed: the store has another version by then | What was unpacked is what's shown and what's loaded. Its list is read once, and is what you've agreed to | unit |
+| H3 | The card comes seconds after your click, over what you're typing or about to click | It never takes the keyboard: it's announced, and F6 goes to it. It takes no clicks for a moment, as any card that comes | E2E: typing goes on in the page |
+| H4 | It's never answered: the window closes, or Chord quits | That's a no. The files go, at the latest as Chord starts again | unit |
+| H5 | It's asked for twice, or for another profile meanwhile, and one unpacks over the other's files | One Add of an extension in a profile at a time. A folder is kept from the unpack until it's in, or not | unit |
+| H6 | The name on the card isn't the one it'll have: `__MSG_name__` | Read from the package's own messages in Chord's language, then its default, as Chromium does. Cleaned and cut. `default_locale` is the extension's text, so it's only ever a folder's name | unit: each way, and a path in `default_locale` |
+| H7 | Cancel, then *Undo* of one removed before, or the other way round | The card's no removes only the files it unpacked | unit, simulation |
+| H8 | *Undo*, and that one is updated, as the card waits: *Add* puts an older version in its place | It stays, unless the card's is newer | unit; found by the simulation |
+
 ## G. Profiles, private windows, agents
 
 | | What could go wrong | What stops it | Test |

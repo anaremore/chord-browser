@@ -289,6 +289,12 @@
   margin: 0;
 }
 
+.accessFrom {
+  margin: 0;
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
 .accessNote p + p {
   margin-block-start: var(--space-1);
 }

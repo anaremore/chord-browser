@@ -15,6 +15,7 @@ const api: PopoverApi = {
     close: () => invoke('find:close'),
   },
   permission: { respond: (id, decision) => invoke('permission:respond', { id, decision }) },
+  extensionAdd: { respond: (id, answer) => invoke('extensionAdd:respond', { id, answer }) },
   extensionUpdate: { respond: (id, update) => invoke('extensionUpdate:respond', { id, update }) },
   appLink: { respond: (id, open) => invoke('appLink:respond', { id, open }) },
   share: { respond: (id, sourceId, audio) => invoke('share:respond', { id, sourceId, audio }) },

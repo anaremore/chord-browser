@@ -80,6 +80,7 @@ describe('around an extension’s load (#471 r1)', () => {
       removeFolder: vi.fn(async () => {}),
       usedBy: () => null,
       rulesetsTried: new Set(),
+      unpacking: new Set(),
       turns: new ExtensionQueue(() => 60_000, () => undefined),
       finishInstall: vi.fn(async () => {}),
     }) as unknown as { updateFromStore(e: object, v: string, crx: Buffer, sha: string | null): Promise<boolean> };
