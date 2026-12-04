@@ -5,9 +5,10 @@
 import { DICTATION_KINDS, DICTATION_MAX_SECONDS, ended, heldKey, wordsAt, type DictationAction, type HeldKey, type Platform, type SpeechModelsView } from '@chord/core';
 import { Check, Mic, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
+import { fell as fellBy } from '../shared/speech-models';
+import { over, still } from '../shared/still';
 import { announce } from './announce';
 import { api } from './api';
-import { over, still } from '../shared/still';
 import styles from './Assistant.module.css';
 import { lineFor, LONG_LINE, LONG_MS, SOON, SOON_LINE, toStart, WAITS_LINE, type Shown } from './dictation-line';
 import { inserted, listening, said, withWords, type LiveWords } from './live-words';
@@ -20,6 +21,8 @@ export interface Dictating {
   /** The box is the sign now: it isn't typed in. */
   on: boolean;
   say(action: DictationAction, by?: HTMLElement): void;
+  /** The download that stopped goes on. */
+  download(): void;
   /** Its keys come before the box's own. Whether it took this one. */
   onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>): boolean;
   onKeyUp(e: KeyboardEvent<HTMLTextAreaElement>): void;
@@ -110,9 +113,11 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
   const [shown, setShown] = useState<Shown>({ is: 'off' });
   const [live, setLive] = useState<LiveWords | null>(null);
   const [asksForModel, setAsks] = useState(false);
+  /** Said once nothing else is: it may stop while you dictate with the other one. */
+  const [fell, setFell] = useState<Extract<Shown, { is: 'fell' }> | null>(null);
   const [toCard, setToCard] = useState(0);
   const held = useRef<HeldKey>({ letter: false, since: null });
-  const latest = useRef({ put, keep, chat });
+  const latest = useRef({ put, keep, chat, asksForModel });
   const words = useRef<LiveWords | null>(null);
   /** What went in the box as it failed, and where: Try again and Put it in go on from there. Gone with the first thing you type. */
   const goesOn = useRef<{ from: number; words: string } | null>(null);
@@ -136,7 +141,7 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     const now = words.current;
     if (now && now.chat !== chat) show(now.chat === was ? { ...now, chat } : null);
     if (latest.current.chat !== chat && latest.current.chat !== was) goesOn.current = null;
-    latest.current = { put, keep, chat };
+    latest.current = { put, keep, chat, asksForModel };
   });
   useEffect(() => {
     let last = '';
@@ -232,6 +237,10 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       if (come) setShown((now) => (now.is === 'off' ? { is: 'here', first: !DICTATION_KINDS.some((other) => other !== come && view.states[other].is === 'ready') } : now));
       // None is here any more: you can't talk now.
       else if (view.used === null) setShown(notHere);
+      const stopped = was && !latest.current.asksForModel ? DICTATION_KINDS.find((kind) => ['fetching', 'making'].includes(was.states[kind].is) && fellBy(view.states[kind])) : undefined;
+      if (stopped) setFell({ is: 'fell', kind: stopped, state: view.states[stopped], unheard: false });
+      // It goes on, or was taken away.
+      else setFell((now) => (now && view.states[now.kind].is === now.state.is ? now : null));
     };
     const offModels = api.dictation.models.onChanged((view) => {
       events++;
@@ -284,12 +293,19 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
         setAsks(true);
         // The card says what there is to say.
         setShown(notHere);
+        setFell(null);
         by?.focus();
       }
       else if (started === 'busy') setShown({ is: 'busy' });
       // Main didn't hear the press: a screen reader's, say. Not while it's on: that was a second press.
       else if (started === 'no') setShown((now) => (now.is === 'off' || now.is === 'failed' ? { is: 'unheard' } : now));
     });
+  };
+  const download = () => {
+    if (!fell) return;
+    still(input.current);
+    input.current?.focus();
+    void api.dictation.models.act(fell.kind, 'download').then((heard) => setFell((now) => now && { ...now, unheard: !heard }));
   };
   const key = (e: KeyboardEvent<HTMLTextAreaElement> | globalThis.KeyboardEvent, type: 'down' | 'up'): boolean => {
     if (!has) return false;
@@ -327,10 +343,12 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     e.preventDefault();
     return true;
   };
+  const says = shown.is === 'off' && fell ? fell : shown;
   return {
-    shown,
+    shown: says,
     on,
     say,
+    download,
     cardKey,
     asksForModel,
     toCard,
@@ -344,9 +362,11 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       if (cardKey(e)) return true;
       if (!on) {
         // A problem's line, or words that are offered: the first Esc is theirs, the next a reply's or a card's.
-        if (e.key !== 'Escape' || (shown.is !== 'failed' && !LINES.includes(shown.is))) return false;
+        if (e.key !== 'Escape' || (says.is !== 'failed' && says.is !== 'fell' && !LINES.includes(says.is))) return false;
         e.preventDefault();
-        moveOn();
+        // (Not as you type: it came by itself, and you may be typing.)
+        if (says.is === 'fell') setFell(null);
+        else moveOn();
         return true;
       }
       if (e.key === 'Escape') say('cancel');
@@ -452,11 +472,11 @@ export function DictationLive({ dictating: { shown, say } }: { dictating: Dictat
 }
 
 /**
- * One line under the box: that it stops soon, or that it couldn't, with the way out (dictation-line.ts). That the model has come is said over
+ * One line under the box: that it stops soon, or that it couldn't, with the way out (dictation-line.ts). That the model has come, or that its download stopped, is said over
  * the box, where its card was: the microphone stays where it is, as you're about to click it.
  */
-export function DictationLine({ dictating: { shown, say }, platform, over = false }: { dictating: Dictating; platform: Platform; over?: boolean }) {
-  const line = (shown.is === 'here') === over ? lineFor(shown, platform) : null;
+export function DictationLine({ dictating: { shown, say, download }, platform, over = false }: { dictating: Dictating; platform: Platform; over?: boolean }) {
+  const line = (shown.is === 'here' || shown.is === 'fell') === over ? lineFor(shown, platform) : null;
   if (!line) return null;
   if (line.kind === 'soon') return <p className={styles.dictationLine}>{line.text}</p>;
   const { button } = line;
@@ -466,7 +486,7 @@ export function DictationLine({ dictating: { shown, say }, platform, over = fals
       {problem ? <TriangleAlert size={14} strokeWidth={2} aria-hidden /> : <Mic size={14} strokeWidth={2} aria-hidden />}
       <span>{line.text}</span>
       {button && (
-        <button type="button" className={styles.quiet} onMouseDown={keep} onClick={() => say(button.says)}>
+        <button type="button" className={styles.quiet} onMouseDown={keep} onClick={() => (button.says === 'download' ? download() : say(button.says))}>
           {button.label}
         </button>
       )}

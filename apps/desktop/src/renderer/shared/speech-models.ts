@@ -41,6 +41,8 @@ export const picksUp = (state: SpeechModelState): boolean => state.is === 'stopp
 /** Under *The download stopped*: why, and what there is. */
 export const stopped = (kind: DictationKind, state: Extract<SpeechModelState, { is: 'stopped' }>): string =>
   [WHY[state.why], picksUp(state) ? `Chord has ${arrived(kind, state.have)} and picks up from there.` : ''].filter(Boolean).join(' ') || 'None of it is here yet.';
+/** With its card closed, the same in one line: *The speech model’s download stopped. Check your internet connection.* */
+export const fell = (state: SpeechModelState): string | null => (state.is === 'stopped' && state.why !== 'you' ? `The speech model’s download stopped. ${WHY[state.why]}` : state.is === 'room' ? wrongWith('live', state) : null);
 /** There's some of it that takes up room, and nothing is being done with it: it can be removed. */
 export const hasRest = (state: SpeechModelState): boolean => state.is === 'stopped' || (state.is === 'room' && state.have > 0);
 /** What's wrong with it, if anything is. */

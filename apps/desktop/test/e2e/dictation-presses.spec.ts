@@ -430,6 +430,54 @@ test('it stops by itself: said, and why; a press that didn’t count is said, an
   await expect(way.getByRole('status')).toHaveText('Press it once more.');
 });
 
+test('it stops with the card closed: a line in the card’s place says so, stays as you type, and Continue goes on', async () => {
+  const line = panel.getByText('The speech model’s download stopped. Check your internet connection.', { exact: true });
+  const stops = async () => {
+    await open(view(LIVE.fetching));
+    await shell.keyboard.press('Escape');
+    await expect(card()).toHaveCount(0);
+    await tell(view(LIVE.broke));
+    await expect(line).toBeVisible();
+  };
+  await stops();
+  await expect(panel.getByRole('alert')).toContainText('The speech model’s download stopped.');
+  await box.pressSequentially('!');
+  await expect(line).toBeVisible();
+  const go = panel.getByRole('button', { name: 'Continue' });
+  await shell.waitForTimeout(600);
+  await go.focus();
+  await shell.keyboard.press('Enter');
+  await expect(line).toHaveCount(0);
+  await expect(box).toBeFocused();
+  // The second one of a double press sends nothing.
+  await shell.keyboard.press('Enter');
+  expect(await did()).toEqual(['download live']);
+  // Not heard; Esc; the card in its place; taken away in Settings.
+  await stops();
+  await tell(view(LIVE.broke), { refuses: true });
+  await shell.waitForTimeout(600);
+  await go.click();
+  await expect(panel.getByRole('alert')).toContainText('Press it once more.');
+  await box.press('Escape');
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await stops();
+  await shell.waitForTimeout(600);
+  await microphone().click();
+  await expect(card()).toBeVisible();
+  await expect(line).toHaveCount(0);
+  await stops();
+  await tell(view(LIVE.none));
+  await expect(line).toHaveCount(0);
+  // With the card open it's the card's to say, and it isn't said again as you close it.
+  await open(view(LIVE.fetching));
+  await tell(view(LIVE.broke));
+  await expect(card()).toContainText('The download stopped');
+  await box.focus();
+  await shell.keyboard.press('Escape');
+  await expect(card()).toHaveCount(0);
+  await expect(line).toHaveCount(0);
+});
+
 test('another model is chosen while the card is open: it’s that one’s card, and its first half second again', async () => {
   await open(view(LIVE.none));
   await tell(view(LIVE.none, { wants: 'after' }));

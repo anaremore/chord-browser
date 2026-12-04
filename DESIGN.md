@@ -994,6 +994,8 @@ Then, in the same place:
 
 **It has come:** the card goes, and in its place, over the box, is *You can talk now: click the microphone, or hold Ctrl+Shift+D.*, also if you'd closed the card. With the other model here already: *Chord uses the model you downloaded now.* The line goes as you type, with Esc, and as you dictate. It's over the box and not under it, so that the microphone stays where it is as you're about to press it. With no message box open in any window it's a toast: *You can talk to the assistant now: there’s a microphone in its message box.* or *Dictation uses the model you downloaded now.*
 
+**It stopped by itself with its card closed:** a line in the same place says so, with the warning sign: *The speech model’s download stopped. Check your internet connection.* and **Continue** (**Try again** with less than about a megabyte), or *There isn’t room for the speech model. It needs 1.6 GB.* and **Try again**. It comes by itself, so it doesn't go as you type: Esc puts it away, and so do its button, the card, and the download going on or being taken away. While you dictate with the other model it waits until you're done. If Chord didn't take the press for yours, it adds *Press it once more.* With the panel closed nothing says it until the microphone is pressed.
+
 - **With too little free memory** the first card says so too, *This computer doesn’t have enough free memory to dictate right now. It needs 1.6 GB.* *Download* still works, as that can pass.
 - **The keyboard stays in the message box** as the card opens; Tab, or the microphone once more, goes to it. No press in its first moment counts, nor a key held down. Esc closes it, and the download goes on; the microphone opens it again.
 
