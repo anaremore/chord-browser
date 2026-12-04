@@ -825,7 +825,8 @@ export class Extensions {
         if (!(await this.deps.saved())) throw new Error('It couldn’t be written down.');
         await staged?.keep();
         const now = this.deps.state().extensions[key];
-        if (!now) return false;
+        // Removed meanwhile, or that and Undo, which hasn't got this.
+        if (!now || this.unsaved.get(key) !== added) return false;
         // An install step its unload cut short is this load's to do (#571).
         void this.finishInstall(now);
         return true;
@@ -851,8 +852,12 @@ export class Extensions {
   takeBack(profileId: string, id: string, less: Given): Promise<boolean> {
     const key = extensionKey(profileId, id);
     return this.givenTurn(key, async () => {
-      const was = this.deps.state().extensions[key]?.access?.given ?? NOT_GIVEN;
-      if (isNotGiven(givenBut(was, givenWithout(was, less)))) return true;
+      const isGone = () => {
+        const now = this.deps.state().extensions[key]?.access?.given ?? NOT_GIVEN;
+        return isNotGiven(givenBut(now, givenWithout(now, less)));
+      };
+      // Not in its record by now, and maybe on the disk still: taken back before, when that couldn't be written down. And Undo can bring it back meanwhile.
+      if (isGone()) return (await this.deps.saved()) && isGone();
       this.recordGiven(key, (now) => givenWithout(now, less));
       const saved = await this.deps.saved();
       const host = this.host(profileId, false);
