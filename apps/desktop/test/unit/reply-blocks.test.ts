@@ -1,6 +1,6 @@
 /** The Markdown the assistant's panel shows (#812), whole and while it's being written. */
 import { describe, expect, it } from 'vitest';
-import { replyBlocks, type Block, type Point } from '../../src/renderer/shell/reply-blocks';
+import { INLINE, replyBlocks, type Block, type Point } from '../../src/renderer/shell/reply-blocks';
 
 const text = (t: string): Block => ({ is: 'text', text: t });
 const code = (t: string): Block => ({ is: 'code', text: t });
@@ -64,6 +64,26 @@ describe('a reply’s blocks', () => {
       ([what, after, block]): [string, string, Block[]] => [`${what} right after a table`, `| A | B |\n|---|---|\n| 1 | 2 |\n${after}`, [table(['A', 'B'], ['1', '2']), block]],
     ),
     ['not one: bars in a sentence, and nothing under them', 'Use a | b here.\nThen go on.\n| x | y |', [text('Use a | b here.\nThen go on.\n| x | y |')]],
+
+    // #821
+    ['headings of five and six marks, and not of seven', '##### a\n###### b\n####### c', [heading('a'), heading('b'), text('####### c')]],
+    ['code fenced with tildes, with ticks in it', '~~~ js\na\n```\n~~\n~~~~\nend', [code('a\n```\n~~'), text('end')]],
+    ['not code: tildes with more than a language behind them', '~~~ and so on ~~~\nb', [text('~~~ and so on ~~~\nb')]],
+    ['code fenced with ticks, with tildes in it', '```\n~~~\n```\nend', [code('~~~'), text('end')]],
+    ['not code: two tildes', '~~a~~\n~ b', [text('~~a~~\n~ b')]],
+    ['lists in lists, further in by tabs', '- a\n\t- b\n\t\t- c\n- d', [bullets([text('a'), bullets([text('b'), bullets('c')])], 'd')]],
+    ['a numbered point’s bullets and words, by tabs and by spaces', '1. A\n\t- x\n    - y\n\tmore', [numbers(['1.', [text('A'), bullets('x', 'y'), text('more')]])]],
+    ['a point’s code by tabs: what’s further in stays so', '- a\n\t```\n\tx\n\t\ty\n\t```', [bullets([text('a'), code('x\n\ty')])]],
+    ['code’s own tabs, where the fence stands at the edge', '```\n\tx\n```', [code('\tx')]],
+    ['a table with empty lines between its rows, and under its head', '| A | B |\n|---|---|\n\n| 1 | 2 |\n\n\n| 3 | 4 |\n\nAfter | all.', [table(['A', 'B'], ['1', '2'], ['3', '4']), text('After | all.')]],
+    ['two tables with an empty line between them', '| A |\n|---|\n| 1 |\n\n| B |\n|---|\n| 2 |', [table(['A'], ['1']), table(['B'], ['2'])]],
+    ['ticks that are inches, apostrophes and keys: the bars between them end cells', '| A | B | C |\n|---|---|---|\n| 5` tall | 6` tall | x |\n| don`t | it`s | y |\n| ` | ` | z |\n| the ` key | the ` key | w |', [table(['A', 'B', 'C'], ['5` tall', '6` tall', 'x'], ['don`t', 'it`s', 'y'], ['`', '`', 'z'], ['the ` key', 'the ` key', 'w'])]],
+    ['code with a bar in it, still one cell', '| A | B |\n|---|---|\n| `a | b` | (`|c`)s |', [table(['A', 'B'], ['`a | b`', '(`|c`)s'])]],
+    ['a citation in a cell: its words as written, a tag and an escaped bar too', '| A |\n|---|\n| [[t1:"foo<br>bar \\| baz"]]<br>x |', [table(['A'], ['[[t1:"foo<br>bar \\| baz"]]\nx'])]],
+    ['lines that end with a return too', 'a\r\n---\r\nb\r\n\r\n```\r\nx\r\n  y\r\n```\r\n', [text('a'), divider, text('b'), code('x\n  y')]],
+    ['lines that end with only a return', 'a\r- b', [text('a'), bullets('b')]],
+    ['a point’s code by tabs, with a line that stands further out', '- a\n\t```\nx\n\t```\n- b', [bullets([text('a'), code('x')], 'b')]],
+    ['the same in tildes, a tab and spaces', '1. a\n\t  ~~~\nx\n- y\n\t  ~~~', [numbers(['1.', [text('a'), code('x\n- y')]])]],
   ])('%s', (_what, written, blocks) => {
     expect(replyBlocks(written)).toEqual(blocks);
   });
@@ -96,6 +116,18 @@ describe('a reply’s blocks', () => {
     ['a table’s head in a quotation, also once its line is there', '> | A |\n', []],
     ['a quotation', '> a b', [quote(text('a b'))]],
     ['words, also with bars', 'a | b', [text('a | b')]],
+    ['what begins a heading of six', 'a\n######', [text('a')]],
+    ['what may be code in tildes', 'a\n~~', [text('a')]],
+    ['and its language', 'a\n~~~ js', [text('a')]],
+    ['what may close it', '~~~\nx\n~~', [code('x')]],
+    ['ticks in code in tildes are its own', '~~~\nx\n``', [code('x\n``')]],
+    ['a row after an empty line, which may be another table’s head', '| A |\n|---|\n| 1 |\n\n| 2 |', [table(['A'], ['1'])]],
+    ['and with the next line begun', '| A |\n|---|\n| 1 |\n\n| 2 |\n| 3 |', [table(['A'], ['1'], ['2'], ['3'])]],
+    ['a point that may be code', '- a\n- ``', [bullets('a')]],
+    ['one that may be a table’s head, and nothing before it', '- |a', []],
+    ['the same with its line’s end', '- x\n- | a |\n', [bullets('x')]],
+    ['a numbered one that may be a heading', '1. a\n2. ##', [numbers(['1.', 'a'])]],
+    ['one in another', '- a\n  - ~~', [bullets('a')]],
     // What's before the last line is finished.
     ['a divider in a quotation, and the line’s end', '> a\n> ---\n', [quote(text('a'), divider)]],
     ['a divider in a quotation that’s over', '> a\n> ---\nb', [quote(text('a'), divider), text('b')]],
@@ -151,7 +183,15 @@ describe('a reply’s blocks', () => {
         () => `***${w()}***`,
         () => `- \`\`\`\n  ${w()}\n\n\n  ${w()}\n  \`\`\``,
         () => `${w()} | \`<br>\` | ${w()}`,
-      ][next(25)]!();
+        () => '~~~',
+        () => '~~~js',
+        () => `~~~ ${w()} ${w()}`,
+        () => `\t- ${w()}`,
+        () => `\t\t${w()}`,
+        () => `##### ${w()}`,
+        () => `| ${w()}\` ${w()} | ${w()}\` ${w()} |`,
+        () => `***${w()}`,
+      ][next(33)]!();
       return at + said;
     });
     return lines.join('\n');
@@ -166,6 +206,23 @@ describe('a reply’s blocks', () => {
     }
   });
 
+  /** Every list's points, however deep. */
+  const points = (blocks: readonly Block[]): Point[] => blocks.flatMap((b) => (b.is === 'quote' ? points(b.blocks) : b.is === 'list' ? b.items.flatMap((item) => [item, ...points(item.blocks)]) : []));
+
+  it('while it’s written, no point shows with nothing in it', () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const t = written(seed);
+      for (let n = 1; n <= t.length; n++) for (const item of points(replyBlocks(t.slice(0, n), true))) expect(item.blocks.length, t.slice(0, n)).toBeGreaterThan(0);
+    }
+  });
+
+  it('is the same however its lines end', () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const t = written(seed);
+      expect(replyBlocks(t.replaceAll('\n', '\r\n')), t).toEqual(replyBlocks(t));
+    }
+  });
+
   it('what’s shown while it’s written is never something else in the end: the same blocks, in the same order', () => {
     for (let seed = 1; seed <= 300; seed++) {
       const t = written(seed);
@@ -175,6 +232,27 @@ describe('a reply’s blocks', () => {
         expect(end.slice(0, now.length), `${t.slice(0, n)}\n=====\n${t}`).toEqual(now);
       }
     }
+  });
+
+  /** A line's marks, as they're drawn: bold italics as `[words]`, and any other three stars as written. */
+  const starred = (line: string) => [...line.matchAll(INLINE)].map((m) => (m[12] ? (m[14] === '***' ? `[${m[13]}]` : m[12]) : m[0]));
+  it.each<[string, string[]]>([
+    ['***a***', ['[a]']],
+    ['x ***a b*** y **c** *d*', ['[a b]', '**c**', '*d*']],
+    // While it's written: never bold or italics of half of it.
+    ['***a', ['***']],
+    ['***a*', ['***a*']],
+    ['***a**', ['***a**']],
+    ['***a** and **b**', ['***a**', '**b**']],
+    // Not closed: only the stars are words, and what follows is read as ever.
+    ['Rating: *** (see [[t1:"five stars"]])', ['***', '[[t1:"five stars"]]']],
+    ['Rating: *** https://example.com', ['***', 'https://example.com']],
+    ['foo *** bar **bold**', ['***', '**bold**']],
+    ['***see [[t1:"x"]] now**', ['***', '[[t1:"x"]]']],
+    ['***see https://example.com/a now', ['***', 'https://example.com/a']],
+    ['*** a *** b', ['***', '***']],
+  ])('three stars: %j', (line, marks) => {
+    expect(starred(line)).toEqual(marks);
   });
 
   // A reply can say anything, also what a page told the model to. It's at most 100,000 letters or so.
@@ -194,6 +272,11 @@ describe('a reply’s blocks', () => {
     ['spaces in a cell', `|a${' '.repeat(100_000)}b|\n|-|`],
     ['ticks', '|`'.repeat(50_000)],
     ['ticks in a row', '`'.repeat(100_000)],
+    ['ticks that open code and never close it', `|${'a` '.repeat(30_000)}|\n|-|`],
+    ['ticks after a space', `|${' `a'.repeat(30_000)}|\n|-|`],
+    ['tildes', '~'.repeat(100_000)],
+    ['tabs', `- a\n${'\t'.repeat(100_000)}b`],
+    ['rows and empty lines', `|a|\n|-|\n${'\n|b|'.repeat(20_000)}`],
     ['half citations', '|[[t1:"'.repeat(15_000)],
     ['lines that might be a table’s head', '| a\n'.repeat(25_000)],
   ])('nothing written can make it deep or huge: %s', (_what, t) => {

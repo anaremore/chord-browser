@@ -40,7 +40,7 @@ class FakeOllama {
   private readonly parts = [
     'A page said it like this:\n\n> Three notes make a chord.\n> Two',
     ' don’t:\n> - **root**\n> - *third*\n\n---\n\n| Kind | How it’s made | Instruments | Pronunciation | Abbreviation | How it sounds |\n|:--',
-    '-|---|---|---|:-:|---:|\n| Major | root, major third, fifth | everything | MAY-jer | `C` | bright |\n| Minor | root, minor third, fifth | slow songs<br>and sad ones | MY-ner | `Cm` | <b>dark</b> |\n\n1. Play the root.\n   - It names the chord.\n\n2. Add the others.\n\n2025. The last chord of the year.',
+    '-|---|---|---|:-:|---:|\n| Major | root, major third, fifth | everything | MAY-jer | `C` | bright |\n| Minor | root, minor third, fifth | slow songs<br>and sad ones | MY-ner | `Cm` | <b>dark</b> |\n\n1. Play the root.\n   - It names the chord.\n\n2. Add the others.\n\n2025. The last chord of the year.\n\n> [[t1:"three notes played together"]]',
   ];
   goOn = () => {};
   /** A model's name now stands for one on another computer. */
@@ -593,6 +593,8 @@ for (const appearance of ['light', 'dark'] as const) {
       ollama.goOn();
       await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
       await expect(panel.getByText(/(^|\s)(>|---)|\|/)).toHaveCount(0);
+      // A quotation that's only a citation says its words, then its number (#821).
+      await expect(panel.getByRole('blockquote').last()).toHaveText(/^“three notes played together”\s*1$/);
 
       // A point's bullets are in it, and each number is the one that was written, with room for all of it.
       await expect(panel.getByRole('listitem').filter({ hasText: 'Play the root.' }).getByRole('listitem')).toHaveText('It names the chord.');
@@ -619,6 +621,10 @@ for (const appearance of ['light', 'dark'] as const) {
       expect(scrolls.moved).toBeGreaterThan(0);
       expect(scrolls.around).toEqual([]);
       await expect(table.getByRole('columnheader').last()).toBeInViewport();
+      // And it takes the keyboard, with a name that says what it is (#821).
+      const named = panel.getByRole('group', { name: 'Table, 6 columns, scrolls sideways' });
+      await named.focus();
+      await expect(named).toBeFocused();
       await table.evaluate((el) => void (el.parentElement!.scrollLeft = 0));
       await panel.screenshot({ path: join(capturesDir, `assistant-blocks-${appearance}.png`) });
     } finally {
