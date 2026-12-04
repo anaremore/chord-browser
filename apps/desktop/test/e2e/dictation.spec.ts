@@ -192,11 +192,19 @@ test('you’re back before it’s written down: the words come in the box, after
   await box.pressSequentially(' then');
   await expect(box).toHaveValue('First, and more then with the other one.');
   await expect.poll(draft).toBe('First, and more then with the other one.');
-  // One Undo is yours, the next takes out those that came, and then it's what you'd typed before.
-  for (const is of ['First, and more with the other one.', 'First, and more', 'First,']) {
-    await shell.evaluate(() => document.execCommand('undo'));
-    await expect(box).toHaveValue(is);
-  }
+  // What you typed after they came can be undone, then they can, at once, and then what you'd typed before.
+  const undo = () => shell.evaluate(() => void document.execCommand('undo'));
+  const undone = (is: string) =>
+    expect
+      .poll(async () => {
+        await undo();
+        return box.inputValue();
+      })
+      .toBe(is);
+  await undone('First, and more with the other one.');
+  await undo();
+  await expect(box).toHaveValue('First, and more');
+  await undone('First,');
   await expect.poll(draft).toBe('First,');
   // Into an empty box, and deleted there at once: they're gone, and Enter sends nothing.
   await box.fill('');

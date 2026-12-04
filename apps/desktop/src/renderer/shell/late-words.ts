@@ -28,7 +28,7 @@ export function useLateWords({ view, box, setBox, input, waits }: { view: Assist
   const come = useEffectEvent(() => {
     const area = input.current;
     const next = caughtUp(box, view);
-    if (!area || !next || waits || typing.current.composes) return;
+    if (!area || !next || waits) return;
     const { selectionStart: from, selectionEnd: to, scrollTop: scroll } = area;
     const { length } = next.text;
     selected.current = { text: next.text, scroll, ...(stays(from, box.text, next.text) && stays(to, box.text, next.text) ? { from, to } : { from: length, to: length }) };
@@ -57,7 +57,6 @@ export function useLateWords({ view, box, setBox, input, waits }: { view: Assist
   useEffect(() => {
     const area = input.current;
     const on = (e: Event) => {
-      if (coming.current) return;
       if (e.type !== 'input') typing.current.composes = e.type === 'compositionstart';
       typing.current.last = performance.now();
       soon();

@@ -253,6 +253,22 @@ describe('what you said before you left the chat, in its box', () => {
     expect([box.area.value, drafts.texts['c1']]).toEqual(['second first', 'second first']);
   });
 
+  it('cancelled just before they come: what main had of it by then isn’t shown', () => {
+    const box = panel();
+    box.sign({ is: 'asking' });
+    box.sign(LISTENS);
+    box.words('second');
+    held = [];
+    box.words('', 'back');
+    box.sign({ is: 'off' });
+    drafts.dictated('c1', { was: '', text: 'first' });
+    box.hears();
+    time(0);
+    expect([box.area.value, drafts.texts['c1']]).toEqual(['first', 'second first']);
+    held.splice(0).forEach(arrives);
+    expect(drafts.texts['c1']).toBe('first');
+  });
+
   it('sent in that pause: they weren’t in it, and are next', () => {
     const box = panel();
     box.type('Now this');
@@ -285,19 +301,21 @@ describe('what you said before you left the chat, in its box', () => {
   });
 
   it('another chat, with words of its own: each once, in its own', () => {
-    drafts.dictated('c2', { was: '', text: 'two' });
     drafts.dictated('c1', { was: '', text: 'one' });
+    drafts.dictated('c2', { was: '', text: 'two' });
     const box = panel();
     expect(box.area.value).toBe('one');
     box.hears({ chat: 'c2' });
+    // (Typed at once: those that are there are no news.)
+    box.is('two,');
     time(5000);
-    expect(box.area.value).toBe('two');
+    expect(box.area.value).toBe('two,');
     drafts.dictated('c2', { was: '', text: 'three' });
     box.hears();
     time(5000);
     box.type('!');
     time(400);
-    expect([box.area.value, drafts.texts]).toEqual(['two! three', { c1: 'one', c2: 'two! three' }]);
+    expect([box.area.value, drafts.texts]).toEqual(['two,! three', { c1: 'one', c2: 'two,! three' }]);
     // A new chat that gets its id with its first message is the same one.
     box.is('');
     box.type('more');
