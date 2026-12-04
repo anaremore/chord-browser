@@ -44,7 +44,7 @@ import {
   type WindowModel,
 } from '@chord/core';
 import type { ArchiveEntry, ArchivePage, HistoryEvent, NavState, SearchResult, WriteOp } from './index';
-import { runAssistant, threadOf, type AssistantOp, type AssistantResult } from './assistant';
+import { runAssistant, threadWithApps, type AssistantOp, type AssistantResult } from './assistant';
 import { exportCounts } from './export';
 import { MIGRATIONS } from './migrations';
 import { chordOf, favoriteOf, iconOf, nodeOf, nodeSelect, num, parseJson, sandboxOf, siteEffectsOf, str, strOrNull, type Row } from './rows';
@@ -932,7 +932,7 @@ export class ChordDatabase {
   undoImportSlice(importId: string, now = Date.now(), pages = UNDO_SLICE): { done: boolean; threads: AssistantThread[] } {
     this.undoneImports.add(importId);
     this.importTables();
-    const threads = (this.sql('SELECT t.* FROM assistant_thread t JOIN import_thread i ON i.thread_id = t.id WHERE i.import_id = ?').all(importId) as Row[]).map(threadOf);
+    const threads = (this.sql('SELECT t.* FROM assistant_thread t JOIN import_thread i ON i.thread_id = t.id WHERE i.import_id = ?').all(importId) as Row[]).map((r) => threadWithApps((text) => this.sql(text), r));
     if (threads.length > 0 || this.sql('SELECT 1 FROM import_message WHERE import_id = ? LIMIT 1').get(importId)) {
       this.transaction(() => {
         this.sql('DELETE FROM assistant_message WHERE id IN (SELECT message_id FROM import_message WHERE import_id = ?)').run(importId);
@@ -1027,7 +1027,9 @@ export class ChordDatabase {
 
   /** The assistant's threads and messages (packages/data/src/assistant.ts). */
   assistant(op: AssistantOp): AssistantResult {
-    return runAssistant((text) => this.sql(text), op);
+    const run = () => runAssistant((text) => this.sql(text), op);
+    // A chat and its apps, and what's given with them, are one write.
+    return op.op === 'saveThread' || op.op === 'saveGiven' ? this.atomically(run) : run();
   }
 
   /**

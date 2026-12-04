@@ -26,6 +26,7 @@ const api: SettingsApi = {
     linkRoute: (host, chordId) => invoke('settings:linkRoute', { host, chordId }),
     defaultBrowser: () => invoke('settings:defaultBrowser'),
     assistant: (request) => invoke('settings:assistant', request),
+    clearChats: () => invoke('settings:clearChats'),
     agents: (request) => invoke('settings:agents', request),
     antigravity: (request) => invoke('settings:antigravity', request),
     onAgentsChange: (listener) => subscribe('settings:agentsChanged', () => listener()),

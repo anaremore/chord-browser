@@ -12,7 +12,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { AssistantContextUsage } from '@chord/core';
-import { errorCopy, killTree, type AssistantSession, type ProviderError, type SessionEvents, type SessionImage, type SessionOptions } from './adapter';
+import { errorCopy, killTree, type CloudSession, type ProviderError, type SessionEvents, type SessionOptions } from './adapter';
+import { CloudMessage, CloudResult } from './to-cloud';
 import { cliPath, spawnSpec } from './launch';
 
 /** Default-on features that add tools (research §3.3). Unknown names are ignored by older versions. */
@@ -79,7 +80,7 @@ export function codexContextUsage(params: Record<string, unknown>): AssistantCon
   return { used, window };
 }
 
-export class CodexSession implements AssistantSession {
+export class CodexSession implements CloudSession {
   readonly provider = 'codex' as const;
   private readonly child: ChildProcess;
   private nextId = 1;
@@ -94,7 +95,7 @@ export class CodexSession implements AssistantSession {
 
   constructor(
     private readonly options: SessionOptions,
-    private readonly events: SessionEvents,
+    private readonly events: SessionEvents<CloudResult>,
   ) {
     const spec = spawnSpec(options.launch, codexArgs(Boolean(options.images)), { cwd: options.cwd });
     this.child = spawn(spec.command, spec.args, { cwd: spec.cwd, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: spec.env, detached: process.platform !== 'win32' });
@@ -115,7 +116,8 @@ export class CodexSession implements AssistantSession {
     return !this.ended;
   }
 
-  send(text: string, images: readonly SessionImage[] = []): void {
+  send(message: CloudMessage): void {
+    const { text, images } = CloudMessage.read(message);
     this.turnRunning = true;
     this.turnError = null;
     void this.ready.then((ok) => {
@@ -307,7 +309,7 @@ export class CodexSession implements AssistantSession {
 
   private async onRequest(id: number, method: string, params: Record<string, unknown>): Promise<void> {
     if (method === 'item/tool/call') {
-      const out = await this.events.onTool(String(params['tool'] ?? ''), (params['arguments'] as Record<string, unknown>) ?? {});
+      const out = CloudResult.read(await this.events.onTool(String(params['tool'] ?? ''), (params['arguments'] as Record<string, unknown>) ?? {}));
       const contentItems = out.image ? [{ type: 'inputImage', imageUrl: `data:${out.image.mimeType};base64,${out.image.data}` }] : [{ type: 'inputText', text: out.text ?? '' }];
       return this.write({ id, result: { contentItems, success: !out.isError } });
     }

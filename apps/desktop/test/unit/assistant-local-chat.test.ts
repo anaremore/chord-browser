@@ -2,191 +2,12 @@
  * A chat that was with a model on this computer never goes on with a cloud app (#710; S21): a cloud app picked in it starts
  * a new one, and nothing of it goes along. Every way a message can reach a session, against what each session was given.
  */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { emptyState, nodeOf, type AssistantAttachment, type AssistantMessage, type AssistantProvider, type AssistantThread, type State } from '@chord/core';
-import type { AssistantView } from '@chord/ipc';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AssistantAttachment, AssistantMessage, AssistantProvider, AssistantThread, State } from '@chord/core';
+import { describe, expect, it, vi } from 'vitest';
+import { claudeProjectFolder, made, ran, SECRET, settle, setup, started, theme, wsl } from './assistant-chat-kit';
 
-vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shell: {}, clipboard: {}, BrowserWindow: class {}, WebContentsView: class {}, net: {}, nativeImage: {}, ClipboardItem: class {} }));
-/** Every session made, with what it was made with and given; none answers by itself. */
-interface Fake {
-  provider: AssistantProvider;
-  sent: string[];
-  images: unknown[][];
-  alive: boolean;
-  busy: boolean;
-  planted: readonly string[];
-  resumeId: string | null;
-  newSessionId: string;
-  close(): void;
-  events: { onTool(name: string, args: Record<string, unknown>, goingOn?: boolean): Promise<{ text?: string; isError?: boolean }>; onPlanted(passages: string[]): void; onText(text: string): void; onTurnEnd(outcome: unknown): void; onExit(error: unknown): void; onSessionId(id: string): void };
-}
-const made = vi.hoisted(() => [] as unknown[]);
-const session = vi.hoisted(() => (provider: string) =>
-  class {
-    readonly provider = provider;
-    readonly sent: string[] = [];
-    readonly images: unknown[][] = [];
-    readonly planted: readonly string[];
-    alive = true;
-    busy = false;
-    readonly resumeId: string | null;
-    readonly newSessionId: string;
-    constructor(
-      options: { newSessionId?: string; resumeId?: string | null; planted?: readonly string[] },
-      readonly events: Fake['events'],
-    ) {
-      this.resumeId = options.resumeId ?? null;
-      this.newSessionId = options.newSessionId ?? '';
-      this.planted = options.planted ?? [];
-      made.push(this);
-    }
-    send(text: string, images: unknown[] = []) {
-      this.sent.push(text);
-      this.images.push(images);
-      this.busy = true;
-    }
-    stop() {
-      if (!this.busy) return;
-      this.busy = false;
-      this.events.onTurnEnd({ status: 'interrupted' });
-    }
-    async deleteThread() {
-      return true;
-    }
-    /** Ollama's is over at once; a CLI goes on a little, and says so only when its process ends. */
-    close() {
-      if (provider === 'ollama') {
-        this.stop();
-        this.alive = false;
-      } else
-        setTimeout(() => {
-          this.alive = false;
-          this.events.onExit(null);
-        }, 3);
-    }
-  });
-vi.mock('../../src/main/assistant/claude', () => ({ ClaudeSession: session('claude') }));
-vi.mock('../../src/main/assistant/codex', () => ({ CodexSession: session('codex') }));
-/** Files asked to go inside WSL, and whether they do. */
-const wsl = vi.hoisted(() => ({ asked: [] as string[][], works: true }));
-vi.mock('../../src/main/assistant/launch', async (actual) => ({
-  ...(await actual<Record<string, unknown>>()),
-  removeInWsl: async (_target: unknown, paths: string[]) => {
-    wsl.asked.push(paths);
-    return wsl.works;
-  },
-}));
-vi.mock('../../src/main/assistant/ollama', async (actual) => ({ ...(await actual<Record<string, unknown>>()), OllamaSession: session('ollama') }));
-/** Each tool run, and whether a card would have been asked for the tab it names, at that moment. */
-const ran = vi.hoisted(() => [] as { name: string; asks: boolean }[]);
-vi.mock('../../src/main/control/tools', async (actual) => ({
-  ...(await actual<Record<string, unknown>>()),
-  runControlTool: async (scope: { refs: { get(r: string): string | undefined }; needsCard(tool: string, node: unknown): unknown }, browser: { store: { state: State } }, name: string, args: { tab_id?: string }) => {
-    const node = nodeOf(browser.store.state, scope.refs.get(args.tab_id ?? '') ?? '');
-    ran.push({ name, asks: Boolean(scope.needsCard(name, node ?? null)) });
-    return node ? { text: '{"content":"x"}' } : { text: '{"error":"no"}', isError: true };
-  },
-}));
-const { AssistantService } = await import('../../src/main/assistant/service');
-const { claudeProjectFolder } = await import('../../src/main/assistant/detect');
-const { Store } = await import('../../src/main/store');
-
-const theme = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
-const dirs: string[] = [];
-const opening: Promise<unknown>[] = [];
-afterEach(async () => {
-  await Promise.allSettled(opening.splice(0));
-  made.length = 0;
-  ran.length = 0;
-  started.length = 0;
-  wsl.asked.length = 0;
-  wsl.works = true;
-  vi.unstubAllEnvs();
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
-});
-
-/** Words that are the local chat's, in each way they could travel. */
-const SECRET = 'elm-street';
-
-function setup(saved: { thread: AssistantThread; messages: AssistantMessage[] }[] = [], provider: AssistantProvider = 'ollama') {
-  const state: State = emptyState();
-  state.chords['c1'] = { id: 'c1', profileId: 'default', name: 'Personal', icon: '✦', theme, rank: 'a0', createdAt: 0 };
-  state.windows['w1'] = { id: 'w1', activeChordId: 'c1', activeTab: { c1: null }, sidebar: 'docked', sidebarWidth: 248, bounds: null };
-  state.settings = { ...state.settings, assistant: { ...state.settings.assistant, enabled: true, localModels: true, provider, model: provider === 'ollama' ? 'm:1b' : null } };
-  const store = new Store(state);
-  store.dispatch({ t: 'tab.open', windowId: 'w1', url: 'https://on-screen.example/' });
-  store.dispatch({ t: 'tab.open', windowId: 'w1', url: `https://${SECRET}.example/`, background: true });
-  const extra = Object.values(store.state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url.includes(SECRET))!.id;
-  const dir = mkdtempSync(join(tmpdir(), 'chord-assistant-'));
-  dirs.push(dir);
-  // Chord deletes Claude Code's copies of its chats: never in the folder of whoever runs this.
-  vi.stubEnv('CLAUDE_CONFIG_DIR', join(dir, 'claude'));
-  const threads = new Map(saved.map((s) => [s.thread.id, { thread: s.thread, messages: [...s.messages] }]));
-  const persistence = {
-    assistant: async (op: { op: string; threadId?: string; thread?: AssistantThread; message?: AssistantMessage }) => {
-      if (op.op === 'threads') return { threads: [...threads.values()].map((t) => structuredClone(t.thread)) };
-      if (op.op === 'thread') return structuredClone(threads.get(op.threadId!) ?? { thread: null, messages: [] });
-      if (op.op === 'saveThread') threads.set(op.thread!.id, { thread: structuredClone(op.thread!), messages: threads.get(op.thread!.id)?.messages ?? [] });
-      if (op.op === 'saveMessage') {
-        const t = threads.get(op.message!.threadId)!;
-        t.messages = [...t.messages.filter((m) => m.id !== op.message!.id), structuredClone(op.message!)];
-      }
-      if (op.op === 'deleteThread') {
-        const gone = threads.get(op.threadId!);
-        threads.delete(op.threadId!);
-        return { removed: gone ? [gone.thread] : [], images: [] };
-      }
-      if (op.op === 'deleteAll' || op.op === 'prune') {
-        const removed = [...threads.values()].map((x) => x.thread);
-        threads.clear();
-        return { removed, images: [] };
-      }
-      return {};
-    },
-  };
-  const start = () => {
-    const browser = { store, allWindows: [{ id: 'w1', isPrivate: false, window: { isMinimized: () => false, isDestroyed: () => true } }], peeks: { isOpen: () => false }, tabs: { get: () => undefined }, assistantBars: false };
-    const service = new AssistantService(browser as never, persistence as never, dir);
-    const inner = service as unknown as { opened: Promise<void>; statuses: Record<string, unknown>; launches: Record<string, unknown>; live: Map<string, { session: Fake }>; threads: Map<string, { streaming: unknown }>; launchFor(p: string): Promise<unknown> };
-    opening.push(inner.opened);
-    started.push(service as unknown as (typeof started)[number]);
-    for (const p of ['claude', 'codex', 'ollama']) inner.statuses[p] = { provider: p, installed: true, signedIn: true, version: '2.1.0', models: p === 'ollama' ? [{ name: 'm:1b', bytes: 1e9 }] : null };
-    inner.launches['claude'] = inner.launches['codex'] = { command: 'x', prefix: [], env: {} };
-    const act = (action: Record<string, unknown>) => service.act('w1', action as never);
-    /** An image put in the message box, whose bytes say which. */
-    const image = (bytes: string) => service.attachImage('w1', { mime: 'image/jpeg', width: 1, height: 1, bytes: Buffer.from(bytes), thumb: Buffer.from('t') });
-    const view = (): Promise<AssistantView> => service.view('w1', true);
-    return { service, inner, act, view, image };
-  };
-  const of = (p: string) => (made as Fake[]).filter((s) => s.provider === p);
-  /** Everything a cloud app was ever given. */
-  const cloud = () => [...of('claude'), ...of('codex')].flatMap((s) => [...s.sent, s.resumeId ?? '']).join('\n');
-  const answer = async (p: string, text: string, status = 'done') => {
-    const s = of(p).at(-1)!;
-    s.events.onText(text);
-    s.busy = false;
-    s.events.onTurnEnd({ status, ...(status === 'error' ? { error: { kind: 'other', message: 'no' } } : {}) });
-    await settle();
-  };
-  return { store, threads, extra, start, of, cloud, answer };
-}
-/** Every service a test started, for `settle` to ask. */
-const started: { threads: Map<string, { thread: { id: string } | null; sending: boolean; streaming: unknown; queue: string[] }>; live: Map<string, { session: { busy: boolean } }> }[] = [];
-/**
- * Until each chat is at rest: its message is with a session, or it has none under way (one on its way writes files, so how
- * long that takes isn't known). A test that holds one up on purpose waits it out.
- */
-const settle = async () => {
-  const atRest = () => started.every((s) => [...s.threads.values()].every((t) => !t.sending && (t.streaming ? s.live.get(t.thread?.id ?? '')?.session.busy : t.queue.length === 0)));
-  const ticks = async (n: number) => {
-    for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 5));
-  };
-  for (let i = 0; i < 60 && !atRest(); i++) await ticks(5);
-  await ticks(3);
-};
 const NOTE = 'This chat stayed on this computer, so Claude Code starts a new one.';
 const pickClaude = { do: 'model', provider: 'claude', model: 'opus' };
 
@@ -544,7 +365,7 @@ describe('a message box’s images and tabs are its chat’s own', () => {
     await settle();
     await t.answer('ollama', 'A cat.');
     const local = await app.view();
-    const reading = app.act({ do: 'reuseImages', messageId: local.messages[0]!.id });
+    const reading = app.act({ do: 'reuse', messageId: local.messages[0]!.id, images: true });
     await app.act(pickClaude);
     await reading;
     expect(await app.view()).toMatchObject({ thread: { id: null, provider: 'claude' }, pendingImages: [] });
@@ -688,7 +509,7 @@ describe('what’s off, and what’s kept', () => {
     const app = t.start();
     await app.inner.opened;
     expect(app.service.effectsProvider('w1', 'https://a.example/')).toBeNull();
-    expect(await app.service.oneShot({ instructions: '', text: 'x', tool: {} as never, onTool: async () => '', signal: new AbortController().signal, timeoutMs: 1000 })).toMatchObject({ ok: false });
+    expect(await app.service.oneShot({ instructions: '', text: 'x', tool: {} as never, url: 'https://a.example/', onTool: async () => '', signal: new AbortController().signal, timeoutMs: 1000 })).toMatchObject({ ok: false });
     expect(made).toEqual([]);
     t.store.dispatch({ t: 'settings.set', settings: { assistant: { provider: 'claude', model: null } } });
     expect(app.service.effectsProvider('w1', 'https://a.example/')).toEqual({ provider: 'Claude Code' });
@@ -749,10 +570,8 @@ describe('the copy an app has of a chat', () => {
   };
   const saved = (own: { root: string }) => (JSON.parse(readFileSync(join(own.root, 'panel.json'), 'utf8')) as { left: unknown[] }).left;
 
-  it.each<[string, Record<string, unknown>]>([
-    ['Codex', { do: 'model', provider: 'codex', model: null }],
-    ['a local model', { do: 'model', provider: 'ollama', model: 'm:1b' }],
-  ])('%s picked in a chat with Claude Code: Claude’s copy goes, once Claude has ended, and no other chat’s', async (_what, pick) => {
+  // Codex picked in it: each has its own session (assistant-record.test.ts).
+  it('a local model picked in a chat with Claude Code: Claude’s copy goes, once Claude has ended, and no other chat’s', async () => {
     const t = setup([], 'claude');
     const app = await ready(t);
     await app.act({ do: 'send', text: 'Hello' });
@@ -767,7 +586,7 @@ describe('the copy an app has of a chat', () => {
       app.files.write('aaaaaaaa-mine');
       exit(error);
     };
-    await app.act(pick);
+    await app.act({ do: 'model', provider: 'ollama', model: 'm:1b' });
     await vi.waitFor(() => expect(app.files.ids()).toEqual(['bbbbbbbb-other']));
     await vi.waitFor(() => expect(saved(app.own)).toEqual([]));
   });

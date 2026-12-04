@@ -652,12 +652,9 @@ function registerIpc(): void {
       await assistant!.signIn(request.provider);
       return assistant!.providerStatuses;
     }
-    if (request.do === 'clearAll') {
-      await assistant!.clearAll();
-      return assistant!.providerStatuses;
-    }
     return assistant!.refreshProviders();
   });
+  handle('settings:clearChats', () => assistant!.clearAll());
   handle('share:respond', ({ id, sourceId, audio }) => screenShare.respond(id, sourceId, audio));
   handle('share:stop', ({ nodeId }) => screenShare.stop(nodeId));
   handle('tab:reload', ({ nodeId }) => browser!.reloadTab(nodeId));

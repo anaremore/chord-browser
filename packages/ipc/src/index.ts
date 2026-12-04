@@ -1420,6 +1420,13 @@ export interface StatePatchEvent {
 
 const AssistantProviderSchema = z.enum(ASSISTANT_PROVIDERS);
 
+/**
+ * Where a box's words came from, beside what the person typed (S23): the sites that were behind its draft (null: not known), and the
+ * chat's own messages whose words were put back in it.
+ */
+const AssistantBehindSchema = z.strictObject({ from: z.array(z.string().max(300)).max(200).nullable(), reused: z.array(id).max(50) });
+export type AssistantBehind = z.infer<typeof AssistantBehindSchema>;
+
 /** What the panel asks main to do. Everything is checked again in main (scope, private, never-sites). */
 export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('toggle'), open: z.boolean().optional() }),
@@ -1432,8 +1439,8 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }),
   z.object({ do: z.literal('refresh') }),
   // `threadId`: the chat it was written in. One that isn't shown any more never gets it, nor does the one that is.
-  /** `threadId`: the chat it was written in (the view's `chat`), whichever is shown by the time it comes. */
-  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional() }),
+  /** `threadId`: the chat it was written in (the view's `chat`), whichever is shown by the time it comes. `behind`: see AssistantBehind. */
+  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional(), behind: AssistantBehindSchema.optional() }),
   z.object({ do: z.literal('stop') }),
   z.object({ do: z.literal('retry') }),
   z.object({ do: z.literal('unqueue'), index: z.number().int().min(0).max(100) }),
@@ -1450,9 +1457,9 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('attach'), nodeId: id }),
   z.object({ do: z.literal('detach'), nodeId: id }),
   z.object({ do: z.literal('unattachImage'), id: z.string().regex(/^[0-9a-f]{24}$/) }),
-  /** Edit and send again: that message's images go back in the composer. */
-  z.object({ do: z.literal('reuseImages'), messageId: id }),
-  z.object({ do: z.literal('draft'), text: z.string().max(20_000), threadId: z.string().max(100).nullable().optional() }),
+  /** An earlier question is back in the box (Edit and send again): its images, put there too. Its words are the box's own, with what's behind them. */
+  z.object({ do: z.literal('reuse'), messageId: id }),
+  z.object({ do: z.literal('draft'), text: z.string().max(20_000), threadId: z.string().max(100).nullable().optional(), behind: AssistantBehindSchema.optional() }),
   z.object({ do: z.literal('citation'), messageId: id, n: z.number().int().min(1).max(500) }),
   /** An image in the chat: copy it, or save it to Downloads. */
   z.object({ do: z.literal('image'), id: z.string().regex(/^[0-9a-f]{24}$/), what: z.enum(['copy', 'save']) }),
@@ -1532,6 +1539,8 @@ export interface AssistantView {
   readTabIds: string[];
   error: { kind: string; message: string } | null;
   draft: string;
+  /** Where the draft's words came from, with it (AssistantBehind's `from`): none are somewhere else's but Chord put them there. */
+  draftFrom: readonly string[] | null;
   /** How full the chat's context is, when the provider's CLI reports it (null hides the meter). */
   context: AssistantContextUsage | null;
   /** Images waiting in the composer, to go with the next message (a pasted image, a screenshot). */
@@ -1942,9 +1951,11 @@ export const invokeChannels = {
   'agents:card': { roles: ['popover'], request: z.strictObject({ id: z.string().regex(/^[0-9a-f]{16}$/), answer: z.enum(['deny', 'once', 'always', 'show']) }), response: z.void() },
   'settings:assistant': {
     roles: ['internal'],
-    request: z.discriminatedUnion('do', [z.object({ do: z.literal('detect') }), z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }), z.object({ do: z.literal('clearAll') })]),
+    request: z.discriminatedUnion('do', [z.object({ do: z.literal('detect') }), z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema })]),
     response: z.custom<AssistantProviderInfo[]>(),
   },
+  /** *Clear all chats*: whether they're gone. */
+  'settings:clearChats': { roles: ['internal'], request: z.void(), response: z.boolean() },
   'system:info': { roles: ['shell', 'overlay', 'popover', 'internal', 'archive', 'preview', 'mini', 'reader', 'devtools', 'dialog'], request: z.void(), response: SystemInfo },
   'preview:hover': { roles: ['shell'], request: PreviewTarget, response: z.void() },
   'preview:size': { roles: ['preview'], request: z.object({ width: z.number().min(0).max(2000), height: z.number().min(0).max(2000) }), response: z.void() },
@@ -2550,8 +2561,10 @@ export interface SettingsApi {
     /** Install the downloaded update and reopen Chord. */
     restartToUpdate(): Promise<void>;
     about(): Promise<AboutInfo>;
-    /** Settings → Assistant: which providers are installed and signed in; sign in; clear all chats. */
-    assistant(request: { do: 'detect' } | { do: 'signIn'; provider: AssistantProvider } | { do: 'clearAll' }): Promise<AssistantProviderInfo[]>;
+    /** Settings → Assistant: which providers are installed and signed in; sign in. */
+    assistant(request: { do: 'detect' } | { do: 'signIn'; provider: AssistantProvider }): Promise<AssistantProviderInfo[]>;
+    /** Clear all chats: whether they're gone. */
+    clearChats(): Promise<boolean>;
     /** Settings → Agents (S18 M1d). */
     agents(request: AgentsRequest): Promise<AgentsView>;
     /** Settings → Agents' *Add to Antigravity*, and its Undo. */

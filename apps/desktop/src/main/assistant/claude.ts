@@ -11,7 +11,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { AssistantContextUsage, AssistantToolSpec } from '@chord/core';
-import { errorCopy, killTree, type AssistantSession, type ProviderError, type SessionEvents, type SessionImage, type SessionOptions, type ToolOutput } from './adapter';
+import { errorCopy, killTree, type CloudSession, type ProviderError, type SessionEvents, type SessionOptions } from './adapter';
+import { CloudMessage, CloudResult } from './to-cloud';
 import { cliPath, spawnSpec } from './launch';
 
 const SERVER = 'chord';
@@ -85,7 +86,7 @@ export function claudeContextUsage(result: Record<string, unknown>, model: strin
 }
 
 /** The MCP side of Chord's tools, answered on the control channel. */
-export async function mcpReply(message: { id?: unknown; method?: string; params?: Record<string, unknown> }, tools: readonly AssistantToolSpec[], call: (name: string, args: Record<string, unknown>) => Promise<ToolOutput>) {
+export async function mcpReply(message: { id?: unknown; method?: string; params?: Record<string, unknown> }, tools: readonly AssistantToolSpec[], call: (name: string, args: Record<string, unknown>) => Promise<CloudResult>) {
   const { id, method, params } = message;
   if (method === 'initialize') {
     return { jsonrpc: '2.0', id, result: { protocolVersion: (params?.['protocolVersion'] as string) ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'chord', version: '1' } } };
@@ -100,14 +101,14 @@ export async function mcpReply(message: { id?: unknown; method?: string; params?
   if (method === 'tools/call') {
     const name = String(params?.['name'] ?? '');
     const args = (params?.['arguments'] as Record<string, unknown>) ?? {};
-    const out = await call(name, args);
+    const out = CloudResult.read(await call(name, args));
     const content = out.image ? [{ type: 'image', data: out.image.data, mimeType: out.image.mimeType }] : [{ type: 'text', text: out.text ?? '' }];
     return { jsonrpc: '2.0', id, result: { content, isError: Boolean(out.isError) } };
   }
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown method ${method}` } };
 }
 
-export class ClaudeSession implements AssistantSession {
+export class ClaudeSession implements CloudSession {
   readonly provider = 'claude' as const;
   private readonly child: ChildProcess;
   private turnRunning = false;
@@ -124,7 +125,7 @@ export class ClaudeSession implements AssistantSession {
 
   constructor(
     private readonly options: SessionOptions,
-    private readonly events: SessionEvents,
+    private readonly events: SessionEvents<CloudResult>,
   ) {
     // The same flags whether it runs here or inside WSL; there, the instructions file is the distro's path to it.
     const spec = spawnSpec(options.launch, claudeArgs({ ...options, instructionsFile: cliPath(options.launch, options.instructionsFile) }), {
@@ -155,7 +156,8 @@ export class ClaudeSession implements AssistantSession {
     return !this.ended;
   }
 
-  send(text: string, images: readonly SessionImage[] = []): void {
+  send(message: CloudMessage): void {
+    const { text, images } = CloudMessage.read(message);
     this.turnRunning = true;
     this.lastUsage = null;
     const pictures = images.map((image) => ({ type: 'image', source: { type: 'base64', media_type: image.mime, data: image.data } }));

@@ -114,7 +114,7 @@ export interface EffectsAssistant {
   /** Whether the assistant may read this page from this window, and the provider's name; null if not. */
   available(windowId: WindowId, url: string): { provider: string } | null;
   /** One request, no chat: its instructions, the user's turn, and the one tool. Resolves with the reply's text. */
-  ask(request: { instructions: string; text: string; tool: AssistantToolSpec; onTool(): Promise<string>; signal: AbortSignal; timeoutMs: number }): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
+  ask(request: { instructions: string; text: string; tool: AssistantToolSpec; url: string; onTool(): Promise<string>; signal: AbortSignal; timeoutMs: number }): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
 }
 
 interface Stored {
@@ -636,6 +636,7 @@ export class Effects {
       instructions: effectsInstructions(),
       text: effectsTurn(card.host, text),
       tool: EFFECTS_OUTLINE_TOOL,
+      url: front.url,
       signal: state.controller!.signal,
       timeoutMs: ASK_MS,
       onTool: async () => {

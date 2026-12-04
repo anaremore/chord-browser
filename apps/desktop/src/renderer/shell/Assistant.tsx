@@ -46,10 +46,10 @@ import {
   type Platform,
   type TimelineRow,
 } from '@chord/core';
-import type { AssistantAction, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
+import type { AssistantAction, AssistantBehind, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
 import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, TriangleAlert, X } from 'lucide-react';
 import { motion, useIsPresent, type Transition } from 'motion/react';
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { durations } from '@chord/tokens';
 import { useMenu } from '../shared/a11y';
 import { AssistantIcon } from '../shared/icons';
@@ -57,6 +57,7 @@ import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
 import { BoxEdge, useBoxShare } from './BoxEdge';
+import { BoxWords } from './box-words';
 import { DictateButton, DictationLive, DictationLine, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
 import { replyBlocks, type Block } from './reply-blocks';
@@ -882,17 +883,31 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
 
 /* ---------- Composer ---------- */
 
-function Composer({ view, provider, model, draftSeed, platform }: { view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number; thread: string }; platform: Platform }) {
+function Composer({ view, provider, model, draftSeed, platform }: { view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number; thread: string; from: string }; platform: Platform }) {
   const [text, setText] = useState(view.draft);
+  /** What's behind that text: it goes with it, wherever that goes (S23). */
+  const words = useRef<BoxWords | null>(null);
+  words.current ??= new BoxWords(view.draftFrom);
   const [picking, setPicking] = useState(false);
   const picker = useMenu(picking, () => setPicking(false));
-  const input = useRef<HTMLTextAreaElement>(null);
+  const input = useRef<HTMLTextAreaElement | null>(null);
+  /**
+   * Each text of its own has a text box of its own (a chat's, and what's written after a message is sent): the browser's Undo goes with
+   * the box, or it would bring back what was sent, or another chat's words. The keyboard stays where it was.
+   */
+  const [fresh, setFresh] = useState(0);
+  const typing = useRef(false);
+  const boxIs = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) typing.current = input.current !== null && document.activeElement === input.current;
+    input.current = el;
+    if (el && typing.current) el.focus({ preventScroll: true });
+  }, []);
   const [share, setShare] = useBoxShare();
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // A different chat brings its own draft.
   const { chat, draft } = view;
   /** Typed and not saved yet, with the chat it was typed in: saved there, whichever chat is shown by then. */
-  const unsaved = useRef<{ text: string; threadId: string } | null>(null);
+  const unsaved = useRef<{ text: string; threadId: string; behind: AssistantBehind } | null>(null);
   /** The chat whose text the box has. */
   const boxOf = useRef(chat);
   const save = () => {
@@ -902,7 +917,11 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
   };
   useEffect(() => {
     // The first message gave a new chat its id: it's the same one, with what you've typed since.
-    if (view.was === null || view.was !== boxOf.current) setText(draft);
+    if (view.was === null || view.was !== boxOf.current) {
+      setText(draft);
+      words.current!.shows(view.draftFrom);
+      if (boxOf.current !== chat) setFresh((n) => n + 1);
+    }
     boxOf.current = chat;
     return save;
   }, [chat]);
@@ -911,18 +930,21 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
   useEffect(() => {
     if (!present) save();
   }, [present]);
+  const update = (value: string, undone = false) => {
+    setText(value);
+    words.current!.has(value, undone);
+    clearTimeout(draftTimer.current);
+    unsaved.current = { text: value, threadId: chat, behind: words.current!.behind };
+    draftTimer.current = setTimeout(save, 400);
+  };
   useEffect(() => {
     // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
     if (draftSeed.n === 0 || draftSeed.thread !== chat) return;
-    setText(draftSeed.text);
+    words.current!.reuse(draftSeed.from);
+    // Kept as a draft too, as anything else in the box is.
+    update(draftSeed.text);
     input.current?.focus();
   }, [draftSeed]);
-  const update = (value: string) => {
-    setText(value);
-    clearTimeout(draftTimer.current);
-    unsaved.current = { text: value, threadId: chat };
-    draftTimer.current = setTimeout(save, 400);
-  };
   // Words you said are kept at once: the panel may close the next moment, and come back with the last text that was.
   const dictated = (value: string) => {
     update(value);
@@ -934,8 +956,10 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
     // An image alone is a question too.
     if (!text.trim() && !hasImages) return;
     dictating.moveOn();
-    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId: chat });
+    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId: chat, behind: words.current!.behind });
     setText('');
+    words.current!.shows([]);
+    setFresh((n) => n + 1);
     unsaved.current = null;
     clearTimeout(draftTimer.current);
   };
@@ -962,6 +986,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
     } else if (e.key === 'ArrowUp' && !text && lastUser?.body.role === 'user') {
       // ↑ in an empty composer brings back your last message to edit.
       e.preventDefault();
+      words.current!.reuse(lastUser.id);
       update(lastUser.body.text);
     } else if (e.key === 'Escape' && view.busy) {
       act({ do: 'stop' });
@@ -971,7 +996,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
   return (
     <div className={styles.composer}>
       {/* Not while it listens: the box isn't yours to type in then, and is drawn another way. */}
-      {!dictating.on && <BoxEdge box={input} share={share} onShare={setShare} />}
+      {!dictating.on && <BoxEdge key={fresh} box={input} share={share} onShare={setShare} />}
       {view.queue.length > 0 && (
         <ul className={styles.queue} aria-label="Waiting to send">
           {view.queue.map((q, i) => (
@@ -1054,7 +1079,8 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
       )}
       <div className={styles.inputRow} data-dictating={dictating.on || undefined}>
         <textarea
-          ref={input}
+          key={fresh}
+          ref={boxIs}
           className={styles.input}
           data-sized={share === null ? undefined : true}
           style={share === null ? undefined : ({ '--box-share': share } as CSSProperties)}
@@ -1065,7 +1091,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
           data-empty={!text || undefined}
           onChange={(e) => {
             dictating.moveOn();
-            update(e.target.value);
+            update(e.target.value, /^history(Undo|Redo)$/.test((e.nativeEvent as InputEvent).inputType ?? ''));
           }}
           onKeyDown={onKey}
           onKeyUp={dictating.onKeyUp}
@@ -1337,7 +1363,7 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
   const ready = !newer && view.provider !== null && ((view.thread?.provider ?? view.provider) === 'ollama' ? Boolean(view.thread?.model) : view.providers.some((p) => p.provider === (view.thread?.provider ?? view.provider) && p.installed && p.signedIn));
   usePanelFocus(panel, view.chordOff ? 'off' : newer ? 'newer' : !view.provider ? 'intro' : !ready ? 'setup' : view.firstUse ? 'first-use' : 'ready', present);
   const [renaming, setRenaming] = useState(false);
-  const [seed, setSeed] = useState({ text: '', n: 0, thread: '' });
+  const [seed, setSeed] = useState({ text: '', n: 0, thread: '', from: '' });
   const provider = view.thread?.provider ?? view.provider ?? 'claude';
   const model = view.thread?.model ?? null;
   const openLink = (url: string) => void api.state.dispatch({ t: 'tab.open', windowId, url });
@@ -1633,8 +1659,8 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
               onLink={openLink}
               onEdit={(message) => {
                 if (message.body.role !== 'user') return;
-                setSeed({ text: message.body.text, n: seed.n + 1, thread: view.chat });
-                if (message.body.images?.length) act({ do: 'reuseImages', messageId: message.id });
+                setSeed({ text: message.body.text, n: seed.n + 1, thread: view.chat, from: message.id });
+                act({ do: 'reuse', messageId: message.id });
               }}
             />
           )}

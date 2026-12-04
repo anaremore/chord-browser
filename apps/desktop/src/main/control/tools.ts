@@ -6,9 +6,9 @@
  * The refusals are one sentence each, as the assistant has always said them.
  */
 import { phaseClock } from './phases';
-import { CONTROL_REFUSALS, controlTool, isActionTool, type ActTool, toolResult } from '@chord/core';
+import { sitesBehind, CONTROL_REFUSALS, controlTool, isActionTool, joinFrom, nodeOf, type ActTool, toolResult } from '@chord/core';
 import type { ControlScope, ToolOutput } from './scope';
-import { type Call, type ControlBrowser, refuse } from './tool-call';
+import { type Call, type ControlBrowser, currentPage, refuse } from './tool-call';
 import { actTool } from './tools-act';
 import { snapshotTool, waitForTool } from './tools-outline';
 import { diagnosticsTool, formTool, readTool } from './tools-read';
@@ -26,11 +26,19 @@ export async function runControlTool(scope: ControlScope, browser: ControlBrowse
   const spec = controlTool(name);
   // M2's tools exist only where the scope offers them (a build that has M2), and acting only where it lets its agent
   // act (outside agents in M2c): elsewhere they're unknown, as they were.
-  if (!spec || (isActionTool(spec.name) && (!scope.actions || (spec.level === 'act' && !scope.act)))) return { text: toolResult({ error: `Unknown tool ${name}` }, false), isError: true };
+  if (!spec || (isActionTool(spec.name) && (!scope.actions || (spec.level === 'act' && !scope.act)))) return { text: toolResult({ error: `Unknown tool ${name}` }, false), isError: true, from: [] };
   const off = scope.off();
   if (off) return refuse(off);
   const ref = args['tab_id'];
   const tab = typeof ref === 'string' ? (scope.refs.get(ref) ?? null) : null;
+  /** The tab's address and its page's, as they are now. */
+  const addresses = (): string[] => {
+    const node = tab === null ? undefined : nodeOf(browser.store.state, tab);
+    if (node?.kind !== 'tab') return [];
+    const page = currentPage(browser, node.id);
+    return [node.url, ...(page && !page.gone() ? [page.url()] : [])].filter(Boolean);
+  };
+  const before = addresses();
   // The whole call's time, by tool (M2g-1's measurement: phases.ts), from here to its answer.
   const clock = phaseClock(spec.name);
   // #143: when the call answers by, from its start (the scope's; an outside agent's is under every client's timeout).
@@ -70,7 +78,10 @@ export async function runControlTool(scope: ControlScope, browser: ControlBrowse
     (why) => refuse(CONTROL_REFUSALS[why]),
     cancelled,
   );
-  return answered.finally(() => clock.lap('total'));
+  return answered
+    .finally(() => clock.lap('total'))
+    // Whatever it says of the tab, a refusal's words too, is said of where the tab was and is (S23).
+    .then((out) => (out.from === undefined ? out : { ...out, from: joinFrom(out.from, sitesBehind([...before, ...addresses(), ...(spec.level === 'act' ? (scope.names?.() ?? []) : [])])) }));
 }
 
 // What tools.ts exported before the split (#213): its importers are unchanged.

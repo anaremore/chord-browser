@@ -224,6 +224,11 @@
   overflow-wrap: anywhere;
 }
 
+.rowProblem {
+  color: var(--color-danger);
+  font: var(--text-small);
+}
+
 /* Something isn't working as set (Privacy's *Not blocking in Work*, #284): the label in warning, after a dot. */
 .row[data-tone='warning'] .rowLabel {
   color: var(--color-warning);

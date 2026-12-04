@@ -814,7 +814,7 @@ describe('only on this computer', () => {
     await ask('Hi');
     expect(seen.text).toBe('');
     // By then it's been sent: never that it wasn't.
-    expect(seen.ends[0]!.error).toEqual({ kind: 'model', message: 'm:1b answered from another computer, so your message has left this one. Chord stopped it. Pick another model.' });
+    expect(seen.ends[0]!.error).toEqual({ kind: 'model', message: 'm:1b answered from another computer, so your message has left this one. Chord stopped it. Pick another model.', left: true });
   });
 
   it('lists every model you can chat with, tools or not, and none you can’t', async () => {

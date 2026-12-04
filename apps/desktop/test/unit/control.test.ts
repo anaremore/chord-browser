@@ -6,7 +6,7 @@
  * behaviour is covered, unchanged, by assistant.spec.ts.
  */
 import { EventEmitter } from 'node:events';
-import { ACT_REFUSALS, ACT_SENDS_WAITING, sendsLater, AGENT_READ_DEFAULT, ASSISTANT_READ_MAX, bucketOf, CONTROL_REFUSALS, CONTROL_WAIT_MS, ELEMENT_REFUSALS, TabRefs, toolResult, toolRowLabel, type Grant, type NodeId, type State, type TabNode } from '@chord/core';
+import { ACT_REFUSALS, ACT_SENDS_WAITING, sendsLater, AGENT_READ_DEFAULT, ASSISTANT_READ_MAX, bucketOf, CONTROL_REFUSALS, CONTROL_WAIT_MS, ELEMENT_REFUSALS, quotesPage, TabRefs, toolResult, toolRowLabel, type Grant, type NodeId, type State, type TabNode } from '@chord/core';
 import type { WebContents, WebContentsView } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ControlAgent, type ControlCard } from '../../src/main/control/gate';
@@ -439,7 +439,7 @@ function setup(
     actions?: boolean;
     /** A scope that lets its agent act (S18 M2c), and what it says. */
     act?: Partial<ActHost>;
-    /** Where a PDF's download ends up. */
+    /** Where a PDF's download ends up; '': it doesn't say. */
     pdfLandsAt?: string;
   } = {},
 ) {
@@ -462,7 +462,7 @@ function setup(
   }
   for (const page of pages.values()) {
     page.at.onCapture = () => opts.onCapture?.({ go, close, retitle });
-    if (opts.pdfLandsAt) page.at.pdfLandsAt = opts.pdfLandsAt;
+    if (opts.pdfLandsAt !== undefined) page.at.pdfLandsAt = opts.pdfLandsAt;
   }
   /** The tab's title in Chord's state, as page-title-updated sets it (a page still loading has none yet). */
   const retitle = (id: NodeId, title: string) => {
@@ -916,6 +916,99 @@ describe('Never read, through a redirect (security review)', () => {
     expect([...scope.memory.read]).toEqual([]);
     expect(scope.memory.form).toBeNull();
     expect(activity).toEqual([]);
+  });
+});
+
+// S23: what a chat's answer came from, and what a cloud app may be given, go by this list. None is unknown, the worst case.
+describe('the sites behind each result', () => {
+  const A = 'https://news.test/a';
+  const formAt = (url: string) => async () => ({ url, forms: [], controls: [], truncated: false });
+  const readAt = (url: string) => async () => ({ title: 'Inbox', url, contentType: 'text/html', text: 'words', selection: 'words' });
+
+  const NEWS = 'news.test';
+  it.each<[string, string, Parameters<typeof setup>[0], Record<string, unknown>, readonly string[] | 'unknown' | undefined]>([
+    ['a page', 'read_tab', {}, {}, [NEWS]],
+    ['a selection', 'read_selection', {}, {}, [NEWS]],
+    ['a form', 'read_form', { read: formAt(A) }, {}, [NEWS]],
+    ['a page that went elsewhere while its card was up', 'read_tab', { needsCard: true, onCard: ({ go }) => go('n1', 'https://shop.test/x'), read: readAt('https://shop.test/x') }, {}, ['shop.test', NEWS]],
+    ['one that went elsewhere as it was read', 'read_tab', { read: readAt('https://shop.test/x') }, {}, [NEWS, 'shop.test']],
+    ['one whose page is ahead of its tab', 'read_selection', { onEnsure: ({ go }) => go('n1', 'https://shop.test/x', true), read: readAt('https://shop.test/x') }, {}, [NEWS, 'shop.test']],
+    ['a refusal, about that tab', 'read_tab', { needsCard: true, answer: 'deny' }, {}, [NEWS]],
+    ['a refusal, about a tab that moved on as it was asked', 'read_tab', { needsCard: true, answer: 'deny', onCard: ({ go }) => go('n1', 'https://shop.test/x') }, {}, [NEWS, 'shop.test']],
+    ['a form that went elsewhere as it was read', 'read_form', { read: formAt('https://shop.test/x') }, {}, [NEWS, 'shop.test']],
+    ['a tab that’s a file', 'read_tab', { onEnsure: ({ go }) => go('n1', 'file:///home/me/saved.html'), read: readAt('file:///home/me/saved.html') }, {}, 'unknown'],
+    // Until the frames in them are listed (slice 3), an outline and a picture can have any site's.
+    ['a picture', 'tab_screenshot', {}, {}, undefined],
+    ['an outline', 'snapshot', { actions: true, read: async () => ({ url: A, title: 'Inbox', nodes: [], cut: {} }) }, {}, undefined],
+    ['a tool that threw', 'read_tab', { onEnsure: () => { throw new Error('words of a frame'); } }, {}, undefined],
+    ['a tool there isn’t', 'no_such_tool', {}, {}, []],
+  ])('%s (%s)', async (_what, tool, opts, args, expected) => {
+    const { scope, call } = setup(opts);
+    const out = await call(tool, { tab_id: scope.refs.refFor('n1'), ...args });
+    expect(Array.isArray(out.from) ? [...out.from].sort() : out.from).toEqual(Array.isArray(expected) ? [...expected].sort() : expected);
+  });
+
+  it('a list is from every tab in it, and a search from everything it found', async () => {
+    const { scope, call, close } = setup();
+    expect((await call('list_tabs')).from).toEqual([NEWS]);
+    close('n3');
+    const found = [{ title: 'A', url: 'https://one.test/' }, { title: 'B', url: 'https://two.test/x' }];
+    (scope as { search?: unknown }).search = async () => found;
+    expect((await call('search_history', { query: 'x' })).from).toEqual(['one.test', 'two.test']);
+    // One Chord can't name the address of says nothing of the rest.
+    found.push({ title: 'C' } as never);
+    expect((await call('search_history', { query: 'x' })).from).toBe('unknown');
+  });
+
+  it('a PDF is from the tab’s address and where its download ended up, also when it’s read on from what Chord has (C4)', async () => {
+    pdfPages.pages = ['abcdefghij'.repeat(5_000)];
+    const { scope, call } = setup({ read: async () => ({ title: 'Report', url: A, contentType: 'application/pdf', text: '', selection: '' }), pdfLandsAt: 'https://files.test/report.pdf' });
+    const ref = scope.refs.refFor('n1');
+    expect((await call('read_tab', { tab_id: ref })).from).toEqual([NEWS, 'files.test']);
+    expect((await call('read_tab', { tab_id: ref, start: 40_000 })).from).toEqual([NEWS, 'files.test']);
+  });
+
+  it('a PDF whose download didn’t say where it ended up is unknown; one that failed is from where it got to', async () => {
+    const report = { read: async () => ({ title: 'Report', url: A, contentType: 'application/pdf', text: '', selection: '' }) };
+    pdfPages.pages = ['Page one'];
+    const silent = setup({ ...report, pdfLandsAt: '' });
+    const out = await silent.call('read_tab', { tab_id: silent.scope.refs.refFor('n1') });
+    expect(out.text).toContain('Page one');
+    expect(out.from).toBe('unknown');
+    // pdf.js itself doesn't run here: it fails as a broken file does.
+    pdfPages.pages = null;
+    const broken = setup({ ...report, pdfLandsAt: 'https://files.test/report.pdf' });
+    expect(await broken.call('read_tab', { tab_id: broken.scope.refs.refFor('n1') })).toMatchObject({ isError: true, from: [NEWS, 'files.test'] });
+  });
+
+  it('page diagnostics are unknown: they can be a frame’s', async () => {
+    const { scope, call } = setup({ read: async () => ({}) });
+    const out = await call('page_diagnostics', { tab_id: scope.refs.refFor('n1') });
+    expect(out.isError).toBeUndefined();
+    expect(out.from).toBeUndefined();
+  });
+
+  // A refusal in Chord's words alone says nothing of a page. What a function makes of something is looked at here, one by one.
+  it('every refusal made with something in it is known: what it says, and whose words those are', () => {
+    const made = Object.entries({ ...CONTROL_REFUSALS, ...ACT_REFUSALS, ...ELEMENT_REFUSALS }).filter(([, r]) => typeof r === 'function').map(([name]) => name);
+    expect(Object.fromEntries(made.map((name) => [name, quotesPage((({ ...ACT_REFUSALS, ...ELEMENT_REFUSALS }) as unknown as Record<string, (x: string) => string>)[name]!('x'))]))).toEqual({
+      // The name of what's in the way: the page's, or a frame's of any site.
+      covered: true,
+      // A kind of field, out of a list of Chord's.
+      badValue: false,
+      // A site, listed where it isn't the tab's own (navigate).
+      siteDenied: false,
+      // The ref the app itself gave.
+      unknown: false,
+      notShown: false,
+    });
+  });
+
+  it('acting: a refusal lists the tab it’s about and the one it names; what an action says is unknown', async () => {
+    const { scope, call } = setup({ actions: true, act: { mayAct: () => 'You can act only in “Your test results”.' } });
+    (scope as { names?: () => string[] }).names = () => ['https://results.test/'];
+    expect((await call('click', { tab_id: scope.refs.refFor('n1'), ref: 'e1' })).from).toEqual([NEWS, 'results.test']);
+    expect((await call('snapshot', { tab_id: scope.refs.refFor('n1') })).from).not.toEqual([]);
   });
 });
 
@@ -1843,6 +1936,24 @@ describe('acting through the gate (S18 M2c)', () => {
     expect(u.at.input).toEqual([]);
     expect(order).not.toContain('lease');
     here = null;
+  });
+
+  // S23: what a chat's answer came from. What's in the way can be a frame of any site, and so can what the page did meanwhile.
+  it.each<[string, Parameters<typeof acting>[0], string, Record<string, unknown>, RegExp, readonly string[] | 'unknown']>([
+    ['something over the element, seen at once', {}, 'click', { ref: 'e5' }, /Something is covering that element: dialog “Cookie settings”/, 'unknown'],
+    ['something over the element as it was pressed', { twist: { hit: { role: 'dialog', name: 'Words of a frame' } } }, 'click', { ref: 'e1' }, /Words of a frame/, 'unknown'],
+    ['the focus moved', { twist: { focused: false } }, 'type', { ref: 'e2', text: 'x' }, /./, ['news.test']],
+    ['the focus moved, and the page did something meanwhile', { twist: { focused: false }, act: { lease: { begin: async () => null, end: () => undefined, going: () => undefined }, caught: () => ({ caught: ['The page tried to open shop.test'], earlier: [] }) } }, 'type', { ref: 'e2', text: 'x' }, /shop\.test/, 'unknown'],
+    ['a site the user said no to', { answer: 'deny' }, 'click', { ref: 'e1' }, /act on news\.test/, ['news.test']],
+    ['going to a site the user said no to', { answer: 'deny' }, 'navigate', { url: 'https://shop.test/x' }, /act on shop\.test/, ['shop.test', 'news.test']],
+  ])('a refusal’s sites: %s', async (_what, opts, tool, args, says, from) => {
+    const t = await acting(opts);
+    const out = await t.call(tool, { tab_id: t.tab, ...args });
+    expect(out.isError).toBe(true);
+    expect(out.text).toMatch(says);
+    expect(out.from).toEqual(from);
+    // And again, remembered (the site's no).
+    if (opts?.answer === 'deny') expect((await t.call(tool, { tab_id: t.tab, ...args })).from).toEqual(from);
   });
 
   it('is unknown where the scope doesn’t let its agent act (the assistant, until M2e)', async () => {
@@ -5107,6 +5218,14 @@ describe('acting through the gate (S18 M2c)', () => {
       const range = JSON.parse((await t.call('read_tab', { tab_id: t.tab, ref: t.part, start: 9, length: 7 })).text!) as Part;
       expect(range.content).toBe('shipped');
       expect(range.range).toEqual({ start: 9, end: 16, total: 41 });
+    });
+
+    it('is from the tab’s site and the one the part was read at, where that’s another (S23)', async () => {
+      const t = await withParts();
+      const read = () => t.call('read_tab', { tab_id: t.tab, ref: t.part });
+      expect((await read()).from).toEqual(['news.test']);
+      t.twist.part = () => ({ ok: true, url: 'https://shop.test/x', role: 'region', name: 'Orders', text: 'Order 12 shipped.' });
+      expect(await read()).toMatchObject({ from: ['news.test', 'shop.test'] });
     });
 
     it('its row names the page as it is, cleaned, the tab’s title lagging: three reads count as one row (#409, round 1 of #415)', async () => {

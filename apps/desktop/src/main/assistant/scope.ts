@@ -120,6 +120,11 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
     ...(flatFind ? { findFlat: true } : {}),
     refs: chat.refs,
     memory: chat,
+    // A refusal to act elsewhere names the tab it may act in (`notThatTab`).
+    names: () => {
+      const named = chat.actTab ? nodeOf(state(), chat.actTab.nodeId) : undefined;
+      return named?.kind === 'tab' ? [named.url] : [];
+    },
     off: () => (host.settings().readsNothing ? 'The user set you to read nothing, in Settings → Assistant.' : null),
     tabs: () => {
       const scope: AssistantScope = chat.thread?.scope ?? 'ask';

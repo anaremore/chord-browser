@@ -662,7 +662,8 @@ function exportedBody(body: AssistantMessageBody): AssistantMessageBody {
     case 'user':
       return { role: 'user', text: body.text, attachments: (body.attachments ?? []).map(({ ref, url, title }) => ({ ref, url, title })), ...(body.images ? { images: body.images.map(imageRef) } : {}) };
     case 'assistant': {
-      const { making: _making, images, citations, ...rest } = body;
+      // Where its text came from and went is this computer's to know, and a file can't be believed about it (S23).
+      const { making: _making, images, citations, by: _by, from: _from, sent: _sent, ...rest } = body;
       return { ...rest, citations: (citations ?? []).map((c) => ({ ...c, tabId: null })), ...(images ? { images: images.map(imageRef) } : {}) };
     }
     case 'tool': {

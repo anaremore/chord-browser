@@ -511,6 +511,118 @@ for (const appearance of ['light', 'dark'] as const) {
   });
 }
 
+test('↑ in an empty box brings your message back with what’s behind it, and so does Undo after it was emptied', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  let app = await launch(profile);
+  try {
+    const open = async () => {
+      const shell = await shellOf(app);
+      const panel = shell.getByRole('complementary', { name: 'Assistant' });
+      if (!(await panel.isVisible().catch(() => false))) await runAction(shell, 'assistant.toggle');
+      return panel;
+    };
+    let panel = await open();
+    await panel.getByRole('listitem').filter({ hasText: 'Ollama' }).getByRole('button', { name: 'Use this' }).click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    await send(panel, 'What is a chord?');
+    await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
+    await app.close();
+    // As an older Chord's message: it doesn't say where its words came from.
+    const db = new DatabaseSync(join(profile, 'chord.db'));
+    db.exec("UPDATE assistant_message SET body = json_remove(body, '$.from') WHERE role = 'user'");
+    db.close();
+
+    app = await launch(profile);
+    panel = await open();
+    const saved = () => {
+      const { drafts, draftFrom } = JSON.parse(readFileSync(join(profile, 'assistant', 'panel.json'), 'utf8')) as { drafts: Record<string, string>; draftFrom: Record<string, string[] | null> };
+      return [Object.values(drafts), Object.values(draftFrom)];
+    };
+    const box = panel.getByRole('textbox', { name: 'Message' });
+    await box.press('ArrowUp');
+    await expect(box).toHaveValue('What is a chord?');
+    await expect.poll(saved).toEqual([['What is a chord?'], [null]]);
+    await box.press('ControlOrMeta+a');
+    await box.press('Delete');
+    await expect.poll(saved).toEqual([[''], []]);
+    await box.press('ControlOrMeta+z');
+    await expect(box).toHaveValue('What is a chord?');
+    await expect.poll(saved).toEqual([['What is a chord?'], [null]]);
+    // What's typed in an empty box is yours.
+    await box.fill('');
+    await box.pressSequentially('Mine');
+    await expect.poll(saved).toEqual([['Mine'], []]);
+
+    // Sent, or in another chat: Undo has nothing there. It brought back the words from before, as your own, and another chat's.
+    const undone = async () => {
+      const seen: string[] = [];
+      for (let i = 0; i < 8; i++) {
+        await box.press('ControlOrMeta+z');
+        seen.push(await box.inputValue());
+      }
+      return [...new Set(seen)];
+    };
+    await box.press('Enter');
+    await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+    await expect(box).toHaveValue('');
+    await expect(box).toBeFocused();
+    expect(await undone()).toEqual(['']);
+    await box.pressSequentially('Only in this chat');
+    await expect.poll(saved).toEqual([['Only in this chat'], []]);
+    await panel.getByRole('button', { name: 'Chats' }).click();
+    await panel.getByRole('menuitem', { name: 'New chat' }).click();
+    await expect(box).toHaveValue('');
+    await box.click();
+    expect(await undone()).toEqual(['']);
+    await expect(panel.getByRole('separator', { name: 'Message box height' })).toBeVisible();
+  } finally {
+    await app.close();
+  }
+});
+
+test('Clear all chats that fails says so, and leaves them', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile);
+  try {
+    const shell = await shellOf(app);
+    await runAction(shell, 'assistant.toggle');
+    const panel = shell.getByRole('complementary', { name: 'Assistant' });
+    await panel.getByRole('listitem').filter({ hasText: 'Ollama' }).getByRole('button', { name: 'Use this' }).click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    await send(panel, 'What is a chord?');
+    const answer = panel.getByText('A chord is three notes, says reader:4b.');
+    await expect(answer).toBeVisible();
+
+    await runAction(shell, 'app.settings');
+    const settings = await pageWhere(app, isSettings);
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Assistant' }).click();
+    const clear = async () => {
+      await settings.getByRole('button', { name: 'Clear all', exact: true }).click();
+      await settings.getByRole('button', { name: 'Clear them all?' }).click();
+    };
+    const failed = settings.getByRole('alert').filter({ hasText: 'Chord couldn’t delete your chats. Try again.' });
+    // Nothing can be written meanwhile.
+    const db = new DatabaseSync(join(profile, 'chord.db'));
+    const chats = () => Number(db.prepare('SELECT count(*) AS n FROM assistant_message').get()!['n']);
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      await clear();
+      await expect(failed).toBeVisible();
+      db.exec('ROLLBACK');
+      expect(chats()).toBeGreaterThan(1);
+      await expect(answer).toBeVisible();
+      await clear();
+      await expect.poll(chats).toBe(0);
+      await expect(failed).toHaveCount(0);
+      await expect(answer).toHaveCount(0);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 // #812.
 for (const appearance of ['light', 'dark'] as const) {
   test(`A quotation, a divider and a table in an answer, in ${appearance}: drawn, also while it’s written; a wide table scrolls by itself, and no tag is one`, async () => {
