@@ -23,6 +23,14 @@ const log: { t: number; path: string }[] = [];
 let site: { server: Server; origin: string; other: string };
 let sb: FakeSafeBrowsing;
 let slowBefore = 0;
+/** The lure's frame: busy from `now` on, `till` it's let go. */
+let busy = { now: Promise.resolve(), began: () => {}, till: Promise.resolve(), letGo: () => {} };
+function keepBusy(): void {
+  const next = { ...busy };
+  next.now = new Promise((done) => (next.began = done));
+  next.till = new Promise((done) => (next.letGo = done));
+  busy = next;
+}
 
 test.beforeAll(async () => {
   const beat = `<script>setInterval(()=>fetch('/beat?'+location.pathname),100); const b=()=>fetch('/beat?'+location.pathname); b();</script>`;
@@ -53,10 +61,15 @@ test.beforeAll(async () => {
       res.end(body);
     };
     if (path === '/never') return;
-    // It keeps the process busy that its other site's page is to come in, so that one comes late; then it sets out for somewhere else.
+    // It keeps the process busy that its other site's page is to come in, till the test lets go: so that one comes late. Then it sets out for somewhere else.
     const lure = /^\/lure-(.*)-(\d+)$/.exec(path);
-    if (lure) return send(200, `<title>Lure</title><script>const f=document.createElement('iframe');f.src='${site.other}/busy';document.body?.append(f);addEventListener('load',()=>{document.body.append(f);setTimeout(()=>f.contentWindow.postMessage(1,'*'),400);setTimeout(()=>{location.href='${site.other}/bad-late-${lure[1]}'},450);${Number(lure[2]) ? `setTimeout(()=>{location.href='/never'},${450 + Number(lure[2])})` : ''}})</script>`);
-    if (path === '/busy') return send(200, '<script>onmessage=()=>{const e=Date.now()+1200;while(Date.now()<e);}</script>');
+    if (lure) return send(200, `<title>Lure</title><script>addEventListener('load',()=>{const f=document.createElement('iframe');f.src='${site.other}/busy';f.onload=()=>{f.contentWindow.postMessage(1,'*');fetch('/busy-now').then(()=>{location.href='${site.other}/bad-late-${lure[1]}';${Number(lure[2]) ? `setTimeout(()=>{location.href='/never'},${Number(lure[2])})` : ''}})};document.body.append(f)})</script>`);
+    if (path === '/busy') return send(200, "<script>onmessage=()=>{const x=new XMLHttpRequest();x.open('GET','/busy-till',false);x.send()}</script>");
+    if (path === '/busy-till') {
+      busy.began();
+      return void busy.till.then(() => send(204));
+    }
+    if (path === '/busy-now') return void busy.now.then(() => send(204));
     if (path === '/worker.js') {
       res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' });
       return void res.end(`oninstall=()=>skipWaiting();onactivate=e=>e.waitUntil(clients.claim());onmessage=e=>e.waitUntil(clients.claim().then(()=>clients.matchAll({type:'window'})).then(async cs=>{for(let i=0;i<12;i++){for(const c of cs)if(c.url.includes('worker'))await c.navigate('/never?by-worker').catch(()=>0);await new Promise(r=>setTimeout(r,100))}}))`);
@@ -452,29 +465,44 @@ test('a page that comes after another was set out for: still the one that’s wa
   test.setTimeout(240_000);
   const { app, shell } = await start();
   try {
-    for (const [name, gap, ms] of [['a', 60, 150], ['b', 100, 300], ['c', 300, 1500], ['you', 0, 1500]] as const)
-      await test.step(`${name}: ${gap} ms after it, the answer in ${ms}`, async () => {
-        sb.searchMs = ms;
+    for (const [name, gap, first] of [['a', 60, 'the answer'], ['b', 100, 'the answer'], ['c', 300, 'the page'], ['you', 0, 'the page']] as const)
+      await test.step(`${name}: ${gap} ms after it, and ${first} comes first`, async () => {
         const bad = `${site.other}/bad-late-${name}`;
         const from = log.length;
-        await answeredOnceSeen(async () => {
-          await afterBefore(app, shell, `/lure-${name}-${gap}`);
-          await asked(`/bad-late-${name}`, from);
-          if (name === 'you') await goTo(shell, '/empty?you');
-          await asked(name === 'you' ? '/empty?you' : '/never', from);
-        });
-        await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });
-        // The page that came late had 1.2 s to come in.
-        await shell.waitForTimeout(1500);
-        const there = await app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed()).flatMap((w) => [w.getURL(), w.mainFrame.url]));
-        expect(there).not.toContain(bad);
-        expect(beats(new URL(bad).pathname, Date.now() - 900)).toBe(0);
+        const answers = sb.answers;
+        keepBusy();
+        try {
+          await answeredOnceSeen(async () => {
+            await afterBefore(app, shell, `/lure-${name}-${gap}`);
+            await asked(`/bad-late-${name}`, from);
+            if (name === 'you') await goTo(shell, '/empty?you');
+            await asked(name === 'you' ? '/empty?you' : '/never', from);
+            // Both are on their way, and neither has come.
+            expect(beats(new URL(bad).pathname, 0)).toBe(0);
+            if (first === 'the page') {
+              busy.letGo();
+              await expect.poll(() => beats(new URL(bad).pathname, 0), { timeout: 15_000 }).toBeGreaterThan(0);
+            }
+          });
+          await expect.poll(() => sb.answers, { timeout: 15_000 }).toBeGreaterThan(answers);
+          busy.letGo();
+          await expect(warningIn(shell)).toBeVisible({ timeout: 15_000 });
+        } finally {
+          busy.letGo();
+        }
+        await expect
+          .poll(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.isDestroyed()).flatMap((w) => [w.getURL(), w.mainFrame.url])), { timeout: 15_000 })
+          .not.toContain(bad);
+        // What it had sent by then may still come in; then nothing does.
+        await shell.waitForTimeout(300);
+        const since = Date.now();
+        await shell.waitForTimeout(700);
+        expect(beats(new URL(bad).pathname, since)).toBe(0);
         await safety(shell).click();
         await expect(warningIn(shell)).toHaveCount(0);
         await runAction(shell, 'tab.close');
       });
   } finally {
-    sb.searchMs = 0;
     await app.close();
   }
 });

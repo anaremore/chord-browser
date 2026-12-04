@@ -1089,7 +1089,7 @@ describe('open_tab and a Never site (security review)', () => {
   });
 
   it('Safe Browsing’s warning as it loads: it’s said, and the tab stays with it; a site the user keeps private is never named', async () => {
-    for (const [bad, said] of [['https://bad.test/', CONTROL_REFUSALS.warned], ['https://www.bank.test/statements', 'That site is one the user keeps private, so it can’t be opened for you.']] as const)
+    for (const [bad, said] of [['https://bad.test/', CONTROL_REFUSALS.warnedAfter], ['https://www.bank.test/statements', 'That site is one the user keeps private, so it can’t be opened for you.']] as const)
       for (const snapshot of [false, true]) {
         const t = setup(['bank.test']);
         const a = connected(t);

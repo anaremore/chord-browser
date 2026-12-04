@@ -17,7 +17,7 @@ import { byDeadline, HandedOver, laterContent, OpenCards, takeLater } from '../.
 import { INPUT_REDRAWN, actRefusal } from '../../src/main/control/act-steps';
 import { focusToGiveBack, shownFor } from '../../src/main/control/page';
 import { imageTokens } from '../../src/main/control/extract';
-import { cleanTitle } from '../../src/main/control/tool-call';
+import { cleanTitle, refuse, warnedMeanwhile, type Call } from '../../src/main/control/tool-call';
 import { endUntil, holdSends, sendHoldDeps, failHeld, type SendAnswer, type SendWatch } from '../../src/main/control/sends';
 import { framesHold, othersFor } from '../../src/main/control/tools-outline';
 import { NOT_SHARED } from '../../src/main/agents/scope';
@@ -3574,6 +3574,43 @@ describe('acting through the gate (S18 M2c)', () => {
       for (let at = 0; (await Promise.all(Array.from({ length: 40 }, (_, i) => comesAt(at + i)))).every(Boolean); at += 40);
       const acts = ['click', 'type', 'press_key', 'navigate', 'back'].includes(tool);
       expect([...said].sort()).toEqual((acts ? [CONTROL_REFUSALS.warned, CONTROL_REFUSALS.warnedAfter] : [CONTROL_REFUSALS.warned]).sort());
+    });
+
+    it('Safe Browsing’s warning once a call has its answer: the answer stands', async () => {
+      const stood: string[] = [];
+      for (const [tool, args] of WARNED_TOOLS) {
+        const t = await acting({ act: { siteAllowed: () => true } });
+        t.at.history = [{ url: 'https://news.test/' }, { url: 'https://news.test/a' }];
+        t.at.active = 1;
+        let said = false;
+        t.scope.activity = async () => {
+          if (!said) warning(t);
+          said = true;
+        };
+        const out = await t.call(tool, { tab_id: t.tab, ...args });
+        if (said && !out.isError) stood.push(tool);
+      }
+      // An action looks at the page once more; this page has no text or form for the others.
+      expect(stood).toEqual(['snapshot', 'tab_screenshot', 'page_diagnostics']);
+    });
+
+    it.each([
+      ['stopped', CONTROL_REFUSALS.stopped, true],
+      ['paused', CONTROL_REFUSALS.paused, true],
+      ['no to the site', ACT_REFUSALS.siteDenied('news.test'), true],
+      ['no to the step', ACT_REFUSALS.stepDenied, true],
+      ['no to what it sent', ACT_REFUSALS.sendsDenied, true],
+      ['using the shared tab', ACT_REFUSALS.sharedPaused, true],
+      ['taken over', ACT_REFUSALS.takenOver, true],
+      ['no answer to what it sent: do it again', ACT_REFUSALS.sendsDropped, false],
+      ['a page that couldn’t be checked', ACT_REFUSALS.noCheck, false],
+      ['another page', ELEMENT_REFUSALS.stale, false],
+      ['a page that’s gone', 'That tab could not be loaded.', false],
+    ])('a refusal as Safe Browsing’s warning is up, %s: the user’s own stands, and nothing else does', async (_what, why, stands) => {
+      const t = await acting({});
+      warning(t);
+      const call = { scope: t.scope, browser: t.browser, on: 'n1', went: () => true } as unknown as Call;
+      expect(refusal(warnedMeanwhile(call, refuse(why))).refused).toBe(stands ? why : CONTROL_REFUSALS.warnedAfter);
     });
 
     it('Safe Browsing’s warning as the outline of where it went is taken: the answer says why there’s none', async () => {
