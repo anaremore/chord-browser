@@ -59,6 +59,7 @@ const api: ShellApi = {
     activate: (id, anchor) => invoke('extension:activate', { id, anchor }),
     menu: (id, at) => invoke('extension:menu', { id, x: at.x, y: at.y }),
     install: (input) => invoke('extensions:install', { input }),
+    review: (profileId, id) => invoke('extensions:review', { profileId, id }),
   },
   defaultBrowser: { status: () => invoke('settings:defaultBrowser'), make: () => invoke('settings:makeDefaultBrowser') },
   share: { stop: (nodeId) => invoke('share:stop', { nodeId }) },

@@ -146,7 +146,7 @@ const read = (sites: readonly string[]): SitePattern[] =>
     if (p === null || p === 'file') throw new Error(`Not a site as Chord writes it: ${site}`);
     return p;
   });
-const NONE: ExtensionAccess = { sites: [], unread: [], permissions: [], devtools: false };
+export const NONE: ExtensionAccess = { sites: [], unread: [], permissions: [], devtools: false };
 
 /** What `asked` has that `agreed` doesn't, by meaning: less, or the same in other words, is nothing new. */
 export function moreThan(agreed: ExtensionAccess, asked: ExtensionAccess): ExtensionAccess {
@@ -179,6 +179,86 @@ export function savedAccess(value: unknown): ExtensionAccess | null {
   return { sites: sorted(sites), unread: sorted(unread), permissions: sorted(permissions), devtools: v['devtools'] };
 }
 
+/** All of both. */
+export const together = (a: ExtensionAccess, b: ExtensionAccess): ExtensionAccess => ({
+  sites: sorted([...a.sites, ...b.sites]),
+  unread: sorted([...a.unread, ...b.unread]),
+  permissions: sorted([...a.permissions, ...b.permissions]),
+  devtools: a.devtools || b.devtools,
+});
+
+/* ---------- What you agreed to, and an update that waits ---------- */
+
+/** An update that asks for more than you agreed to: it isn't installed until you say so (#591). */
+export interface HeldUpdate {
+  version: string;
+  /** All it requires. What's new in it is found when it's shown. */
+  asks: ExtensionAccess;
+  /** Since when none has gone in. */
+  since: number;
+}
+
+/**
+ * An extension's `access`, as it's saved. **Only add keys to it, and never change what one means:** a Chord that doesn't know a key passes over it, so one
+ * from before can read what a later one wrote, and the other way round.
+ *
+ * With none at all, nothing was agreed to: a key that's forgotten somewhere, or a row an older Chord made, never counts as a yes.
+ */
+export interface ExtensionAgreement {
+  v: 1;
+  agreed: ExtensionAccess;
+  /** It's from before Chord asked (the migration says so, and nothing else): what it has the first time Chord starts with this is agreed to. */
+  before?: true;
+  held?: HeldUpdate;
+  /** What a toast or the card has told you of, and you haven't agreed to: none of it is told again, by whichever version asks. */
+  told?: ExtensionAccess;
+}
+
+export const agreedTo = (agreed: ExtensionAccess): ExtensionAgreement => ({ v: 1, agreed });
+
+/** Agreed to `agreed` from here, with nothing held. What you were told of and haven't agreed to isn't told again. */
+export function agreedNow(was: ExtensionAgreement | undefined, agreed: ExtensionAccess): ExtensionAgreement {
+  const told = was?.told ? moreThan(agreed, was.told) : NONE;
+  return { ...agreedTo(agreed), ...(isNothing(told) ? {} : { told }) };
+}
+
+/** What of a saved list can be read: the rest wasn't agreed to, and isn't known to have been told. */
+function readable(value: unknown): ExtensionAccess {
+  const v = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
+  const list = (key: string) => sorted(Array.isArray(v[key]) ? v[key].filter((x): x is string => typeof x === 'string') : []);
+  return { sites: list('sites').filter((site) => savedAccess({ ...NONE, sites: [site] }) !== null), unread: list('unread'), permissions: list('permissions'), devtools: v['devtools'] === true };
+}
+
+/**
+ * A saved one. What can't be read of it isn't agreed to: the extension runs on as it is, and its next update is held, with a card that lists what that
+ * leaves. A held one that can't be read whole is none, since less would be shown than it asks for; the next check finds it again.
+ */
+export function savedAgreement(value: unknown): ExtensionAgreement {
+  const v = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
+  const held = (typeof v['held'] === 'object' && v['held'] !== null ? v['held'] : {}) as Record<string, unknown>;
+  const asks = savedAccess(held['asks']);
+  const { version, since } = held;
+  const told = readable(v['told']);
+  return {
+    ...agreedTo(readable(v['agreed'])),
+    ...(v['before'] === true ? { before: true } : {}),
+    ...(asks && typeof version === 'string' && typeof since === 'number' ? { held: { version, asks, since } } : {}),
+    ...(isNothing(told) ? {} : { told }),
+  };
+}
+
+/** The update to hold, if this one asks for more than you agreed to; null to install it. `allowed`: what a card showed, and you said yes to. */
+export function heldUpdate(access: ExtensionAgreement, version: string, asks: ExtensionAccess, allowed: ExtensionAccess | null, now: number): HeldUpdate | null {
+  if (isNothing(moreThan(allowed ? together(access.agreed, allowed) : access.agreed, asks))) return null;
+  return { version, asks, since: access.held?.since ?? now };
+}
+
+/** Whether a held update asks for something you haven't been told of. */
+export const isNews = ({ agreed, held, told = NONE }: ExtensionAgreement): boolean => held !== undefined && !isNothing(moreThan(together(agreed, told), held.asks));
+
+/** The same, once you've been told: by a toast that was shown, or the card. */
+export const toldOf = (access: ExtensionAgreement): ExtensionAgreement => (access.held ? { ...access, told: together(access.told ?? NONE, moreThan(access.agreed, access.held.asks)) } : access);
+
 /* ---------- Words ---------- */
 
 export type AccessIcon = 'site' | 'sign-in' | 'app' | 'bell' | 'tab' | 'extension' | 'block' | 'drive' | 'tools' | 'unknown';
@@ -209,6 +289,12 @@ export function cleaned(text: string): string {
     .replace(/(\p{M}{2})\p{M}+/gu, '$1')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** An extension's own name, in a line or a title of Chord's: cleaned, and cut at its end. */
+export function extensionName(name: string): string {
+  const characters = [...cleaned(name)];
+  return characters.length > 45 ? `${characters.slice(0, 44).join('')}…` : characters.join('') || 'An extension';
 }
 
 /** At most this long, cut in its middle: `end` of it is kept. */
@@ -294,6 +380,24 @@ export function accessLines(access: ExtensionAccess, had: ExtensionAccess = NONE
   }
   // The order they were added in is kept otherwise.
   return [...lines.filter((line) => line.lot), ...lines.filter((line) => !line.lot)];
+}
+
+/**
+ * What a held update's card lists. `has`: what the installed version requires, which is what was agreed to, unless the record of that is lost, or an older
+ * Chord put the version in without asking. What it has and nobody agreed to is then `already`, apart from what would be new.
+ */
+export function heldLines({ agreed, held }: ExtensionAgreement, has: ExtensionAccess): { already: AccessLine[]; fresh: AccessLine[] } {
+  if (!held) return { already: [], fresh: [] };
+  const more = moreThan(agreed, held.asks);
+  const fresh = moreThan(together(agreed, has), held.asks);
+  const already: ExtensionAccess = {
+    sites: more.sites.filter((x) => !fresh.sites.includes(x)),
+    unread: more.unread.filter((x) => !fresh.unread.includes(x)),
+    permissions: more.permissions.filter((x) => !fresh.permissions.includes(x)),
+    devtools: more.devtools && !fresh.devtools,
+  };
+  // What's new is said by itself beside what it has already, not once more as the whole it makes with that.
+  return { already: accessLines(already, agreed), fresh: accessLines(fresh, agreed) };
 }
 
 /** Whether anything in it is a lot, so that *no* is highlighted. */

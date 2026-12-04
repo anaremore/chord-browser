@@ -56,6 +56,9 @@ function count(table: string): number {
   }
 }
 
+/** What the migration says of an extension that was there before Chord asked (#591). */
+const BEFORE = { v: 1, agreed: { sites: [], unread: [], permissions: [], devtools: false }, before: true };
+
 describe('chord-data', () => {
   it('starts empty, then round-trips a session through a restart', () => {
     let db = new ChordDatabase(file);
@@ -121,16 +124,18 @@ describe('chord-data', () => {
       updatedAt: 2,
     });
     const ubol = 'ddkjiahejlhfcafbddmgiahcphecmpfh';
+    const agreed = { sites: ['https://a.example/*'], unread: [], permissions: ['tabs'], devtools: false };
+    const access = { v: 1 as const, agreed, held: { version: '2027', asks: { ...agreed, devtools: true }, since: 4 }, told: { ...agreed, permissions: ['cookies'] } };
     state = drive(db, state, [
       { t: 'extension.record', extension: ext('default', ubol, '2026.1013.1') },
       { t: 'extension.record', extension: ext('work', ubol, '2026.1013.1') },
-      { t: 'extension.record', extension: { ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesets: { version: '2026.1021.1354', owed: ['privacy'], restore: [], unasked: 2 } } },
+      { t: 'extension.record', extension: { ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesets: { version: '2026.1021.1354', owed: ['privacy'], restore: [], unasked: 2 }, access } },
       { t: 'extension.forget', profileId: 'work', id: ubol },
       { t: 'extension.pin', profileId: 'default', id: ubol, pinned: false },
     ]);
     const saved = db.load();
     db.close();
-    expect(saved?.extensions).toEqual([{ ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesets: { version: '2026.1021.1354', owed: ['privacy'], restore: [], unasked: 2 }, pinned: false }]);
+    expect(saved?.extensions).toEqual([{ ...ext('default', ubol, '2026.1021.1354'), notifiedVersion: '2026.1013.1', rulesets: { version: '2026.1021.1354', owed: ['privacy'], restore: [], unasked: 2 }, access, pinned: false }]);
     expect(restoreState(saved, { now: 9, newId: ctx.newId, theme: state.chords[Object.keys(state.chords)[0]!]!.theme, homeUrl: 'x' }).extensions).toEqual(state.extensions);
   });
 
@@ -613,31 +618,51 @@ describe('chord-data', () => {
     const extensions = db.load()!.extensions!;
     const was = { profileId: 'default', source: 'store', installedAt: 1000, updatedAt: 2000 };
     expect(extensions).toEqual([
-      { ...was, id: 'a'.repeat(32), name: 'Only rules', version: '1.0', path: '/extensions/a', notifiedVersion: '1.0', pinned: true },
-      { ...was, id: 'b'.repeat(32), name: 'Not told yet', version: '2.0', path: '/extensions/b', notifiedVersion: null, pinned: false },
+      { ...was, access: BEFORE, id: 'a'.repeat(32), name: 'Only rules', version: '1.0', path: '/extensions/a', notifiedVersion: '1.0', pinned: true },
+      { ...was, access: BEFORE, id: 'b'.repeat(32), name: 'Not told yet', version: '2.0', path: '/extensions/b', notifiedVersion: null, pinned: false },
     ]);
     db.close();
   });
 
-  it('a version back (#686): what an older Chord writes to an extension’s row leaves its rulesets as they were remembered', () => {
+  it('a version back (#686, #591): what an older Chord writes to an extension’s row leaves its rulesets and what you agreed to as they were, and one it adds has nothing agreed to', () => {
     const id = 'a'.repeat(32);
-    const ext = { id, profileId: 'default', name: 'Rules', version: '1.0', source: 'store' as const, path: '/a', notifiedVersion: '1.0', rulesets: { version: '1.0', owed: [] }, pinned: true, installedAt: 1, updatedAt: 1 };
+    const ext = { id, profileId: 'default', name: 'Rules', version: '1.0', source: 'store' as const, path: '/a', notifiedVersion: '1.0', rulesets: { version: '1.0', owed: [] }, access: { v: 1 as const, agreed: { ...BEFORE.agreed, sites: ['https://a.example/*'] } }, pinned: true, installedAt: 1, updatedAt: 1 };
     const db = new ChordDatabase(file);
     db.write([{ k: 'extension', id: `default:${id}`, value: ext }]);
     db.close();
     // As 0.17.0 writes one (its db.ts): it names its columns, and knows nothing of this one.
     const older = new DatabaseSync(file);
-    older
-      .prepare(
+    const row = older.prepare(
         `INSERT INTO extension (profile_id, id, name, version, source, path, notified_version, pinned, installed_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(profile_id, id) DO UPDATE SET name = excluded.name, version = excluded.version, source = excluded.source,
            path = excluded.path, notified_version = excluded.notified_version, pinned = excluded.pinned, updated_at = excluded.updated_at`,
-      )
-      .run('default', id, 'Rules', '2.0', 'store', '/a2', '2.0', 0, 1, 5);
+    );
+    row.run('default', id, 'Rules', '2.0', 'store', '/a2', '2.0', 0, 1, 5);
+    const added = 'b'.repeat(32);
+    row.run('default', added, 'Added', '1.0', 'store', '/b', '1.0', 0, 5, 5);
     older.close();
     const again = new ChordDatabase(file);
-    expect(again.load()!.extensions).toEqual([{ ...ext, version: '2.0', path: '/a2', notifiedVersion: '2.0', pinned: false, updatedAt: 5 }]);
+    expect(again.load()!.extensions).toEqual([
+      { ...ext, version: '2.0', path: '/a2', notifiedVersion: '2.0', pinned: false, updatedAt: 5 },
+      { id: added, profileId: 'default', name: 'Added', version: '1.0', source: 'store', path: '/b', notifiedVersion: '1.0', pinned: false, installedAt: 5, updatedAt: 5 },
+    ]);
+    again.close();
+  });
+
+  it('what you agreed to (#591): a row without it has none, and what can’t be read wasn’t agreed to', () => {
+    const was = { profileId: 'default', name: 'X', version: '1.0', source: 'store' as const, path: '/a', notifiedVersion: '1.0', pinned: true, installedAt: 1, updatedAt: 1 };
+    const [none, junk, odd] = ['a', 'b', 'c'].map((c) => c.repeat(32)) as [string, string, string];
+    const db = new ChordDatabase(file);
+    db.write([none, junk, odd].map((id) => ({ k: 'extension', id: `default:${id}`, value: { ...was, id } })));
+    db.close();
+    const raw = new DatabaseSync(file);
+    raw.prepare('UPDATE extension SET access = ? WHERE id = ?').run('{ not json', junk);
+    raw.prepare('UPDATE extension SET access = ? WHERE id = ?').run('{"agreed":{"sites":["https://a.example/path","https://b.example/*"]}}', odd);
+    raw.close();
+    const again = new ChordDatabase(file);
+    const nothing = { v: 1, agreed: { sites: [], unread: [], permissions: [], devtools: false } };
+    expect(again.load()!.extensions).toEqual([{ ...was, id: none }, { ...was, id: junk, access: nothing }, { ...was, id: odd, access: { ...nothing, agreed: { ...nothing.agreed, sites: ['https://b.example/*'] } } }]);
     again.close();
   });
 
@@ -667,6 +692,7 @@ describe('chord-data', () => {
         source: 'store',
         path: '/extensions/ubol',
         notifiedVersion: '2026.10.1',
+        access: BEFORE,
         pinned: true,
         installedAt: 1000,
         updatedAt: 1000,

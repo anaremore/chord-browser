@@ -639,8 +639,10 @@ export class Persistence {
             return;
           }
           // A batch the database refuses for what's in it would fail for ever if retried; report it and move on.
-          if (!response.ok) console.error('chord-data refused a write:', response.error);
-          else {
+          if (!response.ok) {
+            this.dropped++;
+            console.error('chord-data refused a write:', response.error);
+          } else {
             this.saved();
             this.wroteYours(this.inFlight, response.seq);
           }
@@ -654,6 +656,16 @@ export class Persistence {
       }
     });
     return this.chain;
+  }
+
+  /** Batches given up on, as the database refused what's in them. */
+  private dropped = 0;
+
+  /** Writes everything queued so far, and says whether it's on the disk: not if any of it was refused, for now or for good, or the process died. */
+  async written(): Promise<boolean> {
+    const before = this.dropped;
+    await this.flush();
+    return this.dropped === before && this.pending.size === 0 && this.retry === undefined && !this.closed;
   }
 
   /** A batch refused for now: the queue goes again later and later, and past a few tries the app says so. */
