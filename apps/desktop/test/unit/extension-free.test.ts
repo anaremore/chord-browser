@@ -62,8 +62,8 @@ function host({ worker = true, running = false, starts = async (): Promise<unkno
     loads: new Map([['one', 1]]),
     workers: new Map(worker ? [['one', new Promise(() => undefined)]] : []),
   });
-  const loadAgain = vi.fn(async () => undefined);
-  return { h, startWorkerForScope, loadAgain, look: () => h.freeIfStuck('one', () => false, loadAgain) };
+  const loadAgain = vi.fn(async () => true);
+  return { h, startWorkerForScope, loadAgain, look: (came = () => false) => h.freeIfStuck('one', came, loadAgain) };
 }
 
 beforeEach(() => {
@@ -98,6 +98,57 @@ describe('a stuck extension', () => {
     await vi.advanceTimersByTimeAsync(COMES_MS + LOOK_MS + 4_000);
     expect(await was).toBe(true);
     expect(t.loadAgain).toHaveBeenCalledOnce();
+  });
+
+  it('not loaded again (an update under way, removed, or it wouldn’t): its page isn’t asked for', async () => {
+    const t = host({ starts: () => Promise.reject(new Error('Failed to start service worker.')) });
+    t.loadAgain.mockResolvedValue(false);
+    const was = t.look();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await was).toBe(false);
+    expect(pages.every((p) => p.destroyed)).toBe(true);
+  });
+
+  it('two windows ask at once: one look, and both hear of it', async () => {
+    const t = host();
+    const both = [t.look(), t.look()];
+    await vi.advanceTimersByTimeAsync(COMES_MS + LOOK_MS + 100);
+    expect(await Promise.all(both)).toEqual([true, true]);
+    expect(pages).toHaveLength(2);
+  });
+
+  it('one window’s page comes: it’s well, for both', async () => {
+    const t = host();
+    let came = false;
+    const both = [t.look(), t.look(() => came)];
+    await vi.advanceTimersByTimeAsync(COMES_MS + 1_000);
+    came = true;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await Promise.all(both)).toEqual([false, false]);
+    expect(pages.some((p) => p.ended)).toBe(false);
+  });
+
+  it('taken out and loaded again in the look: that look is over, and the new load has one of its own', async () => {
+    const t = host();
+    const old = t.look();
+    await vi.advanceTimersByTimeAsync(COMES_MS + 1_000);
+    const inner = t.h as unknown as { loads: Map<string, number>; workers: Map<string, Promise<boolean>> };
+    inner.loads.set('one', 3);
+    const next = t.look();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await old).toBe(false);
+    expect(pages[0]!.ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(COMES_MS + LOOK_MS);
+    expect(await next).toBe(true);
+  });
+
+  it('a look that fails says it isn’t stuck', async () => {
+    const t = host();
+    const was = t.look();
+    await vi.advanceTimersByTimeAsync(COMES_MS + 200);
+    pages[0]!.destroy();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await was).toBe(false);
   });
 
   it.each([

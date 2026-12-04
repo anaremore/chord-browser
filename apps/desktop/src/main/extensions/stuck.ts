@@ -23,7 +23,7 @@ export interface StuckDeps {
   worked(pid: number): number | null;
   /** Whether anything is there that would go with its process, or says the extension is well: Chromium's own number for it, or null while it isn't known. */
   inUse(processId: number | null): boolean;
-  /** False if Chord hardly got to run meanwhile (whileRunning). */
+  /** False if it's over meanwhile, or Chord hardly got to run (whileRunning). */
   wait(ms: number): Promise<boolean>;
 }
 
@@ -56,13 +56,19 @@ const TRIES = 5;
 
 /**
  * Waits until Chord has had `ms` of running without a break, in steps. After a break it starts again, so what was slow has had its
- * time too. False after several breaks: nothing can be said on a computer like that.
+ * time too. False after several breaks, as nothing can be said on a computer like that; and as soon as it's `over`.
  */
-export async function whileRunning(ms: number, sleep: (ms: number) => Promise<unknown> = (n) => new Promise((resolve) => setTimeout(resolve, n)), now: () => number = Date.now): Promise<boolean> {
+export async function whileRunning(
+  ms: number,
+  over: () => boolean = () => false,
+  sleep: (ms: number) => Promise<unknown> = (n) => new Promise((resolve) => setTimeout(resolve, n)),
+  now: () => number = Date.now,
+): Promise<boolean> {
   let breaks = 0;
   for (let left = ms; left > 0; ) {
     const before = now();
     await sleep(Math.min(STEP_MS, left));
+    if (over()) return false;
     if (now() - before <= LATE_MS) left -= STEP_MS;
     else if (++breaks === TRIES) return false;
     else left = ms;

@@ -293,7 +293,7 @@ export class ExtensionHost {
   }
 
   /** The extensions being looked at now: whether each was stuck, and who waits for a page of it. */
-  private readonly looking = new Map<string, { was: Promise<boolean>; came: (() => boolean)[] }>();
+  private readonly looking = new Map<string, { was: Promise<boolean>; came: (() => boolean)[]; load: number | undefined }>();
   /** Those whose process was ended, and in which load: once each until Chord quits, so it can't go round in circles. */
   private readonly ended = new Map<string, number | undefined>();
 
@@ -302,9 +302,11 @@ export class ExtensionHost {
    * process is ended (stuck.ts). True then: the page can be asked for again. It goes on if whoever asked has gone, so the next
    * press finds it working, and a press meanwhile waits for the same look.
    */
-  freeIfStuck(id: string, came: () => boolean, loadAgain: () => Promise<void>): Promise<boolean> {
+  freeIfStuck(id: string, came: () => boolean, loadAgain: () => Promise<boolean>): Promise<boolean> {
     const now = this.looking.get(id);
-    if (now) {
+    const load = this.loads.get(id);
+    // One at a load that's over says nothing of this one.
+    if (now && (now.load === load || this.ended.has(id))) {
       now.came.push(came);
       return now.was;
     }
@@ -312,9 +314,25 @@ export class ExtensionHost {
     // this looks with, and they'd run twice.
     if (this.ended.has(id) || !this.workers.has(id)) return Promise.resolve(false);
     const asked = [came];
-    const was = this.free(id, () => asked.some((c) => c()), loadAgain).finally(() => this.looking.delete(id));
-    this.looking.set(id, { was, came: asked });
-    return was;
+    const look = {
+      load,
+      came: asked,
+      was: this.free(id, () => asked.some((c) => c()), loadAgain)
+        .catch((error: unknown) => {
+          console.warn(`Extension ${id}: whether it's stuck couldn't be told:`, error);
+          return false;
+        })
+        .finally(() => {
+          if (this.looking.get(id) === look) this.looking.delete(id);
+        }),
+    };
+    this.looking.set(id, look);
+    return look.was;
+  }
+
+  /** Whether its process was ended for being stuck. */
+  wasEnded(id: string): boolean {
+    return this.ended.has(id);
   }
 
   /**
@@ -331,14 +349,15 @@ export class ExtensionHost {
     );
   }
 
-  private async free(id: string, came: () => boolean, loadAgain: () => Promise<void>): Promise<boolean> {
+  private async free(id: string, came: () => boolean, loadAgain: () => Promise<boolean>): Promise<boolean> {
     const loadOver = this.loadOver(id);
     // Quitting too: its pages are closed then, and none is opened.
     const over = () => this.pages.isClosed || loadOver();
+    const done = () => came() || over();
     const own = `chrome-extension://${id}/`;
     const was = await endIfStuck(
       {
-        wait: (ms) => whileRunning(ms),
+        wait: (ms) => whileRunning(ms, done),
         worked: (pid) => app.getAppMetrics().find((m) => m.pid === pid)?.cpu.cumulativeCPUUsage ?? null,
         inUse: (processId) => this.inUse(id, own, processId),
         empty: () => {
@@ -357,7 +376,7 @@ export class ExtensionHost {
           };
         },
       },
-      () => came() || over(),
+      done,
     );
     if (!was) return false;
     console.warn(`Extension ${id} was stuck: its process was ended, and has a new one`);
@@ -372,7 +391,8 @@ export class ExtensionHost {
       const started = await within(this.startWorkerOf(id).then(() => true, () => false), 3_000);
       if (over()) return false;
       if (started) this.workers.set(id, Promise.resolve(true));
-      else await loadAgain();
+      // Not loaded again (an update is under way, or it's gone, or it wouldn't): there's nothing to ask a page of.
+      else if (!(await loadAgain())) return false;
       // Or not: whoever asked has waited long enough.
       await within(Promise.resolve(this.workers.get(id)), 3_000);
     } finally {

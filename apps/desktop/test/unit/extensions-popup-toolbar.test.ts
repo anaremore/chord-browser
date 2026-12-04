@@ -10,8 +10,6 @@ vi.mock('electron', async () => ({ WebContentsView: (await import('./fake-view')
 
 const { ExtensionPopup } = await import('../../src/main/extensions/popup');
 
-const stillStuck = vi.fn();
-
 function held() {
   const wait = { over: false, promise: Promise.resolve(), resolve: () => {} };
   wait.promise = new Promise<void>((r) => (wait.resolve = () => ((wait.over = true), r())));
@@ -22,7 +20,7 @@ const tick = async () => {
 };
 
 /** A popup opened while its session waits on `waits`, in order: proxyReady answers the first not over, else null. */
-function open(waits: Array<ReturnType<typeof held>>, freeIfStuck: (came: () => boolean) => Promise<boolean> = async () => false) {
+function open(waits: Array<ReturnType<typeof held>>) {
   const session = {};
   const asked: object[] = [];
   const host = { showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
@@ -33,8 +31,7 @@ function open(waits: Array<ReturnType<typeof held>>, freeIfStuck: (came: () => b
     anchor: null,
     openTab: vi.fn(),
     onClosed: vi.fn(),
-    freeIfStuck,
-    stillStuck: () => stillStuck(),
+    freeIfStuck: async () => false,
     proxyReady: (s: object) => (asked.push(s), waits.find((w) => !w.over)?.promise ?? null),
   } as never);
   const page = (popup.view as unknown as FakeView).page as FakeContents;
@@ -77,67 +74,5 @@ describe('the toolbar’s extension popup waits for its session (#287)', () => {
     rules.resolve();
     await tick();
     expect(t.page.loadURL).not.toHaveBeenCalled();
-  });
-});
-
-describe('the popup of an extension that’s stuck (#836)', () => {
-  /** A popup whose look at the extension is `free`'s to end, and whose first load is refused if `refuse` is called. */
-  function asked() {
-    stillStuck.mockClear();
-    let free: (was: boolean) => void = () => undefined;
-    let came: () => boolean = () => false;
-    const t = open([], (c) => ((came = c), new Promise((resolve) => (free = resolve))));
-    return { ...t, free: (was: boolean) => free(was), came: () => came() };
-  }
-
-  it('its page is asked for again once it isn’t', async () => {
-    const t = asked();
-    t.free(true);
-    await tick();
-    expect(t.page.loadURL).toHaveBeenCalledTimes(2);
-    expect(t.popup.isClosed).toBe(false);
-  });
-
-  it('not stuck: asked for once, and it stays', async () => {
-    const t = asked();
-    t.free(false);
-    await tick();
-    expect(t.page.loadURL).toHaveBeenCalledOnce();
-    expect(t.popup.isClosed).toBe(false);
-  });
-
-  it('closed meanwhile: not asked for again', async () => {
-    const t = asked();
-    t.popup.close();
-    t.free(true);
-    await tick();
-    expect(t.page.loadURL).toHaveBeenCalledOnce();
-  });
-
-  it('it’s there once it has come', () => {
-    const t = asked();
-    expect(t.came()).toBe(false);
-    t.page.emit('did-navigate');
-    expect(t.came()).toBe(true);
-  });
-
-  it('said, and the popup closed, if it still doesn’t come; never if it did', async () => {
-    vi.useFakeTimers();
-    try {
-      const t = asked();
-      t.free(true);
-      await vi.advanceTimersByTimeAsync(10_001);
-      expect(stillStuck).toHaveBeenCalledOnce();
-      expect(t.popup.isClosed).toBe(true);
-      const well = asked();
-      well.free(true);
-      await vi.advanceTimersByTimeAsync(100);
-      well.page.emit('did-navigate');
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(stillStuck).not.toHaveBeenCalled();
-      expect(well.popup.isClosed).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });

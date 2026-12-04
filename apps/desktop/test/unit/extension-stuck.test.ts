@@ -70,10 +70,10 @@ describe('an extension that’s stuck (#836)', () => {
 
 describe('time that counts only while Chord runs', () => {
   /** Waits with steps that take as long as `takes` says, and what the clock said at the end. */
-  async function waits(ms: number, takes: (step: number) => number) {
+  async function waits(ms: number, takes: (step: number) => number, over: () => boolean = () => false) {
     let now = 0;
     let steps = 0;
-    const whole = await whileRunning(ms, async (n) => void (now += takes(steps++) || n), () => now);
+    const whole = await whileRunning(ms, over, async (n) => void (now += takes(steps++) || n), () => now);
     return { whole, now, steps };
   }
 
@@ -91,5 +91,10 @@ describe('time that counts only while Chord runs', () => {
 
   it('says so when Chord gets no time again and again', async () => {
     expect((await waits(500, () => 2_000)).whole).toBe(false);
+  });
+
+  it('ends at the next step once it’s over', async () => {
+    let asked = 0;
+    expect(await waits(5_000, () => 0, () => ++asked === 3)).toEqual({ whole: false, now: 300, steps: 3 });
   });
 });

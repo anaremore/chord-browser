@@ -28,8 +28,10 @@ export interface ExtensionPopupOptions {
   onClosed(reason: 'blur' | 'other'): void;
   /** What its first load waits for in its session (its proxy, its chord's ad-blocking rules; tabs.ts' whenProxied). */
   proxyReady?(session: Session): Promise<void> | null;
-  /** It's being loaded, `came` once it's there. True: the extension was stuck and isn't now, and it can be loaded again (stuck.ts). */
+  /** It's being loaded, `came` once it's there. True: the extension was stuck and isn't now, and it can be loaded again (stuck.ts). Never rejects. */
   freeIfStuck(came: () => boolean): Promise<boolean>;
+  /** Whether the extension's process has been ended for being stuck, which refuses what was being loaded in it. */
+  wasEnded(): boolean;
   /** It was stuck, and still doesn't come. */
   stillStuck(): void;
 }
@@ -47,6 +49,9 @@ export class ExtensionPopup implements FloatingView {
   private shown = false;
   private size = { ...POPUP_MAX };
   private showTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Its page is asked for a second time, and how long it's given. */
+  private again = false;
+  private againTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly host: AppWindow,
@@ -133,7 +138,7 @@ export class ExtensionPopup implements FloatingView {
           () => load(),
           () => load(pending),
         );
-      else this.ask(contents, options.url);
+      else this.ask(contents, load);
     };
     load();
   }
@@ -142,28 +147,45 @@ export class ExtensionPopup implements FloatingView {
     return this.closed;
   }
 
-  /** Its page, asked for; and once more if the extension was stuck and has been got going. */
-  private ask(contents: WebContents, url: string): void {
+  /**
+   * Its page, asked for; and once more, by `load`, if the extension was stuck and has been got going. What's known of it is each
+   * try's own: the first is refused as its process is ended, and that can be heard after the second has begun.
+   */
+  private ask(contents: WebContents, load: () => void): void {
+    const first = !this.again;
     let came = false;
-    contents.once('did-navigate', () => (came = true));
-    const freed = this.options.freeIfStuck(() => came);
-    contents.loadURL(url).catch(() => {
-      // Refused; or its process was ended for being stuck, and it's asked for again.
+    let refused = false;
+    let was: boolean | undefined;
+    const arrived = (): void => {
       came = true;
-      void freed.then((yes) => {
-        if (!yes) this.close();
-      });
+      clearTimeout(this.againTimer);
+    };
+    contents.once('did-navigate', arrived);
+    contents.loadURL(this.options.url).catch(() => {
+      refused = true;
+      // Closing refuses it too. That says nothing of the extension, which is got going for the next press.
+      if (this.closed) return;
+      // Its process was ended for being stuck: what comes of that is below.
+      if (first && was !== false && this.options.wasEnded()) return;
+      came = true;
+      this.close();
     });
-    void freed.then((yes) => {
-      if (!yes || this.closed || contents.isDestroyed()) return;
-      came = false;
-      contents.once('did-navigate', () => (came = true));
-      contents.loadURL(url).catch(() => this.close());
-      setTimeout(() => {
+    if (!first) {
+      this.againTimer = setTimeout(() => {
         if (came || this.closed) return;
         this.close();
         this.options.stillStuck();
       }, AGAIN_MS);
+      return;
+    }
+    void this.options.freeIfStuck(() => came).then((yes) => {
+      was = yes;
+      if (this.closed || contents.isDestroyed()) return;
+      if (yes) {
+        this.again = true;
+        contents.off('did-navigate', arrived);
+        load();
+      } else if (refused) this.close();
     });
   }
 
@@ -188,6 +210,7 @@ export class ExtensionPopup implements FloatingView {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.showTimer);
+    clearTimeout(this.againTimer);
     this.host.releaseFloating(this);
     const contents = pageOf(this.view);
     if (contents) {

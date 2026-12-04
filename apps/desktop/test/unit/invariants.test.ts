@@ -432,6 +432,7 @@ const LOADS: Record<string, [string, string, string][]> = {
   ],
   'main/extension-page.ts': [
     ['loadURL', 'contents', "an extension's own page, out of sight, closed after one call: nothing of any site's"],
+    ['loadURL', 'contents', "the empty page Chromium makes for an extension, out of sight, to hear whether it answers at all (#836)"],
     ['loadURL', 'contents', "about:blank first, so that page's service worker can be left out"],
   ],
   'main/control/page.ts': [
