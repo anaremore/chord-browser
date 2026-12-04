@@ -22,6 +22,7 @@ import {
   passphraseProblem,
   ASSISTANT_FORM_AREA_MAX,
   ASSISTANT_FORM_MAX_FIELDS,
+  ASSISTANT_DRAFT_MAX,
   ASSISTANT_MODEL_MAX,
   ASSISTANT_PROVIDERS,
   ASSISTANT_SCOPES,
@@ -72,6 +73,7 @@ import {
   type ChordThemeSpec,
   type ProxySettings as CoreProxySettings,
   type State,
+  type LateWords,
 } from '@chord/core';
 import type { LoginSummary, PasswordImportChoices, PasswordImportResult, PasswordImportSummary, PasswordImportUndone } from '@chord/core';
 import { z } from 'zod';
@@ -1465,7 +1467,7 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('refresh') }),
   // `threadId`: the chat it was written in. One that isn't shown any more never gets it, nor does the one that is.
   /** `threadId`: the chat it was written in (the view's `chat`), whichever is shown by the time it comes. */
-  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional() }),
+  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional(), late: z.number().int().min(0).optional() }),
   z.object({ do: z.literal('stop') }),
   z.object({ do: z.literal('retry') }),
   z.object({ do: z.literal('unqueue'), index: z.number().int().min(0).max(100) }),
@@ -1484,7 +1486,13 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('unattachImage'), id: z.string().regex(/^[0-9a-f]{24}$/) }),
   /** Edit and send again: that message's images go back in the composer. */
   z.object({ do: z.literal('reuseImages'), messageId: id }),
-  z.object({ do: z.literal('draft'), text: z.string().max(20_000), threadId: z.string().max(100).nullable().optional() }),
+  /** `late`: the last of the view's `late` that's in it. */
+  z.object({
+    do: z.literal('draft'),
+    text: z.string().max(ASSISTANT_DRAFT_MAX),
+    threadId: z.string().max(100).nullable().optional(),
+    late: z.number().int().min(0).optional(),
+  }),
   z.object({ do: z.literal('citation'), messageId: id, n: z.number().int().min(1).max(500) }),
   /** An image in the chat: copy it, or save it to Downloads. */
   z.object({ do: z.literal('image'), id: z.string().regex(/^[0-9a-f]{24}$/), what: z.enum(['copy', 'save']) }),
@@ -1564,6 +1572,8 @@ export interface AssistantView {
   readTabIds: string[];
   error: { kind: string; message: string } | null;
   draft: string;
+  /** Words main has put at that text's end itself: what you dictated before you left the chat, written down after. Each once, by its number. */
+  late: (LateWords & { n: number })[];
   /** How full the chat's context is, when the provider's CLI reports it (null hides the meter). */
   context: AssistantContextUsage | null;
   /** Images waiting in the composer, to go with the next message (a pasted image, a screenshot). */
@@ -1946,10 +1956,12 @@ export const invokeChannels = {
   'importFile:undo': { roles: ['internal'], request: z.strictObject({ importId: id }), response: z.void() },
   'assistant:view': { roles: ['shell'], request: z.void(), response: z.custom<AssistantView>() },
   'assistant:do': { roles: ['shell'], request: AssistantAction, response: z.void() },
+  /** The box has saved its text with the words that came as you talk, as far as that number. */
+  'dictation:has': { roles: ['shell'], request: z.number().int().nonnegative(), response: z.void() },
   /** The message box's microphone (S21, main/dictation). Starting one takes a press of yours that main heard itself. */
   'dictation:do': { roles: ['shell'], request: z.enum(DICTATION_ACTIONS), response: z.enum(['started', 'busy', 'no', 'model']).nullable() },
-  /** The speech models, for the box's card and Settings. Null in a build without dictation. */
-  'dictation:models': { roles: ['shell', 'internal'], request: z.void(), response: z.custom<SpeechModelsView | null>() },
+  /** The speech models, for the box's card and Settings. Null in a build without dictation. `now`: only what main has of them already. */
+  'dictation:models': { roles: ['shell', 'internal'], request: z.literal('now').optional(), response: z.custom<SpeechModelsView | null>() },
   /** One of them: fetched, stopped and taken away, or removed. Fetching and removing take a press of yours: one that main heard, or `yours`, the preload's, which no script in the page can make or use twice (preload/press.ts). Whether it counted. */
   'dictation:model': { roles: ['shell', 'internal'], request: z.strictObject({ kind: z.enum(DICTATION_KINDS), action: z.enum(SPEECH_MODEL_ACTIONS), yours: z.boolean() }), response: z.boolean() },
   /** The command bar's @chats. */
@@ -2335,8 +2347,8 @@ interface EventPayloads {
   'dictation:sign': DictationSign;
   /** Something about the speech models changed (while one is fetched, once for each megabyte). */
   'dictation:changed': SpeechModelsView;
-  /** Words for the box: all of them at the cursor, more after the last ones as you talk, the whole of those as it ends, or those taken out again (you cancelled). `period`: one belongs at their end, if nothing comes after them in the box. */
-  'dictation:words': { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean };
+  /** Words for the box: all of them at the cursor, more after the last ones as you talk, the whole of those as it ends, or those taken out again (you cancelled). `period`: one belongs at their end, if nothing comes after them in the box. `n`: their number, for those that come as you talk; 0 for the others. */
+  'dictation:words': { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean; n: number };
   /** The frame changes size by its snapshot (ARCHITECTURE.md §5): pictures of the pages to show, move, then drop. */
   'frame:snapshot': FrameSnapshotEvent;
   /** An import from another browser, to the view that started it. */
@@ -2484,9 +2496,12 @@ export interface ShellApi {
   dictation: {
     /** `model`: there's none here yet. */
     act(action: DictationAction): Promise<'started' | 'busy' | 'no' | 'model' | null>;
+    /** It has saved the words that came as you talk, as far as number `n`. After the save itself: it goes the same way. */
+    has(n: number): Promise<void>;
     onSign(listener: (sign: DictationSign) => void): () => void;
-    onWords(listener: (words: { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean }) => void): () => void;
-    models: SpeechModelsApi;
+    onWords(listener: (words: { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean; n: number }) => void): () => void;
+    /** `now`: as they are, with nothing loaded or looked at for it. Null with nothing loaded: then none is being fetched. */
+    models: SpeechModelsApi & { now(): Promise<SpeechModelsView | null> };
   };
   /** Stop a tab's share (its sidebar row shows it's sharing), or the shares of a tab that's being shared. */
   share: { stop(nodeId: string): Promise<void> };

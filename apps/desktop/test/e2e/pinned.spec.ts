@@ -619,7 +619,8 @@ test('each chord keeps where its Pinned and Today were scrolled, and reduce tran
     const pinned = pinnedTree(shell);
     const today = todayTree(shell);
     await scrollTo(pinned, 150);
-    await today.evaluate((ul, top) => ul.scrollTo({ top }), 3 * ROW);
+    // Once the list has heard of it, a frame later: that's when it's remembered (useListWindow.ts).
+    await today.evaluate((ul, top) => new Promise<void>((heard) => (ul.addEventListener('scroll', () => heard(), { once: true }), ul.scrollTo({ top }))), 3 * ROW);
     const before = { pinned: await pinned.evaluate((ul) => ul.scrollTop), today: await today.evaluate((ul) => ul.scrollTop) };
     expect(before.today).toBeGreaterThan(0);
 

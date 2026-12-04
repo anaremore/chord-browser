@@ -14,6 +14,7 @@ import {
   citationIsQuoted,
   contextLabel,
   contextPercent,
+  ASSISTANT_DRAFT_MAX,
   ASSISTANT_FORM_AREA_MAX,
   ASSISTANT_FORM_TEXT_MAX,
   ASSISTANT_PROVIDER_NAMES,
@@ -59,6 +60,8 @@ import styles from './Assistant.module.css';
 import { BoxEdge, useBoxShare } from './BoxEdge';
 import { DictationCard } from './DictationCard';
 import { DictateButton, DictationLive, DictationLine, LiveText, useDictation } from './Dictate';
+import { boxFor } from './live-words';
+import { useLateWords } from './late-words';
 import { cardWait, forgetCard } from '../shared/card-guard';
 import { readingName } from '../shared/site';
 import { INLINE, replyBlocks, type Block } from './reply-blocks';
@@ -923,38 +926,43 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
 /* ---------- Composer ---------- */
 
 function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLink(url: string): void; view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number; thread: string }; platform: Platform }) {
-  const [text, setText] = useState(view.draft);
+  const [box, setBox] = useState(() => boxFor(view));
+  const { text } = box;
   const [picking, setPicking] = useState(false);
   const picker = useMenu(picking, () => setPicking(false));
   const input = useRef<HTMLTextAreaElement>(null);
   const [share, setShare] = useBoxShare();
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // A different chat brings its own draft.
-  const { chat, draft } = view;
+  const { chat } = view;
   /** Typed and not saved yet, with the chat it was typed in: saved there, whichever chat is shown by then. */
-  const unsaved = useRef<{ text: string; threadId: string } | null>(null);
-  /** The chat whose text the box has. */
-  const boxOf = useRef(chat);
+  const unsaved = useRef<{ text: string; threadId: string; late: number } | null>(null);
   const save = () => {
     clearTimeout(draftTimer.current);
-    if (unsaved.current) act({ do: 'draft', ...unsaved.current });
+    if (unsaved.current) act({ do: 'draft', ...unsaved.current, text: unsaved.current.text.slice(0, ASSISTANT_DRAFT_MAX) });
     unsaved.current = null;
   };
   useEffect(() => {
     // The first message gave a new chat its id: it's the same one, with what you've typed since.
-    if (view.was === null || view.was !== boxOf.current) setText(draft);
-    boxOf.current = chat;
+    setBox((now) => (view.was !== null && view.was === now.chat ? { ...now, chat } : now.chat === chat ? now : boxFor(view)));
     return save;
   }, [chat]);
+  // Opened again with text in it: you go on after that. (A new box has its cursor before it.)
+  useLayoutEffect(() => {
+    const area = input.current;
+    area?.setSelectionRange(area.value.length, area.value.length);
+  }, []);
   // As the panel starts to close, not once it has slid out: it may be open again by then.
   const present = useIsPresent();
   useEffect(() => {
     if (!present) save();
   }, [present]);
+  /** What you do in it. */
+  const set = (value: string) => setBox({ ...box, text: value, yours: true });
   const update = (value: string) => {
-    setText(value);
+    set(value);
     clearTimeout(draftTimer.current);
-    unsaved.current = { text: value, threadId: chat };
+    unsaved.current = { text: value, threadId: chat, late: box.late };
     draftTimer.current = setTimeout(save, 400);
   };
   // Words you said are kept at once: the panel may close the next moment, and come back with the last text that was.
@@ -964,16 +972,18 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
   };
   // What's said is shown over the box and kept as it comes. What you'd typed just before is in it.
   const keep = (value: string, threadId: string) => {
-    unsaved.current = { text: value, threadId };
+    setBox((now) => ({ ...now, yours: true }));
+    unsaved.current = { text: value, threadId, late: box.late };
     save();
   };
   const dictating = useDictation({ has: view.dictation, input, chat, was: view.was, put: dictated, keep });
+  const lateCome = useLateWords({ view, box, setBox, input, waits: dictating.on });
   const leaveDictation = useEffectEvent(() => dictating.leave());
   useEffect(() => {
     // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
     if (draftSeed.n === 0 || draftSeed.thread !== chat) return;
     leaveDictation();
-    setText(draftSeed.text);
+    set(draftSeed.text);
     input.current?.focus();
   }, [draftSeed]);
   const hasImages = view.pendingImages.length > 0;
@@ -981,8 +991,8 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
     // An image alone is a question too.
     if (!text.trim() && !hasImages) return;
     dictating.moveOn();
-    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId: chat });
-    setText('');
+    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId: chat, late: box.late });
+    set('');
     unsaved.current = null;
     clearTimeout(draftTimer.current);
   };
@@ -1031,7 +1041,8 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
           ))}
         </ul>
       )}
-      {dictating.asksForModel && <DictationCard go={dictating.toCard} close={dictating.closeCard} onLink={onLink} />}
+      {dictating.asksForModel && !dictating.on && <DictationCard go={dictating.toCard} close={dictating.closeCard} onLink={onLink} />}
+      <DictationLine dictating={dictating} platform={platform} over />
       <div className={styles.chips}>
         {view.pendingImages.map((p, i) => (
           <span key={p.id} className={styles.imageChip}>
@@ -1114,6 +1125,7 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
           data-empty={!text || undefined}
           data-behind={dictating.live !== null || undefined}
           onChange={(e) => {
+            if (lateCome()) return;
             dictating.moveOn();
             update(e.target.value);
           }}
@@ -1172,7 +1184,7 @@ function ContextMeter({ usage, provider }: { usage: AssistantContextUsage; provi
 
 /* ---------- Setup ---------- */
 
-/** Ollama in Setup: how to get it, or a model for it, or Use this. There's nothing to sign in to. */
+/** Ollama in Setup: how to get it, or a model for it, or Use this. There's nothing to sign in to. Until it's been asked, neither. */
 function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId: string; models: AssistantProviderInfo['models'] }) {
   const using = view.provider === 'ollama';
   const open = (url: string) => void api.state.dispatch({ t: 'tab.open', windowId, url });
@@ -1181,10 +1193,10 @@ function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId
       <div className={styles.providerText}>
         <span className={styles.providerName}>{ASSISTANT_PROVIDER_NAMES.ollama}</span>
         <span className={styles.muted}>
-          {!models ? 'Not running' : models.length === 0 ? 'Running, but it has no models yet' : `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer`}
+          {models === undefined ? 'Looking…' : !models ? 'Not running' : models.length === 0 ? 'Running, but it has no models yet' : `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer`}
         </span>
       </div>
-      {!models ? (
+      {models === undefined ? null : !models ? (
         <button type="button" className={styles.quiet} onClick={() => open(OLLAMA_DOWNLOAD)}>
           How to install
         </button>
@@ -1202,11 +1214,12 @@ function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId
   );
 }
 
-function Setup({ view, windowId }: { view: AssistantView; windowId: string }) {
+/** `introduced`: under the intro, which has just said what can be used. */
+function Setup({ view, windowId, introduced = false }: { view: AssistantView; windowId: string; introduced?: boolean }) {
   return (
     <div className={styles.setup}>
       <p className={styles.setupTitle}>Choose an app</p>
-      <p className={styles.muted}>Use your own Claude Code or Codex app, or a model on this computer with Ollama. Pick one; you can switch any time.</p>
+      <p className={styles.muted}>{introduced ? '' : 'Use your own Claude Code or Codex app, or a model on this computer with Ollama. '}Pick one; you can switch any time.</p>
       <ul className={styles.providers}>
         {view.providers.map((p) => {
           if (p.provider === 'ollama') return <OllamaSetup key={p.provider} view={view} windowId={windowId} models={p.models} />;
@@ -1486,6 +1499,7 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
                     >
                       <span className={styles.ellipsis}>{m.label}</span>
                       {m.size && <span className={styles.menuSize}>{m.size}</span>}
+                      <Check className={styles.menuCheck} data-off={provider !== p || model !== m.value || undefined} size={16} strokeWidth={2.25} aria-hidden />
                     </button>
                   </span>
                 ))}
@@ -1584,7 +1598,7 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
         <div className={styles.intro}>
           <p className={styles.introTitle}>Chat about your pages.</p>
           <p className={styles.muted}>Ask about this page and your tabs, using your own Claude Code or Codex app, or a model on this computer. Chord never sees your sign-in, and nothing is sent until you press Send.</p>
-          <Setup view={view} windowId={windowId} />
+          <Setup view={view} windowId={windowId} introduced />
         </div>
       ) : !ready ? (
         <Setup view={view} windowId={windowId} />

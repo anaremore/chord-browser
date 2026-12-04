@@ -21,6 +21,7 @@ import {
   sortedChords,
   dictationBuilt,
   type Command,
+  type DictationKind,
   type Repaired,
   type WindowId,
   type SpeechModelsView,
@@ -42,7 +43,7 @@ import { showDevelopmentDockIcon } from './app-icon';
 import { ownAppImage } from './app-image';
 import { Browser } from './browser';
 import { AssistantService } from './assistant/service';
-import { modelInUse, modelsHere } from './dictation/model';
+import { modelInUse, modelsHere, modelWanted } from './dictation/model';
 import { tidyModels } from './dictation/model-files';
 import { Presses } from './dictation/press';
 import type { DictationService } from './dictation/service';
@@ -177,7 +178,11 @@ const presses = new Presses();
 let dictation: Promise<DictationService | null> | undefined;
 /** The speech models' folder. A development build can be given another, and other pages for its engine and microphone (the tests' own). */
 const speechModels = () => devEnv('CHORD_SPEECH_MODELS') ?? join(app.getPath('userData'), 'speech-models');
-const modelNow = (at = modelsHere(speechModels())) => modelInUse(browser?.store.state.settings.assistant.dictation ?? null, at);
+const speechModelNow = (at = modelsHere(speechModels())) => {
+  const chosen = browser?.store.state.settings.assistant.dictation ?? null;
+  return { used: modelInUse(chosen, at), wants: modelWanted(chosen, at) };
+};
+const chooseSpeechModel = (kind: DictationKind) => void browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: kind } } });
 const dictationOn = () => {
   const settings = browser?.store.state.settings.assistant;
   return dictationBuilt({ packaged: app.isPackaged }) && Boolean(settings?.enabled && settings.dictate);
@@ -185,11 +190,16 @@ const dictationOn = () => {
 const speechModelsView = (service: DictationService): SpeechModelsView => {
   // One look at the disk: this is made for every megabyte that comes.
   const at = modelsHere(speechModels());
-  return { states: service.modelStates, wants: browser!.store.state.settings.assistant.dictation ?? at.suits, used: modelNow(at), writing: service.writing, short: service.short };
+  return { states: service.modelStates, ...speechModelNow(at), unwritten: at.unwritten, writing: service.writing, short: service.short };
 };
 const makeDictation = () =>
   import('./dictation/service').then(({ DictationService }) => {
     const test = devEnv('CHORD_SPEECH_TEST');
+    const notAll = (windowId: string | null, why: 'engine' | 'memory') =>
+      (browser?.allWindows.find((w) => w.id === windowId) ?? browser?.allWindows.find((w) => !w.isPrivate))?.toast({
+        id: 'dictation:lost',
+        message: why === 'memory' ? 'There wasn’t enough free memory to write down all you said.' : 'Chord couldn’t write down all you said.',
+      });
     const service: DictationService | null = DictationService.make({
       proxies,
       presses,
@@ -197,19 +207,28 @@ const makeDictation = () =>
       chat: (windowId) => assistant?.chatIn(windowId) ?? null,
       on: dictationOn,
       models: speechModels(),
-      model: () => modelNow(),
+      model: () => speechModelNow().used,
+      wants: () => speechModelNow().wants,
       tidies: () => Boolean(browser?.store.state.settings.assistant.tidyDictation),
-      after: () => {
-        if (modelsHere(speechModels()).here.includes('after')) browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: 'after' } } });
-        else browser?.openSettings('assistant');
+      keep: (chat, words) => assistant?.dictated(chat, words) === false && notAll(null, 'engine'),
+      lost: (windowId, why) => notAll(windowId, why),
+      choose: chooseSpeechModel,
+      here: (kind, first) => {
+        chooseSpeechModel(kind);
+        // The box says so (Dictate.tsx), where there's one.
+        const windows = browser?.allWindows.filter((w) => !w.isPrivate) ?? [];
+        if (!windows.some((w) => assistant?.chatIn(w.id))) windows[0]?.toast({ id: 'dictation:here', message: first ? 'You can talk to the assistant now: there’s a microphone in its message box.' : 'Dictation uses the model you downloaded now.' });
       },
-      // You asked for it, so it's your choice from now on: while it isn't here, the other isn't taken in its place.
-      here: (kind) => void browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: kind } } }),
+      // With neither here, the card offers the one you'd chosen.
+      removed: (kind) => {
+        const other = modelsHere(speechModels()).here.find((here) => here !== kind);
+        if (other) chooseSpeechModel(other);
+      },
       changed: () => tellModels(),
-      choices: () => browser?.openSettings('assistant'),
+      choices: () => browser?.openSettings('assistant/dictation'),
       worker: join(app.getAppPath(), 'out/main/speech-model.js'),
       engine: devEnv('CHORD_DICTATION_ENGINE') ?? join(app.getAppPath(), 'out/main/dictation-engine'),
-      microphone: join(app.getAppPath(), 'out/main/dictation-microphone'),
+      microphone: devEnv('CHORD_DICTATION_MICROPHONE') ?? join(app.getAppPath(), 'out/main/dictation-microphone'),
       ...(test && { test: JSON.parse(test) as NonNullable<Parameters<typeof DictationService.make>[0]['test']> }),
     });
     return service;
@@ -691,8 +710,13 @@ function registerIpc(): void {
     const service = await (dictation ??= makeDictation());
     return service?.act(senderWindow(sender).id, action) ?? null;
   });
-  handle('dictation:models', async (_request, sender) => {
+  handle('dictation:has', async (n, sender) => (await dictation)?.has(senderWindow(sender).id, n));
+  handle('dictation:models', async (request, sender) => {
     if (!dictationBuilt({ packaged: app.isPackaged })) return null;
+    if (request === 'now') {
+      const loaded = await dictation;
+      return loaded ? speechModelsView(loaded) : null;
+    }
     // Settings' own presses, as a shell's: fetching a model takes one.
     if (sender === browser!.settingsContents) presses.watch(sender);
     const service = await (dictation ??= makeDictation());

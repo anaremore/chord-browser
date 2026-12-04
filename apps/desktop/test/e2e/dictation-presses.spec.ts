@@ -21,7 +21,7 @@ let box: Locator;
 
 const NONE: SpeechModelState = { is: 'none' };
 const LIVE = { none: NONE, fetching: { is: 'fetching', have: 240e6, total: 660e6 }, stopped: { is: 'stopped', why: 'you', have: 240e6, total: 660e6 }, broke: { is: 'stopped', why: 'broke', have: 240e6, total: 660e6 }, room: { is: 'room', needs: 1.5e9, have: 0 }, full: { is: 'room', needs: 1.5e9, have: 240e6 }, damaged: { is: 'damaged' }, ready: { is: 'ready' } } as const satisfies Record<string, SpeechModelState>;
-const view = (live: SpeechModelState, more: Partial<SpeechModelsView> = {}): SpeechModelsView => ({ states: { live, after: NONE }, wants: 'live', used: live.is === 'ready' ? 'live' : null, writing: null, short: null, ...more });
+const view = (live: SpeechModelState, more: Partial<SpeechModelsView> = {}): SpeechModelsView => ({ states: { live, after: NONE }, wants: 'live', used: live.is === 'ready' ? 'live' : null, unwritten: null, writing: null, short: null, ...more });
 
 test.beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'chord-presses-'));
@@ -40,7 +40,7 @@ test.beforeAll(async () => {
   // Main's part, as it answers: a change at once, or a moment later, as a removal has it.
   await app.evaluate(({ ipcMain, webContents }) => {
     const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (event: unknown, payload: unknown) => unknown> })._invokeHandlers;
-    const own = globalThis as unknown as { did: string[]; models: unknown; refuses: boolean; late: number; tell(next: unknown): void };
+    const own = globalThis as unknown as { did: string[]; models: unknown; silent: boolean; refuses: boolean; late: number; tell(next: unknown): void };
     own.did = [];
     own.refuses = false;
     own.late = 0;
@@ -48,7 +48,7 @@ test.beforeAll(async () => {
       own.models = next;
       for (const contents of webContents.getAllWebContents()) if (/shell|settings/.test(contents.getURL())) contents.send('dictation:changed', next);
     };
-    handlers.set('dictation:models', () => own.models);
+    handlers.set('dictation:models', () => (own.silent ? new Promise(() => undefined) : own.models));
     handlers.set('dictation:do', (_event, action) => {
       own.did.push(String(action));
       return action === 'start' ? 'model' : null;
@@ -178,7 +178,8 @@ test.describe('one thing happens, and it’s the first', () => {
     ['Remove it', LIVE.stopped, 'cancel live'],
     ['Continue', LIVE.stopped, 'download live'],
     ['Remove it', LIVE.full, 'cancel live'],
-    ['Remove', LIVE.ready, 'remove live'],
+    // It asks first.
+    ['Remove', LIVE.ready, null],
   ] as const)
     test(`Settings’ ${label}${live === LIVE.full ? ', on a full disk' : ''}`, async () => {
       // A removal takes a moment: what comes then is no one's press either.
@@ -192,9 +193,97 @@ test.describe('one thing happens, and it’s the first', () => {
           await button.focus();
           await press(settings, button);
           await settings.waitForTimeout(late + 250);
-          expect([how, late, await did()]).toEqual([how, late, [first]]);
+          expect([how, late, await did()]).toEqual([how, late, first === null ? [] : [first]]);
+          if (first !== null) continue;
+          await settings.waitForTimeout(600);
+          await settings.getByRole('button', { name: 'Keep it: Shows words as you talk' }).click();
         }
     });
+});
+
+test('the microphone counts at once where it was before the change: you may have waited for it', async () => {
+  const at = async () => (await microphone().boundingBox())!;
+  const press = async (where: { x: number; y: number; width: number; height: number }, times = 1) => {
+    await shell.mouse.move(where.x + where.width / 2, where.y + where.height / 2);
+    for (let clickCount = 1; clickCount <= times; clickCount++) {
+      await shell.mouse.down({ clickCount });
+      await shell.mouse.up({ clickCount });
+    }
+  };
+  const here = panel.getByText('You can talk now:');
+  for (const how of ['a click', 'a double click', 'a click, with the card in another state just before', 'Enter', 'Enter, held down', 'a suggestion in the card’s place'] as const) {
+    await open(view(LIVE.fetching));
+    const before = await at();
+    if (how.startsWith('Enter')) await microphone().focus();
+    if (how === 'Enter, held down') await shell.keyboard.down('Enter');
+    if (how === 'a click, with the card in another state just before') await tell(view({ is: 'making', done: 0.9 }));
+    await did();
+    const cardAt = (await card().boundingBox())!;
+    await tell(view(LIVE.ready));
+    await expect(here).toBeVisible();
+    // The line is in the card's place: what you're about to click hasn't moved.
+    expect([how, await at()]).toEqual([how, before]);
+    if (how === 'a suggestion in the card’s place') await press(cardAt);
+    else if (how === 'Enter') await shell.keyboard.press('Enter');
+    else if (how === 'Enter, held down') for (let i = 0; i < 5; i++) await shell.keyboard.down('Enter');
+    else await press(before, how === 'a double click' ? 2 : 1);
+    await shell.waitForTimeout(150);
+    expect([how, await did(), await box.inputValue()]).toEqual([how, how === 'Enter, held down' || how === 'a suggestion in the card’s place' ? [] : ['start'], 'half a message']);
+    await shell.keyboard.up('Enter');
+  }
+  // What was pressed is the card's: its second click is nobody's, and the microphone's own is.
+  await open(view(LIVE.none));
+  const last = (await card().getByRole('button', { name: 'Not now' }).boundingBox())!;
+  await press(last, 2);
+  await expect(card()).toHaveCount(0);
+  expect(await did()).toEqual([]);
+  await press(await at());
+  await expect.poll(did).toEqual(['start']);
+  await expect(card()).toBeVisible();
+  // The window has just got another height: it's where it is now that counts. Moved since the change, it doesn't.
+  const taller = async (by: number) => {
+    const was = await at();
+    await app.evaluate(({ BaseWindow, webContents }, px) => {
+      const contents = webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!;
+      const window = BaseWindow.getAllWindows().find((one) => one.contentView.children.some((child) => (child as { webContents?: unknown }).webContents === contents))!;
+      const [width, height] = window.getContentSize() as [number, number];
+      window.setContentSize(width, height + px);
+    }, by);
+    await expect.poll(async () => Math.round((await at()).y - was.y)).toBe(by);
+  };
+  for (const when of ['before', 'since'] as const) {
+    await open(view(LIVE.fetching));
+    if (when === 'before') await taller(-60);
+    await tell(view(LIVE.ready));
+    await expect(here).toBeVisible();
+    if (when === 'since') await taller(-60);
+    await press(await at());
+    await shell.waitForTimeout(100);
+    expect([when, await did()]).toEqual([when, when === 'before' ? ['start'] : []]);
+    await taller(60);
+  }
+});
+
+test('something changes before the card knows anything: its buttons have their half second all the same', async () => {
+  await open(view(LIVE.none));
+  const { x, y, width, height } = (await card().getByRole('button', { name: 'Download' }).boundingBox())!;
+  await box.press('Escape');
+  await expect(card()).toHaveCount(0);
+  const silent = (is: boolean) => app.evaluate((_electron, now) => void ((globalThis as unknown as { silent: boolean }).silent = now), is);
+  await silent(true);
+  await shell.waitForTimeout(550);
+  await microphone().click();
+  await shell.waitForTimeout(600);
+  await expect(card()).toHaveCount(0);
+  await did();
+  await tell(view(LIVE.none));
+  await expect(card()).toBeVisible();
+  await shell.mouse.click(x + width / 2, y + height / 2);
+  await shell.waitForTimeout(600);
+  expect(await did()).toEqual([]);
+  await shell.mouse.click(x + width / 2, y + height / 2);
+  await expect.poll(did).toEqual(['download live']);
+  await silent(false);
 });
 
 test('after that half second the next press counts, with the keyboard where it was left', async () => {
@@ -203,6 +292,11 @@ test('after that half second the next press counts, with the keyboard where it w
   await settings.waitForTimeout(600);
   await did();
   await button('Remove').focus();
+  await settings.keyboard.press('Enter');
+  await expect(button('Keep it')).toBeFocused();
+  await settings.waitForTimeout(600);
+  await settings.keyboard.press('Shift+Tab');
+  await expect(button('Remove it')).toBeFocused();
   await settings.keyboard.press('Enter');
   await expect(button('Download')).toBeFocused();
   await settings.waitForTimeout(600);
@@ -215,6 +309,68 @@ test('after that half second the next press counts, with the keyboard where it w
   await button('Continue').focus();
   await settings.keyboard.press('Enter');
   await expect(button('Cancel')).toBeFocused();
+});
+
+test('the model is here: that’s said in the card’s place and to a screen reader, also with the card closed, and goes as you type or with Esc', async () => {
+  const first = panel.getByText(/^You can talk now: click the microphone, or hold .+\.$/);
+  const second = panel.getByText('Chord uses the model you downloaded now.', { exact: true });
+  await open(view(LIVE.fetching));
+  await tell(view(LIVE.ready));
+  await expect(first).toBeVisible();
+  await expect(card()).toHaveCount(0);
+  await expect(said()).toHaveText('You can talk now.');
+  await expect(box).toBeFocused();
+  await box.pressSequentially('!');
+  await expect(first).toHaveCount(0);
+  // Closed meanwhile; and the other one, with one here already.
+  for (const [line, before, after] of [
+    [first, view(LIVE.fetching), view(LIVE.ready)],
+    [second, { ...view(LIVE.ready), states: { live: LIVE.ready, after: LIVE.fetching }, wants: 'after' }, { ...view(LIVE.ready), states: { live: LIVE.ready, after: LIVE.ready }, wants: 'after', used: 'after' }],
+  ] as const) {
+    await open(before);
+    await shell.keyboard.press('Escape');
+    await expect(card()).toHaveCount(0);
+    await tell(after);
+    await expect(line).toBeVisible();
+    await shell.waitForTimeout(600);
+    await box.press('Escape');
+    await expect(line).toHaveCount(0);
+    // Removed while it's said; and the card is in its place, not beside it.
+    if (line === first) {
+      for (const gone of ['removed', 'the card'] as const) {
+        await tell(before);
+        await tell(after);
+        await expect(line).toBeVisible();
+        if (gone === 'removed') await tell(view(LIVE.none));
+        else await microphone().click();
+        await expect(line).toHaveCount(0);
+      }
+      await expect(card()).toHaveCount(0);
+      await tell(after);
+    }
+    // Not again at the next change.
+    await tell({ ...after, wants: 'live' });
+    await shell.waitForTimeout(200);
+    await expect(line).toHaveCount(0);
+  }
+});
+
+test('Settings has its shortcut in the list, which the search finds, and the models’ licenses in About', async () => {
+  const go = (name: string) => settings.getByRole('navigation').getByText(name, { exact: true }).click();
+  await go('Keyboard shortcuts');
+  const row = settings.getByText('Dictate: hold it to talk, or tap it to start and stop', { exact: true });
+  await expect(row).toBeVisible();
+  const search = settings.getByRole('searchbox').or(settings.getByPlaceholder(/search|filter/i)).first();
+  await search.fill('tap it');
+  await expect(row).toBeVisible();
+  await expect(settings.getByText(/^No shortcut matches/)).toHaveCount(0);
+  await search.fill('no such thing');
+  await expect(row).toHaveCount(0);
+  await expect(settings.getByText(/^No shortcut matches/)).toBeVisible();
+  await search.fill('');
+  await go('About');
+  await expect(settings.getByText(/Licensed by NVIDIA Corporation under the NVIDIA Open Model License\. Parakeet TDT 0\.6b v3 by NVIDIA, CC BY 4\.0\./)).toBeVisible();
+  await go('Assistant');
 });
 
 test('what you type goes on all the while, also right after the microphone by mouse; Enter sends once that half second is over', async () => {
@@ -263,7 +419,7 @@ test('it stops by itself: said, and why; a press that didn’t count is said, an
   await tell(view(LIVE.broke), { refuses: true });
   await shell.waitForTimeout(600);
   await card().getByRole('button', { name: 'Continue' }).click();
-  await expect(card().getByRole('alert')).toHaveText('That press didn’t count. Press it again.');
+  await expect(card().getByRole('alert')).toHaveText('Press it once more.');
   await open(view(LIVE.broke));
   await expect(card().getByRole('alert')).toHaveCount(0);
   // The same in Settings.
@@ -271,7 +427,7 @@ test('it stops by itself: said, and why; a press that didn’t count is said, an
   const way = settings.locator('[data-still]').filter({ has: settings.getByRole('radio', { name: 'Shows words as you talk' }) });
   await settings.waitForTimeout(600);
   await way.getByRole('button', { name: /^Download/ }).click();
-  await expect(way.getByRole('status')).toHaveText('That press didn’t count. Press it again.');
+  await expect(way.getByRole('status')).toHaveText('Press it once more.');
 });
 
 test('another model is chosen while the card is open: it’s that one’s card, and its first half second again', async () => {
@@ -284,6 +440,83 @@ test('another model is chosen while the card is open: it’s that one’s card, 
   await download.click();
   expect(await did()).toEqual(['download after']);
   await tell(view(LIVE.none));
+});
+
+test('the other way is chosen, and its model isn’t here: its own card says what it needs, and goes once it’s here', async () => {
+  const [ready, after] = [LIVE.ready, (state: SpeechModelState) => ({ states: { live: LIVE.ready, after: state }, wants: 'after' }) as const];
+  await open(view(ready, after(NONE)));
+  const own = panel.getByRole('group', { name: 'Writes when you stop' });
+  await expect(said()).toHaveText('Writes when you stop needs its own speech model. Press Tab to go to it.');
+  await expect(own).toContainText('It needs its own speech model: a 670 MB download');
+  await expect(own).toContainText('Until it’s here, dictation goes on as it is.');
+  await shell.waitForTimeout(600);
+  await own.getByRole('button', { name: 'Download' }).click();
+  expect(await did()).toEqual(['download after']);
+  await tell(view(ready, after({ is: 'fetching', have: 240e6, total: 670e6 })));
+  await expect(panel.getByRole('group', { name: 'Getting the speech model' })).toContainText('240 of 670 MB');
+  await tell(view(ready, { ...after(LIVE.ready), used: 'after' }));
+  await expect(panel.locator('[role="group"][aria-label*="speech model"]')).toHaveCount(0);
+  await expect(said()).toHaveText('Chord uses the model you downloaded now.');
+});
+
+test('a language neither model writes: the card says so', async () => {
+  await open(view(LIVE.none, { unwritten: 'ja' }));
+  await expect(card()).toContainText('Neither of Chord’s speech models writes Japanese.');
+});
+
+test('Settings: *Remove* asks in its row, with the keyboard on the way back; a double click takes nothing away', async () => {
+  await tell(view(LIVE.ready, { states: { live: LIVE.ready, after: LIVE.ready } }));
+  const way = settings.locator('[data-still]').filter({ has: settings.getByRole('radio', { name: 'Shows words as you talk' }) });
+  await did();
+  await settings.waitForTimeout(600);
+  await way.getByRole('button', { name: /^Remove/ }).dblclick();
+  await expect(way.getByRole('status')).toHaveText('Remove it? Getting it back is a 660 MB download.');
+  await expect(way.getByRole('button', { name: /^Keep it/ })).toBeFocused();
+  expect(await did()).toEqual([]);
+  await settings.waitForTimeout(600);
+  await way.getByRole('button', { name: /^Keep it/ }).click();
+  await expect(way.getByRole('button', { name: /^Remove:/ })).toBeFocused();
+  await expect(way.getByRole('status')).toHaveText('');
+  await settings.waitForTimeout(600);
+  await way.getByRole('button', { name: /^Remove:/ }).click();
+  await settings.waitForTimeout(600);
+  await way.getByRole('button', { name: /^Remove it/ }).click();
+  expect(await did()).toEqual(['remove live']);
+  await expect(way.getByRole('button', { name: /^Download/ })).toBeFocused();
+});
+
+test('Settings: one is removed while the other is fetched: *Download* is off, and the keyboard is on that way’s own choice', async () => {
+  const way = settings.locator('[data-still]').filter({ has: settings.getByRole('radio', { name: 'Shows words as you talk' }) });
+  for (const [from, first] of [[LIVE.ready, /^Remove:/], [LIVE.stopped, null]] as const) {
+    await tell(view(from, { states: { live: from, after: LIVE.fetching } }));
+    await settings.waitForTimeout(600);
+    await did();
+    if (first) {
+      await way.getByRole('button', { name: first }).press('Enter');
+      await settings.waitForTimeout(600);
+    }
+    await way.getByRole('button', { name: /^Remove it/ }).press('Enter');
+    await expect(way.getByRole('button', { name: /^Download/ })).toBeDisabled();
+    await expect(way.getByRole('radio')).toBeFocused();
+    expect(await did()).toEqual([first ? 'remove live' : 'cancel live']);
+  }
+  // It goes off under the keyboard, with no press here: the other one was asked for in a window, or you dictate there.
+  for (const [from, label, next] of [
+    [view(LIVE.none), /^Download/, view(LIVE.none, { states: { live: LIVE.none, after: LIVE.fetching } })],
+    [view(LIVE.ready), /^Remove:/, view(LIVE.ready, { writing: 'live' })],
+  ] as const) {
+    await tell(from);
+    await way.getByRole('button', { name: label }).focus();
+    await tell(next);
+    await expect(way.getByRole('button', { name: label })).toBeDisabled();
+    await expect(way.getByRole('radio')).toBeFocused();
+  }
+  // Somewhere else, it stays there.
+  await tell(view(LIVE.none));
+  await way.getByRole('button', { name: 'NVIDIA’s license' }).focus();
+  await tell(view(LIVE.none, { states: { live: LIVE.none, after: LIVE.fetching } }));
+  await expect(way.getByRole('button', { name: /^Download/ })).toBeDisabled();
+  await expect(way.getByRole('button', { name: 'NVIDIA’s license' })).toBeFocused();
 });
 
 test('little memory is said before the download, with what it needs; *Download* says how much it is and what it accepts', async () => {
