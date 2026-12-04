@@ -33,6 +33,12 @@
   pointer-events: none;
 }
 
+/* But for what never waits: find and Effects, which ask nothing, and a card's Cancel. */
+.root[data-settling] > :is([role='search'], [data-yours]),
+.root[data-settling] [data-cancel] {
+  pointer-events: auto;
+}
+
 .card {
   box-sizing: border-box;
   inline-size: var(--size-popover-card);

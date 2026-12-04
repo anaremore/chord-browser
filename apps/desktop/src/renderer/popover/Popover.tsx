@@ -130,7 +130,7 @@ function PermissionCard({ prompt }: { prompt: PermissionPrompt }) {
         <p className={styles.permissionTitle}>
           <span className={styles.host}>{prompt.host}</span> wants to
         </p>
-        <button type="button" className={styles.iconButton} aria-label="Not now" title="Not now (ask again next time)" onClick={() => respond('dismiss')}>
+        <button type="button" className={styles.iconButton} aria-label="Not now" title="Not now (ask again next time)" data-cancel onClick={() => respond('dismiss')}>
           <X {...ICON} />
         </button>
       </div>
@@ -181,7 +181,7 @@ function AppLinkCard({ prompt }: { prompt: AppLinkPrompt }) {
           </p>
         </div>
         <div className={styles.actions}>
-          <button type="button" className={styles.primary} onClick={() => respond(false)}>
+          <button type="button" className={styles.primary} data-cancel onClick={() => respond(false)}>
             OK
           </button>
         </div>
@@ -213,7 +213,7 @@ function AppLinkCard({ prompt }: { prompt: AppLinkPrompt }) {
         </div>
       </div>
       <div className={styles.actions}>
-        <button type="button" className={styles.secondary} onClick={() => respond(false)}>
+        <button type="button" className={styles.secondary} data-cancel onClick={() => respond(false)}>
           Not now
         </button>
         <button type="button" className={styles.primary} onClick={() => respond(true)}>
@@ -273,7 +273,7 @@ function ShareCard({ prompt, appearance, platform }: { prompt: SharePrompt; appe
         <p className={styles.permissionTitle}>
           Choose what to share with <span className={styles.host}>{prompt.host}</span>
         </p>
-        <button type="button" className={styles.iconButton} aria-label="Don't share" title="Don't share" onClick={() => respond(null)}>
+        <button type="button" className={styles.iconButton} aria-label="Don't share" title="Don't share" data-cancel onClick={() => respond(null)}>
           <X {...ICON} />
         </button>
       </div>
@@ -464,7 +464,8 @@ export function AuthCard({ prompt }: { prompt: AuthPrompt }) {
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
-          respond(null);
+          // Pressed for the box: an Esc still held from leaving a full screen only repeats.
+          if (!e.repeat) respond(null);
         }
       }}
     >
@@ -738,7 +739,8 @@ function PasskeyCard({ prompt }: { prompt: PasskeyPrompt }) {
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
-          respond(null);
+          // Pressed for the box: an Esc still held from leaving a full screen only repeats.
+          if (!e.repeat) respond(null);
         }
       }}
     >
@@ -804,7 +806,7 @@ function UnlockPasswordsCard({ prompt }: { prompt: PasswordUnlockPrompt }) {
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
-          cancel();
+          if (!e.repeat) cancel();
         }
       }}
     >
@@ -1090,7 +1092,7 @@ function SavePasswordCardView({ card }: { card: PasswordSaveCard }) {
             </>
           )}
         </p>
-        <button type="button" className={styles.iconButton} aria-label="Close" title="Close" onClick={() => act('close')}>
+        <button type="button" className={styles.iconButton} aria-label="Close" title="Close" data-cancel onClick={() => act('close')}>
           <X {...ICON} />
         </button>
       </div>
@@ -1502,8 +1504,8 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
   const linkSaid = useAnnounced(root, link?.id, link ? appLinkAsks(link) : '');
 
   useRootColorScheme(appearance);
-  // A click while they settle doesn't take the keyboard from a field either.
-  const still = (e: MouseEvent<HTMLElement>) => 'settling' in e.currentTarget.dataset && e.preventDefault();
+  // A click while they settle doesn't take the keyboard from a field either; find's and Effects' own are theirs.
+  const still = (e: MouseEvent<HTMLElement>) => 'settling' in e.currentTarget.dataset && !asksNothing(e.target) && e.preventDefault();
   if (menuOnly)
     return (
       <div ref={root} className={`${styles.root} ${styles.menuRoot}`} style={style} onMouseDown={still} {...usable(state.covered)}>

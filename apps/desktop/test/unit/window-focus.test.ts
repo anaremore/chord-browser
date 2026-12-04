@@ -74,6 +74,10 @@ vi.mock('../../src/main/platform', () => ({
 
 const { AppWindow } = await import('../../src/main/window');
 
+/** Browser's word that a box asks for the keyboard (`setBoxes`): a new one each time, as ids are never used twice. */
+let boxIds = 0;
+const newBox = () => [`auth:${++boxIds}`];
+
 function newWindow() {
   focus.platform = 'darwin';
   const w = new AppWindow({ id: 'w1' as WindowId, uiSession: {} as Session, bounds: null, sidebar: 'docked', sidebarWidth: 240, onBounds: vi.fn(), presenting: () => false });
@@ -244,9 +248,9 @@ describe('a card never takes the keyboard on its own (#200)', () => {
     const done = fake();
     const { w, page, popover, cardUp } = newWindow();
     cardUp();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     focus.contents = popover.page;
-    w.popoverDoneAsking();
+    w.setBoxes([]);
     vi.runOnlyPendingTimers();
     expect(page.page.focus).toHaveBeenCalled();
     done();
@@ -323,10 +327,10 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
     const done = fake();
     const { w, page, popover, osFocuses, cardUp } = newWindow();
     cardUp();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     // You click into the save card beside it (a passphrase), then the page cancels the sign-in box.
     popover.page.emit('before-mouse-event', {}, { type: 'mouseDown' });
-    w.popoverDoneAsking();
+    w.setBoxes([]);
     osFocuses(popover.page);
     expect(page.page.focus).not.toHaveBeenCalled();
     done();
@@ -337,7 +341,7 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
     const { w, page, popover, osFocuses, cardUp } = newWindow();
     cardUp();
     w.focusPopover();
-    w.popoverDoneAsking();
+    w.setBoxes([]);
     osFocuses(popover.page);
     expect(page.page.focus).not.toHaveBeenCalled();
     done();
@@ -414,7 +418,7 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
     // The old card closes (Browser says so), a new one asks while the popover reports the old one gone, late.
     w.setCards(false);
     popover.setVisible(false);
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     w.setCards(true);
     w.setPopoverSize(0, 0);
     cardUp();
@@ -444,7 +448,7 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
     w.openOverlay('new', '');
     cardUp();
     popover.page.focus.mockClear();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     expect(popover.page.focus).not.toHaveBeenCalled();
     w.closeOverlay();
     expect(popover.page.focus).toHaveBeenCalled();
@@ -457,7 +461,7 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
     cardUp();
     w.setPageFullScreen(true);
     popover.page.focus.mockClear();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     expect(popover.page.focus).not.toHaveBeenCalled();
     w.setPageFullScreen(false);
     vi.runOnlyPendingTimers();
@@ -559,12 +563,12 @@ describe('the last push (#245, Opus’s round 3)', () => {
     const done = fake();
     const { w, page, popover, cardUp } = newWindow();
     cardUp();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     focus.contents = popover.page;
     page.page.focus.mockClear();
     // Browser's order: the cards are gone, then the ask is answered.
     w.setCards(false);
-    w.popoverDoneAsking();
+    w.setBoxes([]);
     vi.runOnlyPendingTimers();
     expect(page.page.focus).toHaveBeenCalled();
     done();
@@ -590,9 +594,9 @@ describe('the last push (#245, Opus’s round 3)', () => {
     cardUp();
     press(shell.page);
     page.page.focus.mockClear();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     focus.contents = popover.page;
-    w.popoverDoneAsking();
+    w.setBoxes([]);
     vi.runOnlyPendingTimers();
     expect(shell.page.focus).toHaveBeenCalled();
     expect(page.page.focus).not.toHaveBeenCalled();
@@ -677,7 +681,7 @@ describe('the last push (#245, Opus’s round 3)', () => {
   it('an ask waiting for hidden cards still takes the keyboard after the command bar opened and closed over it (P2)', () => {
     const done = fake();
     const { w, popover, cardUp } = newWindow();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     w.markOverlayReady();
     w.openOverlay('new', '');
     cardUp();
@@ -732,7 +736,7 @@ describe('a box that asks as another tab comes (#797, Neon on ebac184c)', () => 
     const done = fake();
     const { w, popover, osFocuses, cardUp } = newWindow();
     w.setPopoverOver(true);
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     const other = new FakeView();
     other.page.isFocused = () => focus.contents === other.page;
     w.showTabs([other as unknown as WebContentsView], 0, null, []);

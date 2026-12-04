@@ -283,8 +283,8 @@ export class Browser {
   readonly passwordAssist: PasswordAssist;
   /** Each tab's page, to its tab: the menu and the save cards are a tab's. */
   private readonly tabOfPage = new WeakMap<WebContents, NodeId>();
-  /** The sign-in box each window last gave the keyboard to, so a box takes it once. */
-  private readonly authFocused = new Map<WindowId, string>();
+  /** The boxes asking for the keyboard that you've left, in any window (window-boxes.ts). */
+  private readonly leftBoxes = new Set<string>();
   /** The browser window used most recently: menus, Settings and links from Settings act on it. */
   private lastWindowId: WindowId | null = null;
   private settingsWindow: SettingsWindow | null = null;
@@ -1286,6 +1286,7 @@ export class Browser {
       presenting: () => this.store.state.presenting !== null,
       devtools: this.store.state.settings.devtools,
       deferViews,
+      leftBoxes: this.leftBoxes,
     });
     this.windows.set(windowId, w);
     w.cardOver = (page) => this.dialogCards.over(page);
@@ -1308,7 +1309,7 @@ export class Browser {
     w.popover.webContents.on('did-finish-load', () => {
       if (this.windows.get(windowId) !== w) return;
       this.popoverSent.delete(windowId);
-      this.authFocused.delete(windowId);
+      w.popoverLoaded();
       this.syncPopover(w);
     });
     // The menu under a field has a view of its own, made the first time it's wanted: a press on it, before its page
@@ -1379,7 +1380,6 @@ export class Browser {
       this.popoverSent.delete(windowId);
       this.menuSent.delete(windowId);
       this.mediaSent.delete(windowId);
-      this.authFocused.delete(windowId);
       this.extensions.forget(windowId);
       this.peeks.forget(windowId);
       this.quietWindows.delete(windowId);
@@ -2159,20 +2159,9 @@ export class Browser {
     if (this.popoverSent.get(w.id) === json) return;
     this.popoverSent.set(w.id, json);
     send(w.popover.webContents, 'popover:state', popover);
-    // A new sign-in box takes the keyboard, ready to type the username.
-    // A new sign-in box or passkey choice takes the keyboard, ready to answer.
-    const asking = popover.auth
-      ? `auth:${popover.auth.id}`
-      : popover.passkey
-        ? `passkey:${popover.passkey.id}`
-        : popover.passwordsUnlock
-          ? `passwords:${popover.passwordsUnlock.id}`
-          : '';
-    const asked = this.authFocused.get(w.id);
-    if (asking && asked !== asking) w.focusPopover('ask');
-    // It's answered: the cards left don't own the keyboard it was given (#200).
-    else if (!asking && asked) w.popoverDoneAsking();
-    this.authFocused.set(w.id, asking);
+    // A sign-in box, passkey choice or passwords unlock takes the keyboard, ready to answer, unless you've left it (#797).
+    // Once none asks, the cards left don't own the keyboard it was given (#200).
+    w.setBoxes([popover.auth && `auth:${popover.auth.id}`, popover.passkey && `passkey:${popover.passkey.id}`, popover.passwordsUnlock && `passwords:${popover.passwordsUnlock.id}`].filter((box): box is string => Boolean(box)));
   }
 
   /** What the card over a page shows (#240): that page's question, in its chord's colors. */
@@ -2665,7 +2654,10 @@ export class Browser {
     const w = this.windowFor(contents);
     if (!w) return;
     if (w.peekOverlaySeq === seq) this.peeks.close(w);
-    else w.closeOverlay(seq, dismissed);
+    else {
+      if (!dismissed) w.picked(seq);
+      w.closeOverlay(seq, dismissed);
+    }
     // Capture mode closed without taking anything (a no-op otherwise); picking for Effects says what it hid.
     this.options.screenshots.cancel(w);
     this.effects.pickDone(w.id);

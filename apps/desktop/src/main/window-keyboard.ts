@@ -9,11 +9,17 @@ import { isAgentInput } from './control/input';
 import { platform } from './platform';
 import { pageOf } from './view-page';
 import type { DockedDevtools, FloatingView } from './window';
+import type { AskingBoxes } from './window-boxes';
 import { keysTo, stays, usable, type Place, type Put, type There, type To } from './window-keys';
 import { cardsYours, shownIn, type ShownParts } from './window-shown';
 
 /** A key that's Chord's own wherever you are: with a modifier, or a function key. */
 export const isShortcut = (input: { control: boolean; meta: boolean; alt: boolean; key: string }): boolean => input.control || input.meta || input.alt || /^F\d/.test(input.key);
+
+const MODIFIERS = new Set(['Alt', 'AltGraph', 'CapsLock', 'Control', 'Fn', 'Meta', 'NumLock', 'ScrollLock', 'Shift']);
+/** A key that types where it goes: not one of Chord's own (a paste is typing), a modifier held alone, nor an Esc that only leaves (`leaving`: a full screen, the sidebar out). */
+export const types = (input: { type: string; control: boolean; meta: boolean; alt: boolean; key: string }, leaving: boolean): boolean =>
+  input.type === 'keyDown' && (!isShortcut(input) || /^v$/i.test(input.key)) && !MODIFIERS.has(input.key) && !(leaving && input.key === 'Escape');
 
 export abstract class WindowKeyboard {
   abstract readonly window: BaseWindow;
@@ -60,13 +66,13 @@ export abstract class WindowKeyboard {
   protected readonly chosen: WebContents[] = [];
   /** What the change under way sends it to: there if it can be, as the change ends. Nothing is owed after. */
   protected named: WebContents[] = [];
-  /**
-   * A box that asks is among the cards, and whether you could see it at the last look: as it comes into sight, it has it.
-   * `boxMet`: it has been in sight since it asked, so going elsewhere leaves it.
-   */
+  /** The boxes in the popover that ask for the keyboard, and which you've left. */
+  protected abstract readonly boxes: AskingBoxes;
+  /** One of them asks for it now, and whether you could see it at the last look: as it comes into sight, it has it. */
   protected boxAsks = false;
   protected boxSeen = false;
-  private boxMet = false;
+  /** The keyboard is in the shell only because a page asked and nothing else could have it: nowhere of yours. */
+  private waitsInShell = false;
   /** Whether the popover's cards were in sight, nothing over them, at the last look. */
   private cardsSeen = false;
   /** Find was asked for before its bar was on screen: as it comes, it has the keyboard, unless you've gone elsewhere. */
@@ -75,6 +81,7 @@ export abstract class WindowKeyboard {
   protected changing = 0;
   /** `settleKeys` is moving the keyboard: the focus events that follow are its own. */
   protected settling = false;
+
   /** Who had the keyboard as the change under way began. */
   protected heldBefore: WebContents | null = null;
   /** The sidebar has just slid away, with what you did in it: the keyboard doesn't stay there. */
@@ -92,6 +99,9 @@ export abstract class WindowKeyboard {
     this.pagesWatched.add(contents);
     contents.on('focus', () => {
       if (this.settling || this.changing > 0 || this.isParkedOnly(contents) || isAgentInput(contents)) return;
+      // A tab just opened, with no page in it yet, is given the focus by Chromium itself, after the change that showed it
+      // (measured, X11, #805): not you. A screen reader puts you only in a page that has something in it.
+      if (contents.getURL() === '') return this.keysLeftFloating();
       this.pageTaken(contents);
       this.keysLeftFloating();
     });
@@ -99,6 +109,15 @@ export abstract class WindowKeyboard {
     contents.on('input-event', (_event, input) => {
       if (input.type !== 'mouseDown' || this.isParkedOnly(contents) || isAgentInput(contents)) return;
       this.pageTaken(contents);
+    });
+    // Nor does typing there, where the keyboard came without either: as the command bar closed, or under a full screen.
+    contents.on('before-input-event', (_event, input) => {
+      if (!types(input, this.pageFullScreen) || this.isParkedOnly(contents) || isAgentInput(contents)) return;
+      // (In an extension's popup it's the popup's: you come back from that.)
+      if (contents === pageOf(this.floating?.view)) return;
+      this.leaveCards();
+      // A find just asked for still comes with the keyboard: what you type meanwhile is for it.
+      if (!this.findComing) this.choose(contents);
     });
   }
 
@@ -112,12 +131,13 @@ export abstract class WindowKeyboard {
   }
 
   /**
-   * You've gone elsewhere from the popover's cards: they aren't given the keyboard again until you put it there. Not a
-   * box that asked and hasn't been in sight yet: you can't have left what you never saw. The command bar and an
-   * extension's popup you open from a box aren't elsewhere: you come back from them.
+   * You've gone elsewhere from the popover's cards: they aren't given the keyboard again until you put it there. A box
+   * that asks and you've never had in sight keeps its claim: you can't have left what you never saw. The command bar and
+   * an extension's popup you open from a box aren't elsewhere: you come back from them. What you pick in the bar is.
    */
   protected leaveCards(): void {
-    if (this.boxAsks && !this.boxMet) return;
+    this.boxes.leave();
+    if (this.boxAsks && this.boxes.asking) return;
     this.boxAsks = false;
     const cards = pageOf(this.popover);
     this.forget((c) => c === cards);
@@ -264,14 +284,15 @@ export abstract class WindowKeyboard {
     const taken = Boolean(heldBefore && heldBefore !== focused);
     const held = taken ? heldBefore : focused;
     const was = this.placeOf(held);
-    const now = was && (!taken || stays(was, there)) ? was : null;
+    const waiting = this.waitsInShell && was === 'shell';
+    const now = was && !waiting && (!taken || stays(was, there)) ? was : null;
     const put = (choice: WebContents): Put<WebContents>[] => {
       const place = this.placeOf(choice);
       return place && (place !== 'other' || this.mayBeSent(choice)) ? [{ place, choice }] : [];
     };
     const popover = pageOf(this.popover);
     const seen = this.boxAsks && (usable('box', there) || usable('find', there));
-    if (seen) this.boxMet = true;
+    if (seen) this.boxes.see();
     // What asks comes first, as it comes into sight; then where a command sends it.
     const wanted = [...(seen && !this.boxSeen && popover ? [popover] : []), ...named].flatMap(put);
     // (Out of sight for a frame's glide isn't gone: it doesn't come into sight again after.)
@@ -279,11 +300,13 @@ export abstract class WindowKeyboard {
     // A frame snapshot moving: what's out of sight for a moment gets it back.
     if (this.snapshots.active && wanted.length === 0 && (!now || focused === popover)) return;
     const to = keysTo(now, wanted, this.chosen.flatMap(put), there);
+    // Sent to the shell for want of anywhere else, it goes on to the card, or the page, as soon as it can.
+    if (to) this.waitsInShell = to.place === 'shell' && (there.asking || waiting) && this.chosen[0] !== pageOf(this.shell);
     const target = to ? this.viewFor(to) : taken && now ? held : null;
     if (!target) return;
     if (target === focused) return;
     if (focused && this.isFloating(focused)) this.noteFloatingFocus('leaves', { to: to?.place });
-    // Said before they have it: what you were typing as it moved answers nothing.
+    // Its cards wait their moment anew: what you were typing as it moved answers nothing. (They're told just after, in a microtask.)
     if (target === popover) this.popoverMoved();
     const outer = this.settling;
     this.settling = true;
@@ -443,11 +466,34 @@ export abstract class WindowKeyboard {
     return this.floatingLog.slice();
   }
 
+  /** Give the popover the keyboard, now or as soon as it's shown: you asked (find). */
+  focusPopover(): void {
+    this.askPopover('you');
+  }
+
   /**
-   * Give the popover the keyboard, now or as soon as it's shown: `you` asked (find), or a card that asks (`ask`: the
-   * sign-in box, passkey, the passwords unlock), which waits while the command bar or a page's full screen covers it.
+   * Browser's word on the boxes there that ask, by id (the sign-in box, passkey, the passwords unlock). One that comes, or
+   * comes back with its tab, has the keyboard as you first see it, unless you've left it; it waits while the command bar or
+   * a page's full screen covers it.
    */
-  focusPopover(by: 'ask' | 'you' = 'you'): void {
+  setBoxes(boxes: readonly string[]): void {
+    const news = this.boxes.show(boxes);
+    if (news === 'came') this.askPopover('ask');
+    else if (news === 'gone') this.doneAsking();
+  }
+
+  /** The popover's page loaded anew: what asks there comes again. */
+  popoverLoaded(): void {
+    this.boxes.again();
+  }
+
+  /** You put the keyboard in the cards: the boxes there are yours. */
+  protected takeBoxes(): void {
+    this.boxAsks = false;
+    this.boxes.take();
+  }
+
+  private askPopover(by: 'ask' | 'you'): void {
     this.noteFloatingFocus('asked', { by, visible: this.popover.getVisible() });
     this.change(() => {
       clearTimeout(this.floatingTimer);
@@ -455,7 +501,6 @@ export abstract class WindowKeyboard {
         this.leaveLoadingPopup();
         this.boxAsks = true;
         this.boxSeen = false;
-        this.boxMet = false;
       }
       this.sendKeys(pageOf(this.popover));
       this.findComing = by === 'you' && !this.popover.getVisible();
@@ -475,10 +520,10 @@ export abstract class WindowKeyboard {
   }
 
   /**
-   * The cards that asked for the keyboard are answered (Browser: none asks any more): what they owned ends, and the
+   * No box asks any more (answered, or gone with its tab, or only ones you've left): what they owned ends, and the
    * keyboard goes back unless something else owns it. Also when Browser has already said no card is left (setCards).
    */
-  popoverDoneAsking(): void {
+  private doneAsking(): void {
     this.change(() => {
       if (this.cardsOwner === 'ask') {
         const cards = pageOf(this.popover);

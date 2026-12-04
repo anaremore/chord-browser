@@ -77,6 +77,10 @@ const { PEEK_MIN } = await import('@chord/core');
 
 const { send } = await import('../../src/main/ipc');
 
+/** Browser's word that a box asks for the keyboard (`setBoxes`): a new one each time, as ids are never used twice. */
+let boxIds = 0;
+const newBox = () => [`auth:${++boxIds}`];
+
 const info = { url: 'http://localhost/staff', host: 'localhost', title: '', origin: null };
 
 function newWindow() {
@@ -600,7 +604,7 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     const before = s.own.popoverMoves;
     const card = s.ask(s.tab);
     expect(s.own.popoverMoves).toBeGreaterThan(before);
-    s.w.focusPopover('ask');
+    s.w.setBoxes(newBox());
     expect(s.own.popover.page.focus).not.toHaveBeenCalled();
     const under = s.own.popoverMoves;
     s.cards.clear();

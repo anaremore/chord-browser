@@ -291,6 +291,63 @@ test('a site that asks for a password gets Chord’s own box: a wrong answer say
   }
 });
 
+test('a sign-in box comes back with its tab and has the keyboard again; once you’ve picked something in the command bar, it stays left (#797)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/staging` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    const popover = await pageWhere(app, isPopover);
+    const box = popover.getByRole('alertdialog', { name: `Sign in to ${site.origin}` });
+    const keys = () => app.evaluate(({ webContents }) => webContents.getFocusedWebContents()?.getURL() ?? 'nothing');
+    const where = () =>
+      shell.evaluate(async () => {
+        const { state } = (await (window as unknown as { chord: { state: { snapshot(): Promise<{ state: { windows: Record<string, { activeChordId: string; activeTab: Record<string, string> }> } }> } } }).chord.state.snapshot());
+        const [windowId, w] = Object.entries(state.windows)[0]!;
+        return { windowId, tab: w.activeTab[w.activeChordId]! };
+      });
+    const dispatch = (command: unknown) => shell.evaluate((c) => (window as unknown as { chord: { state: { dispatch(c: unknown): Promise<void> } } }).chord.state.dispatch(c), command);
+    /** Another tab over the box's, then back: no press or key of yours. */
+    const awayAndBack = async () => {
+      const asked = await where();
+      await dispatch({ t: 'tab.open', windowId: asked.windowId, url: `${site.origin}/zoom` });
+      await expect(box).toBeHidden();
+      await dispatch({ t: 'tab.activate', windowId: asked.windowId, nodeId: asked.tab });
+      await expect(box).toBeVisible();
+    };
+    await expect(box.getByLabel('Username')).toBeFocused();
+    await awayAndBack();
+    await expect.poll(keys).toContain('popover');
+
+    await shell.evaluate(() => (window as unknown as { chord: { overlay: { open(m: string): Promise<void> } } }).chord.overlay.open('new'));
+    await overlay.getByRole('combobox').fill('Zoom in');
+    await overlay.getByRole('option', { name: /^Zoom in/ }).filter({ hasNotText: 'Search' }).click();
+    await expect(overlay.getByRole('dialog')).toBeHidden();
+    await expect.poll(keys).not.toContain('popover');
+    await awayAndBack();
+    // Given a moment to take it, had it been going to.
+    await expect(popover.locator('[data-settling]')).toHaveCount(0);
+    expect(await keys()).not.toContain('popover');
+    expect(await keys()).not.toContain('overlay');
+
+    // While its cards settle, the pointer still reaches Cancel, and nothing that answers.
+    const reached = await box.evaluate((card) => {
+      const root = card.parentElement!;
+      root.setAttribute('data-settling', '');
+      const hit = (name: string) => {
+        const button = [...card.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!;
+        const r = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      };
+      const found = { cancel: hit('Cancel'), signIn: hit('Sign in') };
+      root.removeAttribute('data-settling');
+      return found;
+    });
+    expect(reached).toEqual({ cancel: true, signIn: false });
+  } finally {
+    await app.close();
+  }
+});
+
 test('Settings → Site permissions: change an answer, ask again, or forget the site', async () => {
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
   try {

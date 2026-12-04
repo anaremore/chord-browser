@@ -25,7 +25,8 @@ import { applyMaterial, onUiScale, platform, systemInfo, titleBarOverlay, traffi
 import { lockToOrigins } from './security';
 import { originOf } from './urls';
 import { pageOf } from './view-page';
-import { isShortcut, WindowKeyboard } from './window-keyboard';
+import { AskingBoxes } from './window-boxes';
+import { isShortcut, types, WindowKeyboard } from './window-keyboard';
 import { applyOrder, stackOrder } from './window-stack';
 
 export type SidebarMode = WindowModel['sidebar'];
@@ -49,6 +50,8 @@ export interface AppWindowOptions {
    * alongside the shell slows its start.
    */
   deferViews?: boolean;
+  /** The boxes you've left, one set for every window (window-boxes.ts). */
+  leftBoxes?: Set<string>;
 }
 
 interface FrameOrigin {
@@ -330,8 +333,9 @@ export class AppWindow extends WindowKeyboard {
   private snapshotPort: MessagePortMain | null = null;
   /** Minimal mode's peek: the shell sits above the page so the sidebar can float over it. */
   private peeking = false;
-  /** While it's out: your latest press in the shell was beside it, in what stays. */
-  private pressedBeside = false;
+  /** While it's out: the keyboard stays in the shell as it goes. You pressed beside it, in what stays, or typed in the shell since your latest press. */
+  private keptInShell = false;
+  protected readonly boxes: AskingBoxes;
   /** The shell had the keyboard as the sidebar came out. */
   private shellHadKeys = false;
   /** A tab is being dragged from the sidebar: the shell sits above the pages to show split drop zones. */
@@ -363,8 +367,9 @@ export class AppWindow extends WindowKeyboard {
   /** Views waiting for the shell's first paint to load (`deferViews`). */
   private deferred: { view: WebContentsView; surface: UiSurface }[] = [];
 
-  constructor({ id, uiSession, bounds, sidebar, sidebarWidth, private: isPrivate = false, onBounds, presenting, devtools, deferViews = false }: AppWindowOptions) {
+  constructor({ id, uiSession, bounds, sidebar, sidebarWidth, private: isPrivate = false, onBounds, presenting, devtools, deferViews = false, leftBoxes }: AppWindowOptions) {
     super();
+    this.boxes = new AskingBoxes(leftBoxes);
     this.id = id;
     this.uiSession = uiSession;
     if (devtools) this.devtoolsSettings = devtools;
@@ -446,7 +451,11 @@ export class AppWindow extends WindowKeyboard {
     this.window.on('move', reportBounds);
     // Back in front: the OS gives the focus back to the view that had it last, which can be one that's gone, a page parked
     // here (an agent's), or on macOS a floating view (#201). A turn later, once it has.
-    this.window.on('focus', () => setTimeout(() => this.settleKeys(), 0));
+    this.window.on('focus', () => {
+      // And its cards wait their moment anew: a page can bring this window forward under your Enter (one it opened closes itself).
+      if (this.popover.getVisible()) this.popoverMoved();
+      setTimeout(() => this.settleKeys(), 0);
+    });
     this.window.on('blur', () => this.leaveLoadingPopup());
     // The cards' focus is watched from the start (#200): a click in them owns it; focus they didn't ask for goes back.
     this.watchFloating(
@@ -454,7 +463,7 @@ export class AppWindow extends WindowKeyboard {
       () => {
         clearTimeout(this.floatingTimer);
         // Pressed into, the cards are yours, whatever box among them asked.
-        this.boxAsks = false;
+        this.takeBoxes();
         this.leaveLoadingPopup();
         this.choose(pageOf(this.popover));
       },
@@ -482,11 +491,13 @@ export class AppWindow extends WindowKeyboard {
         this.choose(contents);
       };
       contents?.on('before-input-event', (_event, input) => {
+        // What you type there stays there, though the sidebar you're typing over slides away.
+        if (view === this.shell && this.peeking && types(input, true)) this.keptInShell = true;
         if (input.type === 'keyDown' && !isShortcut(input)) pressed();
       });
       contents?.on('before-mouse-event', (_event, mouse) => {
         if (mouse.type !== 'mouseDown') return;
-        if (view === this.shell && this.peeking) this.pressedBeside = this.besideSidebar(mouse);
+        if (view === this.shell && this.peeking) this.keptInShell = this.besideSidebar(mouse);
         pressed();
       });
     }
@@ -1386,6 +1397,11 @@ export class AppWindow extends WindowKeyboard {
    * `seq` is the opening being closed; a close for an earlier one (racing a newer open) is ignored. Dismissed, the
    * keyboard goes back to where you were; otherwise to the page, as after a pick. Somewhere you went since keeps it.
    */
+  /** You picked something in the command bar or a list (`seq`: that opening): you've gone elsewhere from a box you opened it from. */
+  picked(seq: number): void {
+    if (this.overlayVisible && seq === this.overlaySeq) this.leaveCards();
+  }
+
   closeOverlay(seq = this.overlaySeq, dismissed = false): void {
     if (!this.overlayVisible || seq !== this.overlaySeq) return;
     // Peek's chrome closes with Peek (Browser does both).
@@ -1409,7 +1425,7 @@ export class AppWindow extends WindowKeyboard {
    * the keyboard to go to the page, the popover (find, a permission prompt)
    * or back to itself.
    */
-  focusRegion(to: 'page' | 'devtools' | 'popover' | 'shell'): void {
+  focusRegion(to: 'page' | 'devtools' | 'popover' | 'shell' | 'sidebar'): void {
     if (this.window.isDestroyed()) return;
     this.change(() => {
       const tools = this.dockedDevtools(this.focusedPane);
@@ -1422,9 +1438,9 @@ export class AppWindow extends WindowKeyboard {
       // Sent on purpose: to the cards, they own it (only when they're shown); anywhere else, you've left them.
       if (to !== 'popover') this.leaveCards();
       this.forgetCards();
-      if (to === 'popover' && target) this.boxAsks = false;
-      // To Chord's own while the sidebar is out: it stays there as that slides away.
-      if (this.peeking && !target) this.pressedBeside = true;
+      if (to === 'popover' && target) this.takeBoxes();
+      // To what stays of Chord's while the sidebar is out, the keyboard stays there as that slides away; not into the sidebar.
+      if (this.peeking && !target) this.keptInShell = to !== 'sidebar';
       this.noteFloatingFocus('region', { to });
       // The shell otherwise, or when the region's page is gone.
       this.sendKeys(target ?? pageOf(this.shell));
@@ -1508,7 +1524,7 @@ export class AppWindow extends WindowKeyboard {
         this.snapshots.finish();
         this.slidIn = false;
         this.shellHadKeys = this.placeNow() === 'shell';
-        this.pressedBeside = false;
+        this.keptInShell = false;
       }
       const raised = this.shellRaised;
       this.peeking = open;
@@ -1516,8 +1532,8 @@ export class AppWindow extends WindowKeyboard {
       if (raised !== this.shellRaised) this.placeShell();
       // It's gone again, with what you pressed in it: your keys don't stay in what you can't see.
       // What you pressed beside it (the assistant, the toolbar) is still there, and keeps them: words typed for it
-      // never go to the page.
-      if (!open && !docking && !this.shellRaised && !this.shellHadKeys && !this.pressedBeside) {
+      // never go to the page. Nor do the rest of what you're typing in the shell.
+      if (!open && !docking && !this.shellRaised && !this.shellHadKeys && !this.keptInShell) {
         this.forget((c) => c === pageOf(this.shell));
         this.slidIn = true;
       }

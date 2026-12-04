@@ -34,9 +34,12 @@ beforeAll(async () => {
     permission: { respond: answered },
     passkey: { respond: answered },
     auth: { respond: answered, unlock: answered },
-    passwords: { unlock: answered },
+    passwords: { unlock: answered, card: answered },
     safeBrowsing: { choose: answered },
     find: { query: stepped, close: answered },
+    appLink: { respond: answered },
+    share: { respond: answered },
+    effects: { view: async () => EFFECTS, onState: () => () => undefined, act: answered },
   };
   (dom.window as unknown as { matchMedia: unknown }).matchMedia = () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined });
   ({ createRoot } = await import('react-dom/client'));
@@ -203,5 +206,68 @@ describe('every box that asks waits its moment anew', () => {
     wait();
     expect(press(added, 'Enter')).toBe(true);
     added.remove();
+  });
+});
+
+/** The cards whose buttons only leave them, or that you opened yourself: each with the card, and one such button's name. */
+const AUTH = BOXES[2]![1];
+const SHARE = { share: { id: 5, host: 'site.test', sources: [], loading: false, audio: false, systemAudio: false, systemPicker: false } } as never;
+const LEAVES: [string, Partial<PopoverState>, string][] = [
+  ['a permission card’s Not now', BOXES[0]![1], 'Not now'],
+  ['a link no app opens', { appLink: { id: 6, program: null, kind: 'zoommtg', site: 'site.test', icon: null } } as never, 'OK'],
+  ['a link’s Not now', { appLink: { id: 7, program: 'Zoom', kind: 'zoommtg', site: 'site.test', icon: null } } as never, 'Not now'],
+  ['the share picker’s ×', SHARE, 'Don\'t share'],
+  ['the share picker’s Cancel', SHARE, 'Cancel'],
+  ['a save-password box’s ×', { passwordSave: { id: 8, kind: 'new', host: 'site.test', username: 'ada', length: 8, setup: false, busy: false, problem: null } } as never, 'Close'],
+  ['a sign-in box’s ×', AUTH, 'Cancel'],
+];
+const EFFECTS = { host: 'site.test', wet: true, everywhere: false, css: '', cssOn: true, removed: [], hidden: [], presets: [], assistant: [], ask: { available: false, provider: null, busy: false, startedAt: null, error: null, note: null }, private: false };
+
+describe('what leaves a card, and what you opened yourself, never waits', () => {
+  it.each(LEAVES)('%s: at once, by key and click, though the card has just come', (_what, cards, name) => {
+    const p = popover(cards);
+    p.moved();
+    const button = p.button(name);
+    expect(press(button, 'Enter')).toBe(true);
+    expect(click(button)).toBe(true);
+  });
+
+  it('a press while they settle takes the keyboard from nothing, but in find, where it’s yours', () => {
+    const down = (target: Element) => {
+      const event = new dom.Event('mousedown', { bubbles: true, cancelable: true }) as unknown as Event;
+      let ran = true;
+      act(() => void (ran = target.dispatchEvent(event)));
+      return ran;
+    };
+    const p = popover({ ...BOXES[0]![1], find: { text: 'a', matches: 2, active: 1, focus: 1 } });
+    p.moved();
+    expect(down(p.button('Allow'))).toBe(false);
+    expect(down(container.querySelector('[role="search"] input')!)).toBe(true);
+  });
+
+  it('a click lands on a × by its drawing too', () => {
+    const p = popover(AUTH);
+    p.moved();
+    const drawn = p.button('Cancel').querySelector('svg')!;
+    expect(click(drawn as unknown as Element)).toBe(true);
+  });
+
+  it('the effects card: its buttons work as it comes', async () => {
+    const p = popover({ effects: { host: 'site.test', opened: 1 } });
+    await act(async () => void (await Promise.resolve()));
+    p.moved();
+    const buttons = [...container.querySelectorAll('[data-yours] button')];
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const button of buttons) expect(click(button), button.textContent ?? '').toBe(true);
+  });
+
+  it.each(BOXES.filter((b) => ['a sign-in box', 'a passkey choice', 'the passwords unlock'].includes(b[0])))('%s: an Esc still held from before cancels nothing; pressed for it, it does', (_what, cards, _answer, cancel) => {
+    const p = popover(cards);
+    p.moved();
+    const at = p.button(cancel!);
+    key(at, 'keydown', 'Escape', true);
+    expect(answered).not.toHaveBeenCalled();
+    key(at, 'keydown', 'Escape');
+    expect(answered).toHaveBeenCalled();
   });
 });
