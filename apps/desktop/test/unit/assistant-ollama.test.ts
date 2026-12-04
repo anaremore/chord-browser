@@ -1173,15 +1173,14 @@ describe('a long page', () => {
 
   it('is waited for as long as an answer is, when it’s counted: the model may have to load first', async () => {
     const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Done.')]);
-    let gaveUp = false;
-    server.at.counts = (res) => void res.on('close', () => (gaveUp = !res.writableFinished));
-    const { seen, ask } = chat(server.base, reads('a'.repeat(80_000)), 'm:1b', true, { waits: { first: 300, next: 300 } });
-    const asked = Date.now();
+    let counted = 0;
+    // Longer than a quick request is waited for (5 s), as a model that's loading takes.
+    server.at.counts = (res) => void setTimeout(() => (counted++, res.end('{"done":true,"prompt_eval_count":20000}')), 5_600);
+    const { seen, ask } = chat(server.base, reads('a'.repeat(80_000)), 'm:1b', true, { waits: { first: 60_000, next: 60_000 } });
     await ask('What does it say?');
-    expect(seen.ends[0]!.status).toBe('error');
-    expect(Date.now() - asked).toBeLessThan(4_500);
-    await expect.poll(() => gaveUp).toBe(true);
-  });
+    expect(counted).toBe(1);
+    expect(seen.ends[0]).toEqual({ status: 'done' });
+  }, 30_000);
 
   it('is counted when it fits only without the tools’ own words', async () => {
     const own = JSON.stringify(LOCAL_TOOLS).length / 2;
