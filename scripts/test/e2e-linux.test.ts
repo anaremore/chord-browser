@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ELECTRON_VOLUME, NOT_NARROWED_EXIT, RESERVED_CPUS, TESTS_START, narrowArgs, slowOutcome, SLOW_CPUS, STALE_MS, STORE_VOLUME, buildKey, containerName, cpusetCpus, dockerRunArgs, imageTag, parseArgs, pickCpuset, slowDefaults, staleRuns, tarArchive } from '../e2e-linux/run.mjs';
+import { ELECTRON_VOLUME, lastLine, NOT_NARROWED_EXIT, NOTHING_TESTED_EXIT, RESERVED_CPUS, TESTS_START, narrowArgs, slowOutcome, SLOW_CPUS, STALE_MS, STORE_VOLUME, buildKey, containerName, cpusetCpus, dockerRunArgs, imageTag, parseArgs, pickCpuset, slowDefaults, staleRuns, tarArchive } from '../e2e-linux/run.mjs';
 
 describe('parseArgs', () => {
   it('runs X11 by default and hands everything else to Playwright, in order', () => {
@@ -339,5 +339,49 @@ describe('a --slow run whose tests weren\u2019t held to its share fails', () => 
     expect(out.code).toBe(code);
     if (message === null) expect(out.message).toBeNull();
     else expect(out.message).toMatch(message);
+  });
+});
+
+describe('a display that doesn’t start (#844)', () => {
+  const folder = join(import.meta.dirname, '../e2e-linux');
+
+  it('ends with a code of its own, and says that nothing was tested', () => {
+    expect(readFileSync(join(folder, 'start-display.sh'), 'utf8')).toContain(`\nNOTHING_TESTED_EXIT=${NOTHING_TESTED_EXIT}\n`);
+    expect([0, 1, 2, NOT_NARROWED_EXIT, 130]).not.toContain(NOTHING_TESTED_EXIT);
+    expect([lastLine(0), lastLine(1)]).toEqual(['Passed', 'Failed (exit 1)']);
+    expect(lastLine(NOTHING_TESTED_EXIT)).toBe("Nothing was tested (exit 4): the display didn't start. Run it again");
+    // A --slow run says the same.
+    expect(slowOutcome({ wanted: true, narrowed: true, failed: false, code: NOTHING_TESTED_EXIT })).toEqual({ code: NOTHING_TESTED_EXIT, message: null });
+  });
+
+  // Where the container runs: it looks at /proc.
+  describe.runIf(process.platform === 'linux')('start_display', () => {
+    const start = (command: string, seconds = 1) => {
+      const dir = mkdtempSync(join(tmpdir(), 'chord-display-'));
+      const script = `set -eu; . "${folder}/start-display.sh"; start_display it "[ -e ready ]" sh -c '${command}'; echo tested`;
+      const run = spawnSync('sh', ['-c', script], { cwd: dir, encoding: 'utf8', env: { ...process.env, CHORD_E2E_DISPLAY_SECONDS: String(seconds) } });
+      rmSync(dir, { recursive: true, force: true });
+      return { code: run.status, tested: run.stdout.includes('tested'), said: run.stderr };
+    };
+
+    it('goes on as soon as it’s ready', () => {
+      expect(start('touch ready; exec sleep 2')).toEqual({ code: 0, tested: true, said: '' });
+    });
+
+    it('is started once more: one that ended, and one that hung', () => {
+      const ended = start('[ -e once ] && touch ready && exec sleep 2; touch once; exit 7');
+      expect(ended).toMatchObject({ code: 0, tested: true });
+      expect(ended.said).toContain('try 1 of 2 (0 s of 1): it ended with 7');
+      const hung = start('[ -e once ] && touch ready && exec sleep 2; touch once; exec sleep 20');
+      expect(hung).toMatchObject({ code: 0, tested: true });
+      expect(hung.said).toContain('try 1 of 2 (1 s of 1): it runs, and never said it was ready');
+    });
+
+    it('gives up after the second, with the reason, and no test', () => {
+      const none = start('exit 7');
+      expect(none).toMatchObject({ code: NOTHING_TESTED_EXIT, tested: false });
+      expect(none.said).toContain('try 2 of 2');
+      expect(none.said).toContain("Nothing was tested: it didn't start");
+    });
   });
 });
