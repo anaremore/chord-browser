@@ -593,6 +593,7 @@ describe('a tab with no page in it (#818)', () => {
   it.each([
     ['couldn’t be loaded', { error: { code: -105, url: 'https://on-screen.example/' } }, { error: null }],
     ['crashed', { crashed: true }, { crashed: false }],
+    ['may be dangerous (Safe Browsing)', { threat: { kind: 'phishing', url: 'https://on-screen.example/', frameUrl: null } }, { threat: null }],
     ['can’t be opened with its sandbox', { sandboxBlocked: true }, { sandboxBlocked: false }],
   ])('one that %s isn’t read, offered or sent, on screen or added; it’s back as its page is', async (_what, gone, back) => {
     const t = setup();

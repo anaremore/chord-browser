@@ -377,7 +377,7 @@ export class AssistantService {
     browser.store.subscribe((change) => {
       if (change.patches.some((p) => p.path[0] === 'windows' || p.path[0] === 'settings' || p.path[0] === 'nodes' || p.path[0] === 'chords')) this.schedulePush();
       // A page that couldn't be loaded, or is there again: what the box says it reads (#818).
-      if (change.patches.some((p) => p.path[0] === 'live' && (p.path.length < 3 || p.path[2] === 'error' || p.path[2] === 'crashed' || p.path[2] === 'sandboxBlocked'))) this.schedulePush();
+      if (change.patches.some((p) => p.path[0] === 'live' && (p.path.length < 3 || p.path[2] === 'error' || p.path[2] === 'crashed' || p.path[2] === 'sandboxBlocked' || p.path[2] === 'threat'))) this.schedulePush();
       if (change.patches.some((p) => p.path[0] === 'chords' || p.path[0] === 'syncUndo')) this.dropChordless();
       // Codex starts with its image tool on or off: idle Codex sessions start again with the new choice.
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant' && p.path[2] === 'codexImages')) {
@@ -1023,12 +1023,12 @@ export class AssistantService {
   }
 
   /**
-   * Readable, and there's a page: not Chord's own saying it couldn't be loaded, crashed, or can't be opened with its sandbox (#818). Only for what a message
+   * Readable, and there's a page: not Chord's own saying it couldn't be loaded, crashed, can't be opened with its sandbox, or may be dangerous (#818). Only for what a message
    * takes along; a tab like that is still one to act in (go somewhere else).
    */
   private attachableTab(node: TabNode): boolean {
     const live = this.browser.store.state.live[node.id];
-    return this.readable(node) && !live?.error && !live?.crashed && !live?.sandboxBlocked;
+    return this.readable(node) && !live?.error && !live?.crashed && !live?.sandboxBlocked && !live?.threat;
   }
 
   /** What the window's panel shows: its chord's chat's scope, or a new chat's. */
