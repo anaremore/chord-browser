@@ -77,9 +77,9 @@ describe('the speech engine, from main', () => {
     const a = outcome(t.engine.write(piece(1, 0)));
     const b = outcome(t.engine.write(piece(1, 1)));
     expect(t.engines).toHaveLength(1);
-    expect(t.last().given).toEqual([]);
+    expect([t.last().given, t.engine.ready]).toEqual([[], false]);
     t.last().ready();
-    expect(t.last().given).toEqual([piece(1, 0)]);
+    expect([t.last().given, t.engine.ready]).toEqual([[piece(1, 0)], true]);
     t.last().words('one');
     await settle();
     expect([a.is, b.is]).toEqual(['words: one', 'open']);
@@ -289,6 +289,32 @@ describe('the speech engine, from main', () => {
     t.last().words('theirs');
     await settle();
     expect(told[4]!.is).toBe('words: theirs');
+  });
+
+  it('behind another’s long queue: each answer gives it its minute anew, and silence ends it', async () => {
+    const t = setup();
+    const long = [0, 1, 2, 3, 4].map((n) => outcome(t.engine.write(piece(1, n))));
+    const behind = outcome(t.engine.write(piece(2, 0)));
+    t.engine.finish(1);
+    t.engine.finish(2);
+    t.last().ready();
+    for (const words of ['a', 'b', 'c', 'd', 'e']) {
+      await vi.advanceTimersByTimeAsync(PIECE_MS - 1);
+      t.last().words(words);
+    }
+    await settle();
+    expect(5 * PIECE_MS, 'together more than a minute').toBeGreaterThan(AFTER_MS + 5);
+    expect([long.at(-1)!.is, behind.is]).toEqual(['words: e', 'open']);
+    t.last().words('theirs');
+    await settle();
+    expect(behind.is).toBe('words: theirs');
+    const silent = setup();
+    const [first, second] = [outcome(silent.engine.write(piece(1, 0))), outcome(silent.engine.write(piece(2, 0)))];
+    silent.engine.finish(1);
+    silent.engine.finish(2);
+    silent.last().ready();
+    await vi.advanceTimersByTimeAsync(AFTER_MS);
+    expect([first.is, second.is]).toEqual(['slow', 'slow']);
   });
 
   describe('steps, with what came before them', () => {

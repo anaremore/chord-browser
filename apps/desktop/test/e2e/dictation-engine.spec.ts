@@ -349,12 +349,12 @@ test.describe('the microphone', () => {
     const { signs, kept } = await talk();
     return signs.at(-1) + (kept?.is === 'failed' ? `: ${kept.why}` : '');
   };
-  /** Listening, with more than `seconds` heard. What it showed and said instead is in the failure. */
+  /** Listening, with more than `seconds` of sound heard: not of its clock, which a busy computer's sound may be behind. What it showed and said instead is in the failure. */
   const listening = async (seconds = 0) => {
     const until = Date.now() + 15_000;
     for (;;) {
       const now = await talk();
-      if (now.kept?.is === 'listening' && now.kept.seconds > seconds) return;
+      if (now.kept?.is === 'listening' && now.heard > seconds) return;
       if (Date.now() > until) throw new Error(`not listening: ${JSON.stringify(now)}`);
       await new Promise((done) => setTimeout(done, 50));
     }

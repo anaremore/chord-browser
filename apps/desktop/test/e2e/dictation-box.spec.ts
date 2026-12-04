@@ -79,7 +79,10 @@ const draft = async () => (await view()).draft;
 const asked = () => app.evaluate(() => (globalThis as { asked?: unknown[] }).asked!.splice(0));
 const said = () => shell.getByTestId('announcer');
 const slow = { level: 0, seconds: 1, slow: true };
-/** True where the cursor can be seen in the box, or where it is instead: its line, by a copy of the text up to it. */
+/**
+ * True where the cursor can be seen in the box, or where it is instead: by a copy of the text up to it. Not the 6 px under it, which are the rest of its
+ * line and the box's own edge: Chromium, which shows the cursor too, may leave those out.
+ */
 const cursorInSight = () =>
   box.evaluate((el: HTMLTextAreaElement) => {
     const copy = el.cloneNode() as HTMLTextAreaElement;
@@ -88,8 +91,8 @@ const cursorInSight = () =>
     el.parentElement!.append(copy);
     const bottom = copy.scrollHeight;
     copy.remove();
-    const sees = el.scrollHeight > el.clientHeight && bottom <= el.scrollTop + el.clientHeight + 1 && bottom > el.scrollTop;
-    // (Seen once on GitHub's Windows, and not in 70 runs after: the numbers, should it be again.)
+    const sees = el.scrollHeight > el.clientHeight && bottom - 6 <= el.scrollTop + el.clientHeight + 1 && bottom > el.scrollTop;
+    // (The numbers, should it be seen again.)
     return sees || JSON.stringify({ bottom, top: el.scrollTop, shows: el.clientHeight, all: el.scrollHeight, at: el.selectionEnd, of: el.value.length, width: el.offsetWidth, focus: document.hasFocus(), readOnly: el.readOnly, scale: devicePixelRatio });
   });
 
@@ -359,6 +362,38 @@ test('too slow for it: the line has its button, goes as it’s pressed, with Esc
   expect(await asked()).toEqual(['after']);
 });
 
+test('what it says while you wait: that words come in a moment, how long there is, that it takes long, and that it stopped as you left', async () => {
+  const line = (text: string) => panel.getByText(text, { exact: true });
+  // The card that the last test's *Write when I stop instead* opened.
+  await box.press('Escape');
+  await send(sign('asking'), sign('listening', { level: 0, seconds: 1, waits: true }));
+  await expect(line('Words come in a moment.')).toBeVisible();
+  await expect(said()).toHaveText('Listening. Words come in a moment.');
+  await send(sign('listening', { level: 0, seconds: 89 }));
+  await expect(line('Words come in a moment.')).toHaveCount(0);
+  await expect(line('1:29')).toBeVisible();
+  // The last half minute.
+  await send(sign('listening', { level: 0, seconds: 96 }));
+  await expect(line('1:36 of 2:00')).toBeVisible();
+  await send(sign('working'));
+  const long = line('This takes longer than usual. What you said is still here.');
+  await shell.waitForTimeout(6000);
+  await expect(long).toHaveCount(0);
+  await expect(long).toBeVisible();
+  await expect(said()).toHaveText('This takes longer than usual. What you said is still here.');
+  const left = line('Stopped when you left this window.');
+  await send(['words', { text: 'one', how: 'all' }], sign('off', { left: true }));
+  await expect(long).toHaveCount(0);
+  await expect(left).toBeVisible();
+  await expect(box).toHaveValue('one');
+  await box.press('Escape');
+  await expect(left).toHaveCount(0);
+  await send(sign('asking'), sign('off', { left: true }));
+  await expect(left).toBeVisible();
+  await box.pressSequentially('x');
+  await expect(left).toHaveCount(0);
+});
+
 test('the keyboard stays the box’s after a click on the words; with some of them selected Esc, Enter and the shortcut still work', async () => {
   for (const [key, action] of [['Escape', 'cancel'], ['Enter', 'done'], ['Control+Shift+KeyD', 'done']] as const) {
     await box.fill('Dear you');
@@ -374,7 +409,8 @@ test('the keyboard stays the box’s after a click on the words; with some of th
     expect((await shell.evaluate(() => String(document.getSelection()))).length).toBeGreaterThan(2);
     await asked();
     await shell.keyboard.press(key);
-    expect(await asked()).toEqual([action]);
+    // (Main hears it a moment after the key.)
+    await expect.poll(asked).toEqual([action]);
     await send(back, sign('off'));
     await shell.evaluate(() => document.getSelection()!.empty());
   }

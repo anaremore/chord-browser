@@ -2,7 +2,7 @@
 import { DICTATION_KINDS, type SpeechModelsView, type SpeechModelState } from '@chord/core';
 import { speechDownload, speechModelFor } from '@chord/core/speech-models';
 import { describe, expect, it } from 'vitest';
-import { arrived, fetching, gigabytes, hasRest, percent, picksUp, progress, shortOfMemory, stopped, wrongWith } from '../../src/renderer/shared/speech-models';
+import { arrived, comes, fetching, gigabytes, hasRest, percent, picksUp, progress, shortOfMemory, stopped, unwritten, wrongWith } from '../../src/renderer/shared/speech-models';
 
 const MB = 1_000_000;
 const stoppedAt = (have: number, why: 'you' | 'broke' | 'proxy' | 'no' | 'wrong' = 'you'): Extract<SpeechModelState, { is: 'stopped' }> => ({ is: 'stopped', why, have, total: 660 * MB });
@@ -42,10 +42,27 @@ describe('what’s wrong', () => {
   });
 });
 
+const view = (live: SpeechModelState, after: SpeechModelState): SpeechModelsView => ({ states: { live, after }, wants: 'live', used: null, unwritten: null, writing: null, short: null });
 it('the one that’s being got: fetched, or made ready', () => {
-  const view = (live: SpeechModelState, after: SpeechModelState): SpeechModelsView => ({ states: { live, after }, wants: 'live', used: null, writing: null, short: null });
   expect(fetching(view(stoppedAt(5), { is: 'fetching', have: 1, total: 4 }))).toBe('after');
   expect(fetching(view({ is: 'making', done: 0 }, { is: 'none' }))).toBe('live');
   expect(fetching(view({ is: 'damaged' }, { is: 'ready' }))).toBeNull();
   expect([progress({ is: 'fetching', have: 1, total: 4 }), progress({ is: 'making', done: 0 }), progress({ is: 'ready' })]).toEqual([0.25, 0, null]);
+});
+
+it('used once it’s here: the one you chose or that’s on its way, while the other is used', () => {
+  const none: SpeechModelState = { is: 'none' };
+  const ready: SpeechModelState = { is: 'ready' };
+  const of = (now: SpeechModelsView, more: Partial<SpeechModelsView>) => DICTATION_KINDS.filter((kind) => comes(kind, { ...now, ...more }));
+  expect(of(view(ready, none), { used: 'live', wants: 'live' })).toEqual([]);
+  expect(of(view(ready, none), { used: 'live', wants: 'after' })).toEqual(['after']);
+  expect(of(view(ready, { is: 'fetching', have: 1, total: 4 }), { used: 'live', wants: 'live' })).toEqual(['after']);
+  expect(of(view(ready, ready), { used: 'after', wants: 'after' })).toEqual([]);
+  // With none, there's nothing to use until then.
+  expect(of(view(none, none), { used: null, wants: 'live' })).toEqual([]);
+});
+
+it('a language neither writes is named, and one with no name isn’t', () => {
+  expect(['zzz', 'qaa', 'und', 'mul', 'zxx'].map(unwritten)).toEqual([null, null, null, null, null]);
+  expect(['ja', 'ca'].map(unwritten)).toEqual(['Neither of Chord’s speech models writes Japanese.', 'Neither of Chord’s speech models writes Catalan.']);
 });

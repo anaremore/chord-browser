@@ -36,6 +36,7 @@
     "chords.spec.ts": 23.9,
     "devtools.spec.ts": 5.8,
     "dictation-box.spec.ts": 30,
+    "dictation-download.spec.ts": 1,
     "dictation-engine.spec.ts": 60,
     "dictation-model.spec.ts": 45,
     "dictation-presses.spec.ts": 180,

@@ -1281,7 +1281,7 @@ describe('what’s typed belongs to the chat it was typed in (#775), also when i
     inner.current = state;
     show('c1');
     expect((await t.view()).draft).toBe('for the first chord, more');
-    expect(JSON.stringify((t.service as unknown as { drafts: object }).drafts)).not.toContain('the private one');
+    expect(JSON.stringify((t.service as unknown as { drafts: { texts: object } }).drafts.texts)).not.toContain('the private one');
   });
 
   it('a new chat gets its id with its first message: what’s saved or sent in its old name is its own, and the view says it’s the same', async () => {
@@ -1327,7 +1327,7 @@ describe('what’s typed belongs to the chat it was typed in (#775), also when i
     expect(during).toEqual([null]);
     expect(await t.view()).toMatchObject({ thread: { id: null }, messages: [] });
     await t.save('for b, later', t.b);
-    expect(JSON.stringify((t.service as unknown as { drafts: object }).drafts)).not.toContain('for b');
+    expect(JSON.stringify((t.service as unknown as { drafts: { texts: object } }).drafts.texts)).not.toContain('for b');
     expect((await t.view()).draft).toBe('');
   });
 
@@ -1479,7 +1479,7 @@ describe('what’s typed belongs to the chat it was typed in (#775), also when i
       inner.current = { ...state, syncUndo: undo ? ([{ chord: { ...state.chords['c1']!, id: 'synced' } }] as never) : [] };
       const again = t.start();
       await again.inner.opened;
-      expect((again.service as unknown as { drafts: object }).drafts).toEqual({ 'fresh:c1': 'mine', ...(undo ? { 'fresh:synced': `for ${SECRET}` } : {}) });
+      expect((again.service as unknown as { drafts: { texts: object } }).drafts.texts).toEqual({ 'fresh:c1': 'mine', ...(undo ? { 'fresh:synced': `for ${SECRET}` } : {}) });
     }
   });
 });
@@ -1511,5 +1511,197 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
     // A cloud app picked in a chat that's on this computer is another chat: what's being said goes nowhere.
     await app.act(pickClaude);
     expect([fresh, next]).not.toContain(chat());
+  });
+
+  it('words that were said in one and written down after you left it: that chat’s, and a box that shows it by then has them once', async () => {
+    const t = setup();
+    const app = t.start();
+    await app.inner.opened;
+    await app.act({ do: 'toggle' });
+    const now = () => app.service.chatIn('w1' as never)!;
+    const says = (chat: string, text: string, was = '') => app.service.dictated(chat, { was, text });
+    const save = async (text: string) => app.act({ do: 'draft', text, threadId: (await app.view()).chat });
+    await app.act({ do: 'new' });
+    const a = now();
+    await app.act({ do: 'send', text: 'One' });
+    await settle();
+    await t.answer('ollama', 'Yes.');
+    const id = (await app.view()).thread!.id!;
+    await save('Typed');
+    await app.act({ do: 'new' });
+    says(a, 'one two');
+    expect(await app.view()).toMatchObject({ draft: '', late: [] });
+    await app.act({ do: 'open', threadId: id });
+    const first = await app.view();
+    expect([first.draft, first.late]).toEqual(['Typed one two', [{ was: '', text: 'one two', n: expect.any(Number) as number }]]);
+    // At its end, whatever it is by then.
+    says(a, 'and three', 'an');
+    const then = await app.view();
+    expect([then.draft, then.late.map(({ n }) => n > first.late[0]!.n)]).toEqual(['Typed one two and three', [false, true]]);
+    await save('');
+    says(a, 'four');
+    expect([(await app.view()).draft, (await app.view()).late.length]).toEqual(['four', 3]);
+    // A new chat, and another one after it: what's unsent in it is the chord's new chat's, and stays with it as it gets its id.
+    await app.act({ do: 'new' });
+    const b = now();
+    await app.act({ do: 'new' });
+    says(b, 'four');
+    expect((await app.view()).draft).toBe('four');
+    const c = now();
+    await app.act({ do: 'send', text: 'Two', threadId: (await app.view()).chat });
+    await settle();
+    says(c, 'five');
+    // (The one that came before that went with the message.)
+    expect(await app.view()).toMatchObject({ thread: { id: expect.any(String) as string }, draft: 'five', late: [{ text: 'five' }] });
+    // Said in it by the name it had first: it's the same chat, and the chord's next new one has nothing of it (Opus's B1).
+    says(b, 'six');
+    expect((await app.view()).draft).toBe('five six');
+    await app.act({ do: 'new' });
+    expect(await app.view()).toMatchObject({ draft: '', late: [] });
+    // One that's deleted has none; nor has one nobody knows.
+    await app.act({ do: 'delete', threadId: id });
+    says(a, 'nobody’s');
+    expect(app.service.dictated('no chat', { was: '', text: 'nobody’s' }), 'so it’s said').toBe(false);
+    const kept = (app.service as unknown as { drafts: { texts: object; late: Map<string, object> } }).drafts;
+    expect(JSON.stringify([kept.texts, ...kept.late.values()])).not.toMatch(/nobody|one two/);
+    await app.service.clearAll();
+    expect(kept.late.size).toBe(0);
+  });
+
+  /** A panel with a chat that has an answer, and what its box does. */
+  const box = async () => {
+    const t = setup();
+    const app = t.start();
+    await app.inner.opened;
+    await app.act({ do: 'toggle' });
+    await app.act({ do: 'new' });
+    const name = app.service.chatIn('w1' as never)!;
+    const view = () => app.view();
+    const seen = async () => (await view()).late.at(-1)?.n ?? 0;
+    return {
+      app, name, seen, t,
+      draft: async () => (await view()).draft,
+      /** Typed or said there, by a box that shows as far as `late`. */
+      save: async (text: string, late: number) => app.act({ do: 'draft', text, threadId: (await view()).chat, late }),
+      send: async (text: string, late: number) => {
+        await app.act({ do: 'send', text, threadId: (await view()).chat, late });
+        await settle();
+      },
+      comes: (text: string, was = '') => app.service.dictated(name, { was, text }),
+    };
+  };
+
+  it('words come, and every window hears of them, and they’re there after a restart', async () => {
+    const b = await box();
+    await b.save('Typed', 0);
+    const push = vi.spyOn(b.app.service as unknown as { schedulePush(): void }, 'schedulePush');
+    b.comes('and said');
+    expect(push).toHaveBeenCalledOnce();
+    await vi.waitFor(async () => {
+      const next = b.t.start();
+      await next.inner.opened;
+      expect((await next.view()).draft).toBe('Typed and said');
+    });
+  });
+
+  it('a message sent a moment after its chat was left stays there, with the words that came meanwhile, once', async () => {
+    const b = await box();
+    await b.send('One', 0);
+    await b.t.answer('ollama', 'Yes.');
+    const id = (await b.app.view()).thread!.id!;
+    b.comes('late');
+    await b.app.act({ do: 'new' });
+    // The box hadn't heard of them.
+    await b.app.act({ do: 'send', text: 'Typed', threadId: id, late: 0 });
+    await b.app.act({ do: 'open', threadId: id });
+    expect(await b.draft()).toBe('Typed late');
+  });
+
+  it('you dictate again before the first words are there: they stay, whatever the box saves, and once', async () => {
+    const b = await box();
+    b.comes('first');
+    // The box shows none of them while words show over it, and saves as they come.
+    for (const words of ['second', 'second and']) {
+      await b.save(words, 0);
+      expect(await b.draft()).toBe(`${words} first`);
+    }
+    // It goes now, and the rest of the second comes too.
+    b.comes('third');
+    expect(await b.draft()).toBe('second and first third');
+    // Shown by the next box, and deleted there: they don't come back.
+    await b.save('second and', await b.seen());
+    expect(await b.draft()).toBe('second and');
+    // Typed in the moment before it heard of them.
+    const typed = await b.seen();
+    b.comes('fourth');
+    await b.save('second and a', typed);
+    expect(await b.draft()).toBe('second and a fourth');
+  });
+
+  it('what showed as you left is saved late, or is sent or deleted by then: only what came after it comes', async () => {
+    const b = await box();
+    // "hello" is on its way as the rest of it is written down.
+    b.comes('world');
+    await b.save('hello', 0);
+    expect(await b.draft()).toBe('hello world');
+    const c = await box();
+    await c.save('hello', 0);
+    await c.send('hello', 0);
+    c.comes('world');
+    expect(await c.draft()).toBe('world');
+    await c.save('', await c.seen());
+    c.comes('again');
+    expect(await c.draft()).toBe('again');
+  });
+
+  it('sent in the moment they come: they weren’t in it, and stay', async () => {
+    const b = await box();
+    b.comes('All of it');
+    await b.send('Next', 0);
+    expect(await b.draft()).toBe('All of it');
+    // It's the new chat's first message, so it has its id now: a box that still hasn't heard of them doesn't lose them.
+    await b.save('And', 0);
+    expect(await b.draft()).toBe('And All of it');
+    await b.send('And All of it', await b.seen());
+    expect(await b.draft()).toBe('');
+  });
+
+  it('after *Clear all* they’re nobody’s, in a new chat and in one that was sent', async () => {
+    for (const send of [false, true]) {
+      const b = await box();
+      if (send) await b.send('One', 0);
+      await b.app.service.clearAll();
+      expect([b.comes('said before'), await b.draft()]).toEqual([true, '']);
+      expect(JSON.stringify((b.app.service as unknown as { drafts: { texts: object } }).drafts.texts)).toBe('{}');
+    }
+  });
+
+  it('a new chat that shows while *Clear all* is still deleting is yours to dictate in, also once it has its id', async () => {
+    const b = await box();
+    await b.send('One', 0);
+    await b.t.answer('ollama', 'Yes.');
+    const cleared = b.app.service.clearAll();
+    await b.app.view();
+    await cleared;
+    const name = b.app.service.chatIn('w1' as never)!;
+    const says = (text: string) => b.app.service.dictated(name, { was: '', text });
+    expect([says('said after'), await b.draft()]).toEqual([true, 'said after']);
+    await b.send('said after', await b.seen());
+    expect([says('and more'), await b.draft()]).toEqual([true, 'and more']);
+  });
+
+  it('there’s no room for all of them: as much as there is, and it’s said', async () => {
+    const b = await box();
+    await b.save('a'.repeat(19_990), 0);
+    expect(b.comes('123456789'), 'and a space').toBe(true);
+    await b.save('a'.repeat(19_990), await b.seen());
+    expect(b.comes('1234567890')).toBe(false);
+    expect([(await b.draft()).length, (await b.draft()).slice(-11)]).toEqual([20_000, 'a 123456789']);
+    // None at all: it's never what you've typed that goes.
+    await b.save(`${'a'.repeat(19_996)} thr`, await b.seen());
+    expect([b.comes('three', 'thr'), await b.draft()]).toEqual([false, `${'a'.repeat(19_996)} thr`]);
+    expect([b.comes('four'), await b.draft()]).toEqual([false, `${'a'.repeat(19_996)} thr`]);
+    const { late } = await b.app.view();
+    expect([b.comes('five'), (await b.app.view()).late]).toEqual([false, late]);
   });
 });
