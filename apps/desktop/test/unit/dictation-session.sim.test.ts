@@ -11,7 +11,7 @@ import { DICTATION_MAX_SECONDS, DICTATION_RATE, type DictationSign } from '@chor
 import { describe, it, vi } from 'vitest';
 import { HeldAudio } from '../../src/main/dictation/audio';
 import { EngineError, type EnginePiece, type Written } from '../../src/main/dictation/engine';
-import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAST_MS, STALL_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
+import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAST_MS, LATE_MS, STALL_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
 import { forSeeds, invariant, type Sim } from './sim-kit';
 
 interface Microphone {
@@ -177,6 +177,7 @@ async function run(sim: Sim): Promise<void> {
       for (let block = 0; block < from.sent / 160; block++) check(there.has(block) || from.put.has(block) || from.left.has(block) || from.silent.has(block), `block ${block} of ${from.sent / 160} was heard, and isn’t in the words`);
     },
     tidies: () => true,
+    coming: () => false,
     takeBack: () => check(false, 'words taken back that never were in the box'),
   }, { packaged: false })!;
 
@@ -228,6 +229,12 @@ async function run(sim: Sim): Promise<void> {
     ['sound', talk],
     ['a lot of sound', () => { for (let i = rng.int(40); i > 0; i--) talk(); }],
     ['nonsense', () => void (rng.chance(0.3) && latest()?.heard.samples(rng.pick([null, 'x', new Int16Array(0), new Int16Array(DICTATION_RATE + 1), new Uint8Array(2)])))],
+    ['the last samples come late', async () => {
+      if (!latest()?.finishing) return;
+      await sim.advance(rng.int(LAST_MS + LATE_MS + 100));
+      for (let i = rng.int(20); i >= 0; i--) talk();
+      latest()!.heard.finished();
+    }],
     ['the last samples are in', () => void (latest()?.finishing && latest()!.heard.finished())],
     ['the microphone fails', () => void (rng.chance(0.4) && latest()?.heard.failed(rng.pick(['refused', 'missing', 'gone'] as const)))],
     ['an old microphone speaks', () => { const m = microphones.length ? rng.pick(microphones) : null; if (m?.closed) rng.pick([() => m.heard.started(), () => m.heard.samples(new Int16Array(160).fill(1)), () => m.heard.finished(), () => m.heard.failed('gone')])(); }],
@@ -259,9 +266,9 @@ async function run(sim: Sim): Promise<void> {
     invariant(open().length <= 1, 'one microphone at a time');
     for (const microphone of open()) {
       invariant(microphone.place.window === at, 'a microphone is open only where it’s shown');
-      invariant(is === 'asking' || is === 'listening' || (is === 'working' && Date.now() - signs.get(at!)!.since < LAST_MS), `a microphone is open while it’s ${is}`);
+      invariant(is === 'asking' || is === 'listening' || (is === 'working' && Date.now() - signs.get(at!)!.since < LAST_MS + LATE_MS), `a microphone is open while it’s ${is}`);
     }
-    if (is === 'listening') invariant(Date.now() - soundAt < STALL_MS, 'it listens to a microphone that has stopped');
+    if (is === 'listening') invariant(Date.now() - soundAt < STALL_MS + LATE_MS, 'it listens to a microphone that has stopped');
     if (is === 'asking') invariant(Date.now() - signs.get(at!)!.since < ASK_MS, 'it asks for longer than it may');
     if (is === 'listening') invariant(!blurred.has(at!) || Date.now() - Math.max(blurred.get(at!)!, openedAt) < FOCUS_MS, 'it listens in a window you’ve left');
     if (is === 'listening' || (is === 'asking' && throws === 0)) invariant(open().length === 1, `shown as ${is}, with no microphone`);
@@ -285,7 +292,7 @@ async function run(sim: Sim): Promise<void> {
     }
     log('left alone: what’s written down now is, and then nothing more comes');
     for (const answer of answers.splice(0)) answer.says();
-    await sim.advance(DICTATION_MAX_SECONDS * 1000 + LAST_MS);
+    await sim.advance(DICTATION_MAX_SECONDS * 1000 + LAST_MS + LATE_MS);
     holds();
     for (const answer of answers.splice(0)) answer.says();
     await sim.advance(KEPT_MS);

@@ -20,6 +20,14 @@ Chord blocks ads and trackers with [EasyList and EasyPrivacy](https://easylist.t
 - What Chord sends: a request for each list, from a session of its own with no cookies. easylist.to (served through Cloudflare from GitHub Pages) sees your IP address and when you ask, as any site would. Nothing about the pages you visit is sent; they're checked against the lists on your computer.
 - Settings → Privacy turns blocking off, which also stops the requests. Google-free mode doesn't change it: the lists aren't Google's.
 
+### Speech models, from Hugging Face
+
+Dictation writes down what you say on your computer, with a speech model you download once, when you say so. Chord ships none. Each comes from a converted copy on [Hugging Face](https://huggingface.co/), at one exact version, and every file is checked against its SHA-256 before it's used.
+
+- **Parakeet TDT 0.6b v3** by NVIDIA ([the model](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Chord uses a converted copy: exported to ONNX and int8 by the sherpa-onnx project ([the copy](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8)), and on your computer the encoder's weights are moved to a file of their own, none of them changed. NVIDIA doesn't endorse the copy or Chord.
+- **Nemotron Speech Streaming 0.6b** by NVIDIA ([the model](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)). Licensed by NVIDIA Corporation under the [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/). Chord uses a converted copy ([the copy](https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25)), with the encoder's weights moved to a file of their own on your computer, none of them changed. By downloading it you accept NVIDIA's license.
+- What Chord sends: the request for each file, from a session of its own with no cookies. Hugging Face sees your IP address and when you ask. Nothing you say is ever sent.
+
 ## Components
 
 | Component | License | Where |
