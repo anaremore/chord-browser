@@ -500,6 +500,23 @@ test('Settings: one is removed while the other is fetched: *Download* is off, an
     await expect(way.getByRole('radio')).toBeFocused();
     expect(await did()).toEqual([first ? 'remove live' : 'cancel live']);
   }
+  // It goes off under the keyboard, with no press here: the other one was asked for in a window, or you dictate there.
+  for (const [from, label, next] of [
+    [view(LIVE.none), /^Download/, view(LIVE.none, { states: { live: LIVE.none, after: LIVE.fetching } })],
+    [view(LIVE.ready), /^Remove:/, view(LIVE.ready, { writing: 'live' })],
+  ] as const) {
+    await tell(from);
+    await way.getByRole('button', { name: label }).focus();
+    await tell(next);
+    await expect(way.getByRole('button', { name: label })).toBeDisabled();
+    await expect(way.getByRole('radio')).toBeFocused();
+  }
+  // Somewhere else, it stays there.
+  await tell(view(LIVE.none));
+  await way.getByRole('button', { name: 'NVIDIA’s license' }).focus();
+  await tell(view(LIVE.none, { states: { live: LIVE.none, after: LIVE.fetching } }));
+  await expect(way.getByRole('button', { name: /^Download/ })).toBeDisabled();
+  await expect(way.getByRole('button', { name: 'NVIDIA’s license' })).toBeFocused();
 });
 
 test('little memory is said before the download, with what it needs; *Download* says how much it is and what it accepts', async () => {

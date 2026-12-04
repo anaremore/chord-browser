@@ -534,6 +534,20 @@ describe('what it says, on the screen and to a screen reader', () => {
     }
   });
 
+  it('what main had as the panel opened comes last of all, with the line put away by then: it isn’t there again', async () => {
+    let answers!: (view: SpeechModelsView) => void;
+    models = new Promise((done) => (answers = done));
+    const box = panel();
+    box.models(view(MAKING));
+    box.models(view(READY));
+    expect(box.line()).toBe(FIRST);
+    box.type('x');
+    tells();
+    answers(view(FETCHING));
+    await come();
+    expect([box.line(), tells()]).toEqual([null, []]);
+  });
+
   it('it comes while something else is shown: that isn’t said either, then or later', async () => {
     for (const [sign, after] of [[LISTENS, null], [{ is: 'off', left: true }, 'Stopped when you left this window.'], [FAILED, null]] as const) {
       const box = panel();

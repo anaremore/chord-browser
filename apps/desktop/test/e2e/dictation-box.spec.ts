@@ -409,7 +409,8 @@ test('the keyboard stays the box’s after a click on the words; with some of th
     expect((await shell.evaluate(() => String(document.getSelection()))).length).toBeGreaterThan(2);
     await asked();
     await shell.keyboard.press(key);
-    expect(await asked()).toEqual([action]);
+    // (Main hears it a moment after the key.)
+    await expect.poll(asked).toEqual([action]);
     await send(back, sign('off'));
     await shell.evaluate(() => document.getSelection()!.empty());
   }

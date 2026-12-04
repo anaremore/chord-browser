@@ -1,7 +1,7 @@
 /** Settings → Assistant → Dictation (S21 slice 4): on or off, and the two ways it writes, each with its speech model. */
 import { DEFAULT_SETTINGS, DICTATION_KINDS, formatKeys, type DictationKind, type Platform, type SpeechModelAction, type SpeechModelsView } from '@chord/core';
 import type { SettingsSnapshot } from '@chord/ipc';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { arrived, comes, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, STARTS_WITH, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
 import { still } from '../shared/still';
 import { api } from './api';
@@ -75,6 +75,8 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
   const way = WAYS[kind];
   const other = fetching(view);
   const writing = view.writing === kind;
+  // One at a time, and for the assistant's own box.
+  const waits = other !== null || !on;
   /** What it was at a press that didn't count. */
   const [unheardAt, setUnheardAt] = useState<string | null>(null);
   // The button you pressed is gone with what it was for: the keys go to the one that's there now.
@@ -90,11 +92,18 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
     if (was.current !== state.is) still(row.current);
     was.current = state.is;
   }, [state.is]);
-  useEffect(() => {
-    if (!pressed.current || document.activeElement !== document.body) return;
+  /** The keys go on in this row, if they were with a button of it that has gone, or that's off now: that one has them till the page is next drawn. */
+  const keys = (gone: boolean) => {
+    const at = document.activeElement;
+    const off = at instanceof HTMLButtonElement && at.disabled && row.current!.contains(at);
+    if (!off && !(gone && at === document.body)) return;
     // Off while the other is fetched, or with the assistant off: to the choice, in the same row.
     (main.current && !main.current.disabled ? main.current : choice.current)?.focus();
-  }, [state.is, asks]);
+  };
+  // Before it's drawn, with what has changed there already.
+  useLayoutEffect(() => keys(pressed.current), [state.is, asks]);
+  // The other is fetched, the assistant is turned off, or you dictate: nothing here has gone.
+  useLayoutEffect(() => keys(false), [waits, writing]);
   /** Another press in the same place does nothing, and the keys stay in this row. */
   const take = () => {
     still(row.current);
@@ -133,8 +142,6 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
       {label}
     </button>
   );
-  // One at a time, and for the assistant's own box.
-  const waits = other !== null || !on;
   const actions = () => {
     if (state.is === 'ready' && asks)
       return (
