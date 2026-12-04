@@ -10,7 +10,7 @@
 # The runners' Ubuntu, so Xvfb, openbox, Weston and the libraries are the same
 # versions as CI's. Pinned by digest; packages come from the archive as they do
 # on CI, which doesn't pin them either.
-FROM ubuntu:noble-20261110@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+FROM ubuntu:noble-20261110.1@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
 # CI's actions/setup-node with node-version 24 resolves to the newest 24.x.
 ARG NODE_VERSION=24.22.1
