@@ -292,9 +292,9 @@ export function cleaned(text: string): string {
 }
 
 /** An extension's own name, in a line or a title of Chord's: cleaned, and cut at its end. */
-export function extensionName(name: string): string {
+export function extensionName(name: string, none = 'An extension'): string {
   const characters = [...cleaned(name)];
-  return characters.length > 45 ? `${characters.slice(0, 44).join('')}…` : characters.join('') || 'An extension';
+  return characters.length > 45 ? `${characters.slice(0, 44).join('')}…` : characters.join('') || none;
 }
 
 /** At most this long, cut in its middle: `end` of it is kept. */

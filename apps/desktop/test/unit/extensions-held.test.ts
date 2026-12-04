@@ -399,7 +399,10 @@ describe('from before, and from another Chord (F17, F9)', () => {
     await t.launch();
     t.extensions.remove('default', ID);
     t.store = ['5.0', ALL];
-    expect(await t.extensions.install('default', ID)).toMatchObject({ ok: true });
+    const added = t.extensions.install('default', ID);
+    await vi.waitFor(() => expect(t.extensions.adding.cardFor('w1')).not.toBeNull());
+    t.extensions.adding.respond('w1', t.extensions.adding.cardFor('w1')!.id, 'add');
+    expect(await added).toMatchObject({ ok: true });
     expect(t.record().access).toEqual(agreedTo(requiredAccess(ALL)));
   });
 });

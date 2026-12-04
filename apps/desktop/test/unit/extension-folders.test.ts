@@ -136,6 +136,8 @@ function extensions() {
     openSettings: () => {},
     changed: () => {},
   } as never);
+  // Added with a yes: the card is extensions-adding.test.ts's.
+  vi.spyOn(ext.adding, 'ask').mockResolvedValue(true);
   return ext;
 }
 
