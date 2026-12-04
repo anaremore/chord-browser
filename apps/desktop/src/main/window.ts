@@ -322,12 +322,16 @@ export class AppWindow extends WindowKeyboard {
   readonly isPrivate: boolean;
   private readonly presenting: () => boolean;
   private origin: FrameOrigin;
+  /** The sidebar's width (CSS pixels), which it keeps as it floats over the page. */
+  private sidebarWidth: number;
   /** The frame changes size by its pages' snapshot (ARCHITECTURE.md §5), never by moving them every frame. */
   protected readonly snapshots: FrameSnapshots;
   /** The shell's port for the snapshot's events, once it asks (connectSnapshots); gone when the shell loads again. */
   private snapshotPort: MessagePortMain | null = null;
   /** Minimal mode's peek: the shell sits above the page so the sidebar can float over it. */
   private peeking = false;
+  /** While it's out: your latest press in the shell was beside it, in what stays. */
+  private pressedBeside = false;
   /** The shell had the keyboard as the sidebar came out. */
   private shellHadKeys = false;
   /** A tab is being dragged from the sidebar: the shell sits above the pages to show split drop zones. */
@@ -366,6 +370,7 @@ export class AppWindow extends WindowKeyboard {
     if (devtools) this.devtoolsSettings = devtools;
     this.isPrivate = isPrivate;
     this.presenting = presenting;
+    this.sidebarWidth = sidebarWidth;
     this.origin = frameOrigin(sidebar, sidebarWidth);
     const forced = isPrivate ? 'dark' : null;
     const area = (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea;
@@ -462,11 +467,17 @@ export class AppWindow extends WindowKeyboard {
       const contents = pageOf(view);
       contents?.on('focus', () => {
         if (this.settling || this.changing > 0) return;
-        if (view === this.shell && !contents.isLoading()) this.choose(contents);
+        if (view === this.shell && !contents.isLoading()) {
+          this.leaveCards();
+          this.choose(contents);
+        }
         this.keysLeftFloating();
       });
       const pressed = () => {
-        if (view === this.shell) this.slidIn = false;
+        if (view === this.shell) {
+          this.slidIn = false;
+          this.leaveCards();
+        }
         this.leaveLoadingPopup();
         this.choose(contents);
       };
@@ -474,7 +485,9 @@ export class AppWindow extends WindowKeyboard {
         if (input.type === 'keyDown' && !isShortcut(input)) pressed();
       });
       contents?.on('before-mouse-event', (_event, mouse) => {
-        if (mouse.type === 'mouseDown') pressed();
+        if (mouse.type !== 'mouseDown') return;
+        if (view === this.shell && this.peeking) this.pressedBeside = this.besideSidebar(mouse);
+        pressed();
       });
     }
     if (platform === 'darwin') this.window.on('leave-full-screen', () => this.refreshPageFullScreen());
@@ -596,6 +609,8 @@ export class AppWindow extends WindowKeyboard {
       this.focusOnShell = onShell;
       // Beside their pages; taken off a pane, they stay open: their tab's.
       this.devtools = next.map((v) => devtools[slots.indexOf(v)] ?? null);
+      // Watched here: docking them on the tab you're on changes neither the panes nor the focus.
+      for (const tools of this.devtools) if (tools) this.watchPage(tools.view);
       if (same && !focusChanged) {
         this.layout();
         return;
@@ -613,7 +628,6 @@ export class AppWindow extends WindowKeyboard {
         this.watchPage(view);
         view.setVisible(!this.hiddenPanes.has(view));
       }
-      for (const tools of this.devtools) if (tools) this.watchPage(tools.view);
       this.panes = [...next];
       this.focusedPane = focus ? next.indexOf(focus) : 0;
       this.layout();
@@ -1123,6 +1137,7 @@ export class AppWindow extends WindowKeyboard {
         () => {
           clearTimeout(this.floatingTimer);
           this.leaveLoadingPopup();
+          this.leaveCards();
           this.choose(contents);
         },
         () => this.menuCover(),
@@ -1193,6 +1208,10 @@ export class AppWindow extends WindowKeyboard {
     if (is === this.popoverWas) return;
     this.popoverWas = is;
     if (rect.width === 0 || rect.height === 0) return;
+    this.popoverMoved();
+  }
+
+  protected popoverMoved(): void {
     this.popoverMoves++;
     this.onPopoverMoved?.();
   }
@@ -1400,9 +1419,12 @@ export class AppWindow extends WindowKeyboard {
       if (under) to = this.placeNow() === 'box' ? 'shell' : 'popover';
       const target =
         to === 'popover' && this.popoverShown ? pageOf(this.popover) : to === 'devtools' && tools ? pageOf(tools.view) : to === 'page' && this.tabView?.getVisible() ? pageOf(this.tabView) : undefined;
-      // Sent on purpose: to the cards, they own it (only when they're shown); anywhere else, they own nothing.
+      // Sent on purpose: to the cards, they own it (only when they're shown); anywhere else, you've left them.
+      if (to !== 'popover') this.leaveCards();
       this.forgetCards();
       if (to === 'popover' && target) this.boxAsks = false;
+      // To Chord's own while the sidebar is out: it stays there as that slides away.
+      if (this.peeking && !target) this.pressedBeside = true;
       this.noteFloatingFocus('region', { to });
       // The shell otherwise, or when the region's page is gone.
       this.sendKeys(target ?? pageOf(this.shell));
@@ -1436,6 +1458,7 @@ export class AppWindow extends WindowKeyboard {
       if (!this.snapshots.inChange) this.snapshots.finish();
       // Docked, it stays in view, with the keyboard if it has it.
       if (sidebar === 'docked') this.setPeek(false, true);
+      this.sidebarWidth = width;
       this.origin = frameOrigin(sidebar, width);
       this.layout();
     });
@@ -1485,16 +1508,29 @@ export class AppWindow extends WindowKeyboard {
         this.snapshots.finish();
         this.slidIn = false;
         this.shellHadKeys = this.placeNow() === 'shell';
+        this.pressedBeside = false;
       }
       const raised = this.shellRaised;
       this.peeking = open;
       this.hidePreview();
       if (raised !== this.shellRaised) this.placeShell();
       // It's gone again, with what you pressed in it: your keys don't stay in what you can't see.
-      if (!open && !docking && !this.shellRaised && !this.shellHadKeys) {
+      // What you pressed beside it (the assistant, the toolbar) is still there, and keeps them: words typed for it
+      // never go to the page.
+      if (!open && !docking && !this.shellRaised && !this.shellHadKeys && !this.pressedBeside) {
         this.forget((c) => c === pageOf(this.shell));
         this.slidIn = true;
       }
+    });
+  }
+
+  /** Whether a point of the shell's is in what stays as the sidebar slides away: beside the sidebar, and on no page. */
+  private besideSidebar(at: { x: number; y: number }): boolean {
+    if (at.x < this.sidebarWidth * uiScale()) return false;
+    const pages = [...this.panes, ...this.devtools.flatMap((tools, i) => (tools && this.dockedDevtools(i) ? [tools.view] : []))];
+    return !pages.some((view) => {
+      const b = view.getBounds();
+      return view.getVisible() && at.x >= b.x && at.x < b.x + b.width && at.y >= b.y && at.y < b.y + b.height;
     });
   }
 
@@ -1779,6 +1815,8 @@ export class AppWindow extends WindowKeyboard {
   }
 
   protected covered(card: View): boolean {
+    // A window that's gone shows nothing.
+    if (this.window.isDestroyed()) return true;
     const stack = this.window.contentView.children;
     return stack.slice(stack.indexOf(card) + 1).some((top) => this.overlaps(top, card));
   }
@@ -1825,6 +1863,7 @@ export class AppWindow extends WindowKeyboard {
   cardPressed(page: WebContents, card: WebContents): void {
     if (!this.cardWaits(page)) {
       this.leaveLoadingPopup();
+      this.leaveCards();
       this.choose(card);
     }
     else if (this.floating && !this.peekOnScreen) this.closeFloating();
@@ -1837,8 +1876,7 @@ export class AppWindow extends WindowKeyboard {
     const now = `${this.popoverCover()} ${this.menuCover()}`;
     if (now === this.coveredWas) return;
     this.coveredWas = now;
-    this.popoverMoves++;
-    this.onPopoverMoved?.();
+    this.popoverMoved();
     // A Peek drag, which places the cards and nothing else: what came out from under one may be waited for.
     this.settleKeys();
   }

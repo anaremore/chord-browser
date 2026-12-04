@@ -618,8 +618,6 @@ export class Browser {
         contents.on('input-event', (_event, input) => {
           // A click Chord sends for an agent (control/input.ts) doesn't move your focus to its pane.
           if (input.type === 'mouseDown' && !isAgentInput(contents)) {
-            // A press in the page that has the keyboard already sends no focus: an extension's popup still loading is left.
-            this.windowFor(contents)?.leaveLoadingPopup();
             this.paneFocused(nodeId);
           }
           // Scrolling, typing or a click changes what the saved history should bring back (scroll, form fields).

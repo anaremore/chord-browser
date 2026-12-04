@@ -7,8 +7,10 @@ import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WindowId } from '@chord/core';
+import { durations } from '@chord/tokens';
 import type { Session, WebContents, WebContentsView } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PromptKeys } from '../../src/renderer/popover/prompt-keys';
 import { FakeView, type FakeContents } from './fake-view';
 
 /** Who has the keyboard: one page at a time, each hearing it come and go. */
@@ -159,7 +161,7 @@ function world({ width = 1280, height = 820, split = false } = {}) {
 /** A key or a mouse press reaching a view, as main hears it first: whether it got through. */
 function reaches(page: FakeContents, input: { key: string; isAutoRepeat?: boolean; control?: boolean } | 'mouse'): boolean {
   const event = { preventDefault: vi.fn() };
-  if (input === 'mouse') page.emit('before-mouse-event', event, { type: 'mouseDown' });
+  if (input === 'mouse') page.emit('before-mouse-event', event, { type: 'mouseDown', x: 1, y: 1 });
   else page.emit('before-input-event', event, { type: 'keyDown', control: false, meta: false, alt: false, isAutoRepeat: false, ...input });
   return event.preventDefault.mock.calls.length === 0;
 }
@@ -703,7 +705,8 @@ describe('S3: with a sign-in box over the card, the box has the keyboard again w
   });
 
   it.each([
-    ['with the box', true],
+    // You left the box for the sidebar: it isn't given back, and the page and its covered card can't have it.
+    ['with the box, left: nowhere to go', true],
     ['with none, the card', false],
   ])('(d) a press in the sidebar as it’s out, and it slides in: %s', (_what, boxed) => {
     const s = world();
@@ -716,7 +719,7 @@ describe('S3: with a sign-in box over the card, the box has the keyboard again w
     reaches(s.own.shell.page, 'mouse');
     s.w.setPeek(false);
     settled();
-    expect(keys.now).toBe(boxed ? s.own.popover.page : card.view.page);
+    expect(keys.now).toBe(boxed ? s.own.shell.page : card.view.page);
   });
 });
 
@@ -985,7 +988,7 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     expect(s.tab.page.focus).not.toHaveBeenCalled();
   });
 
-  it('a save-password box that comes after the card has the keyboard: the card drops every key under it', () => {
+  it('a save-password box that comes after the card has the keyboard: it asks for none, so the card keeps it, and drops every key', () => {
     const s = world();
     s.tab.page.focus();
     const card = s.ask(s.tab);
@@ -993,7 +996,8 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     s.w.setPopoverOver(true);
     s.cardsOfSize();
     settled();
-    expect(keys.now).toBe(s.own.popover.page);
+    expect(keys.now).toBe(card.view.page);
+    expect(reaches(card.view.page, { key: 'Enter' })).toBe(false);
     gone(s);
     settled();
     expect(keys.now).toBe(card.view.page);
@@ -1003,11 +1007,12 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     const s = world();
     s.tab.page.focus();
     tabs(s, [s.beside]);
-    s.ask(s.beside);
+    const card = s.ask(s.beside);
     s.w.setPopoverOver(true);
     s.cardsOfSize();
     settled();
-    expect(keys.now).toBe(s.own.popover.page);
+    expect(keys.now).toBe(card.view.page);
+    expect(reaches(card.view.page, { key: 'Enter' })).toBe(false);
   });
 
   it.each([
@@ -1354,13 +1359,70 @@ describe('an extension’s popup while it loads', () => {
     expect(keys.now).toBe(at(s).page);
   });
 
-  it('closes as you press the page that has the keyboard, before it has taken any: no focus says so, the press does (Browser)', () => {
+  it('closes as you press the page that has the keyboard, before it has taken any: no focus says so, the press does', () => {
     const s = world();
     s.tab.page.focus();
     const it = open(s);
-    s.w.leaveLoadingPopup();
+    s.tab.page.emit('input-event', {}, { type: 'mouseDown' });
     expect(it.popup.isClosed).toBe(true);
     expect(keys.now).toBe(s.tab.page);
+  });
+
+  const developerTools = (s: ReturnType<typeof world>) => {
+    const view = new SimView();
+    s.w.showTabs([s.tab] as unknown as WebContentsView[], 0, null, [{ view: view as unknown as WebContentsView, tab: 't' }]);
+    return view;
+  };
+  const reader = (s: ReturnType<typeof world>) => {
+    const view = new SimView();
+    s.w.showTabs([view] as unknown as WebContentsView[], 0, null, []);
+    return view;
+  };
+  const peek = (s: ReturnType<typeof world>) => {
+    const view = new SimView();
+    s.w.openPeek(view as unknown as WebContentsView, info, 0);
+    return view;
+  };
+
+  it.each([
+    ['docked developer tools', developerTools],
+    ['Reader view', reader],
+    ['Peek', peek],
+  ])('closes as you press in %s, which has the keyboard already', (_what, there) => {
+    const s = world();
+    s.tab.page.focus();
+    const view = there(s);
+    settled();
+    view.page.focus();
+    const it = open(s);
+    view.page.emit('input-event', {}, { type: 'mouseDown' });
+    expect(it.popup.isClosed).toBe(true);
+  });
+
+  it('an agent’s press in the page leaves it loading', () => {
+    const s = world();
+    s.tab.page.focus();
+    const it = open(s);
+    Object.assign(s.tab.page, { sendInputEvent: () => s.tab.page.emit('input-event', {}, { type: 'mouseDown' }) });
+    sendAgentInput(s.tab.page as unknown as WebContents, [{ type: 'mouseDown', x: 1, y: 1, button: 'left', clickCount: 1 }], true);
+    expect(it.popup.isClosed).toBe(false);
+  });
+
+  it('closes as a screen reader puts you in a page, with no press', () => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    const it = open(s);
+    s.beside.page.focus();
+    expect(it.popup.isClosed).toBe(true);
+  });
+
+  it('closes as you press a page’s card', () => {
+    const s = world();
+    s.tab.page.focus();
+    const card = s.ask(s.tab);
+    const it = open(s);
+    reaches(card.view.page, 'mouse');
+    expect(it.popup.isClosed).toBe(true);
   });
 
   it('opened while a box asks, it’s yours: you opened it, and it has the keyboard as it loads and once it shows', () => {
@@ -1398,6 +1460,583 @@ describe('a sidebar that slid away behind another window (#797)', () => {
   });
 });
 
+/**
+ * A box's own arming (popover/prompt-keys.ts), joined to the window as the popover wires it: it waits its moment again
+ * each time main says the cards moved, which main says before it gives them the keyboard.
+ */
+function arming(s: ReturnType<typeof world>) {
+  const keys = new PromptKeys();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const again = () => {
+    keys.disarm();
+    clearTimeout(timer);
+    timer = setTimeout(() => keys.arm(), durations.promptInputDelay);
+  };
+  s.w.onPopoverMoved = again;
+  again();
+  /** Whether an Enter pressed now would answer what's in it. */
+  const answers = () => {
+    const ok = keys.keydown({ key: 'Enter', repeat: false });
+    keys.keyup({ key: 'Enter' });
+    return ok;
+  };
+  return { again, answers };
+}
+
+type Boxed = ReturnType<typeof world>;
+/** A box that takes a secret or a yes, as Browser puts it up. */
+const askingBox = (s: Boxed) => (s.w.setPopoverOver(true), s.cardsOfSize(), s.w.focusPopover('ask'));
+const boxAnswered = (s: Boxed) => (s.w.setPopoverOver(false), s.w.setPopoverSize(0, 0), s.w.setCards(false), s.w.popoverDoneAsking());
+/** A press, as Electron tells main of it: the view takes the keyboard if it hadn't it, and hears the button go down. */
+function pressOn(view: SimView, at: { x: number; y: number } = { x: 1, y: 1 }) {
+  view.page.focus();
+  view.page.emit('before-mouse-event', { preventDefault: vi.fn() }, { type: 'mouseDown', ...at });
+  view.page.emit('input-event', {}, { type: 'mouseDown', ...at });
+}
+function popupOf(s: Boxed, bounds = { x: 700, y: 60, width: 400, height: 500 }) {
+  const view = new SimView();
+  view.setBounds(bounds);
+  const floating = { view: view as unknown as WebContentsView, close: vi.fn(() => s.w.releaseFloating(floating)) };
+  s.w.showFloating(floating);
+  return { view, close: () => floating.close() };
+}
+const settle = () => vi.advanceTimersByTime(1_000);
+const fillsAndLeaves = (s: Boxed) => (s.w.setPageFullScreen(true), settle(), s.w.setPageFullScreen(false));
+const barAndBack = (s: Boxed) => (s.w.openOverlay('new', ''), settle(), s.w.closeOverlay(undefined, true));
+
+describe('a box you left never gets the keyboard back by itself (#797)', () => {
+  const leaves: [string, (s: Boxed) => void][] = [
+    ['a press in the page', (s) => pressOn(s.tab)],
+    ['a press in the sidebar', (s) => pressOn(s.own.shell)],
+    ['a key typed in the sidebar', (s) => (s.own.shell.page.focus(), void reaches(s.own.shell.page, { key: 'a' }))],
+    ['F6 to the sidebar', (s) => s.w.focusRegion('shell')],
+    ['F6 to the page', (s) => s.w.focusRegion('page')],
+    ['a screen reader putting you in the page', (s) => s.tab.page.focus()],
+    [
+      'a press in the menu under a field',
+      (s) => {
+        s.w.ensureMenuView();
+        s.w.setMenuAnchor({ contents: s.tab.page as unknown as WebContents, rect: { x: 100, y: 500, width: 200, height: 30 }, zoom: 1 });
+        s.w.setMenuSize(200, 100);
+        pressOn(s.own.menuView!);
+      },
+    ],
+  ];
+  const then: [string, (s: Boxed) => void][] = [
+    ['the page fills the screen and leaves', fillsAndLeaves],
+    ['the page asks', (s) => void s.ask(s.tab)],
+    ['you open the command bar and dismiss it', barAndBack],
+    ['a popup opens and closes', (s) => {
+      const popup = popupOf(s);
+      popup.view.page.focus();
+      popup.close();
+    }],
+    ['the page doesn’t load', (s) => s.w.setHiddenPanes(new Set([s.tab.page as unknown as WebContents]))],
+  ];
+
+  it.each(leaves.flatMap(([how, leave]) => then.map(([what, go]) => [how, what, leave, go] as const)))('left by %s; %s: the box isn’t given it', (_how, _what, leave, go) => {
+    const s = world();
+    s.tab.page.focus();
+    askingBox(s);
+    settle();
+    expect(keys.now).toBe(s.own.popover.page);
+    leave(s);
+    settle();
+    expect(keys.now).not.toBe(s.own.popover.page);
+    s.own.popover.page.focus.mockClear();
+    go(s);
+    settle();
+    expect(s.own.popover.page.focus).not.toHaveBeenCalled();
+    expect(keys.now).not.toBe(s.own.popover.page);
+  });
+
+  it('the page you went back to starts to ask: not the box, and never the page', () => {
+    const s = world();
+    s.tab.page.focus();
+    askingBox(s);
+    settle();
+    pressOn(s.tab);
+    const card = s.ask(s.tab);
+    settle();
+    expect(card.waits()).toBe(true);
+    expect(keys.now).not.toBe(s.own.popover.page);
+    expect(keys.now).not.toBe(s.tab.page);
+    boxAnswered(s);
+    settle();
+    expect(keys.now).not.toBe(s.tab.page);
+  });
+
+  it('left by a press on another pane’s card', () => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    const card = s.ask(s.beside);
+    askingBox(s);
+    settle();
+    expect(card.waits()).toBe(false);
+    pressOn(card.view);
+    settle();
+    fillsAndLeaves(s);
+    settle();
+    expect(keys.now).not.toBe(s.own.popover.page);
+  });
+
+  it('a press in the page that fills the screen leaves a box you had seen: it doesn’t come back with the frame', () => {
+    const s = world();
+    s.tab.page.focus();
+    askingBox(s);
+    settle();
+    s.w.setPageFullScreen(true);
+    settle();
+    expect(keys.now).toBe(s.tab.page);
+    // It has the keyboard already: no focus says you pressed it.
+    pressOn(s.tab);
+    s.w.setPageFullScreen(false);
+    settle();
+    expect(keys.now).toBe(s.tab.page);
+  });
+
+  it('a box that came up under a full-screen page isn’t left by what you do there: it has the keyboard as it’s first seen', () => {
+    const s = world();
+    s.tab.page.focus();
+    s.w.setPageFullScreen(true);
+    askingBox(s);
+    settle();
+    pressOn(s.tab);
+    s.w.setPageFullScreen(false);
+    settle();
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+
+  it.each([
+    ['the command bar opened from it and dismissed', barAndBack],
+    ['an extension’s popup opened from it, which closes', (s: Boxed) => {
+      const popup = popupOf(s);
+      popup.view.page.focus();
+      settle();
+      popup.close();
+    }],
+    ['the page under it filling the screen and leaving', fillsAndLeaves],
+  ])('not left: %s', (_what, go) => {
+    const s = world();
+    s.tab.page.focus();
+    askingBox(s);
+    settle();
+    go(s);
+    settle();
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+
+  it.each([
+    ['you press in it', (s: Boxed) => pressOn(s.own.popover)],
+    ['F6', (s: Boxed) => s.w.focusRegion('popover')],
+  ])('brought back as %s, it’s yours again', (_what, bring) => {
+    // Yours: what you open from it and dismiss brings you back.
+    const s = world();
+    s.tab.page.focus();
+    askingBox(s);
+    settle();
+    pressOn(s.tab);
+    bring(s);
+    settle();
+    expect(keys.now).toBe(s.own.popover.page);
+    barAndBack(s);
+    settle();
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+
+  it('another box that asks has the keyboard, whatever you did with the last', () => {
+    const s = world();
+    s.tab.page.focus();
+    askingBox(s);
+    settle();
+    pressOn(s.tab);
+    boxAnswered(s);
+    askingBox(s);
+    settle();
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+});
+
+describe('each time Chord gives a box the keyboard, and each time it comes into view again, it waits its moment anew (#797)', () => {
+  const behind = () => ((FakeWindow.focused = null), (keys.now = null));
+  const inFront = (s: Boxed) => ((FakeWindow.focused = s.window), s.window.emit('focus'), vi.advanceTimersByTime(0));
+  const savePassword = (s: Boxed) => (s.w.setPopoverOver(true), void s.cardsOfSize());
+
+  type Act = (s: Boxed) => unknown;
+  const given: [string, Act, Act][] = [
+    ['it asks', () => undefined, askingBox],
+    ['F6 brings you back to it', (s) => (askingBox(s), pressOn(s.own.shell)), (s) => s.w.focusRegion('popover')],
+    ['the command bar opened from it is dismissed', (s) => (askingBox(s), s.w.openOverlay('new', '')), (s) => s.w.closeOverlay(undefined, true)],
+    ['a popup opened from it closes', (s) => {
+      askingBox(s);
+      const popup = popupOf(s);
+      popup.view.page.focus();
+      return popup;
+    }, (s) => s.w.closeFloating()],
+    ['the page that filled the screen over it leaves', (s) => (askingBox(s), s.w.setPageFullScreen(true)), (s) => s.w.setPageFullScreen(false)],
+    ['a box that came under a full-screen page is first seen', (s) => (s.w.setPageFullScreen(true), askingBox(s)), (s) => s.w.setPageFullScreen(false)],
+    ['a save-password box, by F6', savePassword, (s) => s.w.focusRegion('popover')],
+    ['a box that asked while the window was behind, as you come back', (s) => (behind(), askingBox(s)), inFront],
+  ];
+
+  it.each(given)('given the keyboard: %s', (_what, set, act) => {
+    const s = world();
+    s.tab.page.focus();
+    const box = arming(s);
+    set(s);
+    settle();
+    const page = s.own.popover.page;
+    const take = page.focus.getMockImplementation()!;
+    /** Whether an Enter at the very moment the keyboard moved would have answered. */
+    const then: boolean[] = [];
+    page.focus.mockImplementation(() => {
+      const was = keys.now;
+      take();
+      if (was !== page && keys.now === page) then.push(box.answers());
+    });
+    act(s);
+    vi.advanceTimersByTime(0);
+    expect(keys.now).toBe(page);
+    expect(then).toEqual([false]);
+    vi.advanceTimersByTime(durations.promptInputDelay - 1);
+    expect(box.answers()).toBe(false);
+    settle();
+    expect(box.answers()).toBe(true);
+  });
+
+  const back: [string, Act, Act][] = [
+    ['the command bar over it closes', (s) => (pressOn(s.own.shell), s.w.openOverlay('new', '', null, 'shell')), (s) => s.w.closeOverlay(undefined, true)],
+    ['the page over it leaves the full screen', (s) => (pressOn(s.tab), s.w.setPageFullScreen(true)), (s) => s.w.setPageFullScreen(false)],
+    ['a popup over it closes', (s) => (pressOn(s.tab), popupOf(s)), (s) => s.w.closeFloating()],
+  ];
+
+  it.each(back)('back into view, without the keyboard: %s', (_what, set, act) => {
+    const s = world();
+    s.tab.page.focus();
+    const box = arming(s);
+    askingBox(s);
+    settle();
+    set(s);
+    settle();
+    expect(box.answers()).toBe(true);
+    act(s);
+    expect(box.answers()).toBe(false);
+    expect(keys.now).not.toBe(s.own.popover.page);
+  });
+
+  it('in sight and left alone, it isn’t made to wait again', () => {
+    const s = world();
+    s.tab.page.focus();
+    askingBox(s);
+    settle();
+    const moves = s.own.popoverMoves;
+    s.cardsOfSize();
+    s.window.emit('focus');
+    s.w.setHiddenPanes(new Set());
+    settle();
+    expect(s.own.popoverMoves).toBe(moves);
+  });
+});
+
+describe('small things about the keyboard (#797)', () => {
+  it('from a tab with a sign-in box to one with a save-password box, which focuses nothing: the new page has the keyboard', () => {
+    const s = world();
+    s.tab.page.focus();
+    askingBox(s);
+    settle();
+    // Browser's order: the tab, then what the popover holds now.
+    s.w.showTabs([s.beside] as unknown as WebContentsView[], 0, null, []);
+    s.w.setPopoverOver(true);
+    s.cardsOfSize();
+    s.w.popoverDoneAsking();
+    settle();
+    expect(keys.now).toBe(s.beside.page);
+  });
+
+  it('a window that’s gone isn’t read for what covers a card: it waits', () => {
+    const s = world();
+    const card = s.ask(s.tab);
+    s.window.isDestroyed = () => true;
+    Object.defineProperty(s.window, 'contentView', {
+      get: () => {
+        throw new TypeError('Object has been destroyed');
+      },
+    });
+    expect(card.waits()).toBe(true);
+    expect((s.w as unknown as { covered(view: unknown): boolean }).covered(card.view)).toBe(true);
+  });
+});
+
+describe('what you type for the assistant never goes to the site as the sidebar slides away (#797)', () => {
+  /** The sidebar hidden, the assistant open on the right, the page with the keyboard; then the sidebar slides out. */
+  async function slidOut() {
+    const s = world();
+    s.w.setSidebar('collapsed', 240);
+    s.w.setAssistant(320, () => undefined, false);
+    await s.w.frameChanged();
+    settle();
+    s.tab.page.focus();
+    s.w.setPeek(true);
+    return s;
+  }
+  const away = (s: Boxed) => {
+    s.tab.page.focus.mockClear();
+    s.w.setPeek(false);
+    settle();
+  };
+  const spots = {
+    'in the assistant': { x: 1_200, y: 400 },
+    'in the toolbar over the page': { x: 700, y: 10 },
+    'in the sidebar': { x: 100, y: 400 },
+    'at the sidebar’s own top': { x: 100, y: 10 },
+    'on the page beside the sidebar': { x: 600, y: 400 },
+  };
+
+  it('the assistant is beside the page', async () => {
+    const s = await slidOut();
+    const page = s.tab.getBounds();
+    expect(page.x + page.width).toBeLessThan(spots['in the assistant'].x);
+    expect(page.y).toBeGreaterThan(spots['in the toolbar over the page'].y);
+  });
+
+  it.each([
+    ['in the assistant', 'shell'],
+    ['in the toolbar over the page', 'shell'],
+    ['in the sidebar', 'tab'],
+    ['at the sidebar’s own top', 'tab'],
+    ['on the page beside the sidebar', 'tab'],
+  ] as const)('a press %s, as it slid out from your page: the keyboard ends with the %s', async (spot, ends) => {
+    const s = await slidOut();
+    pressOn(s.own.shell, spots[spot]);
+    away(s);
+    expect(keys.now).toBe(ends === 'shell' ? s.own.shell.page : s.tab.page);
+    if (ends === 'shell') expect(s.tab.page.focus).not.toHaveBeenCalled();
+  });
+
+  it('a press over Chord’s error in the frame is in what stays', async () => {
+    const s = await slidOut();
+    s.w.setHiddenPanes(new Set([s.tab.page as unknown as WebContents]));
+    pressOn(s.own.shell, { x: 600, y: 400 });
+    s.w.setHiddenPanes(new Set());
+    away(s);
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+
+  it.each([
+    ['the assistant, then the sidebar', ['in the assistant', 'in the sidebar'], 'tab'],
+    ['the sidebar, then the assistant', ['in the sidebar', 'in the assistant'], 'shell'],
+  ] as const)('the latest press counts: %s', async (_what, presses, ends) => {
+    const s = await slidOut();
+    for (const spot of presses) pressOn(s.own.shell, spots[spot]);
+    away(s);
+    expect(keys.now).toBe(ends === 'shell' ? s.own.shell.page : s.tab.page);
+  });
+
+  it('the next time it slides out, an old press in the assistant counts for nothing', async () => {
+    const s = await slidOut();
+    pressOn(s.own.shell, spots['in the assistant']);
+    away(s);
+    pressOn(s.tab);
+    s.w.setPeek(true);
+    pressOn(s.own.shell, spots['in the sidebar']);
+    away(s);
+    expect(keys.now).toBe(s.tab.page);
+  });
+
+  it('nor when a screen reader puts you in it the next time, which sends no press: it ends with the tab', async () => {
+    const s = await slidOut();
+    pressOn(s.own.shell, spots['in the assistant']);
+    away(s);
+    pressOn(s.tab);
+    s.w.setPeek(true);
+    s.own.shell.page.focus();
+    away(s);
+    expect(keys.now).toBe(s.tab.page);
+  });
+
+  it('F6 to Chord’s own while it’s out: the keyboard stays there', async () => {
+    const s = await slidOut();
+    s.w.focusRegion('shell');
+    away(s);
+    expect(keys.now).toBe(s.own.shell.page);
+    expect(s.tab.page.focus).not.toHaveBeenCalled();
+  });
+});
+
+describe('what a row has to notice about the keyboard (#797)', () => {
+  /** A frame snapshot under way, as the window reads it. */
+  function glide(s: Boxed) {
+    const state = { on: false };
+    Object.defineProperty((s.w as unknown as { snapshots: object }).snapshots, 'active', { get: () => state.on, configurable: true });
+    return state;
+  }
+
+  it('another pane’s card with a popup over it isn’t sent the keyboard, though you pressed it before', () => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    const card = s.ask(s.beside);
+    pressOn(card.view);
+    pressOn(s.tab);
+    popupOf(s, { x: 700, y: 40, width: 580, height: 780 });
+    expect(card.waits()).toBe(true);
+    card.view.page.focus.mockClear();
+    s.w.setHiddenPanes(new Set([s.tab.page as unknown as WebContents]));
+    settle();
+    expect(card.view.page.focus).not.toHaveBeenCalled();
+  });
+
+  it('another pane behind Peek isn’t sent the keyboard', () => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    s.w.openPeek(new SimView() as unknown as WebContentsView, info, 0);
+    settle();
+    s.tab.page.focus.mockClear();
+    s.w.focusRegion('page');
+    settle();
+    expect(s.tab.page.focus).not.toHaveBeenCalled();
+  });
+
+  it('a box that asks while a frame’s pictures move comes into sight after, though the last one had been seen', () => {
+    const s = world();
+    s.tab.page.focus();
+    askingBox(s);
+    settle();
+    const moving = glide(s);
+    moving.on = true;
+    s.cardsOfSize(361);
+    s.tab.page.focus();
+    askingBox(s);
+    moving.on = false;
+    s.cardsOfSize(362);
+    settle();
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+
+  it('with every card gone no box asks: what shows next isn’t given the keyboard', () => {
+    const s = world();
+    s.tab.page.focus();
+    askingBox(s);
+    settle();
+    s.w.setPopoverOver(false);
+    s.w.setPopoverSize(0, 0);
+    s.w.setCards(false);
+    settle();
+    expect(keys.now).toBe(s.tab.page);
+    s.cardsOfSize();
+    settle();
+    expect(keys.now).toBe(s.tab.page);
+  });
+
+  it('find asked for before it showed, and you went elsewhere: it comes without the keyboard', () => {
+    const s = world();
+    s.tab.page.focus();
+    s.w.focusPopover('you');
+    pressOn(s.tab);
+    s.cardsOfSize(360, 60);
+    settle();
+    expect(keys.now).toBe(s.tab.page);
+  });
+
+  it('the command bar closed while a frame’s pictures move doesn’t keep the keyboard out of sight', () => {
+    const s = world();
+    s.tab.page.focus();
+    s.w.openOverlay('new', '');
+    const moving = glide(s);
+    moving.on = true;
+    s.w.closeOverlay(undefined, true);
+    settle();
+    expect(keys.now).not.toBe(s.own.overlay.page);
+  });
+
+  it('what a change takes from you while a frame’s pictures move is given back at once', () => {
+    const s = world();
+    s.own.shell.page.focus();
+    const moving = glide(s);
+    moving.on = true;
+    // Lifting Chord's own above the pages puts its view in again, which takes the keyboard from it.
+    s.w.setLifted(true);
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+
+  it('typing in the sidebar while the box is out of sight for a moment: it doesn’t take the keyboard back as it returns', () => {
+    const s = world();
+    s.own.shell.page.focus();
+    askingBox(s);
+    settle();
+    expect(keys.now).toBe(s.own.popover.page);
+    s.w.setPopoverSize(0, 0);
+    settle();
+    // Chord gave it back to where you were, which says nothing about you; what you type does.
+    expect(keys.now).toBe(s.own.shell.page);
+    reaches(s.own.shell.page, { key: 'a' });
+    s.own.popover.page.focus.mockClear();
+    s.cardsOfSize();
+    settle();
+    expect(s.own.popover.page.focus).not.toHaveBeenCalled();
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+
+  it('another tab under the command bar: the keyboard stays in the bar, and the tab has it after', () => {
+    const s = world();
+    s.tab.page.focus();
+    s.w.openOverlay('new', '');
+    s.w.showTabs([s.beside] as unknown as WebContentsView[], 0, null, []);
+    settle();
+    expect(keys.now).toBe(s.own.overlay.page);
+    s.w.closeOverlay(undefined, true);
+    settle();
+    expect(keys.now).toBe(s.beside.page);
+  });
+
+  it.each([
+    ['another pane', (s: Boxed) => (s.beside.page.focus(), s.beside)],
+    ['an extension’s popup', (s: Boxed) => {
+      const popup = popupOf(s);
+      popup.view.page.focus();
+      return popup.view;
+    }],
+  ])('Peek closing by itself leaves you in %s', (_what, go) => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    s.w.openPeek(new SimView() as unknown as WebContentsView, info, 0);
+    settle();
+    const there = go(s);
+    settle();
+    s.w.closePeek();
+    settle();
+    expect(keys.now).toBe(there.page);
+  });
+
+  it('F6 to a box that asks makes it yours: another card left there keeps you once it’s answered', () => {
+    const s = world();
+    s.tab.page.focus();
+    askingBox(s);
+    settle();
+    s.w.focusRegion('popover');
+    s.w.setPopoverOver(false);
+    s.w.popoverDoneAsking();
+    settle();
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+
+  it('a press on Chord’s own as you come back to a window whose sidebar slid away: it keeps the keyboard', () => {
+    const s = world();
+    s.w.setSidebar('collapsed', 240);
+    s.tab.page.focus();
+    s.w.setPeek(true);
+    pressOn(s.own.shell);
+    FakeWindow.focused = null;
+    keys.now = null;
+    s.w.setPeek(false);
+    // The press that brings the window forward is heard before the window's own look.
+    FakeWindow.focused = s.window;
+    pressOn(s.own.shell, { x: 700, y: 10 });
+    s.window.emit('focus');
+    settle();
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+});
+
 describe('the keyboard through whatever happens', () => {
   const STEPS = 60;
   const RUNS = 600;
@@ -1424,6 +2063,22 @@ describe('the keyboard through whatever happens', () => {
     const asks = new Map<SimView, ReturnType<typeof s.ask>>();
     /** A box over the popover: one that asked for the keyboard, or one that only came (save password). */
     let box = false;
+    /** It's one that asked. */
+    let asked = false;
+    /** The box has had the keyboard; and you've since taken it elsewhere yourself. */
+    let had = false;
+    let left = false;
+    /** Its own arming (prompt-keys.ts), hearing from the window; and whether an Enter at a moment Chord gave it the keyboard would have answered. */
+    const arm = arming(s);
+    let early = false;
+    let pressing = false;
+    const popover = s.own.popover.page;
+    const take = popover.focus.getMockImplementation()!;
+    popover.focus.mockImplementation(() => {
+      const before = keys.now;
+      take();
+      if (!pressing && box && before !== popover && keys.now === popover && arm.answers()) early = true;
+    });
     let find = false;
     let peeking = false;
     let shellHad = false;
@@ -1441,13 +2096,21 @@ describe('the keyboard through whatever happens', () => {
     /** Anything you can click moves the keyboard there; a popup you leave closes, as popup.ts has it. */
     const click = (view: SimView) => {
       askedFrom = undefined;
+      pressing = true;
       view.page.focus();
       reaches(view.page, 'mouse');
+      view.page.emit('input-event', {}, { type: 'mouseDown' });
+      pressing = false;
+      if (view === s.own.popover) left = false;
+      else if (view !== popup?.view && had) left = true;
       if (popup?.shown && view !== popup.view) popup.close();
     };
     const comes = (asking: boolean) => {
       box = true;
+      asked = asking;
+      had = left = false;
       find = false;
+      arm.again();
       // Browser's order: it asks for the keyboard before the popover has said its size.
       s.w.setPopoverOver(true);
       if (asking) s.w.focusPopover('ask');
@@ -1475,7 +2138,8 @@ describe('the keyboard through whatever happens', () => {
         ops.push(['a save-password box comes', () => comes(false), (prev) => cardViews().some((view) => view.page === prev) || prev === here?.page || prev === s.own.popover.page]);
       } else {
         ops.push(['the box is answered', () => {
-          box = false;
+          box = had = left = false;
+          arm.again();
           s.w.setPopoverOver(false);
           s.w.setPopoverSize(0, 0);
           s.w.setCards(false);
@@ -1503,7 +2167,20 @@ describe('the keyboard through whatever happens', () => {
             if (popup) popup.close();
             s.w.openOverlay((['new', 'extensions', 'downloads'] as const)[random(3)]!, '', null, keys.now === s.own.shell.page ? 'shell' : 'page');
           }]);
-          if (!box && !find) ops.push(['find', () => ((find = true), (askedFrom = keys.now), s.w.focusPopover('you'), void s.cardsOfSize(360, 60))]);
+          if (!box && !find) ops.push(['find', () => ((find = true), (askedFrom = keys.now), arm.again(), s.w.focusPopover('you'), void s.cardsOfSize(360, 60))]);
+          if (box && !full && shown(s.own.popover) && !s.w.popoverCover()) ops.push(['press in the box', () => click(s.own.popover), () => true]);
+          if (!full) {
+            for (const region of ['page', 'shell', 'popover'] as const) {
+              if (region === 'popover' && !(box && s.w.popoverShown)) continue;
+              ops.push([`F6 to the ${region}`, () => {
+                askedFrom = undefined;
+                s.w.focusRegion(region);
+                // To the page can be to your box, over a page that asks.
+                if (keys.now === s.own.popover.page) left = false;
+                else if (had) left = true;
+              }, () => true]);
+            }
+          }
           // (Nothing of Chord's to press while a page fills the screen.)
           if (!popup && !full) {
             ops.push(['open a popup', () => {
@@ -1600,6 +2277,10 @@ describe('the keyboard through whatever happens', () => {
         const seen = [current(), asks.get(current()!)?.view, s.own.overlay].map((v) => v?.page);
         expect(seen, `the keyboard is with something a full screen hides; ${said()}`).toContain(now);
       }
+      expect(early, `a key as Chord gave the box the keyboard would have answered it; ${said()}`).toBe(false);
+      if (box && now === s.own.popover.page) had = true;
+      // A box you left is never given the keyboard back.
+      if (left && now !== was && now !== restored) expect(now, `a box you left was given the keyboard; ${said()}`).not.toBe(s.own.popover.page);
       const on = current();
       const card = on ? asks.get(on) : undefined;
       if (on && card) {
@@ -1619,7 +2300,7 @@ describe('the keyboard through whatever happens', () => {
       if (mayMove && was && !mayMove(was) && !toFind && !toItsCard) expect(now, `the keyboard was taken from where you type; ${said()}`).toBe(was);
       // A press in the sidebar that has slid in again leaves nothing there (what it had before it came out stays).
       // (In a split, a pane you pressed before is a place of yours too.)
-      if (what === 'the sidebar slides in' && !shellHad && was === s.own.shell.page && box && card && !overlay && !split) expect(now, said()).toBe(s.own.popover.page);
+      if (what === 'the sidebar slides in' && !shellHad && was === s.own.shell.page && box && asked && had && !left && card && !overlay && !split) expect(now, said()).toBe(s.own.popover.page);
     }
   }
 

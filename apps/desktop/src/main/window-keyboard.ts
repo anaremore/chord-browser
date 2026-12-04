@@ -44,6 +44,8 @@ export abstract class WindowKeyboard {
   protected abstract covered(card: View): boolean;
   protected abstract dockedDevtools(i: number): DockedDevtools | null;
   protected abstract lookAtCards(): void;
+  /** The popover's cards wait their moment anew (Popover.tsx): the window counts them as moved, and Browser tells them. */
+  protected abstract popoverMoved(): void;
   abstract closeFloating(): void;
 
   /**
@@ -58,9 +60,15 @@ export abstract class WindowKeyboard {
   protected readonly chosen: WebContents[] = [];
   /** What the change under way sends it to: there if it can be, as the change ends. Nothing is owed after. */
   protected named: WebContents[] = [];
-  /** A box that asks is among the cards, and whether you could see it at the last look: as it comes into sight, it has it. */
+  /**
+   * A box that asks is among the cards, and whether you could see it at the last look: as it comes into sight, it has it.
+   * `boxMet`: it has been in sight since it asked, so going elsewhere leaves it.
+   */
   protected boxAsks = false;
   protected boxSeen = false;
+  private boxMet = false;
+  /** Whether the popover's cards were in sight, nothing over them, at the last look. */
+  private cardsSeen = false;
   /** Find was asked for before its bar was on screen: as it comes, it has the keyboard, unless you've gone elsewhere. */
   protected findComing = false;
   /** How many changes to what's shown are under way: the keyboard is settled once, as the outermost one ends. */
@@ -84,10 +92,35 @@ export abstract class WindowKeyboard {
     this.pagesWatched.add(contents);
     contents.on('focus', () => {
       if (this.settling || this.changing > 0 || this.isParkedOnly(contents) || isAgentInput(contents)) return;
-      if (contents !== pageOf(this.floating?.view)) this.leaveLoadingPopup();
-      this.choose(contents);
+      this.pageTaken(contents);
       this.keysLeftFloating();
     });
+    // A press in a page that has the keyboard already sends no focus.
+    contents.on('input-event', (_event, input) => {
+      if (input.type !== 'mouseDown' || this.isParkedOnly(contents) || isAgentInput(contents)) return;
+      this.pageTaken(contents);
+    });
+  }
+
+  /** You put the keyboard in a page (a pane, Peek, Reader view, developer tools), or in an extension's popup. */
+  private pageTaken(contents: WebContents): void {
+    if (contents !== pageOf(this.floating?.view)) {
+      this.leaveLoadingPopup();
+      this.leaveCards();
+    }
+    this.choose(contents);
+  }
+
+  /**
+   * You've gone elsewhere from the popover's cards: they aren't given the keyboard again until you put it there. Not a
+   * box that asked and hasn't been in sight yet: you can't have left what you never saw. The command bar and an
+   * extension's popup you open from a box aren't elsewhere: you come back from them.
+   */
+  protected leaveCards(): void {
+    if (this.boxAsks && !this.boxMet) return;
+    this.boxAsks = false;
+    const cards = pageOf(this.popover);
+    this.forget((c) => c === cards);
   }
 
   /** A page parked here and not shown (an agent's tab working behind your page). */
@@ -147,7 +180,8 @@ export abstract class WindowKeyboard {
     if (this.placeOf(this.focusedNow()) === null) return;
     const cards = pageOf(this.popover);
     const menu = pageOf(this.menuView);
-    if (cards && this.popover.getVisible() && !cards.isFocused()) this.forget((c) => c === cards);
+    // A box that asks is left only by going elsewhere (leaveCards).
+    if (cards && this.popover.getVisible() && !cards.isFocused() && !this.boxAsks) this.forget((c) => c === cards);
     if (menu && this.menuView?.getVisible() && !menu.isFocused()) this.forget((c) => c === menu);
   }
 
@@ -214,6 +248,7 @@ export abstract class WindowKeyboard {
    */
   settleKeys(): void {
     if (this.changing > 0) return;
+    this.lookForCards();
     const there = !this.window.isDestroyed() && BaseWindow.getFocusedWindow?.() === this.window ? this.there() : null;
     // What the change said is for this settle alone, read before the focus moves: a page taking it can change what's
     // shown there and then (a pane you focus becomes the one you're on), and that change settles inside this one.
@@ -236,6 +271,7 @@ export abstract class WindowKeyboard {
     };
     const popover = pageOf(this.popover);
     const seen = this.boxAsks && (usable('box', there) || usable('find', there));
+    if (seen) this.boxMet = true;
     // What asks comes first, as it comes into sight; then where a command sends it.
     const wanted = [...(seen && !this.boxSeen && popover ? [popover] : []), ...named].flatMap(put);
     // (Out of sight for a frame's glide isn't gone: it doesn't come into sight again after.)
@@ -247,6 +283,8 @@ export abstract class WindowKeyboard {
     if (!target) return;
     if (target === focused) return;
     if (focused && this.isFloating(focused)) this.noteFloatingFocus('leaves', { to: to?.place });
+    // Said before they have it: what you were typing as it moved answers nothing.
+    if (target === popover) this.popoverMoved();
     const outer = this.settling;
     this.settling = true;
     try {
@@ -254,6 +292,13 @@ export abstract class WindowKeyboard {
     } finally {
       this.settling = outer;
     }
+  }
+
+  /** The popover's cards come into view, again or the first time: they wait their moment from now. */
+  private lookForCards(): void {
+    const seen = !this.window.isDestroyed() && this.popover.getVisible() && !this.covered(this.popover);
+    if (seen && !this.cardsSeen) this.popoverMoved();
+    this.cardsSeen = seen;
   }
 
   protected viewFor(to: To<WebContents>): WebContents | null {
@@ -338,6 +383,7 @@ export abstract class WindowKeyboard {
       popover: this.popover.getVisible(),
       popoverKeeps: !mac || this.cardsOwner !== null,
       box: this.popoverOver,
+      boxYours: this.cardsOwner !== null,
       popoverCovered: this.popoverCover() === 'yours',
       barOrFull: (this.overlayVisible && !this.peekOnScreen) || this.pageFullScreen,
       full: this.pageFullScreen && !this.peekOnScreen,
@@ -409,6 +455,7 @@ export abstract class WindowKeyboard {
         this.leaveLoadingPopup();
         this.boxAsks = true;
         this.boxSeen = false;
+        this.boxMet = false;
       }
       this.sendKeys(pageOf(this.popover));
       this.findComing = by === 'you' && !this.popover.getVisible();
@@ -433,7 +480,12 @@ export abstract class WindowKeyboard {
    */
   popoverDoneAsking(): void {
     this.change(() => {
-      if (this.cardsOwner === 'ask') this.forget((c) => c === pageOf(this.popover));
+      if (this.cardsOwner === 'ask') {
+        const cards = pageOf(this.popover);
+        this.forget((c) => c === cards);
+        // What's left in the popover asked for no keyboard (a save-password box): it goes where you'd be without it.
+        if (cards && this.focusedNow() === cards) this.sendKeys(this.chosen[0] ?? this.pageOnScreen());
+      }
       this.boxAsks = false;
     });
   }

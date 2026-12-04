@@ -4,7 +4,7 @@
  *
  * It stays where you type unless that has gone. It's never moved to what you can't see or what has something over it, and
  * never left on, or sent to, a page that's asking while a box of Chord's that takes a secret or a yes of yours is up: what
- * you were typing could end up there.
+ * you were typing could end up there. Nor is it ever given to a box you left (a page could move your keys into it).
  */
 
 /** The places in a window the keyboard can be. */
@@ -41,6 +41,8 @@ export interface There {
   popoverKeeps: boolean;
   /** It holds a box that takes a secret or a yes of yours. */
   box: boolean;
+  /** And that box is yours: it asked for the keyboard and you haven't left it since, or you put it there. */
+  boxYours: boolean;
   /** That page's card lies over the popover, even in part. */
   popoverCovered: boolean;
   /** Something is over the popover and the page: the command bar or a list, or a page filling the screen. */
@@ -66,7 +68,7 @@ export function usable(place: Place, w: There): boolean {
     case 'card':
       return w.asking && !w.cardCovered;
     case 'box':
-      return w.popover && w.box && !w.barOrFull;
+      return w.popover && w.box && w.boxYours && !w.barOrFull;
     case 'find':
       return w.popover && !w.box && !w.popoverCovered && !w.barOrFull;
     case 'popup':
@@ -92,9 +94,9 @@ export function stays(place: Place, w: There): boolean {
   switch (place) {
     case 'page':
       return w.page && !w.asking;
-    // A card that waits drops every key: under a box, they're the box's.
+    // A card that waits drops every key: under a box of yours, they're the box's.
     case 'card':
-      return w.asking && !(w.cardCovered && w.box);
+      return w.asking && !(w.cardCovered && w.box && w.boxYours);
     case 'box':
       return w.popover && w.popoverKeeps && w.box && !w.full;
     case 'find':

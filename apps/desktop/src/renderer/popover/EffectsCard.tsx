@@ -398,7 +398,8 @@ export function EffectsCard({ opened }: { opened: number }) {
   const has = view.css.trim().length > 0 || view.hidden.length > 0 || view.presets.length > 0 || view.assistant.length > 0;
   const togglePreset = (id: EffectPresetId, on: boolean) => run({ do: 'preset', id, on });
   return (
-    <div ref={root} className={`${base.card} ${styles.card}`} role="dialog" aria-labelledby={titleId} tabIndex={-1} onKeyDown={onKeyDown}>
+    // `data-yours`: you opened it and it asks nothing, so its keys never wait (Popover.tsx).
+    <div ref={root} className={`${base.card} ${styles.card}`} role="dialog" aria-labelledby={titleId} tabIndex={-1} onKeyDown={onKeyDown} data-yours>
       <div className={styles.head}>
         <Blend className={styles.glyph} {...ICON} aria-hidden />
         <p id={titleId} className={styles.title}>
