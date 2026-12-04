@@ -227,7 +227,7 @@ const makeDictation = () =>
       choices: () => browser?.openSettings('assistant/dictation'),
       worker: join(app.getAppPath(), 'out/main/speech-model.js'),
       engine: devEnv('CHORD_DICTATION_ENGINE') ?? join(app.getAppPath(), 'out/main/dictation-engine'),
-      microphone: join(app.getAppPath(), 'out/main/dictation-microphone'),
+      microphone: devEnv('CHORD_DICTATION_MICROPHONE') ?? join(app.getAppPath(), 'out/main/dictation-microphone'),
       ...(test && { test: JSON.parse(test) as NonNullable<Parameters<typeof DictationService.make>[0]['test']> }),
     });
     return service;
@@ -509,8 +509,12 @@ function registerIpc(): void {
   });
   handle('nav:command', ({ action }, sender) => {
     // The page itself, behind its reader view if it has one open.
-    const contents = browser!.pageIn(senderWindow(sender));
-    if (!contents) return;
+    const w = senderWindow(sender);
+    const contents = browser!.pageIn(w);
+    if (!contents) {
+      if (action === 'back') browser!.backToSafety(w);
+      return;
+    }
     const history = contents.navigationHistory;
     // The toolbar's buttons: an agent's tab is yours from here (S18 M2e-1), when one moves it.
     if (action === 'back' && history.canGoBack()) {
@@ -696,6 +700,7 @@ function registerIpc(): void {
     const service = await (dictation ??= makeDictation());
     return service?.act(senderWindow(sender).id, action) ?? null;
   });
+  handle('dictation:has', async (times, sender) => (await dictation)?.has(senderWindow(sender).id, times));
   handle('dictation:models', async (_request, sender) => {
     if (!dictationBuilt({ packaged: app.isPackaged })) return null;
     // Settings' own presses, as a shell's: fetching a model takes one.

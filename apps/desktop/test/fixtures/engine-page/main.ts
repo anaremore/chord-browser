@@ -107,6 +107,7 @@ const api = {
         if (talk.signs.at(-1) !== `${place.window} ${sign.is}`) talk.signs.push(`${place.window} ${sign.is}`);
       },
       put: (_place, text) => void talk.words.push(text),
+      coming: () => false,
       takeBack: () => undefined,
       keep: () => undefined,
       lost: () => undefined,

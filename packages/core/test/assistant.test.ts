@@ -329,4 +329,18 @@ describe('citationIsQuoted', () => {
   ])('%j → %s', (before, quoted) => {
     expect(citationIsQuoted(before)).toBe(quoted);
   });
+
+  // #821: a quotation that's only a citation would show a number and no words.
+  it.each([
+    ['', true],
+    ['  ', true],
+    ['[[t1:"one"]] ', true],
+    ['“', true],
+    ['Prices rose 5% ', false],
+    ['Prices rose 5%\n', false],
+    ['[[t1:"one"]] and ', false],
+    ['Gruber called it ', true],
+  ])('in a quotation, %j → %s', (before, quoted) => {
+    expect(citationIsQuoted(before, true)).toBe(quoted);
+  });
 });

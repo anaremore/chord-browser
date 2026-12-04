@@ -12,6 +12,17 @@ export class Drafts {
   texts: Record<string, string> = {};
   private readonly late = new Map<string, (LateWords & { n: number })[]>();
   private n = 0;
+  /** What each chat's text is kept by, by its running name, also once it isn't in memory any more: words that were said there find it. */
+  private readonly keys = new Map<string, string>();
+
+  /** A chat is shown by this name from now on. A chord's new one has another each time, and one text till it gets its id. */
+  called(name: string, key: string): void {
+    this.keys.set(name, key);
+  }
+
+  keyOf(name: string): string | undefined {
+    return this.keys.get(name);
+  }
 
   /** What `dictated` put in this one, for its box. `n` counts up, whatever the chat. */
   lateIn(key: string): (LateWords & { n: number })[] {
@@ -24,11 +35,15 @@ export class Drafts {
     this.texts[key] = text.slice(0, ASSISTANT_DRAFT_MAX);
   }
 
-  /** It was sent: it's no draft any more. Words that came in that moment weren't in it. Whether there was one. */
+  /** It was sent: it's no draft any more. Words that came in that moment weren't in it, and the others are over: a second box that hasn't heard of them doesn't bring them back. Whether there was one. */
   send(key: string, late = Infinity): boolean {
     const had = key in this.texts;
     delete this.texts[key];
-    if (this.lateIn(key).some(({ n }) => n > late)) this.keep(key, '', late);
+    const next = this.lateIn(key).filter(({ n }) => n > late);
+    if (next.length > 0) {
+      this.late.set(key, next);
+      this.keep(key, '', late);
+    } else this.late.delete(key);
     return had;
   }
 
@@ -43,8 +58,9 @@ export class Drafts {
     return over === 0;
   }
 
-  /** A new chat got its id. Whether there was a text. */
+  /** A new chat got its id, by whatever name words were said in it. Whether there was a text. */
   moved(from: string, to: string): boolean {
+    for (const [name, key] of this.keys) if (key === from) this.keys.set(name, to);
     const had = from in this.texts;
     const text = this.texts[from];
     const late = this.late.get(from);
@@ -62,5 +78,6 @@ export class Drafts {
   clear(): void {
     this.texts = {};
     this.late.clear();
+    this.keys.clear();
   }
 }

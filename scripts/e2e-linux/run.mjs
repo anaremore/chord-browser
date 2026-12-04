@@ -145,6 +145,15 @@ export function narrowArgs(name, cpuset, quota) {
 /** The exit code for a run held to a share of a CPU whose tests couldn't be held to it. */
 export const NOT_NARROWED_EXIT = 3;
 
+/** The exit code of a run whose display never started (start-display.sh): no test ran, so it's neither a pass nor a failure. */
+export const NOTHING_TESTED_EXIT = 4;
+
+/** A run's last line. */
+export function lastLine(code) {
+  if (code === NOTHING_TESTED_EXIT) return `Nothing was tested (exit ${code}): the display didn't start. Run it again`;
+  return code === 0 ? 'Passed' : `Failed (exit ${code})`;
+}
+
 /**
  * What a run held to a share of a CPU ends with. Its tests must have run at that share: a `--slow` pass that wasn't
  * slow would be a race hunt's false all-clear. So a narrowing that failed fails the run (its container was stopped
@@ -526,7 +535,7 @@ async function main() {
   removeContainer();
   const outcome = slowOutcome({ wanted, narrowed, failed: narrowFailed, code });
   if (outcome.message) log(outcome.message);
-  log(outcome.code === 0 ? 'Passed' : `Failed (exit ${outcome.code})`);
+  log(lastLine(outcome.code));
   return outcome.code;
 }
 

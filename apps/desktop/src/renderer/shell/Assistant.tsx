@@ -63,7 +63,8 @@ import { DictateButton, DictationLive, DictationLine, LiveText, useDictation } f
 import { boxFor } from './live-words';
 import { useLateWords } from './late-words';
 import { cardWait, forgetCard } from '../shared/card-guard';
-import { replyBlocks, type Block } from './reply-blocks';
+import { readingName } from '../shared/site';
+import { INLINE, replyBlocks, type Block } from './reply-blocks';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
 const ICON = { size: 15, strokeWidth: 1.75 } as const;
@@ -111,14 +112,24 @@ interface Marks {
   makeImage(): ReactNode;
 }
 
-function Inline({ text, onLink, marks }: { text: string; onLink(url: string): void; marks: Marks }) {
+/** `quoting`: the words are in a quotation. */
+function Inline({ text, onLink, marks, quoting }: { text: string; onLink(url: string): void; marks: Marks; quoting: boolean }) {
   const parts: ReactNode[] = [];
-  const pattern = /\[\[(t\d{1,4}):"([^"\]\n]{1,300})"\]\]|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|!?\[([^\]\n]{0,200})\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|(?<![\w./-])((?:[Tt]ab )?(t\d{1,3}))(?![\w-]|\.\w)|(\[\[make-image\]\])/g;
   let last = 0;
-  for (const m of text.matchAll(pattern)) {
+  for (const m of text.matchAll(INLINE)) {
     if (m.index > last) parts.push(text.slice(last, m.index));
     const key = `${m.index}`;
-    if (m[1]) parts.push(<Fragment key={key}>{marks.cite(m[1], m[2]!, citationIsQuoted(text.slice(0, m.index)))}</Fragment>);
+    if (m[1]) parts.push(<Fragment key={key}>{marks.cite(m[1], m[2]!, citationIsQuoted(text.slice(0, m.index), quoting))}</Fragment>);
+    else if (m[12])
+      parts.push(
+        m[14] === '***' ? (
+          <strong key={key}>
+            <em>{m[13]}</em>
+          </strong>
+        ) : (
+          m[12]
+        ),
+      );
     else if (m[10]) parts.push(<Fragment key={key}>{marks.tab(m[10], m[9]!)}</Fragment>);
     else if (m[11]) parts.push(<Fragment key={key}>{marks.makeImage()}</Fragment>);
     else if (m[3]) parts.push(<code key={key}>{m[3].slice(1, -1)}</code>);
@@ -140,9 +151,33 @@ function Inline({ text, onLink, marks }: { text: string; onLink(url: string): vo
   return <>{parts}</>;
 }
 
+/** A table in an answer. One wider than the panel scrolls sideways by itself, takes the keyboard, and is named for it. */
+function AnswerTable({ columns, children }: { columns: number; children: ReactNode }) {
+  const own = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const el = own.current;
+    if (!el) return;
+    const look = () => setScrolls(el.scrollWidth > el.clientWidth);
+    look();
+    // The panel's width changes, and the table's own as it's written. (A page with nothing to watch with looks once.)
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(look);
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    return () => observer.disconnect();
+  }, []);
+  const named = { tabIndex: 0, role: 'group', 'aria-label': `Table, ${columns} ${columns === 1 ? 'column' : 'columns'}, scrolls sideways` };
+  return (
+    <div ref={own} className={styles.table} {...(scrolls ? named : {})}>
+      <table>{children}</table>
+    </div>
+  );
+}
+
 /** A reply's blocks (reply-blocks.ts), each in Chord's own elements. */
-function Blocks({ blocks, onLink, marks }: { blocks: readonly Block[]; onLink(url: string): void; marks: Marks }) {
-  const inline = (text: string) => <Inline text={text} onLink={onLink} marks={marks} />;
+function Blocks({ blocks, onLink, marks, quoting = false }: { blocks: readonly Block[]; onLink(url: string): void; marks: Marks; quoting?: boolean }) {
+  const inline = (text: string) => <Inline text={text} onLink={onLink} marks={marks} quoting={quoting} />;
   return (
     <>
       {blocks.map((block, n) => {
@@ -151,49 +186,53 @@ function Blocks({ blocks, onLink, marks }: { blocks: readonly Block[]; onLink(ur
         if (block.is === 'quote')
           return (
             <blockquote key={n}>
-              <Blocks blocks={block.blocks} onLink={onLink} marks={marks} />
+              <Blocks blocks={block.blocks} onLink={onLink} marks={marks} quoting />
             </blockquote>
           );
         if (block.is === 'table')
           return (
-            <div key={n} className={styles.table}>
-              <table>
-                <thead>
-                  <tr>
-                    {block.head.map((cell, c) => (
-                      <th key={c} scope="col" data-align={block.align[c]}>
+            <AnswerTable key={n} columns={block.head.length}>
+              <thead>
+                <tr>
+                  {block.head.map((cell, c) => (
+                    <th key={c} scope="col" data-align={block.align[c]}>
+                      {inline(cell)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, r) => (
+                  <tr key={r}>
+                    {row.map((cell, c) => (
+                      <td key={c} data-align={block.align[c]}>
                         {inline(cell)}
-                      </th>
+                      </td>
                     ))}
                   </tr>
-                </thead>
-                <tbody>
-                  {block.rows.map((row, r) => (
-                    <tr key={r}>
-                      {row.map((cell, c) => (
-                        <td key={c} data-align={block.align[c]}>
-                          {inline(cell)}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                ))}
+              </tbody>
+            </AnswerTable>
           );
         if (block.is === 'list') {
-          const items = block.items.map((item, m) => (
-            <li key={m}>
-              {inline(item.text)}
-              {item.within.length > 0 && <Blocks blocks={item.within} onLink={onLink} marks={marks} />}
-            </li>
-          ));
-          return block.ordered ? (
-            <ol key={n} start={block.start}>
-              {items}
+          const points = block.items.map(({ mark, blocks: own }, m) => {
+            const [first] = own;
+            const said = first?.is === 'text' ? first.text : null;
+            return (
+              // A number shows as it was written, whatever came before it.
+              <li key={m} {...(mark === null ? {} : { value: Number.parseInt(mark, 10), style: { listStyleType: `"${mark} "` } })}>
+                {said !== null && inline(said)}
+                <Blocks blocks={said === null ? own : own.slice(1)} onLink={onLink} marks={marks} quoting={quoting} />
+              </li>
+            );
+          });
+          const longest = block.items.reduce((most, { mark }) => Math.max(most, mark?.length ?? 0), 0);
+          if (longest === 0) return <ul key={n}>{points}</ul>;
+          return (
+            // Room for the longest, or the first digit of a year is outside the panel.
+            <ol key={n} style={{ paddingInlineStart: `max(var(--space-5), calc(${longest}ch + var(--space-2)))` }}>
+              {points}
             </ol>
-          ) : (
-            <ul key={n}>{items}</ul>
           );
         }
         return (
@@ -211,7 +250,7 @@ function Markdown({ text, writing, onLink, marks }: { text: string; writing: boo
 }
 
 /** A reply: Markdown with numbered citation pills, in the sentence where the assistant quoted a tab. */
-function Reply({ message, onLink, names, offerCodex, text: part, images: withImages = true }: { message: AssistantMessage; onLink(url: string): void; names: AssistantView['tabNames']; offerCodex: boolean; text?: string; images?: boolean }) {
+export function Reply({ message, onLink, names, offerCodex, text: part, images: withImages = true }: { message: AssistantMessage; onLink(url: string): void; names: AssistantView['tabNames']; offerCodex: boolean; text?: string; images?: boolean }) {
   const whole = message.body.role === 'assistant' ? message.body.text : '';
   // Citations are numbered from the whole reply, once, whichever update of it this shows (Claude's review of #190).
   const numbers = useMemo(() => {
@@ -220,7 +259,7 @@ function Reply({ message, onLink, names, offerCodex, text: part, images: withIma
     return map;
   }, [whole]);
   if (message.body.role !== 'assistant') return null;
-  // One update of a long turn (`part`), or the whole reply.
+  // One update of a long turn (`part`), or the whole reply. Only its last update is still being written, which has the images.
   const shown = part ?? message.body.text;
   const citations = message.body.citations;
   const cite: Marks['cite'] = (ref, quote, quoted) => {
@@ -270,7 +309,7 @@ function Reply({ message, onLink, names, offerCodex, text: part, images: withIma
   return (
     <div className={styles.reply}>
       {/* Once there's no offer, its mark goes with the line it took. */}
-      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} writing={message.body.status === 'streaming'} onLink={onLink} marks={{ cite, tab, makeImage }} />
+      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} writing={withImages && message.body.status === 'streaming'} onLink={onLink} marks={{ cite, tab, makeImage }} />
       {(images.length > 0 || making > 0) && (
         <div className={styles.madeImages}>
           {images.map((image) => (
@@ -1021,7 +1060,7 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
         ))}
         {view.attachments.map((a) => (
           <span key={a.nodeId} className={styles.chip} title={chipNote}>
-            <span className={styles.ellipsis}>{a.current ? `Reading ${host(a.url)}` : a.title}</span>
+            <span className={styles.ellipsis}>{a.current ? `Reading ${readingName(a)}` : a.title}</span>
             <button type="button" className={styles.chipX} aria-label={`Don't attach ${a.title}`} onClick={() => act({ do: 'detach', nodeId: a.nodeId })}>
               <X size={11} strokeWidth={2.25} />
             </button>
@@ -1047,7 +1086,7 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
           {view.attachable.filter((t) => !view.attachments.some((a) => a.nodeId === t.nodeId)).length === 0 && (
             <li role="none">
               <span role="menuitem" aria-disabled="true" tabIndex={-1} className={styles.muted}>
-                Every tab here is attached.
+                No other tabs to attach.
               </span>
             </li>
           )}

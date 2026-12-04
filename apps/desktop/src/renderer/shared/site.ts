@@ -50,3 +50,30 @@ export function pageTitle(tab: { url: string; title: string; customTitle: string
   if (!title || title === tab.url || /^[a-z][a-z0-9+.-]*:\/\//i.test(title)) return '';
   return title;
 }
+
+/**
+ * What the assistant's box calls the page it reads: its site, or for a page from this computer, which has none, its title.
+ * Never where it is on the disk: a title that says that (a folder's listing has it) is only *this page*.
+ */
+export function readingName(page: { url: string; title: string }): string {
+  let url: URL;
+  try {
+    url = new URL(page.url);
+  } catch {
+    return 'this page';
+  }
+  if (url.protocol !== 'file:' && url.host) return url.host;
+  const title = pageTitle({ ...page, customTitle: null });
+  if (url.protocol === 'file:') {
+    let path = url.pathname;
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      // (As it's written, then.)
+    }
+    const folder = path.slice(0, path.lastIndexOf('/')).replace(/^\/(?=[a-z]:)/i, '');
+    const said = title.replaceAll('\\', '/').toLowerCase();
+    if (/(^|[^a-z])[a-z]:\//.test(said) || (folder && said.includes(folder.toLowerCase()))) return 'this page';
+  }
+  return title || 'this page';
+}

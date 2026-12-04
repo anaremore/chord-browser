@@ -55,7 +55,9 @@ import {
   type ActionId,
   type ArchiveReason,
   type Effect,
+  IDLE_LIVE,
   type LiveTab,
+  type PageThreat,
   type SavedEffects,
   type NodeId,
   type ProxySettings,
@@ -108,9 +110,10 @@ import { AppLinks, type AppLinksDeps } from './app-links/broker';
 import { handedOver } from './load-gate';
 import type { PermissionBroker } from './permissions';
 import { Previews } from './previews';
+import { unaskedLoad } from './own-loads';
 import { Readers, type ReaderLinkTarget } from './reader/service';
 import type { Verdict } from './safe-browsing/database';
-import { SafeBrowsingGuard } from './safe-browsing/guard';
+import { SafeBrowsingGuard, type GuardDeps } from './safe-browsing/guard';
 import type { ScreenShareBroker } from './screen-share';
 import { type AuthBroker, UpdateUndos } from './http-auth';
 import type { PasskeyBroker } from './passkeys';
@@ -418,21 +421,7 @@ export class Browser {
   constructor(private readonly options: BrowserOptions) {
     this.store = new Store(options.initial);
     setShortcutOverrides(this.store.state.settings.shortcuts);
-    this.safeBrowsing = new SafeBrowsingGuard({
-      stopWaiting: (contents) => void this.tabs.stopWaiting(contents),
-      navigate: (nodeId, url) => this.tabs.navigate(nodeId, url),
-      state: () => this.store.state,
-      dispatch: (command) => this.store.dispatch(command),
-      enabled: () => options.safeBrowsing.enabled(),
-      check: (urls) => options.safeBrowsing.check(urls),
-      isTab: (contents, nodeId) => this.tabs.get(nodeId)?.webContents === contents,
-      contentsOf: (nodeId) => this.tabs.get(nodeId)?.webContents,
-      handOver: (contents, nodeId, url) => this.openFlaggedAsTab(contents, nodeId, url),
-      closeTab: (nodeId) => {
-        const windowId = this.windowShowing(nodeId);
-        if (windowId) this.store.dispatch({ t: 'tab.close', windowId, nodeId });
-      },
-    });
+    this.safeBrowsing = new SafeBrowsingGuard(this.warnings());
     this.effects = new Effects({
       workerPath: options.effects.workerPath,
       saved: options.effects.saved,
@@ -587,7 +576,7 @@ export class Browser {
         contents.on('did-stop-loading', () => this.previews.loaded(nodeId));
         // Whatever a page asked for is denied once it's gone or replaced by another page.
         contents.on('did-start-navigation', (details) => {
-          if (!details.isMainFrame || details.isSameDocument) return;
+          if (!details.isMainFrame || details.isSameDocument || unaskedLoad(contents)) return;
           options.permissions.forgetTab(nodeId);
           options.httpAuth.forgetTab(nodeId);
           options.passkeys.forgetTab(nodeId);
@@ -826,11 +815,7 @@ export class Browser {
       tabs: this.tabs,
       sessionFor: sessionForChord,
       animates: () => motionEnabled(this.store.state.settings, 'commandBar', systemInfo().prefersReducedMotion),
-      adopted: (contents, nodeId) => {
-        this.extensions.tabCreated(contents, nodeId);
-        this.readers.detect(nodeId);
-        this.adoptedAsking(contents);
-      },
+      adopted: (contents, nodeId) => this.pageAdopted(contents, nodeId),
       changed: () => {
         this.syncPopovers();
         // Peek over the assistant's tab: its acting ends at once (Neon's S1, round 2 of #147).
@@ -1483,8 +1468,7 @@ export class Browser {
         case 'view.navigate': {
           // Going between Chord's own page and the web makes a new view; windows showing the tab take it.
           const before = this.tabs.get(effect.nodeId);
-          // Yours (the address bar, a link in reader view, back to the pinned page): GHSA-282j's yourLoadStarts. (Safe
-          // Browsing's Visit anyway goes its own way, never marked: a trip stays, fail closed.)
+          // Yours (the address bar, a link in reader view, back to the pinned page): GHSA-282j's yourLoadStarts.
           this.tabs.navigate(effect.nodeId, effect.url, true);
           const after = this.tabs.get(effect.nodeId);
           if (after && after !== before) {
@@ -1492,6 +1476,10 @@ export class Browser {
           }
           break;
         }
+        case 'view.openOver':
+          this.tabs.openOver(effect.nodeId, effect.url);
+          this.showAgain(effect.nodeId);
+          break;
         case 'view.destroy':
           this.shareLost(effect.nodeId);
           this.histories.forget(effect.nodeId);
@@ -2214,6 +2202,14 @@ export class Browser {
     if (this.store.state.live[nodeId]) this.store.dispatch({ t: 'tab.live', nodeId, live: { asking } });
   }
 
+  /** A floating page (Peek's, a mini window's) is a tab's now. */
+  private pageAdopted(contents: WebContents, nodeId: NodeId): void {
+    this.extensions.tabCreated(contents, nodeId);
+    this.readers.detect(nodeId);
+    this.adoptedAsking(contents);
+    this.safeBrowsing.adopted(contents);
+  }
+
   /** Peek's or a mini window's page is a tab now: if it was asking as it became one, its tab is. */
   private adoptedAsking(contents: WebContents): void {
     if (this.pageDialogs.current(contents)) this.markAsking(contents, true);
@@ -2617,9 +2613,7 @@ export class Browser {
       const view = this.tabs.adopt(nodeId);
       if (view) {
         this.store.dispatch({ t: 'tab.adopt', windowId: w.id, nodeId, chordId, url, title: page.getTitle(), live: liveOf(page), ...(sandbox ? { sandbox } : {}) });
-        this.extensions.tabCreated(page, nodeId);
-        this.readers.detect(nodeId);
-        this.adoptedAsking(page);
+        this.pageAdopted(page, nodeId);
       }
     } else {
       this.tabs.closeFloating(nodeId);
@@ -3097,54 +3091,117 @@ export class Browser {
     w.toast({ id, message, action: { label: 'Restart to update', update: 'restart' } });
   }
 
+  /** What Safe Browsing's warnings need of Chord (safe-browsing/guard.ts). */
+  private warnings(): GuardDeps {
+    return {
+      state: () => this.store.state,
+      dispatch: (command) => this.store.dispatch(command),
+      enabled: () => this.options.safeBrowsing.enabled(),
+      check: (urls) => this.options.safeBrowsing.check(urls),
+      isTab: (contents, nodeId) => this.tabs.get(nodeId)?.webContents === contents,
+      handOver: (contents, nodeId, url) => this.openFlaggedAsTab(contents, nodeId, url),
+      warn: (nodeId, threat, nav) => this.warnOf(nodeId, threat, nav),
+      wake: (nodeId) => this.wakeFromWarning(nodeId),
+      before: (nodeId) => this.tabs.history(nodeId),
+      madeBy,
+      pageOf: (frame) => webContents.fromFrame(frame),
+      sessionOf: (nodeId) => {
+        const node = nodeOf(this.store.state, nodeId);
+        return node ? this.options.profileSession(this.store.state.chords[node.chordId]?.profileId ?? 'default') : null;
+      },
+      closeTab: (nodeId) => {
+        const windowId = this.windowShowing(nodeId);
+        if (windowId) this.store.dispatch({ t: 'tab.close', windowId, nodeId });
+      },
+    };
+  }
+
   /**
    * Safe Browsing flagged a page that isn't a tab's (Peek's, a mini window's,
    * or a popup): it closes, and the address opens as a tab, where the frame
    * shows the warning with its ways out. Peek and popups open beside the tab
    * they came from; a mini window's goes to the normal window used last.
    */
-  private openFlaggedAsTab(contents: WebContents, nodeId: NodeId, url: string): void {
+  private openFlaggedAsTab(contents: WebContents, nodeId: NodeId, url: string): boolean {
     const peeking = this.peeks.windowOf(nodeId);
+    // Only a popup has a window of its own: what Electron says is any other page's window can be Chord's.
+    if (this.popupOpener.has(contents)) {
+      // Closed whatever its page says.
+      BrowserWindow.fromWebContents(contents)?.destroy();
+      const windowId = this.windowShowing(nodeId) ?? peeking;
+      if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url });
+      return true;
+    }
     const peekWindow = peeking ? this.windows.get(peeking) : undefined;
     if (peekWindow) {
       // A popup's page in Peek (#606, SF2): its tab keeps its mark, so it's Chord's frame, never a fresh page.
       const sandbox = this.tabs.floatingSandbox(nodeId);
       this.peeks.close(peekWindow);
       this.store.dispatch({ t: 'tab.open', windowId: peekWindow.id, url, ...(sandbox ? { sandbox } : {}) });
-      return;
+      return true;
     }
     const mini = this.minis.forContents(contents);
     if (mini) {
       // A mini window showing a popup's page (#613 r1): its tab keeps the mark, read before the window closes.
       const sandbox = this.tabs.floatingSandbox(nodeId);
-      mini.window.close();
+      // First the window it goes to: if the mini window is the only one, Chord would quit with it.
       const w = this.normalWindowForLinks();
+      mini.window.close();
       if (w) {
         this.store.dispatch({ t: 'tab.open', windowId: w.id, url, ...(sandbox ? { sandbox } : {}) });
         w.window.focus();
       }
-      return;
+      return true;
     }
-    if (this.tabs.get(nodeId)?.webContents === contents) return;
-    BrowserWindow.fromWebContents(contents)?.close();
-    const windowId = this.windowShowing(nodeId);
-    if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url });
+    return false;
+  }
+
+  /** Safe Browsing's warning: the tab's page closes with what it was doing, and its frame says why. The tab goes by the page before it, if there's one. */
+  private warnOf(nodeId: NodeId, threat: PageThreat, nav: NavState | null): void {
+    const agent = this.store.state.live[nodeId]?.agent ?? null;
+    // First the warning, so nothing makes the tab another page (tabs.ensure).
+    this.store.dispatch({ t: 'tab.live', nodeId, live: { ...IDLE_LIVE, agent, asking: false, waitingForSession: false, canGoBack: nav !== null, threat } });
+    const before = nav?.entries[nav.index];
+    this.store.dispatch({ t: 'tab.updated', nodeId, url: before?.url ?? threat.url, title: before?.title ?? hostOf(threat.url) ?? threat.url, favicon: null });
+    this.tabs.warned(nodeId, nav);
+    this.histories.touch(nodeId, true);
+    this.showAgain(nodeId);
+  }
+
+  private wakeFromWarning(nodeId: NodeId): void {
+    this.store.dispatch({ t: 'tab.live', nodeId, live: { threat: null, loading: true } });
+    this.showAgain(nodeId);
+  }
+
+  /** A tab's page went, or is to come, where it's on screen. */
+  private showAgain(nodeId: NodeId): void {
+    for (const w of this.windows.values()) if (shownTabs(this.store.state, w.id).includes(nodeId)) this.showPanes(w);
+    // One that was shared, out of sight.
+    this.syncParking();
+    this.syncPopovers();
   }
 
   /** The warning's buttons, for a tab the sender's window shows. */
   safeBrowsingAction(sender: WebContents, nodeId: NodeId, action: 'back' | 'proceed'): void {
     const w = this.windowFor(sender);
-    if (!w || !shownTabs(this.store.state, w.id).includes(nodeId)) return;
-    // Back to safety or Visit anyway: an agent's tab is yours from here (S18 M2e-1). Back moves the page only while it's
-    // still on the flagged page itself (guard.ts' back); otherwise it only takes the warning down (Neon's round 2 S3).
-    const page = pageOf(this.tabs.get(nodeId));
+    if (w && shownTabs(this.store.state, w.id).includes(nodeId)) this.answerWarning(nodeId, action);
+  }
+
+  /** Back, where there's a warning instead of a page: Back to safety, if there's a page before it. */
+  backToSafety(w: AppWindow): void {
+    const nodeId = activeTabId(this.store.state, w.id);
+    const live = nodeId ? this.store.state.live[nodeId] : undefined;
+    if (nodeId && live?.threat && live.canGoBack) this.answerWarning(nodeId, 'back');
+  }
+
+  private answerWarning(nodeId: NodeId, action: 'back' | 'proceed'): void {
     const threat = this.store.state.live[nodeId]?.threat;
-    if (page && threat) {
-      const onFlagged = page.getURL().split('#')[0] === threat.url.split('#')[0] && !threat.frameUrl;
-      this.userNavigates?.(page, action === 'proceed' ? { url: threat.url } : onFlagged ? 'back' : 'stay');
-    }
+    if (!threat) return;
     if (action === 'back') this.safeBrowsing.back(nodeId);
     else this.safeBrowsing.proceed(nodeId);
+    // An agent's tab is yours from here (S18 M2e-1), with its new page.
+    const page = pageOf(this.tabs.get(nodeId));
+    if (page) this.userNavigates?.(page, action === 'proceed' ? { url: threat.url } : 'stay');
   }
 
   /** A download Safe Browsing holds: the downloads panel opens where it started, so you can keep or delete it. */
@@ -3447,7 +3504,8 @@ export class Browser {
         if (pageContents) this.reloadPage(pageContents, { ignoreCache: true });
         return true;
       case 'nav.back':
-        if (pageContents?.navigationHistory.canGoBack()) this.goPage(pageContents, 'back');
+        if (!pageContents) this.backToSafety(w);
+        else if (pageContents.navigationHistory.canGoBack()) this.goPage(pageContents, 'back');
         return true;
       case 'nav.forward':
         if (pageContents?.navigationHistory.canGoForward()) this.goPage(pageContents, 'forward');

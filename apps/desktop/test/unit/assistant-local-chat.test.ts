@@ -164,14 +164,18 @@ function setup(saved: { thread: AssistantThread; messages: AssistantMessage[] }[
   const of = (p: string) => (made as Fake[]).filter((s) => s.provider === p);
   /** Everything a cloud app was ever given. */
   const cloud = () => [...of('claude'), ...of('codex')].flatMap((s) => [...s.sent, s.resumeId ?? '']).join('\n');
-  const answer = async (p: string, text: string, status = 'done') => {
+  /** The app's answer and the end of its turn, with no wait for what Chord then does. */
+  const say = (p: string, text: string, status = 'done') => {
     const s = of(p).at(-1)!;
     s.events.onText(text);
     s.busy = false;
     s.events.onTurnEnd({ status, ...(status === 'error' ? { error: { kind: 'other', message: 'no' } } : {}) });
+  };
+  const answer = async (p: string, text: string, status = 'done') => {
+    say(p, text, status);
     await settle();
   };
-  return { store, threads, extra, start, of, cloud, answer };
+  return { store, threads, extra, start, of, cloud, say, answer };
 }
 /** Every service a test started, for `settle` to ask. */
 const started: { threads: Map<string, { thread: { id: string } | null; sending: boolean; streaming: unknown; queue: string[] }>; live: Map<string, { session: { busy: boolean } }> }[] = [];
@@ -582,6 +586,50 @@ describe('one card for one read of a long page', () => {
     t.store.dispatch({ t: 'tab.updated', nodeId: onScreen, url: 'https://elsewhere.example/' });
     await read(tab, true);
     expect(ran.map((r) => r.asks)).toEqual([true, true, false, false, true, true, true, true, true, true, true]);
+  });
+});
+
+describe('a tab with no page in it (#818)', () => {
+  it.each([
+    ['couldn’t be loaded', { error: { code: -105, url: 'https://on-screen.example/' } }, { error: null }],
+    ['crashed', { crashed: true }, { crashed: false }],
+    ['may be dangerous (Safe Browsing)', { threat: { kind: 'phishing', url: 'https://on-screen.example/', frameUrl: null } }, { threat: null }],
+    ['can’t be opened with its sandbox', { sandboxBlocked: true }, { sandboxBlocked: false }],
+  ])('one that %s isn’t read, offered or sent, on screen or added; it’s back as its page is', async (_what, gone, back) => {
+    const t = setup();
+    const app = t.start();
+    await app.inner.opened;
+    const onScreen = t.store.state.windows['w1']!.activeTab['c1']!;
+    const reading = async () => (await app.view()).attachments.map((a) => a.nodeId);
+    const offered = async () => (await app.view()).attachable.map((a) => a.nodeId);
+    await app.act({ do: 'attach', nodeId: t.extra });
+    expect(await reading()).toEqual([onScreen, t.extra]);
+
+    let pushes = 0;
+    (app.service as unknown as { schedulePush(): void }).schedulePush = () => void pushes++;
+    const pushed = (live: object, nodeId: string) => {
+      pushes = 0;
+      t.store.dispatch({ t: 'tab.live', nodeId, live });
+      return pushes > 0;
+    };
+    expect(pushed(gone, onScreen)).toBe(true);
+    expect(await reading()).toEqual([t.extra]);
+    expect(await offered()).toEqual([t.extra]);
+    expect(pushed(gone, t.extra)).toBe(true);
+    expect(await reading()).toEqual([]);
+    expect(await offered()).toEqual([]);
+    // What else changes in a tab all the time isn't the box's.
+    expect(pushed({ loading: true }, onScreen)).toBe(false);
+    expect(pushed({ loading: false }, onScreen)).toBe(false);
+    expect(pushed({ audible: true }, onScreen)).toBe(false);
+    await app.act({ do: 'send', text: 'What did you say before?' });
+    await settle();
+    expect(t.of('ollama')[0]!.sent.join()).toContain('What did you say before?');
+    expect(t.of('ollama')[0]!.sent.join()).not.toContain('.example');
+    await t.answer('ollama', 'This.');
+
+    expect(pushed(back, onScreen)).toBe(true);
+    expect(await reading()).toEqual([onScreen]);
   });
 });
 
@@ -1035,11 +1083,18 @@ describe('an import (or its Undo) while chats are open (#772)', () => {
     // The second's answer is being saved as another import lands: the third waits its turn, and is sent.
     let next = () => {};
     const saving = new Promise<void>((r) => (next = r));
+    let asked = () => {};
+    const underWay = new Promise<void>((r) => (asked = r));
     own.persistence.assistant = async (op) => {
-      if (op.op === 'saveMessage' && op.message!.body.role === 'assistant') await saving;
+      if (op.op === 'saveMessage' && op.message!.body.role === 'assistant') {
+        asked();
+        await saving;
+      }
       return real(op);
     };
-    await t.answer(provider, 'Two.');
+    // Not `answer`: its wait for rest can't end while the save is held, and so ran to its cap, 4.6 s on Windows.
+    t.say(provider, 'Two.');
+    await underWay;
     await app.service.importChanged();
     next();
     own.persistence.assistant = real;
@@ -1496,8 +1551,13 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
     await app.act({ do: 'send', text: 'Two', threadId: (await app.view()).chat });
     await settle();
     says(c, 'five');
-    // (What came just before that is still the box's to hear.)
-    expect(await app.view()).toMatchObject({ thread: { id: expect.any(String) as string }, draft: 'five', late: [{ text: 'four' }, { text: 'five' }] });
+    // (The one that came before that went with the message.)
+    expect(await app.view()).toMatchObject({ thread: { id: expect.any(String) as string }, draft: 'five', late: [{ text: 'five' }] });
+    // Said in it by the name it had first: it's the same chat, and the chord's next new one has nothing of it (Opus's B1).
+    says(b, 'six');
+    expect((await app.view()).draft).toBe('five six');
+    await app.act({ do: 'new' });
+    expect(await app.view()).toMatchObject({ draft: '', late: [] });
     // One that's deleted has none; nor has one nobody knows.
     await app.act({ do: 'delete', threadId: id });
     says(a, 'nobody’s');
@@ -1530,6 +1590,32 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
       comes: (text: string, was = '') => app.service.dictated(name, { was, text }),
     };
   };
+
+  it('words come, and every window hears of them, and they’re there after a restart', async () => {
+    const b = await box();
+    await b.save('Typed', 0);
+    const push = vi.spyOn(b.app.service as unknown as { schedulePush(): void }, 'schedulePush');
+    b.comes('and said');
+    expect(push).toHaveBeenCalledOnce();
+    await vi.waitFor(async () => {
+      const next = b.t.start();
+      await next.inner.opened;
+      expect((await next.view()).draft).toBe('Typed and said');
+    });
+  });
+
+  it('a message sent a moment after its chat was left stays there, with the words that came meanwhile, once', async () => {
+    const b = await box();
+    await b.send('One', 0);
+    await b.t.answer('ollama', 'Yes.');
+    const id = (await b.app.view()).thread!.id!;
+    b.comes('late');
+    await b.app.act({ do: 'new' });
+    // The box hadn't heard of them.
+    await b.app.act({ do: 'send', text: 'Typed', threadId: id, late: 0 });
+    await b.app.act({ do: 'open', threadId: id });
+    expect(await b.draft()).toBe('Typed late');
+  });
 
   it('you dictate again before the first words are there: they stay, whatever the box saves, and once', async () => {
     const b = await box();
@@ -1573,7 +1659,10 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
     b.comes('All of it');
     await b.send('Next', 0);
     expect(await b.draft()).toBe('All of it');
-    await b.send('All of it', await b.seen());
+    // It's the new chat's first message, so it has its id now: a box that still hasn't heard of them doesn't lose them.
+    await b.save('And', 0);
+    expect(await b.draft()).toBe('And All of it');
+    await b.send('And All of it', await b.seen());
     expect(await b.draft()).toBe('');
   });
 

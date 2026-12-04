@@ -14,6 +14,7 @@ import { toWindowRect, type AppWindow, type FloatingView } from '../window';
 import { POPUP_MAX, popupPosition, popupSize } from './geometry';
 import { openableFrom } from './links';
 import { parseSizeMessage, SIZER_SCRIPT, SIZER_WORLD } from './sizer';
+import { onlyOwnLoads } from '../own-loads';
 import { pageOf } from '../view-page';
 
 export interface ExtensionPopupOptions {
@@ -63,6 +64,8 @@ export class ExtensionPopup implements FloatingView {
     host.showFloating(this);
 
     const contents = this.view.webContents;
+    // No other extension sends it anywhere (own-loads.ts).
+    onlyOwnLoads(contents, { on: () => !contents.isDevToolsOpened() });
     // The page's size, from the sizer in Chord's own isolated world (see sizer.ts for why).
     contents.on('dom-ready', () => {
       void contents.executeJavaScriptInIsolatedWorld(SIZER_WORLD, [{ code: SIZER_SCRIPT }]).catch(() => undefined);

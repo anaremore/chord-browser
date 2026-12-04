@@ -1943,6 +1943,8 @@ export const invokeChannels = {
   'assistant:view': { roles: ['shell'], request: z.void(), response: z.custom<AssistantView>() },
   'assistant:do': { roles: ['shell'], request: AssistantAction, response: z.void() },
   /** The message box's microphone (S21, main/dictation). Starting one takes a press of yours that main heard itself. */
+  /** The box has saved its text with the first so many words that came as you talk. */
+  'dictation:has': { roles: ['shell'], request: z.number().int().nonnegative(), response: z.void() },
   'dictation:do': { roles: ['shell'], request: z.enum(DICTATION_ACTIONS), response: z.enum(['started', 'busy', 'no', 'model']).nullable() },
   /** The speech models, for the box's card and Settings. Null in a build without dictation. */
   'dictation:models': { roles: ['shell', 'internal'], request: z.void(), response: z.custom<SpeechModelsView | null>() },
@@ -2480,6 +2482,8 @@ export interface ShellApi {
   dictation: {
     /** `model`: there's none here yet. */
     act(action: DictationAction): Promise<'started' | 'busy' | 'no' | 'model' | null>;
+    /** It has saved the first `times` words that came as you talk. After the save itself: it goes the same way. */
+    has(times: number): Promise<void>;
     onSign(listener: (sign: DictationSign) => void): () => void;
     onWords(listener: (words: { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean }) => void): () => void;
     models: SpeechModelsApi;

@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const devtoolsPages = vi.hoisted(() => new Map<string, object>());
 vi.mock('electron', () => ({ webContents: { fromDevToolsTargetId: (id: string) => devtoolsPages.get(id) } }));
 const watch = await import('../../src/main/control/user-watch');
-const { reachReady, setReachGroup } = await import('../../src/main/control/reach');
+const { navigationCame, navigationStarted, reachReady, reachSettled, setReachGroup } = await import('../../src/main/control/reach');
 await reachReady();
 setReachGroup(() => []);
 const { TAIL_MS, endUserLease } = watch;
@@ -32,7 +32,7 @@ interface TabOptions {
   /** Stopped service workers (their versions), and their registrations' scopes. */
   stopped?: Version[];
   scopes?: Record<string, string>;
-  /** Commands that fail: by method, or `method@target` for an attach. */
+  /** Commands that fail: by method, or `method@target` for an attach, or on that target's session. */
   fail?: Set<string>;
   /** #665 r2: commands held back (`method@session`) until the test lets them go. */
   wait?: Map<string, Promise<void>>;
@@ -73,7 +73,7 @@ function yourTab({ targets = [], stopped = [], scopes = {}, fail = new Set(), wa
     sendCommand: async (method: string, params: Record<string, unknown> = {}, session?: string) => {
       sent.push({ method, params, session });
       if (method === 'ServiceWorker.disable') serviceWorkerOn = false;
-      if (fail.has(method) || fail.has(`${method}@${String(params['targetId'] ?? session ?? '')}`)) throw new Error(`${method} failed`);
+      if (fail.has(method) || fail.has(`${method}@${String(params['targetId'] ?? session ?? '')}`) || fail.has(`${method}@${sessions.get(session ?? '')}`)) throw new Error(`${method} failed`);
       const held = wait.get(`${method}@${session ?? ''}`);
       if (held) await held;
       if (method === 'Network.setBlockedURLs' && slowBlocks) return new Promise<void>((done, refuse) => slow.push({ urls: params['urls'], session, answer: (ok) => (ok ? done() : refuse(new Error('timed out'))) }));
@@ -147,7 +147,7 @@ function member(t: ReturnType<typeof yourTab>, id = 'member-page') {
 }
 
 /** #635: the members' close hold, as the lease hands it (a fixed token and key; never said here). */
-const CLOSE_DEPS = { closeTokenOf: () => '0123456789abcdef0123456789abcdef', closeKey: 'aaaaaaaa', closeFar: () => Date.now() + 6000, closeNow: () => Date.now() + 6000, closeHeld: () => undefined };
+const CLOSE_DEPS = { late: () => false, closeTokenOf: () => '0123456789abcdef0123456789abcdef', closeKey: 'aaaaaaaa', closeFar: () => Date.now() + 6000, closeNow: () => Date.now() + 6000, closeHeld: () => undefined };
 
 describe('The acted tab’s sites’ background workers (#608)', () => {
   it('which are taken: its sites’ web workers in its context, a blob: one by its creator’s site; never another site’s (a blob: of it too), another context’s, an extension’s, a data: one, or Chord’s own', async () => {
@@ -512,9 +512,9 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, ask: (_s: string[], _w: unknown, _sig: AbortSignal, _g?: string, by?: string) => (asked.push(by), new Promise<'deny'>((done) => (answered = done))) });
     expect(action.begun).toBe('on');
     const page = t.sessionOf('member-page')!;
-    // #635: then its own close held as the tab's (row 2's set: no Page.enable; Runtime, the binding before the script,
-    // then this lease's deadline), and moved far again as the action begins.
-    expect(t.on(page).slice(0, 6)).toEqual(['Fetch.enable', 'Target.setAutoAttach', 'Runtime.enable', 'Runtime.addBinding', 'Page.addScriptToEvaluateOnNewDocument', 'Page.addScriptToEvaluateOnNewDocument']);
+    // #635: then its own close held as the tab's (Runtime, the binding before the script, then this lease's deadline),
+    // and moved far again as the action begins.
+    expect(t.on(page).slice(0, 7)).toEqual(['Fetch.enable', 'Page.enable', 'Target.setAutoAttach', 'Runtime.enable', 'Runtime.addBinding', 'Page.addScriptToEvaluateOnNewDocument', 'Page.addScriptToEvaluateOnNewDocument']);
     expect(t.on(t.sessionOf('memsw'))).toEqual(['Fetch.enable']);
     t.paused(page, 'kid');
     await vi.advanceTimersByTimeAsync(0);
@@ -526,7 +526,7 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     expect(t.answer('kid')).toBe('Fetch.failRequest');
     t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'mf', targetInfo: { targetId: 'mf-t', type: 'iframe', url: 'https://ads.example/' }, waitingForDebugger: true }, page);
     await vi.advanceTimersByTimeAsync(0);
-    expect(t.on('mf')).toEqual(['Fetch.enable', 'Target.setAutoAttach', 'Runtime.runIfWaitingForDebugger']);
+    expect(t.on('mf')).toEqual(['Fetch.enable', 'Page.enable', 'Target.setAutoAttach', 'Runtime.runIfWaitingForDebugger']);
     t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'mw', targetInfo: { targetId: 'mw-t', type: 'worker', url: 'https://code.example/w.js' }, waitingForDebugger: true }, page);
     await vi.advanceTimersByTimeAsync(0);
     expect(t.on('mw')).toEqual(['Runtime.runIfWaitingForDebugger']);
@@ -700,7 +700,7 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     watch.userTabGroupJoined(page as unknown as WebContents);
     await vi.advanceTimersByTimeAsync(0);
     const session = t.sessionOf('member-page')!;
-    expect(t.on(session).slice(0, 3)).toEqual(['Fetch.enable', 'Target.setAutoAttach', 'Runtime.enable']);
+    expect(t.on(session).slice(0, 4)).toEqual(['Fetch.enable', 'Page.enable', 'Target.setAutoAttach', 'Runtime.enable']);
     expect((await watch.beginUserAction(t.contents, 'chat:1', t.deps)).begun).toBe('on');
     endUserLease(t.contents);
     await vi.advanceTimersByTimeAsync(10);
@@ -774,6 +774,8 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
       if (how === 'its close') page.emit('close');
       else watch.userTabMemberGoing(page as unknown as WebContents);
       expect([t.answer('kid'), t.answer('kidframe'), t.answer('own')], how).toEqual(['Fetch.failRequest', 'Fetch.failRequest', 'held']);
+      // Its own going is said by nothing: never as a frame's.
+      expect(t.notes, how).toEqual([]);
       endUserLease(t.contents);
     }
   });
@@ -902,6 +904,418 @@ describe('The acted tab’s sites’ background workers (#608)', () => {
     } finally {
       endUserLease(t.contents);
     }
+  });
+});
+
+describe('A frame of a window of the group goes while what it sends is held', () => {
+  /** A member with two frames (`mf`, and `mg` inside it) and a dedicated worker, while an action runs. */
+  async function held(o: { loading?: boolean; starts?: number; fail?: Set<string>; wait?: Map<string, Promise<void>> } = {}) {
+    vi.useFakeTimers();
+    const t = yourTab({ fail: o.fail, wait: o.wait });
+    const page = member(t);
+    const loads = { now: Boolean(o.loading) };
+    Object.assign(page, { isLoading: () => loads.now });
+    // Heard of from its start, as every page is (tabs.ts): so many navigations under way.
+    if (o.starts !== undefined) {
+      reachSettled(page as unknown as WebContents);
+      for (let i = 0; i < o.starts; i++) navigationStarted(page as unknown as WebContents);
+    }
+    const seen: unknown[][] = [];
+    const cards: AbortSignal[] = [];
+    const action = await watch.beginUserAction(t.contents, 'chat:1', { ...t.deps, note: (...args: unknown[]) => void seen.push(args), ask: (_s: string[], _w: unknown, signal: AbortSignal) => (cards.push(signal), new Promise<'deny'>(() => undefined)) });
+    const root = t.sessionOf('member-page')!;
+    const say = (method: string, params: object, session?: string) => t.debug.emit('message', {}, method, params, session);
+    const attach = (sessionId: string, under: string, type = 'iframe', waitingForDebugger = true) => say('Target.attachedToTarget', { sessionId, targetInfo: { targetId: `${sessionId}-t`, type, url: 'https://ads.example/' }, waitingForDebugger }, under);
+    attach('mf', root);
+    attach('mg', 'mf');
+    attach('mw', root, 'worker');
+    await vi.advanceTimersByTimeAsync(0);
+    const hold = async () => {
+      for (const [session, id] of [[root, 'page'], ['mf', 'frame'], ['mg', 'inner'], [undefined, 'own']] as const) t.paused(session, id);
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    const answers = () => ['page', 'frame', 'inner', 'own'].map((id) => t.answer(id) === 'held');
+    const end = async () => {
+      action.end();
+      endUserLease(t.contents);
+      await vi.advanceTimersByTimeAsync(20);
+    };
+    return { t, page, root, seen, cards, say, attach, hold, answers, action, loads, end };
+  }
+  const STARTS = { navigationType: 'differentDocument', loaderId: 'L1' };
+
+  it.each([
+    ['it’s removed', (h) => h.say('Page.frameDetached', { frameId: 'mf-t', reason: 'remove' }, h.root), [true, false, false, true]],
+    ['one inside it is removed', (h) => h.say('Page.frameDetached', { frameId: 'mg-t', reason: 'remove' }, 'mf'), [true, true, false, true]],
+    ['it starts to navigate', (h) => h.say('Page.frameStartedNavigating', { frameId: 'mf-t', ...STARTS }, 'mf'), [true, false, false, true]],
+    ['its window’s page starts to navigate', (h) => h.say('Page.frameStartedNavigating', { frameId: 'member-page', ...STARTS }, h.root), [true, false, false, true]],
+    ['its window’s page commits another document', (h) => h.say('Page.frameNavigated', { frame: { id: 'member-page', loaderId: 'L1' } }, h.root), [true, false, false, true]],
+    // Not going: a swap (the new session has that frame id), a move inside its document, the acted tab's own top.
+    ['it swaps process', (h) => h.say('Page.frameDetached', { frameId: 'mf-t', reason: 'swap' }, h.root), [true, true, true, true]],
+    ['it moves inside its document', (h) => h.say('Page.frameStartedNavigating', { frameId: 'mf-t', navigationType: 'sameDocument' }, 'mf'), [true, true, true, true]],
+    ['the acted tab’s page starts to navigate', (h) => h.say('Page.frameStartedNavigating', { frameId: 'the-page', ...STARTS }), [true, true, true, true]],
+  ] as [string, (h: Awaited<ReturnType<typeof held>>) => unknown, boolean[]][])('%s: what’s held from it, and from what’s inside it, fails at once; nothing else does', async (_what, go, left) => {
+    const h = await held();
+    await h.hold();
+    expect(h.answers()).toEqual([true, true, true, true]);
+    go(h);
+    expect(h.answers()).toEqual(left);
+    // Said, once for what fell together, as that window's (the private rule reads its page).
+    const fell = left.includes(false);
+    expect(h.seen.filter((a) => a[0] === 'memberFrame')).toEqual(fell ? [['memberFrame', '', 'https://code.example/', h.page]] : []);
+    expect(h.seen.filter((a) => a[0] === 'frameGone')).toEqual([]);
+    await h.end();
+  });
+
+  it('the card about it alone comes down, so no answer can send it', async () => {
+    const h = await held();
+    h.action.end();
+    h.t.paused('mf', 'frame');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.cards).toHaveLength(1);
+    h.say('Page.frameDetached', { frameId: 'mf-t', reason: 'remove' }, h.root);
+    expect([h.cards[0]!.aborted, h.t.answer('frame')]).toEqual([true, 'Fetch.failRequest']);
+    await h.end();
+  });
+
+  it('while it’s on its way, what it sends fails with no card; once it’s there, it’s asked about again. Its own form is the navigation, asked as ever', async () => {
+    const h = await held();
+    h.say('Page.frameStartedNavigating', { frameId: 'mf-t', ...STARTS }, 'mf');
+    h.t.paused('mf', 'going');
+    h.t.paused('mg', 'under');
+    h.t.paused(h.root, 'page');
+    expect(['going', 'under', 'page'].map(h.t.answer)).toEqual(['Fetch.failRequest', 'Fetch.failRequest', 'held']);
+    expect(h.seen).toEqual([1, 2].map(() => ['memberFrame', '', 'https://code.example/', h.page]));
+    h.t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId: 'form', frameId: 'mf-t', request: { method: 'POST', url: 'https://game.example/order' }, resourceType: 'Document' }, 'mf');
+    expect(h.t.answer('form')).toBe('held');
+    h.say('Page.frameNavigated', { frame: { id: 'mf-t', loaderId: 'L1' } }, 'mf');
+    h.t.paused('mf', 'there');
+    h.t.paused('mg', 'old');
+    expect(['there', 'old'].map(h.t.answer)).toEqual(['held', 'Fetch.failRequest']);
+    await h.end();
+  });
+
+  it('a window loading as it’s taken on: every frame of it is going until it stops loading, and no longer', async () => {
+    const h = await held({ loading: true });
+    h.t.paused('mf', 'early');
+    expect(h.t.answer('early')).toBe('Fetch.failRequest');
+    // Another load is under way by the time the word comes: not yet, though the count is cleared first (tabs.ts).
+    reachSettled(h.page as unknown as WebContents);
+    h.page.emit('did-stop-loading');
+    h.t.paused('mf', 'still');
+    expect(h.t.answer('still')).toBe('Fetch.failRequest');
+    h.loads.now = false;
+    h.page.emit('did-stop-loading');
+    h.t.paused('mf', 'late');
+    expect(h.t.answer('late')).toBe('held');
+    await h.end();
+    expect([h.page.listenerCount('did-stop-loading'), h.page.listenerCount('close')]).toEqual([0, 0]);
+  });
+
+  it('a window that’s still loading, with nothing on its way: its frames are asked about. With something, not until that has come', async () => {
+    const came = (h: Awaited<ReturnType<typeof held>>) => {
+      navigationCame(h.page as unknown as WebContents);
+      h.page.emit('did-frame-navigate');
+    };
+    const answer = (h: Awaited<ReturnType<typeof held>>, id: string) => (h.t.paused('mf', id), h.t.answer(id));
+    // Its page is there, and only its pictures come.
+    const pictures = await held({ loading: true, starts: 0 });
+    expect(answer(pictures, 'pictures')).toBe('held');
+    await pictures.end();
+    const two = await held({ loading: true, starts: 2 });
+    expect(answer(two, 'none')).toBe('Fetch.failRequest');
+    came(two);
+    expect(answer(two, 'one'), 'another is still on its way').toBe('Fetch.failRequest');
+    came(two);
+    expect(answer(two, 'both')).toBe('held');
+    await two.end();
+    expect([two.page.listenerCount('did-frame-navigate'), two.page.listenerCount('did-stop-loading')]).toEqual([0, 0]);
+  });
+
+  it('what’s stopped only because it’s loading is said as that, once an action; what’s really going, as going', async () => {
+    const h = await held({ loading: true });
+    const said = () => h.seen.map((a) => a[0]);
+    for (const id of ['one', 'two', 'three']) h.t.paused('mf', id);
+    expect(['one', 'two', 'three'].map(h.t.answer)).toEqual(['Fetch.failRequest', 'Fetch.failRequest', 'Fetch.failRequest']);
+    expect(h.seen).toEqual([['memberLoading', '', 'https://code.example/', h.page]]);
+    h.say('Page.frameStartedNavigating', { frameId: 'mf-t', ...STARTS }, 'mf');
+    h.t.paused('mf', 'going');
+    expect(said()).toEqual(['memberLoading', 'memberFrame']);
+    const top = await held({ loading: true });
+    top.say('Page.frameStartedNavigating', { frameId: 'member-page', ...STARTS }, top.root);
+    top.t.paused('mf', 'with its page');
+    expect(top.seen.map((a) => a[0])).toEqual(['memberFrame']);
+    await top.end();
+    h.action.end();
+    await h.end();
+    const next = await held({ loading: true });
+    next.t.paused('mf', 'first');
+    next.action.end();
+    expect((await watch.beginUserAction(next.t.contents, 'chat:1', next.t.deps)).begun).toBe('on');
+    for (const id of ['second', 'third']) next.t.paused('mf', id);
+    expect(next.seen.map((a) => a[0]), 'once in each action').toEqual(['memberLoading', 'memberLoading']);
+    await next.end();
+  });
+
+  it('a frame that’s slow to answer: the frames inside it are held, and no action is refused for it', async () => {
+    let answer = () => undefined as void;
+    const h = await held({ wait: new Map([['Page.enable@mf', new Promise<void>((done) => (answer = done))]]) });
+    expect(h.t.on('mf').slice(0, 3)).toEqual(['Fetch.enable', 'Page.enable', 'Target.setAutoAttach']);
+    expect(h.t.on('mg')).toContain('Fetch.enable');
+    h.t.paused('mg', 'inner');
+    expect(h.t.answer('inner')).toBe('held');
+    await vi.advanceTimersByTimeAsync(260);
+    expect(h.t.on('mf').at(-1), 'it runs, followed, and nothing waits out the answer').toBe('Runtime.runIfWaitingForDebugger');
+    await vi.advanceTimersByTimeAsync(3100);
+    h.say('Page.frameDetached', { frameId: 'mf-t', reason: 'remove' }, h.root);
+    expect(h.t.answer('inner')).toBe('Fetch.failRequest');
+    h.action.end();
+    expect((await watch.beginUserAction(h.t.contents, 'chat:1', h.t.deps)).begun).toBe('on');
+    answer();
+    await h.end();
+  });
+
+  it('a frame there already, as its window loads on: it may be on its way unseen, so it’s going till the window stops', async () => {
+    const h = await held();
+    h.loads.now = true;
+    h.attach('there', h.root, 'iframe', false);
+    h.attach('made', h.root);
+    await vi.advanceTimersByTimeAsync(0);
+    h.t.paused('there', 'there');
+    expect(h.t.answer('there')).toBe('Fetch.failRequest');
+    h.loads.now = false;
+    h.page.emit('did-stop-loading');
+    h.t.paused('there', 'after');
+    expect(h.t.answer('after')).toBe('held');
+    // One made now is followed from its start: the window's loading says nothing about it.
+    const again = await held();
+    again.loads.now = true;
+    again.attach('made', again.root);
+    await vi.advanceTimersByTimeAsync(0);
+    again.t.paused('made', 'made');
+    expect(again.t.answer('made')).toBe('held');
+    await h.end();
+    await again.end();
+  });
+
+  it('a window that was there as it’s taken on, with nothing on its way: a page that comes later ends nothing by itself', async () => {
+    const h = await held({ loading: true, starts: 0 });
+    navigationStarted(h.page as unknown as WebContents);
+    h.say('Page.frameStartedNavigating', { frameId: 'member-page', ...STARTS }, h.root);
+    // The browser's word of the commit comes first; what the old document's frames send is still no one's to ask.
+    navigationCame(h.page as unknown as WebContents);
+    h.page.emit('did-frame-navigate');
+    h.t.paused('mf', 'between');
+    expect(h.t.answer('between')).toBe('Fetch.failRequest');
+    h.say('Page.frameNavigated', { frame: { id: 'member-page', loaderId: 'L1' } }, h.root);
+    h.t.paused('mf', 'after');
+    expect(h.t.answer('after')).toBe('Fetch.failRequest');
+    await h.end();
+  });
+
+  it('what a frame had held before it counts as going fails as it does', async () => {
+    for (const tab of [false, true]) {
+      const h = await held();
+      Object.assign(tab ? h.t.contents : h.page, { isLoading: () => true });
+      let go = () => undefined as void;
+      const { debug } = h.t as unknown as { debug: { sendCommand(m: string, p?: unknown, s?: string): Promise<unknown> } };
+      const send = debug.sendCommand;
+      debug.sendCommand = async (m, p, s) => {
+        if (m === 'Fetch.enable' && s === 'there') await new Promise<void>((done) => (go = done));
+        return send(m, p, s);
+      };
+      h.say('Target.attachedToTarget', { sessionId: 'there', targetInfo: { targetId: 'there-t', type: 'iframe', url: 'https://ads.example/' }, waitingForDebugger: false }, tab ? undefined : h.root);
+      h.t.paused('there', 'early');
+      expect(h.t.answer('early')).toBe('held');
+      go();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.t.answer('early'), tab ? 'the tab’s' : 'a window’s').toBe('Fetch.failRequest');
+      await h.end();
+    }
+  });
+
+  /** One command refused on the window's own session, once, after `ms`. */
+  function refuseOnce(t: ReturnType<typeof yourTab>, method: string, ms: number): void {
+    const { debug } = t as unknown as { debug: { sendCommand(m: string, p?: unknown, s?: string): Promise<unknown> } };
+    const send = debug.sendCommand;
+    let left = 1;
+    debug.sendCommand = (m, p, s) => (m === method && s !== undefined && s === t.sessionOf('member-page') && left-- > 0 ? new Promise((_done, refuse) => setTimeout(() => refuse(new Error('no')), ms)) : send(m, p, s));
+  }
+
+  it('a window that joins and is refused once, then held: the next action goes on', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    const first = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    const page = member(t);
+    refuseOnce(t, 'Page.enable', 0);
+    watch.userTabGroupJoined(page as unknown as WebContents);
+    await vi.advanceTimersByTimeAsync(400);
+    first.end();
+    const next = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    expect(next.begun).toBe('on');
+    next.end();
+    endUserLease(t.contents);
+  });
+
+  it('a frame that’s refused once nobody waits for its answer: the next action is refused, once', async () => {
+    const h = await held();
+    const { debug } = h.t as unknown as { debug: { sendCommand(m: string, p?: unknown, s?: string): Promise<unknown> } };
+    const send = debug.sendCommand;
+    debug.sendCommand = (m, p, s) => (m === 'Page.enable' && s === 'late' ? new Promise((_done, refuse) => setTimeout(() => refuse(new Error('no')), 600)) : send(m, p, s));
+    h.attach('late', h.root);
+    await vi.advanceTimersByTimeAsync(700);
+    h.action.end();
+    const begins = [await watch.beginUserAction(h.t.contents, 'chat:1', h.t.deps), await watch.beginUserAction(h.t.contents, 'chat:1', h.t.deps)];
+    expect(begins.map((b) => b.begun)).toEqual(['joined', 'on']);
+    for (const b of begins) b.end();
+    await h.end();
+  });
+
+  it('a window that can’t be held after all: what’s held from it fails before it’s let go of', async () => {
+    vi.useFakeTimers();
+    const t = yourTab();
+    const action = await watch.beginUserAction(t.contents, 'chat:1', t.deps);
+    const page = member(t);
+    refuseOnce(t, 'Runtime.enable', 2000);
+    watch.userTabGroupJoined(page as unknown as WebContents);
+    await vi.advanceTimersByTimeAsync(300);
+    const root = t.sessionOf('member-page')!;
+    t.paused(root, 'held');
+    expect(t.answer('held')).toBe('held');
+    await vi.advanceTimersByTimeAsync(2500);
+    const failed = t.sent.findIndex((c) => c.method === 'Fetch.failRequest' && c.params['requestId'] === 'held');
+    const off = t.sent.findIndex((c) => c.method === 'Fetch.disable' && c.session === root);
+    expect([failed >= 0, failed < off, off < t.detachOf(root)]).toEqual([true, true, true]);
+    action.end();
+    endUserLease(t.contents);
+  });
+
+  it('its dedicated worker isn’t a frame; a dialog it shows is never said as the tab’s, also once it’s let go of', async () => {
+    const h = await held();
+    const { frames } = { frames: (await import('../../src/main/control/frame-sends')).FrameSessions.prototype };
+    const attached = vi.spyOn(frames, 'attached');
+    h.attach('w2', h.root, 'worker');
+    h.attach('f2', h.root);
+    expect(attached.mock.calls.map(([session]) => session)).toEqual(['f2']);
+    attached.mockRestore();
+    const dialog = (session?: string) => h.say('Page.javascriptDialogOpening', { type: 'alert', message: 'hi', url: 'https://code.example/' }, session);
+    dialog('mf');
+    dialog(h.root);
+    h.page.emit('close');
+    dialog('mf');
+    dialog(h.root);
+    expect(h.seen).toEqual([]);
+    dialog();
+    expect(h.seen.map((a) => a[0])).toEqual(['dialog']);
+    await h.end();
+  });
+
+  it('whichever way it’s let go of, nothing is left listening, and nothing is said after', async () => {
+    const left = (page: EventEmitter) => [page.listenerCount('did-stop-loading'), page.listenerCount('close')];
+    const closed = await held();
+    closed.page.emit('close');
+    expect(left(closed.page), 'it closed').toEqual([0, 0]);
+    // Destroyed with no close of its own, Electron throws for anything asked of it.
+    const destroyed = await held();
+    Object.assign(destroyed.page, { isDestroyed: () => true, isLoading: () => { throw new Error('destroyed'); } });
+    expect(() => destroyed.page.emit('did-stop-loading')).not.toThrow();
+    await closed.end();
+    const lost = await held();
+    (lost.t.debug as unknown as { detach(): void }).detach();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(left(lost.page), 'the debugger went').toEqual([0, 0]);
+    const ended = await held();
+    ended.t.paused('mf', 'late');
+    await vi.advanceTimersByTimeAsync(0);
+    await ended.end();
+    expect(ended.seen).toEqual([]);
+  });
+
+  it('a navigation of its that never commits (a download) is over as the window stops loading', async () => {
+    const h = await held();
+    h.say('Page.frameStartedNavigating', { frameId: 'member-page', ...STARTS }, h.root);
+    h.t.paused('mf', 'going');
+    h.page.emit('did-stop-loading');
+    h.t.paused('mf', 'after');
+    expect(['going', 'after'].map(h.t.answer)).toEqual(['Fetch.failRequest', 'held']);
+    await h.end();
+  });
+
+  it('where its frames can’t be followed: no action for the window, and a frame left paused at its start refuses the next one, once', async () => {
+    const no = yourTab({ fail: new Set(['Page.enable@member-page']) });
+    member(no);
+    const tries = await begin(no);
+    expect(tries).toBe('workers');
+    // A refusal that takes a moment is one too.
+    vi.useFakeTimers();
+    const slow = yourTab();
+    member(slow);
+    const send = (slow.debug as unknown as { sendCommand(m: string, ...rest: unknown[]): Promise<unknown> }).sendCommand;
+    Object.assign(slow.debug, { sendCommand: (m: string, p: unknown, s?: string) => (m === 'Page.enable' && s !== undefined && s === slow.sessionOf('member-page') ? new Promise((_done, refuse) => setTimeout(() => refuse(new Error('no')), 50)) : send(m, p, s)) });
+    const refused = begin(slow);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await refused).toBe('workers');
+    vi.useRealTimers();
+    expect(no.detachOf(no.sessionOf('member-page')!), 'undone').toBeGreaterThan(-1);
+    const h = await held({ fail: new Set(['Page.enable@mf']) });
+    expect(h.t.on('mf'), 'never run').toEqual(['Fetch.enable', 'Page.enable', 'Target.setAutoAttach']);
+    h.action.end();
+    expect((await watch.beginUserAction(h.t.contents, 'chat:1', h.t.deps)).begun).toBe('joined');
+    const later = await watch.beginUserAction(h.t.contents, 'chat:1', h.t.deps);
+    expect(later.begun).toBe('on');
+    later.end();
+    await h.end();
+  });
+
+  it('two windows: a frame of the second is that window’s, in its record and in what’s said; a frame gone is forgotten', async () => {
+    const t = yourTab();
+    (t.debug as unknown as { attach(): void }).attach();
+    const pages = ['one', 'two'].map((id) => member(t, id) as unknown as WebContents);
+    const fell: unknown[] = [];
+    const send = (m: string, p?: object, s?: string) => (t.debug as unknown as { sendCommand(m: string, p?: object, s?: string): Promise<unknown> }).sendCommand(m, p, s);
+    const hold = new WorkerHold({ key: t.contents, send, sites: () => new Set(), ownSites: () => new Set(), members: () => pages, pageOf: (id) => devtoolsPages.get(id) as WebContents, acting: () => true, ended: () => false, note: () => undefined, failFrom: (sessions, said) => void fell.push([...sessions, said]), ...CLOSE_DEPS });
+    t.debug.on('message', (_e: unknown, m: string, p: unknown, sid?: string) => hold.onMessage(m, p, sid));
+    expect(await hold.actionOn()).toBe(true);
+    const [one, two] = [t.sessionOf('one')!, t.sessionOf('two')!];
+    const say = (method: string, params: object, session: string) => t.debug.emit('message', {}, method, params, session);
+    say('Target.attachedToTarget', { sessionId: 'mf', targetInfo: { targetId: 'mf-t', type: 'iframe', url: 'https://ads.example/' }, waitingForDebugger: false }, two);
+    expect([one, two, 'mf', 'another', undefined].map((s) => hold.memberOf(s)?.page)).toEqual([pages[0], pages[1], pages[1], undefined, undefined]);
+    say('Page.frameStartedNavigating', { frameId: 'mf-t', ...STARTS }, 'mf');
+    const { frames } = hold.memberOf(two)!;
+    expect([fell, frames.isGoing('mf'), hold.memberOf(one)!.frames.isGoing('mf')]).toEqual([[['mf', true]], true, false]);
+    say('Target.detachedFromTarget', { sessionId: 'mf' }, two);
+    expect([frames.isGoing('mf'), hold.memberOf('mf')]).toEqual([false, undefined]);
+  });
+
+  it('the acted tab’s own: a frame there already, while a navigation is under way, is going till the tab stops loading; one made now isn’t', async () => {
+    const h = await held();
+    Object.assign(h.t.contents, { isLoading: () => true });
+    const attach = (sessionId: string, waitingForDebugger: boolean) => h.say('Target.attachedToTarget', { sessionId, targetInfo: { targetId: `${sessionId}-t`, type: 'iframe', url: 'https://ads.example/' }, waitingForDebugger });
+    attach('made', true);
+    await vi.advanceTimersByTimeAsync(0);
+    h.t.paused('made', 'made');
+    expect(h.t.answer('made')).toBe('held');
+    attach('there', false);
+    await vi.advanceTimersByTimeAsync(0);
+    h.t.paused('there', 'there');
+    expect(h.t.answer('there')).toBe('Fetch.failRequest');
+    // The tab's record hears only that: its page coming doesn't end it.
+    h.t.contents.emit('did-frame-navigate' as never);
+    h.t.paused('there', 'came');
+    expect(h.t.answer('came')).toBe('Fetch.failRequest');
+    Object.assign(h.t.contents, { isLoading: () => false });
+    h.t.contents.emit('did-stop-loading');
+    h.t.paused('there', 'stopped');
+    expect(h.t.answer('stopped')).toBe('held');
+    await h.end();
+  });
+
+  it('a window acted in itself, too: its record as that tab stays its own', async () => {
+    const { frameSessionsOf } = await import('../../src/main/control/frame-sends');
+    const h = await held();
+    h.say('Page.frameStartedNavigating', { frameId: 'mf-t', ...STARTS }, 'mf');
+    expect([frameSessionsOf(h.page as unknown as WebContents).isGoing('mf'), frameSessionsOf(h.t.contents).isGoing('mf')]).toEqual([false, false]);
+    await h.end();
   });
 });
 
