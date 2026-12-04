@@ -8,7 +8,7 @@
  * out again, and never otherwise; and when it ends by itself, all of them are in the box. When its box goes before that, the rest of them come for
  * its chat's text, with what they're to go in the place of.
  */
-import { DICTATION_RATE, type DictationSign, type LateWords } from '@chord/core';
+import { DICTATION_RATE, spokenAt, type DictationSign, type LateWords } from '@chord/core';
 import { describe, it, vi } from 'vitest';
 import { EngineError, type EnginePiece, type Written } from '../../src/main/dictation/engine';
 import { Dictation, KEPT_MS, LAST_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
@@ -134,10 +134,12 @@ async function run(sim: Sim): Promise<void> {
         check(place.window === talk.place.window && talk.box.length > 0 && talk.ended === null, 'taken out there, and once');
         talk.ended = 'taken back';
       },
+      said: (place) => spokenAt(talks.at(-1)!.box.join(' '), 0, place.chat, 1),
       keep: (place, words) => {
         log(`  kept: ${JSON.stringify(words)}`);
         const talk = talks[Number(words.text.trim().split('.')[0])]!;
         check(talk.away === 'going' && talk.late === null && place.chat === talk.place.chat, 'for the chat it was said in, once, and only with no box');
+        check((words.at === null) === (words.was === '') && (words.at === null || words.at.words === place.chat), 'and where that is, asked as its box went');
         check(words.was.trim() === talk.box.map((n) => `${talks.indexOf(talk)}.${n}`).join(' '), `what’s in the text already: “${words.was}”`);
         talk.late = words;
       },

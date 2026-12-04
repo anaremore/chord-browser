@@ -198,6 +198,7 @@ async function run(sim: Sim): Promise<void> {
     tidies: () => true,
     saysSlow: () => true,
     takeBack: () => check(false, 'words taken back that never were in the box'),
+    said: () => (check(false, 'nothing shows as you talk'), null),
     keep: (place, { was, text }) => {
       log(`  words for ${place.chat}’s text: ${text}`);
       const parts = text.split(' ').map((part) => part.split(':').map(Number) as [number, number, number, number, number]);

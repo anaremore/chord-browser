@@ -14,6 +14,7 @@ import {
   citationIsQuoted,
   contextLabel,
   contextPercent,
+  ASSISTANT_DRAFT_MAX,
   ASSISTANT_FORM_AREA_MAX,
   ASSISTANT_FORM_TEXT_MAX,
   ASSISTANT_PROVIDER_NAMES,
@@ -45,7 +46,6 @@ import {
   type AssistantProvider,
   type Platform,
   type TimelineRow,
-  lateEdit,
 } from '@chord/core';
 import type { AssistantAction, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
 import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, TriangleAlert, X } from 'lucide-react';
@@ -60,6 +60,8 @@ import styles from './Assistant.module.css';
 import { BoxEdge, useBoxShare } from './BoxEdge';
 import { DictationCard } from './DictationCard';
 import { DictateButton, DictationLive, DictationLine, LiveText, useDictation } from './Dictate';
+import type { SaidAt } from './live-words';
+import { useLateWords } from './late-words';
 import { cardWait, forgetCard } from '../shared/card-guard';
 import { replyBlocks, type Block } from './reply-blocks';
 
@@ -896,12 +898,12 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
   /** The last of `late` that's in the box. */
   const lateSeen = useRef(late.at(-1)?.n ?? 0);
   /** Typed and not saved yet, with the chat it was typed in: saved there, whichever chat is shown by then. */
-  const unsaved = useRef<{ text: string; threadId: string } | null>(null);
+  const unsaved = useRef<{ text: string; threadId: string; said?: SaidAt } | null>(null);
   /** The chat whose text the box has. */
   const boxOf = useRef(chat);
   const save = () => {
     clearTimeout(draftTimer.current);
-    if (unsaved.current) act({ do: 'draft', ...unsaved.current });
+    if (unsaved.current) act({ do: 'draft', ...unsaved.current, text: unsaved.current.text.slice(0, ASSISTANT_DRAFT_MAX), late: lateSeen.current });
     unsaved.current = null;
   };
   useEffect(() => {
@@ -936,28 +938,22 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
     save();
   };
   // What's said is shown over the box and kept as it comes. What you'd typed just before is in it.
-  const keep = (value: string, threadId: string) => {
-    unsaved.current = { text: value, threadId };
+  const keep = (value: string, threadId: string, said?: SaidAt) => {
+    unsaved.current = { text: value, threadId, ...(said && { said }) };
     save();
   };
   const dictating = useDictation({ has: view.dictation, input, chat, was: view.was, put: dictated, keep });
-  // What you said here before you left, written down since: main has put it in the chat's text, and the box's own may be newer. Not over words that show as you talk: after them.
-  const comesLate = useEffectEvent(() => {
-    const box = input.current;
-    const news = late.filter(({ n }) => n > lateSeen.current);
-    if (!box || dictating.on || news.length === 0) return;
-    lateSeen.current = news.at(-1)!.n;
-    const atEnd = box.selectionStart === box.value.length;
-    for (const words of news) {
-      const edit = lateEdit(box.value, words);
-      // What you're typing, and where, stays.
-      if (edit) box.setRangeText(edit.text, edit.from, edit.to, 'preserve');
-    }
-    if (atEnd) box.setSelectionRange(box.value.length, box.value.length);
-    dictated(box.value);
-    announce('Done');
+  useLateWords({
+    late,
+    seenRef: lateSeen,
+    input,
+    waits: dictating.on,
+    put: (value, n, any) => {
+      lateSeen.current = n;
+      dictated(value);
+      if (any) announce('Done');
+    },
   });
-  useEffect(() => comesLate(), [late, dictating.on]);
   const leaveDictation = useEffectEvent(() => dictating.leave());
   useEffect(() => {
     // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
@@ -971,7 +967,7 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
     // An image alone is a question too.
     if (!text.trim() && !hasImages) return;
     dictating.moveOn();
-    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId: chat });
+    act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId: chat, late: lateSeen.current });
     setText('');
     unsaved.current = null;
     clearTimeout(draftTimer.current);

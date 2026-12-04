@@ -337,8 +337,8 @@ export class DictationEngine implements Writer {
     run.last = { session: job.session, piece: job.piece };
     this.job = null;
     if (!job.cancelled) job.done({ text, speech: m.speech, took: (performance.now() - run.since) / run.hears });
-    // It's slow, and it's getting there.
-    if (this.over.has(job.session)) this.limitAfter(job.session);
+    // It's slow, and it's getting there: for those that wait behind it, too.
+    for (const session of [...this.over.keys()]) this.limitAfter(session);
     if (!this.has(job.session) && !this.talking.has(job.session)) this.forget(run);
     this.next();
   }

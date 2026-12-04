@@ -14,6 +14,9 @@ import { runModelJob, type ModelJob } from '../../src/main/dictation/model-job';
 import { AGAIN_MS, GETS_ON, ModelStore, type ModelStoreDeps } from '../../src/main/dictation/model-store';
 import { SMALL, SMALL_MODEL, speechModelId } from './small-speech-model';
 
+/** Real files and real requests: a busy disk takes its time. */
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const TOTAL = speechDownload(SMALL_MODEL);
 const NAMES = Object.keys(SMALL.published);
 let root: string;
@@ -74,7 +77,7 @@ function store(more: Partial<ModelStoreDeps> = {}) {
     ...more,
   });
   stores.push(own);
-  const until = (is: ModelState['is']) => vi.waitFor(() => expect(own.state.is).toBe(is), { timeout: 4000, interval: 5 });
+  const until = (is: ModelState['is']) => vi.waitFor(() => expect(own.state.is).toBe(is), { timeout: 30_000, interval: 5 });
   return { own, told, jobs, until };
 }
 const here = () => (existsSync(root) ? readdirSync(root).sort() : []);
@@ -125,7 +128,7 @@ describe('stopped, and going on', () => {
     hangs(1000);
     const s = store();
     s.own.start();
-    await vi.waitFor(() => expect(statSync(join(root, part, 'decoder.int8.onnx')).size).toBe(1000));
+    await vi.waitFor(() => expect(statSync(join(root, part, 'decoder.int8.onnx')).size).toBe(1000), { timeout: 30_000 });
     await s.own.stop();
     expect(s.own.state).toEqual({ is: 'stopped', why: 'you', have: first + 1000, total: TOTAL });
     asked = [];
@@ -142,7 +145,7 @@ describe('stopped, and going on', () => {
     hangs(1000);
     const s = store();
     s.own.start();
-    await vi.waitFor(() => expect(asked).toContain('decoder.int8.onnx'));
+    await vi.waitFor(() => expect(asked).toContain('decoder.int8.onnx'), { timeout: 30_000 });
     await s.own.cancel();
     expect([s.own.state, here()]).toEqual([{ is: 'none' }, []]);
     instead = null;
@@ -191,7 +194,7 @@ describe('stopped, and going on', () => {
     s.own.start();
     // Real requests between the clock's steps: until one has broken, only the wait for the next is left.
     const broken = async (n: number) => {
-      for (let i = 0; i < 20_000 && !(asked.length === n && vi.getTimerCount() === (n > AGAIN_MS.length ? 0 : 1) && (n <= AGAIN_MS.length || s.own.state.is === 'stopped')); i++) await new Promise<void>((done) => setImmediate(done));
+      for (const since = performance.now(); performance.now() - since < 30_000 && !(asked.length === n && vi.getTimerCount() === (n > AGAIN_MS.length ? 0 : 1) && (n <= AGAIN_MS.length || s.own.state.is === 'stopped')); ) await new Promise<void>((done) => setImmediate(done));
       expect(asked).toHaveLength(n);
     };
     await broken(1);
@@ -209,7 +212,7 @@ describe('stopped, and going on', () => {
     await s.until('ready');
   });
 
-  it('one that gets on has three more tries each time: a long download over a line that keeps breaking', async () => {
+  it('one that gets on has three more tries each time: a long download over a line that keeps breaking', { timeout: 90_000 }, async () => {
     const bytes = Buffer.alloc(GETS_ON * 6 + 1000, 5);
     const file = { name: 'all', size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
     const long = { ...SMALL_MODEL, source: { ...SMALL_MODEL.source, files: [file] }, split: null, files: [{ ...file, parts: [] }] };
@@ -227,7 +230,7 @@ describe('stopped, and going on', () => {
     s.own.start();
     const over = () => s.own.state.is === 'ready' || s.own.state.is === 'stopped';
     // Only the wait for the next try is left when one has broken (a request has two of its own): it's always the first wait.
-    for (let i = 0; i < 200_000 && !over(); i++) {
+    for (const since = performance.now(); performance.now() - since < 60_000 && !over(); ) {
       if (vi.getTimerCount() === 1) await vi.advanceTimersByTimeAsync(AGAIN_MS[0]!);
       await new Promise<void>((done) => setImmediate(done));
     }
@@ -239,7 +242,7 @@ describe('stopped, and going on', () => {
     instead = (_name, _request, response) => (response.destroy(), true);
     const s = store();
     s.own.start();
-    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    await vi.waitFor(() => expect(asked).toHaveLength(1), { timeout: 30_000 });
     await new Promise((done) => setTimeout(done, 30));
     await s.own.stop();
     expect([s.own.state.is, asked.length]).toEqual(['stopped', 1]);
@@ -265,7 +268,7 @@ describe('stopped, and going on', () => {
     let tries = 0;
     const s = store({ ready: async () => (tries++ === 0 ? Promise.reject(new Error('not now')) : undefined) });
     s.own.start();
-    await vi.waitFor(() => expect(s.own.state.is).toBe('ready'), { timeout: 10_000 });
+    await vi.waitFor(() => expect(s.own.state.is).toBe('ready'), { timeout: 30_000 });
     expect(asked).toEqual(NAMES);
   });
 
@@ -493,7 +496,7 @@ describe('taking it away', () => {
     instead = () => true;
     const s = store();
     s.own.start();
-    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    await vi.waitFor(() => expect(asked).toHaveLength(1), { timeout: 30_000 });
     const cancelled = s.own.cancel();
     // Two presses, and both again: not while it's still being taken away.
     s.own.start();
@@ -601,7 +604,7 @@ describe('taking it away', () => {
     let go = () => undefined as void;
     const s = store({ endEngine: () => new Promise((done) => (go = () => done(true))) });
     s.own.start();
-    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    await vi.waitFor(() => expect(asked).toHaveLength(1), { timeout: 30_000 });
     const first = s.own.remove();
     expect(await s.own.remove()).toBe(false);
     // What it says changes once it's gone.

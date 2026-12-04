@@ -14,7 +14,7 @@
  * - What you said is thrown away only if you say so (✕, Esc), or Chord quits or dictation is turned off. A box that goes meanwhile is *Done*: the
  *   microphone closes at once, and the words go in its chat's unsent text (#861).
  */
-import { DICTATION_MAX_SECONDS, DICTATION_RATE, dictationBuilt, type DictationProblem, type DictationSign, type LateWords } from '@chord/core';
+import { DICTATION_MAX_SECONDS, DICTATION_RATE, dictationBuilt, type DictationProblem, type DictationSign, type LateWords, type SpokenAt } from '@chord/core';
 import { tidySpoken } from '@chord/core/spoken';
 import { HeldAudio } from './audio';
 import { EngineError, type EnginePiece, type Written } from './engine';
@@ -76,6 +76,8 @@ export interface DictationDeps {
   put(place: DictationPlace, text: string, how: 'all' | 'more' | 'whole', period: boolean): void;
   /** You cancelled: what came of it as you talked is taken out again. */
   takeBack(place: DictationPlace): void;
+  /** Its box goes: where what came as you talked is in its chat's unsent text. Null: none of it got there. */
+  said(place: DictationPlace): SpokenAt | null;
   /** The box had gone before it was all written down: words for its chat's unsent text. */
   keep(place: DictationPlace, words: LateWords): void;
   /** The same, and not all of it could be written down. There's no box to say it in. */
@@ -165,7 +167,7 @@ interface Session {
   /** Words written for sound with no speech in it: not in the box, and offered. */
   left: string;
   /** Its box has gone: what of it was in there by then. Null while it's there. */
-  away: string | null;
+  away: { was: string; at: SpokenAt | null } | null;
   /** What failed then has been tried once more, with nobody there to press Try again. */
   retried: boolean;
   /** The window has the keyboard. */
@@ -364,11 +366,15 @@ export class Dictation {
     this.clear(session);
     this.shut(session);
     session.is = 'working';
-    session.away = session.said;
+    session.away = { was: session.said, at: null };
+    if (session.said !== '') quietly(() => void (session.away!.at = this.deps.said(session.place)));
     this.over(session, session.said !== '');
     // Whoever was told may have ended everything.
     if (!this.away.has(session)) return;
-    if (session.problem !== null) this.retry(session);
+    if (session.problem !== null) {
+      session.retried = true;
+      this.retry(session);
+    }
     this.cut(session, true);
     quietly(() => session.writer.finish(session.id));
     this.settle(session);
@@ -628,10 +634,10 @@ export class Dictation {
     };
     const { text, period } = words(true);
     if (session.away !== null) {
-      const { place, away: was, problem } = session;
+      const { place, away, problem } = session;
       this.forget(session);
       if (problem) quietly(() => this.deps.lost(place, problem === 'memory' ? 'memory' : 'engine'));
-      if (text && (period || text !== was)) quietly(() => this.deps.keep(place, { was, text, period }));
+      if (text && (period || text !== away.was)) quietly(() => this.deps.keep(place, { ...away, text, period }));
       return;
     }
     // It may have been a whisper, so it's offered. The sound isn't needed for it, and goes.
