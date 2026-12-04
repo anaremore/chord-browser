@@ -48,3 +48,8 @@ export const removeExtensionListener = (extensionId: string, name: string, key: 
   if (!callbacks?.delete(key)) return
   if (callbacks.size === 0) ipcRenderer.send('crx-remove-listener', extensionId, name)
 }
+
+/** Chord (#732): main hears once more what's listened for here, and passes over what it knows. */
+export const tellExtensionListeners = (extensionId: string) => {
+  for (const [name, extensions] of listenerMap) if (extensions.get(extensionId)?.size) ipcRenderer.send('crx-add-listener', extensionId, name)
+}

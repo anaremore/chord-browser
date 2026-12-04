@@ -285,19 +285,30 @@ export class ElectronChromeExtensions extends EventEmitter {
     return webContents.getAllWebContents().flatMap((contents) => {
       try {
         const frame = contents.mainFrame
-        return contents.session === this.ctx.session && frame.origin === `chrome-extension://${extensionId}` ? [{ contents, frame, origin: frame.origin }] : []
+        return contents.session === this.ctx.session && frame.origin === `chrome-extension://${extensionId}` ? [{ contents, frame, origin: frame.origin, document: this.documentOf(contents) }] : []
       } catch {
         return [] // It's going.
       }
     })
   }
 
+  private readonly documents = new WeakMap<Electron.WebContents, number>()
+  /** Chord (#732): which document is at the top there, counted from when it was first asked: Electron's frame stays the same one as its page is loaded again. */
+  private documentOf(contents: Electron.WebContents): number {
+    if (!this.documents.has(contents)) {
+      this.documents.set(contents, 1)
+      contents.on('did-navigate', () => void this.documents.set(contents, this.documents.get(contents)! + 1))
+    }
+    return this.documents.get(contents)!
+  }
+
   private asks = 0
   /** Chord (#732): true once a page has its APIs back, or is another document by now. */
-  private bringBack({ contents, frame, origin }: { contents: Electron.WebContents; frame: Electron.WebFrameMain; origin: string }): Promise<boolean> {
+  private bringBack({ contents, frame, origin, document }: { contents: Electron.WebContents; frame: Electron.WebFrameMain; origin: string; document: number }): Promise<boolean> {
     const isThere = () => {
       try {
-        return !contents.isDestroyed() && !frame.isDestroyed() && !frame.detached && frame.origin === origin
+        // One that was loaded again since has living APIs of its own, and would hear everything twice.
+        return !contents.isDestroyed() && this.documentOf(contents) === document && !frame.isDestroyed() && !frame.detached && frame.origin === origin
       } catch {
         return false
       }
@@ -309,7 +320,11 @@ export class ElectronChromeExtensions extends EventEmitter {
         clearTimeout(late)
         contents.off('destroyed', gone)
         contents.off('did-navigate', gone)
-        if (isThere()) frame.ipc.off('crx-brought-back', answered)
+        try {
+          frame.ipc.off('crx-brought-back', answered)
+        } catch {
+          // It's gone, and what was heard there with it.
+        }
         resolve(back)
       }
       const answered = (_event: unknown, to: unknown, back: unknown) => {

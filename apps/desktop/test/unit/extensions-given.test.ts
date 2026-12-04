@@ -354,6 +354,54 @@ describe('giving', () => {
     expect([await t.extensions.give('default', ID, A), t.has(), t.record()!.access!.given, pages.told]).toEqual([false, OWN_HAS, undefined, []]);
   });
 
+  it('…and it loads itself again before that: it’s told as it’s back with its worker up', async () => {
+    const t = await chord({ file: WITH_WORKER });
+    const ups: (() => void)[] = [];
+    pages.worker = () => new Promise((resolve) => void ups.push(resolve));
+    await t.extensions.give('default', ID, A);
+    const back = t.reloads();
+    ups[0]!();
+    await settled();
+    back();
+    await vi.waitFor(() => expect(ups).toHaveLength(2));
+    expect(pages.told).toEqual([]);
+    ups[1]!();
+    await settled();
+    expect(pages.told).toEqual([`onAdded ${JSON.stringify({ origins: A.sites, permissions: [] })}`]);
+  }, 15_000);
+
+  it('…and some of it is taken back before that: it’s never told that it was given that', async () => {
+    const t = await chord({ file: WITH_WORKER });
+    let up = () => undefined as void;
+    pages.worker = () => new Promise((resolve) => void (up = resolve));
+    await t.extensions.give('default', ID, AB);
+    const takes = t.extensions.takeBack('default', ID, A);
+    await vi.waitFor(() => expect(t.record()!.access!.given).toEqual({ sites: [], permissions: ['tabs'] }));
+    await settled();
+    expect(pages.told).toEqual([]);
+    up();
+    await takes;
+    await settled();
+    expect(pages.told).toEqual([`onAdded ${JSON.stringify({ origins: [], permissions: ['tabs'] })}`, `onRemoved ${JSON.stringify({ origins: A.sites, permissions: [] })}`]);
+  }, 15_000);
+
+  it.each(['give', 'takeBack'] as const)('its pages come back, and the answer, once Chromium has read its scripts in pages (%s, #721)', async (how) => {
+    const t = await chord({ file: { ...OWN, permissions: ['storage', 'scripting'] }, ...(how === 'takeBack' ? { given: A } : {}) });
+    const electron = t.electron as unknown as { loadExtension(from: string): Promise<unknown> };
+    const { loadExtension } = electron;
+    electron.loadExtension = async (from: string) => {
+      if (!from.endsWith('nothing')) return loadExtension(from);
+      // A turn of Chromium's file work (scripts-ready.ts).
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      t.log.push('a turn');
+      throw new Error('No such folder.');
+    };
+    pages.back = async () => void t.log.push('its pages');
+    t.log.length = 0;
+    await t.extensions[how]('default', ID, A);
+    expect(t.log.slice(-3)).toEqual(['a turn', 'a turn', 'its pages']);
+  });
+
   it.each(['give', 'takeBack'] as const)('removed as its worker’s waited for (%s): its pages are dead, and nobody asks them (Neon’s S2 on #867)', async (how) => {
     const t = await chord({ file: WITH_WORKER, ...(how === 'takeBack' ? { given: A } : {}) });
     let asked = 0;
@@ -365,6 +413,30 @@ describe('giving', () => {
     await t.extensions[how]('default', ID, A);
     expect([t.has(), asked, pages.told]).toEqual([undefined, 0, []]);
   });
+
+  it.each<[string, 'give' | 'takeBack', boolean, string[]]>([
+    ['given more', 'give', false, [`onAdded ${JSON.stringify({ origins: A.sites, permissions: [] })}`]],
+    ['having some taken back', 'takeBack', false, [`onRemoved ${JSON.stringify({ origins: A.sites, permissions: [] })}`]],
+    ['…and loaded again before its worker was up: by the later one, once', 'give', true, [`onAdded ${JSON.stringify({ origins: A.sites, permissions: [] })}`]],
+  ])('%s, with a worker that takes longer to start than is waited for: it’s told once that’s up (Opus’s S2 on #867)', async (_what, how, again, told) => {
+    const t = await chord({ file: WITH_WORKER, ...(how === 'takeBack' ? { given: A } : {}) });
+    const ups: (() => void)[] = [];
+    pages.worker = () => new Promise((resolve) => void ups.push(resolve));
+    await t.extensions[how]('default', ID, A);
+    expect([ups.length, pages.told]).toEqual([1, []]);
+    if (again) {
+      const restarted = t.extensions.restartIn(t.session as never);
+      await vi.waitFor(() => expect(ups).toHaveLength(2));
+      ups[0]!();
+      await settled();
+      expect(pages.told).toEqual([]);
+      ups[1]!();
+      await restarted;
+    } else ups[0]!();
+    await vi.waitFor(() => expect(pages.told).toEqual(told));
+    await settled();
+    expect(pages.told).toEqual(told);
+  }, 15_000);
 
   it('the disk was full as it was loaded, so it runs with less than its record: asked for again, it’s a yes once it has it (Opus’s S2)', async () => {
     const t = await chord({ given: AB, launch: false });
@@ -519,6 +591,20 @@ describe('taking it back', () => {
     await away(A);
     await (t.extensions as unknown as { loadInstalled(key: string): Promise<void> }).loadInstalled(KEY);
     await vi.waitFor(() => expect(pages.told).toEqual([`onRemoved ${JSON.stringify({ origins: A.sites, permissions: [] })}`]), 5_000);
+  });
+
+  it('…and it’s removed before it’s been told, then *Undo*: that’s another start, with nothing to hear (Neon’s on #867)', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    t.reloads();
+    await t.extensions.takeBack('default', ID, AB);
+    t.extensions.remove('default', ID);
+    pages.told.length = 0;
+    t.state.extensions = { [KEY]: t.forgot! };
+    t.extensions.reconcile();
+    await vi.waitFor(() => expect(t.has()).toEqual(OWN_HAS), 5_000);
+    await settled();
+    expect(pages.told).toEqual([]);
   });
 
   it('…and given again before it’s been told: it isn’t told that it went', async () => {

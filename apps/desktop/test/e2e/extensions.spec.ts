@@ -826,7 +826,7 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
     'q.html': '<!doctype html><meta http-equiv="Content-Security-Policy" content="frame-src \'none\'"><title>No frames</title><script src="p.js"></script>',
     'p.js': `const kept = { chrome, tabs: chrome.tabs, runtime: chrome.runtime, storage: chrome.storage, onMessage: chrome.runtime.onMessage, scripting: chrome.scripting };
       const heard = [];
-      globalThis.its = { kept, heard, typed: 'half a note' };
+      globalThis.its = { kept, heard, typed: 'half a note', area: (changes) => heard.push('its area ' + Object.keys(changes)) };
       const twice = () => heard.push('removed, and called');
       chrome.runtime.onMessage.addListener(twice);
       chrome.runtime.onMessage.removeListener(twice);
@@ -843,8 +843,8 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
     app.evaluate((_electron, [of, id, given]) => (globalThis as unknown as { chordTestHooks: Record<string, (id: string, given: unknown) => Promise<unknown>> }).chordTestHooks[of]!(id, given), [name, store.id, what] as const);
   const own = `chrome-extension://${store.id}`;
   /** `chrome`, as a page of its has it: whatever is asked of it. */
-  type Api = ((...args: unknown[]) => Promise<never>) & { readonly lastError?: { message: string } } & { readonly [name in 'runtime' | 'storage' | 'tabs' | 'scripting' | 'permissions' | 'onMessage' | 'onDisconnect' | 'addListener' | 'sendMessage' | 'connect' | 'disconnect' | 'postMessage' | 'session' | 'local' | 'get' | 'set' | 'remove' | 'query' | 'executeScript' | 'request' | 'id' | 'alarms' | 'power' | 'cookies' | 'chrome' | 'onAlarm' | 'hasListeners']: Api };
-  type Its = { its: { kept: Api; heard: string[]; typed: string }; chrome: Api };
+  type Api = ((...args: unknown[]) => Promise<never>) & { readonly lastError?: { message: string } } & { readonly [name in 'runtime' | 'storage' | 'tabs' | 'scripting' | 'permissions' | 'onMessage' | 'onDisconnect' | 'onChanged' | 'addListener' | 'removeListener' | 'sendMessage' | 'connect' | 'disconnect' | 'postMessage' | 'session' | 'local' | 'get' | 'set' | 'remove' | 'query' | 'executeScript' | 'request' | 'id' | 'alarms' | 'power' | 'cookies' | 'chrome' | 'onAlarm' | 'hasListeners']: Api };
+  type Its = { its: { kept: Api; heard: string[]; typed: string; area(): void }; chrome: Api };
   try {
     await store.add(app);
     const site = await app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.id, store.origin);
@@ -950,10 +950,13 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
         return [before, alarms.onAlarm.hasListeners() as unknown, 'connectNative' in runtime];
       });
     expect(await alarms()).toEqual([false, true, false]);
+    await page.evaluate(() => void (globalThis as unknown as Its).its.kept.storage.local.onChanged.addListener((globalThis as unknown as Its).its.area));
     expect(await hook('extensionGive', { sites: [], permissions: ['power', 'nativeMessaging'] })).toBe(true);
     expect(await alarms()).toEqual([true, true, true]);
     expect(await look()).toEqual({ ...after, apis: ['alarms', 'power', 'cookies'] });
-    expect((await calls()).filter((h) => !/^added|workerHeard/.test(h))).toEqual(CALLS);
+    expect((await calls()).filter((h) => !/^added|workerHeard/.test(h))).toEqual([...CALLS, 'its area there', 'its area there'].sort());
+    // What it's told not to listen for any more isn't back with the next one.
+    await page.evaluate(() => void (globalThis as unknown as Its).its.kept.storage.local.onChanged.removeListener((globalThis as unknown as Its).its.area));
     await hook('extensionTakeBack', { sites: ['http://127.0.0.1/*'], permissions: ['alarms', 'nativeMessaging', 'power'] });
     const less = await look();
     console.log('[#732 pages] taken back', JSON.stringify(less));
@@ -974,6 +977,18 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
     expect(await hook('extensionGive', { sites: [], permissions: ['alarms'] })).toBe(true);
     expect(await alarms()).toEqual([false, true, false]);
     expect(await heard()).not.toContain('removed, and called');
+
+    // It restarts by itself, as at any other time: its page is cut off then, and main forgets what it listens for. Given something, all of that is back.
+    const again = app.evaluate(({ webContents }, [home, id]) => new Promise<void>((resolve) => {
+      const { extensions } = webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session;
+      extensions.on('extension-loaded', (_event, extension) => void (extension.id === id && resolve()));
+    }), [store.origin, store.id] as const);
+    await asExtension(app, store.origin, store.id, 'setTimeout(() => chrome.runtime.reload(), 20); await new Promise((r) => setTimeout(r, 60));').catch(() => undefined);
+    await again;
+    await heard();
+    await expect.poll(() => hook('extensionGive', { sites: [], permissions: ['power'] }), { timeout: 20_000 }).toBe(true);
+    await expect.poll(async () => (await page.evaluate(() => (globalThis as unknown as Its).its.heard)).filter((h) => h.startsWith('added'))).toEqual([`added ${JSON.stringify({ origins: [], permissions: ['power'] })}`]);
+    expect((await calls()).filter((h) => !/^added|workerHeard/.test(h))).toEqual(CALLS);
   } finally {
     await app.close();
     store.close();

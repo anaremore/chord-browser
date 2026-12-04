@@ -206,6 +206,8 @@ export class ExtensionRouter {
 
   /** Chord (#732): extensions taken out and loaded again in one go, as they're given more or have it taken back. */
   private loadingAgain = new Set<string>()
+  /** Of those, the ones that are out now. One that went by itself is still among Electron's for a while. */
+  private outNow = new Set<string>()
   private goneCallbacks: ((extensionId: string) => void)[] = []
 
   /** Chord: told as an extension is gone, for what it had set to go with it. Not as it's only being loaded again. */
@@ -229,7 +231,7 @@ export class ExtensionRouter {
     } finally {
       this.loadingAgain.delete(extensionId)
       const sessionExtensions = this.session.extensions || this.session
-      if (!sessionExtensions.getExtension(extensionId)) this.gone(extensionId)
+      if (this.outNow.delete(extensionId) || !sessionExtensions.getExtension(extensionId)) this.gone(extensionId)
     }
   }
 
@@ -260,6 +262,7 @@ export class ExtensionRouter {
     const sessionExtensions = session.extensions || session
     sessionExtensions.on('extension-unloaded', (event, extension) => {
       // Chord (#732): its open pages stay, and go on listening. Its worker's and its content scripts' listeners are over.
+      if (this.loadingAgain.has(extension.id)) this.outNow.add(extension.id)
       if (this.loadingAgain.has(extension.id))
         this.filterListeners(
           (listener) =>
@@ -270,6 +273,8 @@ export class ExtensionRouter {
       // Chord (#564): its events still waiting for a listener go with it, never to a later load of the same ID.
       this.dropWaiting(extension.id)
     })
+
+    sessionExtensions.on('extension-loaded', (_event, extension) => void this.outNow.delete(extension.id))
 
     app.on('web-contents-created', (event, webContents) => {
       if (webContents.session === this.session && webContents.getType() === 'backgroundPage') {

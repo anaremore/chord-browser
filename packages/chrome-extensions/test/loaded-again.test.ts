@@ -55,7 +55,8 @@ const page = (id: string, of: unknown = session) => {
   electron.pages.push(contents)
   const event = { type: 'frame', sender: contents, senderFrame: frame }
   const asked = () => sent.filter(([channel]) => channel === 'crx-loaded-again').map(([, ask]) => ask)
-  return { contents, frame, sent, asked, event, listeners: () => ipc.listenerCount('crx-brought-back') + contents.listenerCount('did-navigate'), answers: (back: unknown, ask = asked().at(-1)) => void ipc.emit('crx-brought-back', {}, ask, back) }
+  // Of those, one counts its documents for as long as it's open.
+  return { contents, frame, sent, asked, event, listeners: () => ipc.listenerCount('crx-brought-back') + Math.max(0, contents.listenerCount('did-navigate') - 1), answers: (back: unknown, ask = asked().at(-1)) => void ipc.emit('crx-brought-back', {}, ask, back) }
 }
 const worker = (id: string) => ({ type: 'service-worker', session, serviceWorker: { scope: `chrome-extension://${id}/` } })
 const call = (event: unknown, id: string, name: string, ...args: unknown[]) => electron.handle['crx-msg']!(event, id, name, ...args) as Promise<unknown>
@@ -82,6 +83,8 @@ afterEach(() => vi.useRealTimers())
 async function set() {
   const its = page(A)
   await call(its.event, A, 'browserAction.setBadgeText', { text: '7' })
+  await call(its.event, A, 'browserAction.setTitle', { title: 'Its own' })
+  await call(its.event, A, 'browserAction.setPopup', { popup: 'its.html' })
   await call(its.event, A, 'contextMenus.create', { id: 'm', title: 'Kept', contexts: ['all'] })
   await call(its.event, A, 'storage.session.set', { kept: 1 })
   await call(its.event, A, 'storage.session.setAccessLevel', { accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' })
@@ -90,18 +93,18 @@ async function set() {
   return its
 }
 async function has(its: ReturnType<typeof page>) {
-  const badge = library.getActionState().actions.find((a) => a.id === A)?.text
+  const { text: badge, title, popup } = library.getActionState().actions.find((a) => a.id === A) ?? ({} as Record<string, undefined>)
   its.sent.length = workerSent.length = 0
   library.permissionsChanged(A, 'onAdded', { permissions: ['tabs'], origins: [] })
   await vi.advanceTimersByTimeAsync(0)
   const menus = (library as unknown as { api: { contextMenus: { menus: Map<string, Map<string, unknown>> } } }).api.contextMenus.menus
-  return { badge, menu: [...(menus.get(A)?.keys() ?? [])], session: loaded.has(A) ? await call(its.event, A, 'storage.session.get', null) : undefined, page: heard(its.sent), worker: heard(workerSent) }
+  return { badge, button: [title, popup?.split('/').at(-1)], menu: [...(menus.get(A)?.keys() ?? [])], session: loaded.has(A) ? await call(its.event, A, 'storage.session.get', null) : undefined, page: heard(its.sent), worker: heard(workerSent) }
 }
 
 describe('what it set', () => {
   it('is kept through a load that takes it out and puts it back. Its worker is another one, and listens for itself', async () => {
     const its = await set()
-    const all = { badge: '7', menu: ['m'], session: { kept: 1 }, page: 1, worker: 1 }
+    const all = { badge: '7', button: ['Its own', 'its.html'], menu: ['m'], session: { kept: 1 }, page: 1, worker: 1 }
     expect(await has(its)).toEqual(all)
     const { loaded: answer } = await library.loadAgain(A, async () => {
       takeOut(A)
@@ -113,7 +116,7 @@ describe('what it set', () => {
     // For that load alone: taken out later, it all goes.
     takeOut(A)
     put(A)
-    expect(await has(its)).toEqual({ badge: undefined, menu: [], session: {}, page: 0, worker: 0 })
+    expect(await has(its)).toEqual({ badge: undefined, button: ['Help', undefined], menu: [], session: {}, page: 0, worker: 0 })
   })
 
   it.each<[string, () => void | Promise<void>]>([
@@ -126,7 +129,55 @@ describe('what it set', () => {
       await ends()
     }).catch(() => undefined)
     put(A)
-    expect(await has(its)).toEqual({ badge: undefined, menu: [], session: {}, page: 0, worker: 0 })
+    expect(await has(its)).toEqual({ badge: undefined, button: ['Help', undefined], menu: [], session: {}, page: 0, worker: 0 })
+  })
+
+  it.each<[string, boolean]>([
+    ['it went by itself before the end, and Electron has it still: that goes, as at any other reload of its own (Opus’s N3 on #867)', false],
+    ['…and is in again by then: it’s kept', true],
+  ])('%s', async (_what, back) => {
+    const its = await set()
+    await library.loadAgain(A, async () => {
+      takeOut(A)
+      put(A)
+      extensions().emit('extension-unloaded', {}, loaded.get(A))
+      if (back) put(A)
+    })
+    if (!back) put(A)
+    const { badge, menu, page } = await has(its)
+    expect([badge, menu, page]).toEqual(back ? ['7', ['m'], 1] : [undefined, [], 0])
+  })
+
+  it('its content scripts are cut off, and what waited for a listener of the old one is dropped (#564)', async () => {
+    const its = await set()
+    await vi.advanceTimersByTimeAsync(1)
+    const script = page(A)
+    Object.assign(script.frame, { url: 'https://a.example/', origin: 'https://a.example' })
+    listen(script.event, A, 'storage.session.onChanged')
+    const changes = () => script.sent.filter(([channel]) => channel === 'crx-storage.session.onChanged').length
+    await call(its.event, A, 'storage.session.set', { one: 1 })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(changes()).toBe(1)
+    let sent: unknown
+    void library.dispatchRuntimeInstalled(A, { reason: 'install' } as never).then((is) => (sent = is))
+    await library.loadAgain(A, async () => {
+      takeOut(A)
+      put(A)
+    })
+    await call(its.event, A, 'storage.session.set', { two: 2 })
+    await vi.advanceTimersByTimeAsync(1)
+    expect([changes(), sent]).toEqual([1, false])
+  })
+
+  it('a page main had forgotten, as its extension was loaded as ever before, says again what it listens for, and hears it once (Opus’s B2 on #867)', async () => {
+    const its = await set()
+    for (const tells of [1, 2]) {
+      takeOut(A)
+      put(A)
+      expect((await has(its)).page).toBe(0)
+      for (let i = 0; i < tells; i++) listen(its.event, A, 'permissions.onAdded')
+      expect((await has(its)).page).toBe(1)
+    }
   })
 
   it('another’s goes as ever while one is loaded again, and one isn’t loaded again twice at once', async () => {
@@ -317,5 +368,26 @@ describe('its open pages', () => {
     const { bringBack } = await again()
     its.frame.origin = 'https://a.example'
     expect([await bringBack(), its.asked()]).toEqual([[], []])
+  })
+
+  it('nor is one that was loaded again between, or opened after it was taken out: those have living APIs of their own (Opus’s S1 on #867)', async () => {
+    const its = page(A)
+    // What it did before counts for nothing.
+    for (const before of [0, 1]) {
+      for (let i = 0; i < before; i++) its.contents.emit('did-navigate')
+      let late: ReturnType<typeof page>
+      const { bringBack } = await library.loadAgain(A, async () => {
+        takeOut(A)
+        put(A)
+        late = page(A)
+      })
+      its.contents.emit('did-navigate')
+      expect([await bringBack(), its.asked(), late!.asked()]).toEqual([[], [], []])
+      const left = (await again()).bringBack()
+      for (const one of [its, late!]) one.answers(true)
+      expect([await left, its.asked().length]).toEqual([[], 1])
+      its.sent.length = 0
+      electron.pages.pop()
+    }
   })
 })

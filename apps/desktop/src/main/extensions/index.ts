@@ -779,7 +779,7 @@ export class Extensions {
     return this.loadAsRecorded(host, e).then(
       (ext) => {
         const key = extensionKey(e.profileId, e.id);
-        if (this.untold.has(key)) void host.workerRan(e.id).then(() => this.tellTakenBack(host, key));
+        void this.tellOnceUp(host, key, e.id);
         return ext;
       },
       (error: unknown) => {
@@ -878,7 +878,7 @@ export class Extensions {
           await host.inOneGo(id, () => this.loadAgain(host, key), () => this.readyAgain(host, id));
           return false;
         }
-        host.permissionsChanged(id, 'onAdded', givenTogether(added, lacks));
+        this.toTell(host, key, id, { onAdded: givenTogether(added, lacks) });
         return true;
       } finally {
         this.unsaved.delete(key);
@@ -912,23 +912,33 @@ export class Extensions {
       const host = this.host(profileId, false);
       if (host) {
         await host.inOneGo(id, () => this.loadAgain(host, key), () => this.readyAgain(host, id));
-        this.untold.set(key, givenTogether(this.untold.get(key) ?? NOT_GIVEN, goes));
-        this.tellTakenBack(host, key);
+        this.toTell(host, key, id, { onRemoved: goes });
       }
       return saved && !required;
     });
   }
 
-  /** What was taken back that an extension hasn't been told of: it was loading itself again then, and nothing of it was there to hear. */
-  private readonly untold = new Map<string, Given>();
-  /** Told now, if it's there; else once it's loaded, with its worker up. Not what it's been given again since, and not one that's been removed. */
-  private tellTakenBack(host: ExtensionHost, key: string): void {
+  /** What an extension was given, or had taken back, and hasn't been told of: its worker wasn't up, or it was loading itself again and nothing of it was there to hear. */
+  private readonly untold = new Map<string, { onAdded: Given; onRemoved: Given }>();
+  private toTell(host: ExtensionHost, key: string, id: string, { onAdded = NOT_GIVEN, onRemoved = NOT_GIVEN }: { onAdded?: Given; onRemoved?: Given }): void {
+    const { onAdded: added, onRemoved: removed } = this.untold.get(key) ?? { onAdded: NOT_GIVEN, onRemoved: NOT_GIVEN };
+    this.untold.set(key, { onAdded: givenTogether(added, onAdded), onRemoved: givenTogether(removed, onRemoved) });
+    void this.tellOnceUp(host, key, id);
+  }
+  /** Its pages and its worker hear it together, once that's up: until it is, it listens for nothing. Out by then, or removed: as it's loaded again, or never. */
+  private async tellOnceUp(host: ExtensionHost, key: string, id: string): Promise<void> {
+    if (!this.untold.has(key)) return;
+    for (let over = () => true; over() && host.get(id); ) {
+      over = host.loadOver(id);
+      await host.workerRan(id);
+    }
     const untold = this.untold.get(key);
-    const e = this.deps.state().extensions[key];
-    if (!untold || (e && !host.get(e.id))) return;
+    if (!untold || !host.get(id)) return;
     this.untold.delete(key);
-    const goes = e && givenBut(untold, e.access?.given ?? NOT_GIVEN);
-    if (goes && !isNotGiven(goes)) host.permissionsChanged(e.id, 'onRemoved', goes);
+    // As it is by now: not what's been taken back since, nor what it's been given again.
+    const given = this.deps.state().extensions[key]?.access?.given ?? NOT_GIVEN;
+    const told = { onAdded: givenBut(untold.onAdded, givenBut(untold.onAdded, given)), onRemoved: givenBut(untold.onRemoved, given) };
+    for (const how of ['onAdded', 'onRemoved'] as const) if (!isNotGiven(told[how])) host.permissionsChanged(id, how, told[how]);
   }
 
   /** Its worker is up, and Chromium has read its scripts in pages (#721): then what's allowed works at once. */
@@ -1643,6 +1653,7 @@ export class Extensions {
    */
   remove(profileId: string, id: string, windowId?: WindowId): void {
     this.forgetUnsaved(extensionKey(profileId, id));
+    this.untold.delete(extensionKey(profileId, id));
     const record = this.deps.state().extensions[extensionKey(profileId, id)];
     for (const [w, popup] of this.popups) {
       if (popup.extensionId === id) {
@@ -1750,6 +1761,7 @@ export class Extensions {
       });
       return;
     }
+    if (host) void this.tellOnceUp(host, key, id);
     // An install step its going cut short is this load's to do (#571).
     if (e) void this.finishInstall(e);
     this.settle(key);
