@@ -9,7 +9,7 @@
  * - Closing and wiping come first, and nothing outside can stop them: a box, a writer or a capture that throws changes no end. A sign
  *   that can't be shown ends it: the microphone is never open with nothing to show for it.
  * - The audio is wiped at every end but one: after the writing failed it's kept for *Try again*, for two minutes at most (while a speech model
- *   is being fetched, till that's here and two minutes more). So are words that
+ *   is being fetched, till that's here and two minutes more, an hour at most). So are words that
  *   were left out, for *Put it in*, without the audio.
  * - The words go once, to the box it started in. Nothing that comes late, for another dictation or after its end, counts.
  */
@@ -95,17 +95,17 @@ export const STALL_MS = 5000;
 
 /**
  * The longest the last samples are waited for, once you're done. They come 150 ms after it (worklet.ts' TAIL), and a busy computer is late
- * with them: they're the end of what you said.
+ * with them: they're the end of what you said. All that comes by then counts. The view hears that you're done as late as main hears the view, so
+ * something said after it may be in it: one word too many is in the box to be seen, and one too few is lost.
  */
 export const LAST_MS = 2000;
-
-/** Sound counts if it began by this long after you were done: what you'd just said is still on its way to the microphone's view then. It may come much later. */
-export const TAIL_MS = 250;
 
 /** Once one of those two is up there's this much more: a Chord that was busy all that time has what came meanwhile still to look at. */
 export const LATE_MS = 250;
 /** How long the audio is kept for *Try again*, and a failure is shown. */
 export const KEPT_MS = 120_000;
+/** However slowly a speech model is coming, it's kept no longer than this. */
+export const MOST_KEPT_MS = 3600_000;
 /**
  * Quieter than this, from 0 to 1, there's no sound at all: a muted or dead microphone, 80 dB under the loudest there can be. Only that
  * isn't given to the engine. Anything else is: a level that's too high would lose what someone said, and not say so. The engine then
@@ -168,10 +168,8 @@ interface Session {
   late: boolean;
   /** All of it is written down once more, by another model: in place of what's in the box, once it's all there. */
   anew: boolean;
-  /** When its first sound was heard, as near as the messages tell: one that came on time tells it best. */
-  began: number;
-  /** Sound that began after this doesn't count: you're done. */
-  until: number;
+  /** Since when its sound is kept for *Try again*. */
+  kept: number;
   /** The audio before this is in pieces. */
   cut: number;
   problem: DictationProblem | null;
@@ -216,7 +214,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, chosen: false, late: false, anew: false, began: Infinity, until: Infinity, cut: 0, problem: null, left: '', focused: true, alone: null, stall: null, timer: null };
+    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, chosen: false, late: false, anew: false, kept: 0, cut: 0, problem: null, left: '', focused: true, alone: null, stall: null, timer: null };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
@@ -360,7 +358,7 @@ export class Dictation {
   }
 
   private expire(session: Session): void {
-    if (session.problem !== null && this.deps.coming()) session.timer = setTimeout(() => this.expire(session), KEPT_MS);
+    if (session.problem !== null && this.deps.coming() && performance.now() - session.kept < MOST_KEPT_MS) session.timer = setTimeout(() => this.expire(session), KEPT_MS);
     else this.drop(session);
   }
 
@@ -426,12 +424,9 @@ export class Dictation {
     this.started(session);
     if (session.closed) return;
     this.heard(session);
-    // Said after you were done. A view that's late with the word of it goes on hearing meanwhile.
-    if (session.began + (session.audio.length / DICTATION_RATE) * 1000 > session.until) return this.drained(session);
     const kept = session.audio.append(message);
     // Not a microphone's: the view is broken, or someone else's.
     if (kept === 'bad') return this.lost(session);
-    session.began = Math.min(session.began, performance.now() - (session.audio.length / DICTATION_RATE) * 1000);
     if (session.writer.takes !== 'all') this.cut(session, false);
     this.lag(session);
     if (session.is === 'listening' && !this.show(session, { is: 'listening', level: peak(message as Int16Array), seconds: session.audio.length / DICTATION_RATE, ...slow(session) })) return;
@@ -458,7 +453,6 @@ export class Dictation {
     if (session.is !== 'listening') return;
     if (session.alone) return this.drop(session);
     session.is = 'working';
-    session.until = performance.now() + TAIL_MS;
     this.clear(session);
     session.timer = setTimeout(() => {
       session.timer = setTimeout(() => this.drained(session), LATE_MS);
@@ -643,6 +637,7 @@ export class Dictation {
     session.problem = kept ? why : null;
     // What's still being written down is nobody's from now on.
     session.id = ++this.ids;
+    session.kept = performance.now();
     session.timer = setTimeout(() => this.expire(session), KEPT_MS);
     quietly(() => session.writer.cancel(id));
     this.show(session, { is: 'failed', why, kept, left: session.left });

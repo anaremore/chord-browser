@@ -6,7 +6,7 @@ import { DICTATION_MAX_SECONDS, DICTATION_PIECE_SECONDS, DICTATION_RATE, DICTATI
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HeldAudio } from '../../src/main/dictation/audio';
 import { EngineError, type EnginePiece, type Written } from '../../src/main/dictation/engine';
-import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAG_SECONDS, LAST_MS, LATE_MS, follow, QUIET, STALL_MS, tidy, type DictationDeps, type DictationPlace, type Heard } from '../../src/main/dictation/session';
+import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAG_SECONDS, MOST_KEPT_MS, LAST_MS, LATE_MS, follow, QUIET, STALL_MS, tidy, type DictationDeps, type DictationPlace, type Heard } from '../../src/main/dictation/session';
 import { LEAD, STEP, stepCame, stepEnd, stepSound, TAIL } from '../../src/main/dictation/steps';
 
 const A: DictationPlace = { window: 'w1', chat: 'c1' };
@@ -180,26 +180,31 @@ describe('a dictation', () => {
     expect([t.given.length, kept()]).toEqual([1, DICTATION_RATE]);
   });
 
-  it('the view is late with the word that you’re done: what you said by then counts, whenever it comes, and what you say after it doesn’t', () => {
+  it('a busy computer, and you’re done before the first of your sound is here: all of it counts', () => {
     const t = setup();
-    const tenths = (n: number, every: number) => {
-      for (let i = 0; i < n; i++) {
-        vi.advanceTimersByTime(every);
-        t.microphone().heard.samples(sound());
-      }
-    };
     t.dictation.start(A);
     t.microphone().heard.started();
-    // A second on time, and then a second in which nothing comes.
-    tenths(10, 100);
-    vi.advanceTimersByTime(1000);
+    vi.advanceTimersByTime(900);
     t.dictation.done('w1');
-    vi.advanceTimersByTime(1500);
-    // All of that comes at once, and 1.5 s that were said since.
-    tenths(25, 0);
-    // What had been said, and the quarter of a second after it: to the end of its tenth.
-    expect(t.given.map((p) => p.samples.length)).toEqual([2.3 * DICTATION_RATE]);
-    expect(t.microphone().closed).toBe(1);
+    vi.advanceTimersByTime(700);
+    for (let i = 0; i < 9; i++) t.microphone().heard.samples(sound());
+    t.microphone().heard.finished();
+    expect(t.given.map((p) => p.samples.length)).toEqual([0.9 * DICTATION_RATE]);
+  });
+
+  it.each([300, 1000, 1900])('a busy computer, and all of your sound comes %i ms late from the first on: what you said last counts too', (late) => {
+    const t = setup();
+    t.dictation.start(A);
+    t.microphone().heard.started();
+    // Three seconds, and you're done as they're said. The worklet's 150 ms after that come too.
+    const done = 3000;
+    for (let at = 100; at <= done + 100 + late; at += 100) {
+      vi.advanceTimersByTime(100);
+      if (at === done) t.dictation.done('w1');
+      if (at > late && at - late <= done + 100) t.microphone().heard.samples(sound());
+    }
+    t.microphone().heard.finished();
+    expect(t.given.map((p) => p.samples.length)).toEqual([(done + 100) / 1000 * DICTATION_RATE]);
   });
 
   it.each<[string, (t: ReturnType<typeof setup>) => void]>([
@@ -617,6 +622,14 @@ describe('when it couldn’t be written down', () => {
     expect([t.sign()!.is, kept()]).toEqual(['failed', 2 * DICTATION_RATE]);
     vi.advanceTimersByTime(1);
     expect([t.sign()!.is, kept(), vi.getTimerCount()]).toEqual(['off', 0, 0]);
+    // However slowly it comes: an hour at most.
+    const slow = setup();
+    await fails(slow);
+    slow.world.coming = true;
+    vi.advanceTimersByTime(MOST_KEPT_MS - KEPT_MS);
+    expect([slow.sign()!.is, kept()]).toEqual(['failed', 2 * DICTATION_RATE]);
+    vi.advanceTimersByTime(KEPT_MS);
+    expect([slow.sign()!.is, kept()]).toEqual(['off', 0]);
     const u = setup();
     await fails(u);
     u.world.coming = true;
