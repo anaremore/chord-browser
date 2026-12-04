@@ -364,6 +364,8 @@ test('too slow for it: the line has its button, goes as it’s pressed, with Esc
 
 test('what it says while you wait: that words come in a moment, how long there is, that it takes long, and that it stopped as you left', async () => {
   const line = (text: string) => panel.getByText(text, { exact: true });
+  // The card that the last test's *Write when I stop instead* opened.
+  await box.press('Escape');
   await send(sign('asking'), sign('listening', { level: 0, seconds: 1, waits: true }));
   await expect(line('Words come in a moment.')).toBeVisible();
   await expect(said()).toHaveText('Listening. Words come in a moment.');
