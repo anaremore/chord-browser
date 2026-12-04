@@ -634,6 +634,7 @@ test('adding an extension asks first (#591): what it asks for, before any of it 
 });
 
 test('an update that asks for more waits for a yes (#591): the old one runs on, through a relaunch too; its card, from the toast and from Settings', async () => {
+  test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'the toast waits until you’re in its window; headless Weston puts none in front');
   test.setTimeout(150_000);
   const files = { 'c.js': "document.documentElement.dataset.clipper = 'here';" };
   const asks = (...sites: string[]) => ({ permissions: ['storage'], host_permissions: sites, content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['c.js'] }] });
