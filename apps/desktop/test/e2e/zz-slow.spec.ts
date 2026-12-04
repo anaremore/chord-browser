@@ -13,7 +13,8 @@ const { app, webContents, WebContentsView } = require('electron');
 const fs = require('node:fs');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const worked = (pid) => app.getAppMetrics().find((m) => m.pid === pid)?.cpu.cumulativeCPUUsage ?? null;
-const rows = [];
+const rows = [], held = [];
+process.on('unhandledRejection', (e) => fs.appendFileSync(process.env.PROBE_OUT + '.error', String(e && e.stack) + '\\n'));
 app.whenReady().then(async () => {
   let home;
   for (let i = 0; i < 1200; i++) {
@@ -28,7 +29,8 @@ app.whenReady().then(async () => {
   for (let n = 0; Date.now() < until; n++) {
     const e = exts[n % exts.length];
     // A new process every other time: the old one ended, and its page wanted at once.
-    const { webContents: page } = new WebContentsView({ webPreferences: { session: home.session, sandbox: true } });
+    const view = new WebContentsView({ webPreferences: { session: home.session, sandbox: true } }); held.push(view); if (held.length > 3) held.shift();
+    const page = view.webContents;
     const t = Date.now();
     let answered = null;
     const heard = () => (answered = Date.now() - t);
@@ -84,5 +86,5 @@ for (const times of [2, 8, 20])
     site.server.close();
     const rows = JSON.parse(readFileSync(out, 'utf8')) as { e: string; n: number; at4: number | null; answered: number | null; cpu: number | null; wrong: boolean }[];
     const late = rows.filter((r) => r.at4 === null);
-    console.log(`TALLY load ${times} ${JSON.stringify({ n: rows.length, late: late.length, wrong: rows.filter((r) => r.wrong).length, never: rows.filter((r) => r.answered === null).length, slowest: Math.max(...rows.map((r) => r.answered ?? -1)), lateRows: late.slice(0, 12) })}`);
+    console.log(`TALLY load ${times} ${JSON.stringify({ n: rows.length, late: late.length, wrong: rows.filter((r) => r.wrong).length, never: rows.filter((r) => r.answered === null).length, slowest: Math.max(...rows.map((r) => r.answered ?? -1)), lateRows: late.slice(0, 12), error: existsSync(`${out}.error`) ? readFileSync(`${out}.error`, 'utf8').slice(0, 300) : null })}`);
   });
