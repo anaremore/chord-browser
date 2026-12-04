@@ -112,6 +112,7 @@ vi.mock('../../src/main/platform', () => ({
 const { AppWindow } = await import('../../src/main/window');
 const { PageDialogCards, windowCardDeps } = await import('../../src/main/page-dialog-card');
 const { send } = await import('../../src/main/ipc');
+const { sendAgentInput } = await import('../../src/main/control/input');
 
 const info = { url: 'http://localhost/staff', host: 'localhost', title: '', origin: null };
 
@@ -1085,14 +1086,163 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     expect(takes(s.own.shell)).toBe(true);
   });
 
-  it('the shell taking the focus without a press or a command isn’t you either', () => {
+  it.each([
+    ['a screen reader or a finger puts you there with no press Chord hears', false, 'shell'],
+    ['its own load doesn’t', true, 'tab'],
+  ] as const)('the shell taking the focus: %s', (_what, loading, after) => {
     const s = world();
     s.tab.page.focus();
+    s.own.shell.page.isLoading = () => loading;
     s.own.shell.page.focus();
+    box(s);
+    gone(s);
+    settled();
+    expect(keys.now).toBe(after === 'shell' ? s.own.shell.page : s.tab.page);
+  });
+
+  it.each([
+    ['a sign-in box', (s: World) => box(s)],
+    ['find', (s: World) => (s.cardsOfSize(), s.w.focusPopover())],
+  ])('%s you type in keeps the keyboard as an agent’s tab out of sight takes it', (_what, open) => {
+    const s = world();
+    s.tab.page.focus();
+    open(s);
+    const agent = new SimView();
+    s.w.park([agent as unknown as WebContentsView]);
+    agent.page.focus();
+    settled();
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+
+  it('the sidebar slid away from a page that failed while it was out: somebody has the keyboard', () => {
+    const s = world();
+    s.w.setSidebar('collapsed', 240);
+    s.tab.page.focus();
+    s.w.setPeek(true);
+    s.w.setHiddenPanes(new Set([s.tab.page as unknown as WebContents]));
+    s.w.setPeek(false);
+    settled();
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+
+  it('an agent’s click in the other pane isn’t you', () => {
+    const s = world({ split: true });
+    s.tab.page.focus();
+    Object.assign(s.beside.page, { sendInputEvent: () => s.beside.page.focus() });
+    sendAgentInput(s.beside.page as unknown as WebContents, [{ type: 'mouseDown', x: 1, y: 1, button: 'left', clickCount: 1 }], true);
+    // Given back after the agent's action (control/page.ts).
+    s.tab.page.focus();
+    s.w.setHiddenPanes(new Set([s.tab.page as unknown as WebContents]));
+    settled();
+    expect(keys.now).not.toBe(s.beside.page);
+  });
+
+  it('a box that asks goes before a popup still loading off the window, which nobody sees', () => {
+    const s = world();
+    s.tab.page.focus();
+    box(s);
+    const view = new SimView();
+    view.setBounds({ x: -900, y: 0, width: 800, height: 600 });
+    const floating = { view: view as unknown as WebContentsView, close: vi.fn() };
+    s.w.showFloating(floating);
+    view.page.focus();
+    settled();
+    expect(keys.now).toBe(s.own.popover.page);
+    expect(floating.close).not.toHaveBeenCalled();
+    // Shown, it's yours again: you opened it.
+    view.setBounds({ x: 700, y: 60, width: 400, height: 500 });
+    view.page.focus();
+    settled();
+    expect(keys.now).toBe(view.page);
+  });
+
+  it('a frame’s glide hiding the box doesn’t make it come again: where you went since keeps the keyboard', () => {
+    const s = world();
+    s.tab.page.focus();
+    box(s);
+    press(s.own.shell);
+    let moving = true;
+    Object.defineProperty((s.w as unknown as { snapshots: object }).snapshots, 'active', { configurable: true, get: () => moving });
+    s.cardsOfSize();
+    moving = false;
+    s.cardsOfSize();
+    settled();
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+
+  it('Peek closing by itself leaves you in the sidebar', () => {
+    const s = world();
+    s.tab.page.focus();
+    s.w.openPeek(new SimView() as unknown as WebContentsView, info, 0);
+    settled();
+    s.w.focusRegion('shell');
+    s.w.closePeek();
+    settled();
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+
+  it('where settling moves you isn’t where you put it: back from a popup, you’re where you were', () => {
+    const s = world({ split: true });
+    s.beside.page.focus();
+    s.tab.page.focus();
+    s.w.setHiddenPanes(new Set([s.tab.page as unknown as WebContents]));
+    expect(keys.now).toBe(s.beside.page);
+    s.w.setHiddenPanes(new Set());
     const it = popup(s);
     it.view.page.focus();
     it.close();
     expect(keys.now).toBe(s.tab.page);
+  });
+
+  it('a tab out of sight taking the keyboard isn’t you, though it was your pane before', () => {
+    const s = world({ split: true });
+    s.beside.page.focus();
+    s.tab.page.focus();
+    tabs(s, [s.tab]);
+    s.w.park([s.beside as unknown as WebContentsView]);
+    s.beside.page.focus();
+    settled();
+    expect(keys.now).toBe(s.tab.page);
+    s.w.park([]);
+    tabs(s, [s.tab, s.beside]);
+    const it = popup(s);
+    it.view.page.focus();
+    it.close();
+    expect(keys.now).toBe(s.tab.page);
+  });
+
+  it.each([
+    ['dismissed: back where you were', true, 'shell'],
+    ['after a pick: the page', false, 'tab'],
+  ] as const)('the command bar opened from the sidebar, %s', (_what, dismissed, after) => {
+    const s = world();
+    s.tab.page.focus();
+    press(s.own.shell);
+    s.w.openOverlay('edit', '', null, 'shell');
+    s.w.closeOverlay(undefined, dismissed);
+    settled();
+    expect(keys.now).toBe(after === 'shell' ? s.own.shell.page : s.tab.page);
+  });
+
+  it('a list closing after a pick leaves the keyboard where you’ve gone since', () => {
+    const s = world();
+    s.tab.page.focus();
+    s.w.openOverlay('downloads', '');
+    s.w.focusRegion('shell');
+    s.w.closeOverlay();
+    settled();
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+
+  it('nothing goes back to another pane that asks: not even where you were', () => {
+    const s = world({ split: true });
+    s.beside.page.focus();
+    s.tab.page.focus();
+    s.ask(s.beside);
+    s.beside.page.focus.mockClear();
+    s.w.setHiddenPanes(new Set([s.tab.page as unknown as WebContents]));
+    settled();
+    expect(s.beside.page.focus).not.toHaveBeenCalled();
   });
 });
 
@@ -1168,7 +1318,7 @@ describe('the keyboard through whatever happens', () => {
       }
       if (!box) {
         ops.push(['a box asks', () => comes(true)]);
-        ops.push(['a save-password box comes', () => comes(false), (prev) => cardViews().some((view) => view.page === prev) || prev === here?.page || prev === s.own.popover.page]);
+        ops.push(['a save-password box comes', () => comes(false), (prev) => cardViews().some((view) => view.page === prev) || prev === here?.page || prev === s.own.popover.page || (popup !== null && !popup.shown && prev === popup.view.page)]);
       } else {
         ops.push(['the box is answered', () => {
           box = false;
@@ -1287,6 +1437,8 @@ describe('the keyboard through whatever happens', () => {
       if (now !== was && now !== restored) {
         for (const [asking, its] of asks) if (now === its.view.page) expect(asking && its.waits(), `the keyboard went to a card with something over it; ${said()}`).toBe(false);
       }
+      // A box that asks goes before a popup nobody sees.
+      if (popup && !popup.shown && box && shown(s.own.popover)) expect(now, `the keyboard is with a popup still loading, a box up; ${said()}`).not.toBe(popup.view.page);
       const on = current();
       const card = on ? asks.get(on) : undefined;
       if (on && card) {

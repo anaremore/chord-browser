@@ -25,6 +25,7 @@ import { applyMaterial, onUiScale, platform, systemInfo, titleBarOverlay, traffi
 import { lockToOrigins } from './security';
 import { originOf } from './urls';
 import { pageOf } from './view-page';
+import { isAgentInput } from './control/input';
 import { keysTo, stays, usable, type Place, type Put, type There, type To } from './window-keys';
 import { applyOrder, stackOrder } from './window-stack';
 
@@ -308,8 +309,6 @@ export class AppWindow {
   popoverMoves = 0;
   onPopoverMoved: (() => void) | null = null;
   private popoverWas = '';
-  /** Where the keyboard was when the overlay opened: Esc gives it back there. */
-  private overlayFrom: 'shell' | 'page' = 'page';
   private overlaySeq = 0;
   /** The overlay is the extensions or downloads list: one that's open as a page starts to ask goes (#797). */
   private overlayList = false;
@@ -343,7 +342,7 @@ export class AppWindow {
   /** Toasts wait for the shell to load: one sent earlier (an update found at launch) would be lost. */
   private shellLoaded = false;
   private pendingToasts: Toast[] = [];
-  private pendingOpen: { mode: OverlayOpenEvent['mode']; url: string; anchor: Rect | null; requestedAt: number; capture?: OverlayOpenEvent['capture'] } | null = null;
+  private pendingOpen: { mode: OverlayOpenEvent['mode']; url: string; anchor: Rect | null; from: 'shell' | 'page'; requestedAt: number; capture?: OverlayOpenEvent['capture'] } | null = null;
   /** The shell has painted its first frame: the window's launch is over. */
   private shellPainted = false;
   readonly isPrivate: boolean;
@@ -475,17 +474,21 @@ export class AppWindow {
       pageOf(this.popover),
       () => {
         clearTimeout(this.floatingTimer);
-        this.cardsOwner = 'you';
+        // Pressed into, the cards are yours, whatever box among them asked.
+        this.boxAsks = false;
         this.choose(pageOf(this.popover));
       },
       () => this.popoverCover(),
     );
-    // A press or typing in the shell or the command bar puts the keyboard there. Their focus alone doesn't: it only
-    // leaves the floating views.
+    // A press or typing in the shell or the command bar puts the keyboard there. So does the shell taking the focus when
+    // Chord didn't give it and nothing is being shown or hidden: a screen reader or a finger sends no press Chord hears.
+    // Not as it loads, which is Chromium's. The command bar's focus alone only leaves the floating views.
     for (const view of [this.shell, this.overlay]) {
       const contents = pageOf(view);
       contents?.on('focus', () => {
-        if (!this.settling && this.changing === 0) this.keysLeftFloating();
+        if (this.settling || this.changing > 0) return;
+        if (view === this.shell && !contents.isLoading()) this.choose(contents);
+        this.keysLeftFloating();
       });
       contents?.on('before-input-event', (_event, input) => {
         if (input.type === 'keyDown' && !isShortcut(input)) this.choose(contents);
@@ -724,27 +727,20 @@ export class AppWindow {
     return this.parked.includes(view) && !this.panes.includes(view);
   }
 
-  /**
-   * This window in front, with the focus on a page parked here (an agent's), or on nothing where pages are parked: to the
-   * page you see, or this window's own. (A window with none parked is the OS's to give focus back to.)
-   */
-  keepFocusOffParked(): void {
-    const now = this.focusedNow();
-    if (now ? this.isParkedOnly(now) : this.parked.length > 0) this.settleKeys();
-  }
-
   private readonly pagesWatched = new WeakSet<WebContents>();
 
   /**
    * A page that takes the keyboard, or an extension's popup: where you put it, if nothing is being shown or hidden (see
-   * `chosen`). Never a page parked here: you can't have pressed it.
+   * `chosen`). Never a page parked here, which you can't have pressed, nor by input Chord sends for an agent.
    */
   private watchPage(view: WebContentsView): void {
     const contents = pageOf(view);
     if (!contents || this.pagesWatched.has(contents)) return;
     this.pagesWatched.add(contents);
     contents.on('focus', () => {
-      if (this.settling || this.changing > 0 || this.isParkedOnly(contents)) return;
+      if (this.settling || this.changing > 0 || this.isParkedOnly(contents) || isAgentInput(contents)) return;
+      // A popup still loading off the window, under a box that asks: not somewhere you went, and the box has it back.
+      if (contents === pageOf(this.floating?.view) && !this.popupKeeps()) return void setTimeout(() => this.settleKeys(), 0);
       this.choose(contents);
       this.keysLeftFloating();
     });
@@ -779,7 +775,7 @@ export class AppWindow {
         const contents = view.webContents;
         if (!this.watchedFocus.has(contents)) {
           this.watchedFocus.add(contents);
-          contents.on('focus', () => setTimeout(() => this.keepFocusOffParked(), 0));
+          contents.on('focus', () => setTimeout(() => this.settleKeys(), 0));
         }
       }
       this.layout();
@@ -901,8 +897,11 @@ export class AppWindow {
   closePeek(): WebContentsView | null {
     return this.change(() => {
       const view = this.peekView;
-      // What a card owned over Peek (its find) goes with it; a box you're typing in keeps the keyboard.
-      const inBox = this.placeNow() === 'box';
+      // What a card owned over Peek (its find) goes with it; a box you're typing in keeps the keyboard, as does anywhere
+      // else you are as Peek closes by itself (the sidebar).
+      const here = this.placeNow();
+      const inBox = here === 'box';
+      const stay = inBox || here === 'shell' || here === 'popup' || here === 'other';
       if (view && !inBox) this.forgetCards();
       this.forget((c) => c === pageOf(view) || c === pageOf(this.overlay));
       this.pendingPeek = null;
@@ -916,7 +915,7 @@ export class AppWindow {
       if (this.overlayVisible) this.showOverlay(false);
       this.layout();
       const to = pageOf(this.tabView) ?? pageOf(this.shell);
-      if (inBox) this.chooseNext(to);
+      if (stay) this.chooseNext(to);
       else this.sendKeys(to);
       return view;
     });
@@ -1167,13 +1166,12 @@ export class AppWindow {
         contents,
         () => {
           clearTimeout(this.floatingTimer);
-          this.menuOwnsKeys = true;
+          this.choose(contents);
         },
         () => this.menuCover(),
       );
       contents.once('destroyed', () => {
         this.menuView = null;
-        this.menuOwnsKeys = false;
         this.menuSize = { width: 0, height: 0 };
       });
       this.onMenuView?.(contents);
@@ -1257,16 +1255,20 @@ export class AppWindow {
 
   /* ---------- The keyboard (window-keys.ts) ---------- */
 
-  /**
-   * Whose the keyboard in the popover is. On macOS AppKit makes a view of the window its first responder when it's shown
-   * while nothing else in the window has the focus, or as the window comes back to the front (#200: the menu, as a
-   * sign-in's page navigated; #201: the popover, coming back to Chord), and your keys would go there, not to your page.
-   * There, a floating view keeps the keyboard only while it's owned: the cards (`ask`: a card that asks, until it's
-   * answered; `you`: given by you, until the keyboard leaves them), the menu only after a click in it.
-   */
-  private cardsOwner: 'ask' | 'you' | null = null;
-  private menuOwnsKeys = false;
   private floatingTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Whose the keyboard in the popover is, as `chosen` has it. On macOS AppKit makes a view of the window its first
+   * responder when it's shown while nothing else in the window has the focus, or as the window comes back to the front
+   * (#200: the menu, as a sign-in's page navigated; #201: the popover, coming back to Chord), and your keys would go
+   * there, not to your page. There, a floating view keeps the keyboard only while it's among your places: the cards
+   * (`ask`: a card that asks, until it's answered or you press into them; `you`: given by you, until the keyboard leaves
+   * them), the menu only after a click in it.
+   */
+  private get cardsOwner(): 'ask' | 'you' | null {
+    const cards = pageOf(this.popover);
+    return cards && this.chosen.includes(cards) ? (this.boxAsks ? 'ask' : 'you') : null;
+  }
 
   /**
    * Watch a floating view's focus (once per contents): a click in it owns it; focus it didn't ask for is checked; and
@@ -1299,13 +1301,12 @@ export class AppWindow {
    */
   keysLeftFloating(): void {
     if (this.window.isDestroyed() || BaseWindow.getFocusedWindow?.() !== this.window) return;
+    // Gone to nothing of yours here (an agent's tab out of sight took it): they're still theirs, and it comes back.
+    if (this.placeOf(this.focusedNow()) === null) return;
     const cards = pageOf(this.popover);
     const menu = pageOf(this.menuView);
-    if (cards && this.popover.getVisible() && !cards.isFocused()) {
-      this.cardsOwner = null;
-      this.forget((c) => c === cards);
-    }
-    if (menu && this.menuView?.getVisible() && !menu.isFocused()) this.menuOwnsKeys = false;
+    if (cards && this.popover.getVisible() && !cards.isFocused()) this.forget((c) => c === cards);
+    if (menu && this.menuView?.getVisible() && !menu.isFocused()) this.forget((c) => c === menu);
   }
 
   /**
@@ -1321,9 +1322,7 @@ export class AppWindow {
   /** The cards and the menu own nothing, and nothing waits to go there. */
   private forgetCards(): void {
     clearTimeout(this.floatingTimer);
-    this.cardsOwner = null;
-    this.menuOwnsKeys = false;
-    this.forget((c) => c === pageOf(this.popover));
+    this.forget((c) => c === pageOf(this.popover) || c === pageOf(this.menuView));
   }
 
   /** You put the keyboard here (the first of them the likeliest). */
@@ -1390,13 +1389,13 @@ export class AppWindow {
     const seen = this.boxAsks && (usable('box', there) || usable('find', there));
     // What asks comes first, as it comes into sight; then where a command sends it.
     const wanted = [...(seen && !this.boxSeen && popover ? [popover] : []), ...this.named].flatMap(put);
-    this.boxSeen = seen;
+    // (Out of sight for a frame's glide isn't gone: it doesn't come into sight again after.)
+    if (!this.snapshots.active) this.boxSeen = seen;
     // A frame snapshot moving: what's out of sight for a moment gets it back.
     if (this.snapshots.active && wanted.length === 0 && (!now || focused === popover)) return;
     const to = keysTo(now, wanted, this.chosen.flatMap(put), there);
     const target = to ? this.viewFor(to) : taken && now ? held : null;
     if (!target) return;
-    if (to?.place === 'box' || to?.place === 'find') this.cardsOwner = this.boxAsks ? 'ask' : 'you';
     if (target === focused) return;
     if (focused && this.isFloating(focused)) this.noteFloatingFocus('leaves', { to: to?.place });
     this.settling = true;
@@ -1447,7 +1446,7 @@ export class AppWindow {
     if (!contents || contents.isDestroyed()) return null;
     if (contents === pageOf(this.popover)) return this.popoverOver ? 'box' : 'find';
     if (contents === pageOf(this.menuView)) return 'menu';
-    if (contents === pageOf(this.floating?.view)) return 'popup';
+    if (contents === pageOf(this.floating?.view)) return this.popupKeeps() ? 'popup' : null;
     if (contents === pageOf(this.overlay)) return 'overlay';
     if (contents === pageOf(this.shell)) return 'shell';
     if (contents === this.pageOnScreen()) return 'page';
@@ -1465,6 +1464,16 @@ export class AppWindow {
     return this.placeOf(this.focusedNow());
   }
 
+  /** Whether an extension's popup is on the window. One still loading waits off it (popup.ts): nothing you could type in. */
+  private popupOnScreen(): boolean {
+    return Boolean(this.floating && this.floating.view.getBounds().x + this.floating.view.getBounds().width > 0);
+  }
+
+  /** Whether the popup may hold the keyboard: loading off the window too, but for a box that asks in sight. */
+  private popupKeeps(): boolean {
+    return Boolean(this.floating) && (this.popupOnScreen() || !(this.popoverOver && this.popover.getVisible()));
+  }
+
   private there(): There {
     const page = this.pageOnScreen();
     const asking = Boolean(page && this.cardOnPage());
@@ -1480,10 +1489,10 @@ export class AppWindow {
       barOrFull: (this.overlayVisible && !this.peekOnScreen) || this.pageFullScreen,
       overlay: this.overlayVisible,
       shell: !this.slidIn,
-      menu: mac ? this.menuOwnsKeys : Boolean(this.menuView?.getVisible()),
+      menu: mac ? this.chosen.some((c) => c === pageOf(this.menuView)) : Boolean(this.menuView?.getVisible()),
       // One still loading waits off the window (popup.ts): nothing you could be typing in.
-      popup: Boolean(this.floating && this.floating.view.getBounds().x + this.floating.view.getBounds().width > 0),
-      popupKeeps: Boolean(this.floating),
+      popup: this.popupOnScreen(),
+      popupKeeps: this.popupKeeps(),
     };
   }
 
@@ -1558,7 +1567,6 @@ export class AppWindow {
   setCards(any: boolean): void {
     if (any) return;
     this.change(() => {
-      this.cardsOwner = null;
       this.boxAsks = false;
       this.forget((c) => c === pageOf(this.popover));
     });
@@ -1570,10 +1578,8 @@ export class AppWindow {
    */
   popoverDoneAsking(): void {
     this.change(() => {
+      if (this.cardsOwner === 'ask') this.forget((c) => c === pageOf(this.popover));
       this.boxAsks = false;
-      if (this.cardsOwner !== 'ask') return;
-      this.cardsOwner = null;
-      this.forget((c) => c === pageOf(this.popover));
     });
   }
 
@@ -1671,10 +1677,9 @@ export class AppWindow {
       const here = this.placeNow();
       this.closeFloating();
       this.hidePreview();
-      this.overlayFrom = from;
       if (!this.overlayReady) {
         // A brand-new window: the command bar opens as soon as it's listening.
-        this.pendingOpen = { mode, url, anchor, requestedAt, ...(capture ? { capture } : {}) };
+        this.pendingOpen = { mode, url, anchor, from, requestedAt, ...(capture ? { capture } : {}) };
         return;
       }
       this.overlayList = mode === 'extensions' || mode === 'downloads';
@@ -1689,9 +1694,7 @@ export class AppWindow {
       this.placeCards();
       // A find that waited waits no more; one you're in, and a box that asks, you come back to.
       clearTimeout(this.floatingTimer);
-      this.cardsOwner = null;
-      this.menuOwnsKeys = false;
-      if (!inCards && !this.boxAsks) this.forget((c) => c === pageOf(this.popover));
+      this.forget((c) => c === pageOf(this.menuView) || (!inCards && !this.boxAsks && c === pageOf(this.popover)));
       this.sendKeys(pageOf(this.overlay));
       send(this.overlay.webContents, 'overlay:open', { mode, anchor: mode === 'edit' ? (anchor ?? this.anchor) : anchor, url, seq: ++this.overlaySeq, requestedAt, ...(capture ? { capture } : {}) });
       this.placementChanged();
@@ -1708,7 +1711,7 @@ export class AppWindow {
     const pending = this.pendingOpen;
     this.pendingOpen = null;
     if (peek) this.openPeek(peek.view, peek.info, peek.delayMs);
-    else if (pending) this.openOverlay(pending.mode, pending.url, pending.anchor, this.overlayFrom, pending.requestedAt, pending.capture);
+    else if (pending) this.openOverlay(pending.mode, pending.url, pending.anchor, pending.from, pending.requestedAt, pending.capture);
     else if (this.shellPainted) send(this.overlay.webContents, 'overlay:warm', null);
     return peek !== null;
   }
@@ -1770,7 +1773,7 @@ export class AppWindow {
         to === 'popover' && this.popoverShown ? pageOf(this.popover) : to === 'devtools' && tools ? pageOf(tools.view) : to === 'page' && this.tabView?.getVisible() ? pageOf(this.tabView) : undefined;
       // Sent on purpose: to the cards, they own it (only when they're shown); anywhere else, they own nothing.
       this.forgetCards();
-      if (to === 'popover' && target) this.cardsOwner = 'you';
+      if (to === 'popover' && target) this.boxAsks = false;
       this.noteFloatingFocus('region', { to });
       // The shell otherwise, or when the region's page is gone.
       this.sendKeys(target ?? pageOf(this.shell));
@@ -1902,7 +1905,6 @@ export class AppWindow {
   /** Take a floating view off the window (it closed itself). */
   releaseFloating(floating: FloatingView): void {
     this.change(() => {
-      this.forget((c) => c === pageOf(floating.view));
       if (this.floating === floating) this.floating = null;
       this.placeCards();
       this.placementChanged();
@@ -1914,7 +1916,6 @@ export class AppWindow {
     if (!floating) return;
     this.change(() => {
       this.floating = null;
-      this.forget((c) => c === pageOf(floating.view));
       floating.close();
       this.placementChanged();
     });
@@ -2213,7 +2214,7 @@ export class AppWindow {
       }
     } else if (view.getVisible()) {
       view.setVisible(false);
-      this.menuOwnsKeys = false;
+      this.forget((c) => c === pageOf(view));
       this.placementChanged();
     }
   }

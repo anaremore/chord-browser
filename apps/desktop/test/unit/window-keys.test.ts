@@ -78,8 +78,8 @@ describe('in every state', () => {
           const said = () => `${now} (chose ${chosen}) ${JSON.stringify(w)} → ${to}`;
           if (to !== now) {
             const nowhere = !(['box', 'overlay', 'card', 'page', 'shell', ...(chosen ? [chosen] : [])] as Place[]).some((place) => usable(place === 'page' && w.asking ? 'card' : place, w));
-            // Nowhere to send it: only off a page that asks, to the shell.
-            if (nowhere) expect([now, to], said()).toEqual(['page', 'shell']);
+            // Nowhere to send it: only off a page that asks, or from nobody, to the shell.
+            if (nowhere) expect([now ?? 'page', to], said()).toEqual(['page', 'shell']);
             // Moved: to something there, with nothing over it. Never to a page that asks.
             else expect(to && usable(to, w), said()).toBe(true);
             if (to === 'page') expect(w.asking || !w.page, said()).toBe(false);

@@ -52,7 +52,7 @@ export interface There {
   menu: boolean;
   /** An extension's popup is on screen. */
   popup: boolean;
-  /** The window has one, on screen or still loading off it. */
+  /** The keyboard may stay in the popup: it's on screen, or still loading off it with no box in sight that asks. */
   popupKeeps: boolean;
 }
 
@@ -151,6 +151,7 @@ export function keysTo<Choice>(now: Place | null, wanted: readonly Put<Choice>[]
     const place = landing(otherwise, w, true);
     if (place) return { place };
   }
-  // Nowhere: it stays, but never with a page that's asking while a box is up.
-  return now === 'page' && w.asking && w.box ? { place: 'shell' } : null;
+  // Nowhere: it stays, but never with a page that's asking while a box is up; and nobody having it, the shell, which is
+  // the window's own.
+  return !now || (now === 'page' && w.asking && w.box) ? { place: 'shell' } : null;
 }

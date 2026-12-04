@@ -167,11 +167,17 @@ describe('coming back to a window, never the keyboard on a floating view that do
     done();
   });
 
-  it('only as the window comes back: parking a page never takes the focus off the popover', () => {
-    const { w, page, popover } = newWindow();
-    focus.contents = popover.page;
-    w.keepFocusOffParked();
-    expect(page.page.focus).not.toHaveBeenCalled();
+  it('a page parked here that takes the keyboard gives it back to your page', () => {
+    const done = fake();
+    const { w, page } = newWindow();
+    const agent = new FakeView();
+    w.park([agent as unknown as WebContentsView]);
+    page.page.focus.mockClear();
+    focus.contents = agent.page;
+    agent.page.emit('focus');
+    vi.runOnlyPendingTimers();
+    expect(page.page.focus).toHaveBeenCalled();
+    done();
   });
 });
 

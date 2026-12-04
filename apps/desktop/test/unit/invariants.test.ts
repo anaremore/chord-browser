@@ -640,16 +640,41 @@ describe('wall-clock budgets: only in *.perf.test.ts', () => {
   });
 });
 
-describe('a window gives a view the keyboard in one place (#797)', () => {
-  const calls = (file: string) =>
-    code(readFileSync(join(MAIN, file), 'utf8'))
-      .split('\n')
-      .map((line) => line.trim())
-      // The OS window's own (`window.focus()`) brings Chord forward; these are views'.
-      .filter((line) => /(?<![wW]indow)\??\.focus\(\)/.test(line));
+describe('a view is given the keyboard only where it’s listed (#797)', () => {
+  // A Chord window's views: `settleKeys` alone. The others give it for a reason of their own, said here; a new call
+  // fails until it's added, with the question asked: does the window settle that?
+  const ALLOWED: Record<string, string[]> = {
+    // Its one place.
+    'window.ts': ['target.focus();'],
+    // A card in a window of the page's own (a mini window's, a popup's).
+    'page-dialog-card.ts': ['if (!this.deps.settle(contents) && when()) to.focus();'],
+    // The password menu closing gives the field its page back; Inspect brings popped-out developer tools forward.
+    'browser.ts': ['contents.focus();', 'await this.player.focus();', 'contents.devToolsWebContents?.focus();'],
+    'context-menu.ts': ['if (contents.isDevToolsOpened()) contents.devToolsWebContents?.focus();'],
+    // After an agent's action, back to the page that had it, only in the window in front.
+    'control/page.ts': ['if (back && !back.isDestroyed()) back.focus();'],
+    'devtools.ts': ['if (!entry.contents.isDestroyed()) entry.contents.focus();', 'entry.contents.focus();'],
+    // The popup as it shows: you opened it.
+    'extensions/popup.ts': ['pageOf(this.view)?.focus();'],
+    'find.ts': ['if (refocus) contents.focus();'],
+    // Windows of their own.
+    'mini-window.ts': ['contents.focus();'],
+    'settings-window.ts': ['pageOf(this.view)?.focus();', 'pageOf(this.view)?.focus();'],
+  };
 
-  it('window.ts: only settleKeys; its pages’ cards: only in a window of the page’s own', () => {
-    expect(calls('window.ts')).toEqual(['target.focus();']);
-    expect(calls('page-dialog-card.ts')).toEqual(['if (!this.deps.settle(contents) && when()) to.focus();']);
+  it('every `.focus()` of a view in main', () => {
+    const found = Object.fromEntries(
+      files(MAIN, (n) => n.endsWith('.ts'))
+        .map((file) => {
+          const lines = code(readFileSync(file, 'utf8'))
+            .split('\n')
+            .map((line) => line.trim())
+            // The OS window's own (`window.focus()`) brings Chord forward; these are views'.
+            .filter((line) => /(?<![wW]indow)\??\.focus\(\)/.test(line));
+          return [rel(file), lines] as const;
+        })
+        .filter(([, lines]) => lines.length > 0),
+    );
+    expect(found).toEqual(ALLOWED);
   });
 });
