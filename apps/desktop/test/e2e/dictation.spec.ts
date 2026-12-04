@@ -3,11 +3,12 @@
  * own fake microphone, the real pages and walls. The engine's worker is a script of ours that says which words it "heard": CI has no
  * model (dictation-engine.spec.ts has the real one).
  */
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DICTATION_MODEL_IDS } from '@chord/core';
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
-import { appDir, capturesDir, fakeClaude, isShell, launch, pageWhere, runAction } from './a11y-kit';
+import { appDir, capturesDir, closeSettings, fakeClaude, isSettings, isShell, launch, pageWhere, runAction } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -15,6 +16,7 @@ failOnMainErrors();
 /** The model's list of words, and a worker that writes them down for any sound. */
 const TOKENS = ['▁with', '▁the', '▁other', '▁one', '.', '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
 const WORKER = `postMessage('up'); addEventListener('message', (e) => { const port = e.ports[0]; port.onmessage = ({ data }) => {
+  if (data.forget) return;
   if (!data.samples) return port.postMessage({ says: 'ready' });
   port.postMessage({ says: 'tokens', session: data.session, piece: data.piece, tokens: Uint16Array.from(data.piece === 0 ? [0, 1, 2, 3, 4] : []), speech: true });
 }; }, { once: true });`;
@@ -28,20 +30,28 @@ let box: Locator;
 /** A worker that finds no speech in any sound, and writes words for it all the same. */
 const HEARS_NONE = WORKER.replace('speech: true', 'speech: false');
 
+/** One that writes as you talk: a word for each step of the sound, as that model does (the last is the rest of the word before it). */
+const LIVE_WORKER = WORKER.replace('data.piece === 0 ? [0, 1, 2, 3, 4] : []', '[[0], [1], [2], [3], [4]][data.piece] ?? []');
+
 /**
- * `real`: the real engine and model, and this recording as the microphone. `system`: what Windows or macOS says of Chord's using the
+ * `live`: the model that writes as you talk is the one that's here. `real`: the real engine and model, and this recording as the microphone. `system`: what Windows or macOS says of Chord's using the
  * microphone. It's the test's, as the microphone is: GitHub's Windows runners are set to let no program use one (`denied`, read there).
  */
-async function open(microphone: boolean, { real, worker = WORKER, system = 'granted' }: { real?: { model: string; sound: string }; worker?: string; system?: 'granted' | 'denied' } = {}): Promise<void> {
+async function open(microphone: boolean, { real, live = false, worker = live ? LIVE_WORKER : WORKER, system = 'granted' }: { real?: { model: string; sound: string }; live?: boolean; worker?: string; system?: 'granted' | 'denied' } = {}): Promise<void> {
   root = mkdtempSync(join(tmpdir(), 'chord-dictation-'));
   const engine = join(root, 'main/dictation-engine');
   cpSync(join(appDir, 'out/main/dictation-engine'), engine, { recursive: true });
   mkdirSync(join(root, 'preload'));
   cpSync(join(appDir, 'out/preload/dictation-port.cjs'), join(root, 'preload/dictation-port.cjs'));
   if (!real) writeFileSync(join(engine, 'engine.js'), worker);
-  mkdirSync(join(root, 'model'));
-  writeFileSync(join(root, 'model/tokens.txt'), TOKENS);
-  writeFileSync(join(root, 'model/encoder.data'), '');
+  const model = join(root, 'models', DICTATION_MODEL_IDS[live ? 'live' : 'after']);
+  mkdirSync(join(root, 'models'));
+  if (real) symlinkSync(real.model, model, 'junction');
+  else {
+    mkdirSync(model);
+    writeFileSync(join(model, 'tokens.txt'), TOKENS);
+    writeFileSync(join(model, 'encoder.data'), '');
+  }
   mkdirSync(join(root, 'config'));
   app = await launch(
     {
@@ -49,7 +59,7 @@ async function open(microphone: boolean, { real, worker = WORKER, system = 'gran
       CHORD_ASSISTANT_CLAUDE: fakeClaude,
       CHORD_ASSISTANT_CODEX: join(root, 'no-codex'),
       CLAUDE_CONFIG_DIR: join(root, 'config'),
-      CHORD_SPEECH_MODEL: real?.model ?? join(root, 'model'),
+      CHORD_SPEECH_MODELS: join(root, 'models'),
       CHORD_DICTATION_ENGINE: engine,
     },
     { profile: join(root, 'profile'), args: [...(microphone ? ['--use-fake-device-for-media-stream'] : []), ...(real ? [`--use-file-for-fake-audio-capture=${real.sound}%noloop`] : [])] },
@@ -67,7 +77,7 @@ async function open(microphone: boolean, { real, worker = WORKER, system = 'gran
 // in saying yes is a unit's (press.ts); these rows come to Wayland before dictation is on (#803).
 test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'Headless Weston has no active window.');
 test.afterEach(async () => {
-  // None yet, where a worker's first test is skipped.
+  // (A worker whose first test is skipped has none.)
   await app?.close();
   if (root) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
@@ -350,16 +360,131 @@ test('no microphone: it says so, and typing puts that away', async () => {
 });
 
 const share = process.env['CHORD_E2E_SHARE'] ?? '';
-test('with the real model, when it’s here: what a recording says is in the box', async () => {
-  const real = { model: join(share, 'speech-model'), sound: join(share, 'speech.wav') };
+/** What came as you talk, over the box. */
+const live = () => panel.locator('[data-live-words]');
+
+test.describe('words as you talk', () => {
+  const start = async () => {
+    await click(panel.getByRole('button', { name: 'Dictate' }));
+    await expect(panel.getByText('Listening')).toBeVisible();
+  };
+
+  test('they show while it listens, and go in the box as it ends: one Undo takes all of them out', async () => {
+    await open(true, { live: true });
+    await box.fill('Compare this one, please.');
+    await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(8, 16));
+    await start();
+    // In place of what was selected, with what's after it left as it is.
+    await expect(live()).toHaveText('Compare with, please.');
+    await expect(panel.getByText('Listening')).toBeVisible();
+    await expect(box).not.toBeEditable();
+    await panel.screenshot({ path: join(capturesDir, 'dictation-live.png') });
+    await expect(live()).toHaveText('Compare with the other, please.');
+    // Kept as they come: a panel that closes loses none.
+    await expect.poll(() => shell.evaluate(() => (window as unknown as { chord: { assistant: { view(): Promise<{ draft: string }> } } }).chord.assistant.view().then(({ draft }) => draft))).toContain('with the other');
+    await expect(live()).toHaveText('Compare with the other one., please.');
+    await press('Enter');
+    await expect(box).toBeEditable();
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue('Compare with the other one., please.');
+    expect(await microphones()).toBe(0);
+    await shell.evaluate(() => document.execCommand('undo'));
+    await expect(box).toHaveValue('Compare this one, please.');
+  });
+
+  test('✕ and Esc leave the box as it was; the key that stops everything, and a panel that closes, leave what you said', async () => {
+    await open(true, { live: true });
+    await box.fill('Keep this');
+    for (const cancel of [() => click(panel.getByRole('button', { name: 'Cancel dictation' })), () => press('Escape')]) {
+      await start();
+      await expect(live()).toHaveText(/^Keep this with/);
+      await cancel();
+      await expect(box).toBeEditable();
+      await expect(box).toHaveValue('Keep this');
+    }
+    await start();
+    await expect(live()).toHaveText('Keep this with the');
+    await runAction(shell, 'agents.stopAll');
+    await expect(box).toBeEditable();
+    expect(await box.inputValue()).toMatch(/^Keep this with the/);
+    await box.fill('Closed');
+    await start();
+    await expect(live()).toHaveText(/^Closed with the/);
+    await runAction(shell, 'assistant.toggle');
+    await expect(panel).toBeHidden();
+    await expect.poll(microphones).toBe(0);
+    await runAction(shell, 'assistant.toggle');
+    await expect(box).toHaveValue(/^Closed with the/);
+  });
+
+  test('done at once, the last words come after it; then typing goes on after them', async () => {
+    await open(true, { live: true });
+    await box.focus();
+    await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.focus());
+    await key('keyDown', 'D', HOLD);
+    await expect(panel.getByText('Listening')).toBeVisible();
+    await shell.waitForTimeout(600);
+    await key('keyUp', 'D', HOLD);
+    await expect(box).toBeEditable();
+    const said = await box.inputValue();
+    expect(said).toMatch(/^with the/);
+    await shell.keyboard.type(' and this');
+    await expect(box).toHaveValue(`${said} and this`);
+  });
+
+  test('a computer that’s too slow for it: it says so and goes on, and writes when you stop from then on, if you say so', async () => {
+    // Each step takes a little longer than it lasts.
+    await open(true, { live: true, worker: LIVE_WORKER.replace("return port.postMessage({ says: 'ready' });\n  port.postMessage(", "return port.postMessage({ says: 'ready' });\n  const answer = (said) => setTimeout(() => port.postMessage(said), 1300);\n  answer(") });
+    await start();
+    const line = panel.getByRole('alert');
+    await expect(line).toContainText('This computer is too slow to show words as you talk.', { timeout: 15_000 });
+    await expect(panel.getByText('Listening')).toBeVisible();
+    await panel.screenshot({ path: join(capturesDir, 'dictation-slow.png') });
+    // The other model comes now: on a small computer it would have been the one that’s used.
+    cpSync(join(root, 'models', DICTATION_MODEL_IDS.live), join(root, 'models', DICTATION_MODEL_IDS.after), { recursive: true });
+    await click(line.getByRole('button', { name: 'Write when I stop instead' }));
+    await expect(box).toBeEditable({ timeout: 20_000 });
+    await expect(box).toHaveValue('with the other one.');
+    // The next one is written when you stop.
+    await box.fill('');
+    await start();
+    await expect(panel.getByText('0:02')).toBeVisible();
+    await expect(live()).toHaveCount(0);
+    await press('Enter');
+    await expect(box).toHaveValue('with');
+  });
+});
+
+test('both models are here: Settings says which is used, and another is used from the next dictation on', async () => {
+  await open(true, { live: true });
+  const other = join(root, 'models', DICTATION_MODEL_IDS.after);
+  cpSync(join(root, 'models', DICTATION_MODEL_IDS.live), other, { recursive: true });
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
+  const ways = settings.getByRole('radiogroup', { name: 'Dictation' });
+  await ways.getByRole('radio', { name: 'Writes when you stop' }).click();
+  await expect(ways.getByRole('radio', { name: 'Writes when you stop' })).toBeChecked();
+  await ways.screenshot({ path: join(capturesDir, 'dictation-settings.png') });
+  await closeSettings(app);
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.focus());
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.getByText('0:02')).toBeVisible();
+  await expect(box).toHaveValue('');
+  await press('Enter');
+  await expect(box).toHaveValue('with');
+});
+
+for (const live of [false, true]) test(`with the real model, when it’s here: what a recording says is in the box${live ? ', as it’s said' : ''}`, async () => {
+  const real = { model: join(share, live ? 'speech-model-live' : 'speech-model'), sound: join(share, 'speech.wav') };
   test.skip(!share || !existsSync(real.model) || !existsSync(real.sound), 'Needs the speech model and a recording (CHORD_E2E_SHARE).');
   test.setTimeout(120_000);
-  await open(true, { real });
+  await open(true, { real, live });
   await click(panel.getByRole('button', { name: 'Dictate' }));
   await expect(panel.getByText('0:08')).toBeVisible({ timeout: 20_000 });
   await press('Enter');
   const done = Date.now();
-  await expect(box).not.toHaveValue('', { timeout: 60_000 });
-  console.log(`[S21] ${Date.now() - done} ms after Done, the box says: ${await box.inputValue()}`);
+  await expect(box).toBeEditable({ timeout: 60_000 });
+  console.log(`[S21] ${live ? 'live: ' : ''}${Date.now() - done} ms after Done, the box says: ${await box.inputValue()}`);
   expect((await box.inputValue()).split(' ').length).toBeGreaterThan(5);
 });

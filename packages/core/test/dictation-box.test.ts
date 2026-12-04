@@ -50,6 +50,8 @@ it.each([
   ['(', 'two', ')', 'two'],
   ['a', 'b', 'c', ' b '],
   ['a ', 'b', ', c', 'b'],
+  // A model's own spaces are enough.
+  ['a', ' b ', 'c', ' b '],
   ['', 'b', ' c', 'b'],
   ['say “', 'b', '” now', 'b'],
   ['say "', 'b', '" now', 'b'],

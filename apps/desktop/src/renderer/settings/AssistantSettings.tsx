@@ -3,7 +3,7 @@
  * your own CLIs it uses, what it may read without asking, sites it never
  * reads, and how long chats are kept.
  */
-import { DEFAULT_SETTINGS, ASSISTANT_PROVIDER_NAMES, ASSISTANT_READS_NOTHING, ASSISTANT_SCOPE_HINTS, ASSISTANT_SCOPE_NAMES, ASSISTANT_SCOPES, LOCAL_WARNING, modelSize, OLLAMA_DOWNLOAD, OLLAMA_MODELS, type AssistantKeep, type AssistantScope } from '@chord/core';
+import { DEFAULT_SETTINGS, DICTATION_KINDS, ASSISTANT_PROVIDER_NAMES, ASSISTANT_READS_NOTHING, ASSISTANT_SCOPE_HINTS, ASSISTANT_SCOPE_NAMES, ASSISTANT_SCOPES, LOCAL_WARNING, modelSize, OLLAMA_DOWNLOAD, OLLAMA_MODELS, type AssistantKeep, type AssistantScope, type DictationKind } from '@chord/core';
 import type { AssistantProviderInfo, SettingsSnapshot } from '@chord/ipc';
 import { Check, X } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
@@ -23,6 +23,12 @@ function ollamaDescription(models: AssistantProviderInfo['models']): string {
   if (models.length === 0) return 'Running, but it has no models yet.';
   return `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer. Nothing you ask leaves it.`;
 }
+
+/** The two ways dictation writes, by what they do for you (S21). */
+const WRITES: Readonly<Record<DictationKind, { name: string; hint: string; needs: string }>> = {
+  live: { name: 'Shows words as you talk', hint: 'English. Better where it’s noisy.', needs: '660 MB. Takes 1 GB of memory while you dictate.' },
+  after: { name: 'Writes when you stop', hint: 'English and 24 other European languages.', needs: '670 MB. Takes 1.2 GB of memory while you dictate.' },
+};
 
 export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) {
   const assistant = snapshot.settings.assistant;
@@ -46,6 +52,8 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
   const use = (p: AssistantProviderInfo, on: boolean) => set({ provider: on ? p.provider : null, model: on ? (p.models?.[0]?.name ?? null) : null });
   const local = providers.find((p) => p.provider === 'ollama')?.models ?? [];
   const useLocal = (on: boolean) => set(on ? { localModels: true, provider: 'ollama', model: local[0]?.name ?? null } : { localModels: false });
+  const { dictation } = snapshot;
+  const writes = dictation && (assistant.dictation ?? (dictation.here.includes(dictation.suits) ? dictation.suits : dictation.here[0]));
   const addSite = () => {
     const value = site.trim().toLowerCase();
     if (!value) return;
@@ -229,6 +237,25 @@ export function AssistantSettings({ snapshot }: { snapshot: SettingsSnapshot }) 
               />
             ))}
           </div>
+        </>
+      )}
+
+      {dictation && dictation.here.length > 0 && (
+        <>
+          <h2 className={styles.groupTitle}>Dictation</h2>
+          <RadioGroup className={styles.group} label="Dictation">
+            {DICTATION_KINDS.map((kind) => (
+              <button key={kind} type="button" role="radio" aria-checked={writes === kind} disabled={!dictation.here.includes(kind)} className={`${styles.choice} ${styles.way}`} onClick={() => set({ dictation: kind })}>
+                <span className={styles.radio} data-on={writes === kind || undefined} aria-hidden />
+                <span className={styles.rowText}>
+                  <span className={styles.rowLabel}>{WRITES[kind].name}</span>
+                  <span className={styles.rowDescription}>{WRITES[kind].hint}</span>
+                  <span className={styles.rowDescription}>{WRITES[kind].needs}</span>
+                </span>
+              </button>
+            ))}
+          </RadioGroup>
+          <p className={styles.groupNote}>Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.</p>
         </>
       )}
 

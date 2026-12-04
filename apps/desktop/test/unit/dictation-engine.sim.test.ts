@@ -93,6 +93,7 @@ async function run(sim: Sim): Promise<void> {
           fake.given.push(p);
           fake.since.given = Date.now();
         },
+        forget: () => undefined,
         end: () => {
           // Said by `holds`: the engine catches what its end throws.
           if (fake.told === null && !fake.gone && reason(fake) === null) forNothing = `engine ${engines.indexOf(fake) + 1} (${JSON.stringify(fake.since)} at ${Date.now()}) ended with nothing wrong with it`;

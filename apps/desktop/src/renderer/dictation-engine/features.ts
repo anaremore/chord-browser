@@ -1,13 +1,14 @@
 /**
- * Sound to what Parakeet's encoder reads (S21, webassembly.md): how strong each of 128 pitch bands is, every hundredth of
- * a second. It's NVIDIA NeMo's own recipe for the model, step for step, so it isn't tuned to anything here.
+ * Sound to what the models' encoders read (S21, webassembly.md): how strong each of 128 pitch bands is, every hundredth of
+ * a second. It's NVIDIA NeMo's own recipe for both models, step for step, so it isn't tuned to anything here. Parakeet's are levelled
+ * over the whole clip (`features`); the one that writes as you talk takes them as they are (`bands`), since it never has a whole clip.
  * `features.py` beside its test makes the numbers it's held to, with other people's code.
  */
 import { DICTATION_RATE } from '@chord/core';
 
 export const MELS = 128;
 /** Samples between two frames: 10 ms. */
-const HOP = 160;
+export const HOP = 160;
 /** Samples a frame looks at, 25 ms. */
 const WINDOW = 400;
 const FFT = 512;
@@ -82,11 +83,12 @@ function level(data: Float32Array, frames: number, used: number): void {
   }
 }
 
-/** A clip's features, or null for one too short to have two frames (20 ms): there's no word in that. */
-export function features(samples: Int16Array): Features | null {
-  const frames = Math.floor(samples.length / HOP) + 1;
-  const used = frames - 1;
-  if (used < 2) return null;
+/** The samples before and after a frame's middle that it needs: half a window, and the one before. */
+export const FRAME_BEFORE = WINDOW / 2 + 1;
+export const FRAME_AFTER = WINDOW / 2;
+
+/** `frames` frames, the first of them with its middle at sample `from` of the sound. */
+export function bands(samples: Int16Array, frames: number, from = 0): Float32Array {
   const data = new Float32Array(MELS * frames);
   const re = new Float64Array(FFT);
   const im = new Float64Array(FFT);
@@ -95,7 +97,7 @@ export function features(samples: Int16Array): Features | null {
     re.fill(0);
     im.fill(0);
     for (let i = 0; i < WINDOW; i++) {
-      const at = t * HOP - WINDOW / 2 + i;
+      const at = from + t * HOP - WINDOW / 2 + i;
       // Higher pitches are made stronger (each sample less 0.97 of the one before). Outside the clip it's silent.
       if (at < 0 || at >= samples.length) continue;
       const value = at === 0 ? samples[0]! : samples[at]! - 0.97 * samples[at - 1]!;
@@ -110,6 +112,15 @@ export function features(samples: Int16Array): Features | null {
       data[band * frames + t] = Math.log(sum + 2 ** -24);
     }
   }
+  return data;
+}
+
+/** A clip's features, or null for one too short to have two frames (20 ms): there's no word in that. */
+export function features(samples: Int16Array): Features | null {
+  const frames = Math.floor(samples.length / HOP) + 1;
+  const used = frames - 1;
+  if (used < 2) return null;
+  const data = bands(samples, frames);
   level(data, frames, used);
   return { data, frames, used };
 }

@@ -1345,14 +1345,38 @@
   max-block-size: calc(60cqb - var(--size-icon-button) - var(--space-2));
 }
 
-/* Nothing typed: no empty line, but the box keeps the keyboard. */
-.inputRow[data-dictating] .input[data-empty]:not([data-sized]) {
+/* Its text is shown over it, with what you say. (Also as offered words go in, when it isn't dictated in any more.) */
+.inputRow:has([data-live-words]) {
+  position: relative;
+}
+
+/* Nothing typed, or that: no empty line, but the box keeps the keyboard. */
+.inputRow[data-dictating] .input[data-empty]:not([data-sized]),
+.inputRow:has([data-live-words]) .input[data-behind][data-behind] {
   position: absolute;
   inline-size: var(--size-hairline);
   min-block-size: 0;
   block-size: var(--size-hairline);
   padding: 0;
   opacity: 0;
+}
+
+/* The box's text while you talk, with what came: as the box shows it. */
+.liveText {
+  overflow: hidden auto;
+  cursor: text;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.liveEnd {
+  display: inline-block;
+  inline-size: calc(var(--size-hairline) * 2);
+  block-size: 1em;
+  margin-inline-end: calc(var(--size-hairline) * -2);
+  background: var(--color-accent);
+  vertical-align: text-bottom;
 }
 
 .live {
@@ -1461,6 +1485,7 @@
 
 @media (forced-colors: active) {
   .liveDot,
+  .liveEnd,
   .liveBars i {
     forced-color-adjust: none;
     background: CanvasText;

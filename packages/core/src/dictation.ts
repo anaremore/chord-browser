@@ -24,6 +24,24 @@ export const DICTATION_MAX_SECONDS = 120;
  */
 export const DICTATION_PIECE_SECONDS = 10;
 
+/** Which speech model writes it down: the one whose words show as you talk, or the one that writes when you stop. */
+export const DICTATION_KINDS = ['live', 'after'] as const;
+export type DictationKind = (typeof DICTATION_KINDS)[number];
+
+/** Each one's model, by its folder's name: a hash of its files' hashes, which scripts/speech-model/pins.mjs says as it writes their list (speech-models.ts). Here, so a launch can look for them without the lists of their files. */
+export const DICTATION_MODEL_IDS: Readonly<Record<DictationKind, string>> = { live: 'e53d16cfa83d77ce', after: '90cc98ac34c262c0' };
+
+/**
+ * The one for a computer you haven't chosen on: words as you talk where it keeps up (evidence.md). Never over your own choice. `mac`: its processor.
+ * An Intel one fell far behind, and one with Apple's and 7 GB too, so a Mac needs 16 GB until one with 8 has been measured in the app.
+ */
+export const dictationDefault = ({ cores, memoryGB, mac }: { cores: number; memoryGB: number; mac: 'apple' | 'intel' | null }): DictationKind =>
+  cores >= 4 && mac !== 'intel' && memoryGB >= (mac ? 15.5 : 7.5) ? 'live' : 'after';
+
+/** The model that writes as you talk hears this many frames of 10 ms at once, and moves on by so many (renderer/dictation-engine/live.ts). */
+export const LIVE_FRAMES = 121;
+export const LIVE_SHIFT = 112;
+
 /**
  * The engine's threads, for the logical cores the system reports: three at most, and one fewer than there are, so one stays
  * free for Chord. There's always one to work with. More than four were slower on eight cores (webassembly.md).
@@ -36,16 +54,17 @@ export const dictationThreads = (cores: number): number => Math.min(3, Math.max(
  */
 export type DictationProblem = 'refused' | 'missing' | 'nothing' | 'part' | 'engine' | 'memory';
 
-/** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. `left`: words with no speech behind them, which go in the box only if you say so; empty when there are none. */
+/** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. `left`: words with no speech behind them, which go in the box only if you say so; empty when there are none. `slow`: this computer doesn't keep up with words as you talk. */
 export type DictationSign =
-  | { is: 'off' }
+  /** `stopped`: it wasn't done, and what had come stays in the box all the same. */
+  | { is: 'off'; slow?: boolean; stopped?: boolean }
   | { is: 'asking' }
-  | { is: 'listening'; level: number; seconds: number }
-  | { is: 'working' }
+  | { is: 'listening'; level: number; seconds: number; slow?: boolean }
+  | { is: 'working'; slow?: boolean }
   | { is: 'failed'; why: DictationProblem; kept: boolean; left: string };
 
-/** What the box asks main for. `settings` opens the system's own, about the microphone. */
-export const DICTATION_ACTIONS = ['start', 'done', 'letGo', 'cancel', 'again', 'settings'] as const;
+/** What the box asks main for. `settings` opens the system's own, about the microphone. `after`: write when I stop instead. */
+export const DICTATION_ACTIONS = ['start', 'done', 'letGo', 'cancel', 'again', 'settings', 'after'] as const;
 export type DictationAction = (typeof DICTATION_ACTIONS)[number];
 
 /** Where each system lets you allow the microphone. Linux has no such place. */
@@ -89,7 +108,7 @@ export function heldKey(held: HeldKey, event: HeldKeyEvent, on: boolean): { held
 /** Words into a message at the cursor, with a space on either side where one is missing. */
 export function wordsAt(before: string, words: string, after: string): string {
   // A straight quote opens after a space, and closes before one.
-  const lead = before && !/(?:^|[\s([{“‘/-])["']*$/u.test(before) ? ' ' : '';
-  const trail = after && !/^["']*(?:$|[\s.,;:!?)\]}”’])/u.test(after) ? ' ' : '';
+  const lead = before && !/^\s/.test(words) && !/(?:^|[\s([{“‘/-])["']*$/u.test(before) ? ' ' : '';
+  const trail = after && !/\s$/.test(words) && !/^["']*(?:$|[\s.,;:!?)\]}”’])/u.test(after) ? ' ' : '';
   return lead + words + trail;
 }

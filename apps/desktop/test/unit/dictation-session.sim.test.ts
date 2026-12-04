@@ -111,7 +111,7 @@ async function run(sim: Sim): Promise<void> {
     writer: () => {
       const which = microphones.length;
       return {
-        pieces,
+        takes: pieces ? 'pieces' : 'all',
         warm: () => outside('warm'),
         finish: () => outside('finish'),
         cancel: (session) => {
@@ -129,7 +129,7 @@ async function run(sim: Sim): Promise<void> {
           for (let block = first; block <= last; block++) microphones[which]!.left[speech ? 'delete' : 'add'](block);
           return new Promise<Written>((done, fail) => {
             const says = (text: string) => {
-              const written = { text: words ? text : '', speech };
+              const written = { text: words ? text : '', speech, took: 100 };
               if (!cancelled.has(session)) microphones[which]!.written.set(piece, written);
               done(written);
             };
@@ -176,6 +176,7 @@ async function run(sim: Sim): Promise<void> {
       if (!offered) owed = leftWords(from) || null;
       for (let block = 0; block < from.sent / 160; block++) check(there.has(block) || from.put.has(block) || from.left.has(block) || from.silent.has(block), `block ${block} of ${from.sent / 160} was heard, and isn’t in the words`);
     },
+    takeBack: () => check(false, 'words taken back that never were in the box'),
   }, { packaged: false })!;
 
   const heldNow = () => [...audios].reduce((sum, audio) => sum + audio.length, 0);
