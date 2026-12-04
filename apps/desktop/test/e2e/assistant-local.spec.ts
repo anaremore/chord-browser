@@ -255,6 +255,9 @@ test('The assistant on a model on this computer: chosen in Settings, says it’s
     const menu = panel.getByRole('menu', { name: 'Model' });
     await expect(menu.getByText('Local, on this computer · Ollama')).toBeVisible();
     await expect(menu.getByRole('menuitemradio')).toHaveCount(2);
+    // The model in use is marked with a check, as in Settings (#820): its own, and no other's.
+    await expect(menu.getByRole('menuitemradio', { checked: true }).locator('svg')).toBeVisible();
+    await expect(menu.getByRole('menuitemradio', { checked: false }).locator('svg')).toBeHidden();
     await panel.screenshot({ path: join(capturesDir, 'assistant-local-models.png') });
     await menu.getByRole('menuitemradio', { name: /^plain:12b/ }).click();
     await expect(chip).toHaveText('Local · plain:12b');
@@ -341,11 +344,27 @@ test('No Ollama yet, then no model in it: Setup and Settings each have the way t
   await new Promise<void>((done) => empty.listen(0, '127.0.0.1', done));
   const { port } = empty.address() as AddressInfo;
   await new Promise((done) => empty.close(done));
-  const app = await launch(profile, { OLLAMA_HOST: `127.0.0.1:${port}` });
+  // An app that doesn't say it isn't there until the test lets it: Ollama is asked after it (#820).
+  const slow = join(profile, 'slow-claude.mjs');
+  const answer = join(profile, 'claude-may-answer');
+  writeFileSync(slow, `import { existsSync } from 'node:fs';
+const wait = () => (existsSync(${JSON.stringify(answer)}) ? process.exit(1) : setTimeout(wait, 50));
+wait();
+`);
+  const app = await launch(profile, { OLLAMA_HOST: `127.0.0.1:${port}`, CHORD_ASSISTANT_CLAUDE: slow });
   try {
     const shell = await shellOf(app);
     await runAction(shell, 'assistant.toggle');
     const panel = shell.getByRole('complementary', { name: 'Assistant' });
+    // Until it has been asked, Chord doesn't say it isn't running, nor offer to install it.
+    const ollamaRow = panel.getByRole('listitem').filter({ hasText: 'Ollama' });
+    await expect(ollamaRow).toContainText('Looking…');
+    await expect(ollamaRow).not.toContainText('Not running');
+    await expect(ollamaRow.getByRole('button')).toHaveCount(0);
+    // Under the intro, what can be used is said once.
+    await expect(panel.getByText(/using your own Claude Code or Codex app/i)).toHaveCount(1);
+    await expect(panel.getByText('Pick one; you can switch any time.', { exact: true })).toBeVisible();
+    writeFileSync(answer, '');
     await expect(panel.getByText('Not running')).toBeVisible();
     // What can go wrong is as wide as the card, under the name and the button.
     const [card, note] = await Promise.all([panel.getByRole('listitem').filter({ hasText: 'Ollama' }).boundingBox(), panel.getByText(WARNING).boundingBox()]);

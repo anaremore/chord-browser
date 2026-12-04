@@ -1129,7 +1129,7 @@ function ContextMeter({ usage, provider }: { usage: AssistantContextUsage; provi
 
 /* ---------- Setup ---------- */
 
-/** Ollama in Setup: how to get it, or a model for it, or Use this. There's nothing to sign in to. */
+/** Ollama in Setup: how to get it, or a model for it, or Use this. There's nothing to sign in to. Until it's been asked, neither. */
 function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId: string; models: AssistantProviderInfo['models'] }) {
   const using = view.provider === 'ollama';
   const open = (url: string) => void api.state.dispatch({ t: 'tab.open', windowId, url });
@@ -1138,10 +1138,10 @@ function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId
       <div className={styles.providerText}>
         <span className={styles.providerName}>{ASSISTANT_PROVIDER_NAMES.ollama}</span>
         <span className={styles.muted}>
-          {!models ? 'Not running' : models.length === 0 ? 'Running, but it has no models yet' : `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer`}
+          {models === undefined ? 'Looking…' : !models ? 'Not running' : models.length === 0 ? 'Running, but it has no models yet' : `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer`}
         </span>
       </div>
-      {!models ? (
+      {models === undefined ? null : !models ? (
         <button type="button" className={styles.quiet} onClick={() => open(OLLAMA_DOWNLOAD)}>
           How to install
         </button>
@@ -1159,11 +1159,12 @@ function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId
   );
 }
 
-function Setup({ view, windowId }: { view: AssistantView; windowId: string }) {
+/** `introduced`: under the intro, which has just said what can be used. */
+function Setup({ view, windowId, introduced = false }: { view: AssistantView; windowId: string; introduced?: boolean }) {
   return (
     <div className={styles.setup}>
       <p className={styles.setupTitle}>Choose an app</p>
-      <p className={styles.muted}>Use your own Claude Code or Codex app, or a model on this computer with Ollama. Pick one; you can switch any time.</p>
+      <p className={styles.muted}>{introduced ? '' : 'Use your own Claude Code or Codex app, or a model on this computer with Ollama. '}Pick one; you can switch any time.</p>
       <ul className={styles.providers}>
         {view.providers.map((p) => {
           if (p.provider === 'ollama') return <OllamaSetup key={p.provider} view={view} windowId={windowId} models={p.models} />;
@@ -1442,6 +1443,7 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
                     >
                       <span className={styles.ellipsis}>{m.label}</span>
                       {m.size && <span className={styles.menuSize}>{m.size}</span>}
+                      <Check className={styles.menuCheck} data-off={provider !== p || model !== m.value || undefined} size={16} strokeWidth={2.25} aria-hidden />
                     </button>
                   </span>
                 ))}
@@ -1540,7 +1542,7 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
         <div className={styles.intro}>
           <p className={styles.introTitle}>Chat about your pages.</p>
           <p className={styles.muted}>Ask about this page and your tabs, using your own Claude Code or Codex app, or a model on this computer. Chord never sees your sign-in, and nothing is sent until you press Send.</p>
-          <Setup view={view} windowId={windowId} />
+          <Setup view={view} windowId={windowId} introduced />
         </div>
       ) : !ready ? (
         <Setup view={view} windowId={windowId} />
