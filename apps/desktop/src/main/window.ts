@@ -442,6 +442,7 @@ export class AppWindow extends WindowKeyboard {
     // Back in front: the OS gives the focus back to the view that had it last, which can be one that's gone, a page parked
     // here (an agent's), or on macOS a floating view (#201). A turn later, once it has.
     this.window.on('focus', () => setTimeout(() => this.settleKeys(), 0));
+    this.window.on('blur', () => this.leaveLoadingPopup());
     // The cards' focus is watched from the start (#200): a click in them owns it; focus they didn't ask for goes back.
     this.watchFloating(
       pageOf(this.popover),
@@ -449,6 +450,7 @@ export class AppWindow extends WindowKeyboard {
         clearTimeout(this.floatingTimer);
         // Pressed into, the cards are yours, whatever box among them asked.
         this.boxAsks = false;
+        this.leaveLoadingPopup();
         this.choose(pageOf(this.popover));
       },
       () => this.popoverCover(),
@@ -463,11 +465,16 @@ export class AppWindow extends WindowKeyboard {
         if (view === this.shell && !contents.isLoading()) this.choose(contents);
         this.keysLeftFloating();
       });
+      const pressed = () => {
+        if (view === this.shell) this.slidIn = false;
+        this.leaveLoadingPopup();
+        this.choose(contents);
+      };
       contents?.on('before-input-event', (_event, input) => {
-        if (input.type === 'keyDown' && !isShortcut(input)) this.choose(contents);
+        if (input.type === 'keyDown' && !isShortcut(input)) pressed();
       });
       contents?.on('before-mouse-event', (_event, mouse) => {
-        if (mouse.type === 'mouseDown') this.choose(contents);
+        if (mouse.type === 'mouseDown') pressed();
       });
     }
     if (platform === 'darwin') this.window.on('leave-full-screen', () => this.refreshPageFullScreen());
@@ -1115,6 +1122,7 @@ export class AppWindow extends WindowKeyboard {
         contents,
         () => {
           clearTimeout(this.floatingTimer);
+          this.leaveLoadingPopup();
           this.choose(contents);
         },
         () => this.menuCover(),
@@ -1386,6 +1394,7 @@ export class AppWindow extends WindowKeyboard {
     if (this.window.isDestroyed()) return;
     this.change(() => {
       const tools = this.dockedDevtools(this.focusedPane);
+      this.leaveLoadingPopup();
       // A page that asks under your box is the box; from the box that would go no further, so past it.
       const under = to === 'page' && this.popoverOver && Boolean(this.cardOnPage());
       if (under) to = this.placeNow() === 'box' ? 'shell' : 'popover';
@@ -1474,6 +1483,7 @@ export class AppWindow extends WindowKeyboard {
       // A frame snapshot's pictures stand in for the pages, above the sidebar: the pages come back, under it.
       if (open) {
         this.snapshots.finish();
+        this.slidIn = false;
         this.shellHadKeys = this.placeNow() === 'shell';
       }
       const raised = this.shellRaised;
@@ -1813,7 +1823,10 @@ export class AppWindow extends WindowKeyboard {
    * extension's popup, so the popup goes, as with any such press.
    */
   cardPressed(page: WebContents, card: WebContents): void {
-    if (!this.cardWaits(page)) this.choose(card);
+    if (!this.cardWaits(page)) {
+      this.leaveLoadingPopup();
+      this.choose(card);
+    }
     else if (this.floating && !this.peekOnScreen) this.closeFloating();
   }
 
@@ -1830,9 +1843,12 @@ export class AppWindow extends WindowKeyboard {
     this.settleKeys();
   }
 
-  /** An extension's popup came on screen, or moved: it may lie over a card. */
-  floatingMoved(): void {
-    this.placeCards();
+  /** An extension's popup came on screen (`first`: you opened it, and it has the keyboard if it can), or moved. */
+  popupShown(first: boolean): void {
+    this.change(() => {
+      this.placeCards();
+      if (first) this.sendKeys(pageOf(this.floating?.view));
+    });
   }
 
   private placeMenu(): void {

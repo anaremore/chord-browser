@@ -44,6 +44,7 @@ export abstract class WindowKeyboard {
   protected abstract covered(card: View): boolean;
   protected abstract dockedDevtools(i: number): DockedDevtools | null;
   protected abstract lookAtCards(): void;
+  abstract closeFloating(): void;
 
   /**
    * Where you put the keyboard, the latest first: with what's on screen, all `settleKeys` goes by. A choice comes from a
@@ -83,8 +84,7 @@ export abstract class WindowKeyboard {
     this.pagesWatched.add(contents);
     contents.on('focus', () => {
       if (this.settling || this.changing > 0 || this.isParkedOnly(contents) || isAgentInput(contents)) return;
-      // A popup still loading off the window, under a box that asks: not somewhere you went, and the box has it back.
-      if (contents === pageOf(this.floating?.view) && !this.popupKeeps()) return void setTimeout(() => this.settleKeys(), 0);
+      if (contents !== pageOf(this.floating?.view)) this.leaveLoadingPopup();
       this.choose(contents);
       this.keysLeftFloating();
     });
@@ -164,7 +164,8 @@ export abstract class WindowKeyboard {
   /** The cards and the menu own nothing, and nothing waits to go there. */
   protected forgetCards(): void {
     clearTimeout(this.floatingTimer);
-    this.forget((c) => c === pageOf(this.popover) || c === pageOf(this.menuView));
+    // A box that asks keeps its claim until it's answered, whatever came under it.
+    this.forget((c) => c === pageOf(this.menuView) || (c === pageOf(this.popover) && !this.boxAsks));
   }
 
   /** You put the keyboard here (the first of them the likeliest). */
@@ -219,8 +220,9 @@ export abstract class WindowKeyboard {
     const { named, heldBefore } = this;
     this.named = [];
     this.heldBefore = null;
-    this.slidIn = false;
+    // (A sidebar that slid away behind another window is still gone as you come back.)
     if (!there) return;
+    this.slidIn = false;
     const focused = this.focusedNow();
     // The change took the keyboard from who had it (a view moved or hidden: nobody has it then, or on macOS whoever the
     // OS passed it to): that counts for nothing, and who had it keeps it, if it still can.
@@ -294,7 +296,7 @@ export abstract class WindowKeyboard {
     if (!contents || contents.isDestroyed()) return null;
     if (contents === pageOf(this.popover)) return this.popoverOver ? 'box' : 'find';
     if (contents === pageOf(this.menuView)) return 'menu';
-    if (contents === pageOf(this.floating?.view)) return this.popupKeeps() ? 'popup' : null;
+    if (contents === pageOf(this.floating?.view)) return 'popup';
     if (contents === pageOf(this.overlay)) return 'overlay';
     if (contents === pageOf(this.shell)) return 'shell';
     if (contents === this.pageOnScreen()) return 'page';
@@ -317,14 +319,12 @@ export abstract class WindowKeyboard {
     return Boolean(this.floating && this.floating.view.getBounds().x + this.floating.view.getBounds().width > 0);
   }
 
-  /** Whether a popup still loading off the window is giving the keyboard to a box that asks in sight (popup.ts). */
-  popupGivesWay(): boolean {
-    return Boolean(this.floating) && !this.popupKeeps();
-  }
-
-  /** Whether the popup may hold the keyboard: loading off the window too, but for a box that asks in sight. */
-  protected popupKeeps(): boolean {
-    return Boolean(this.floating) && (this.popupOnScreen() || !(this.popoverOver && this.popover.getVisible()));
+  /**
+   * A popup still loading closes as you go elsewhere, as a box asks, or as its window goes behind: it would show later
+   * over where you are, with the keyboard.
+   */
+  leaveLoadingPopup(): void {
+    if (this.floating && !this.popupOnScreen()) this.closeFloating();
   }
 
   protected there(): There {
@@ -346,7 +346,7 @@ export abstract class WindowKeyboard {
       menu: mac ? this.chosen.some((c) => c === pageOf(this.menuView)) : Boolean(this.menuView?.getVisible()),
       // One still loading waits off the window (popup.ts): nothing you could be typing in.
       popup: this.popupOnScreen(),
-      popupKeeps: this.popupKeeps(),
+      popupKeeps: Boolean(this.floating),
     };
   }
 
@@ -406,6 +406,7 @@ export abstract class WindowKeyboard {
     this.change(() => {
       clearTimeout(this.floatingTimer);
       if (by === 'ask') {
+        this.leaveLoadingPopup();
         this.boxAsks = true;
         this.boxSeen = false;
       }

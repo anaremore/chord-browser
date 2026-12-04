@@ -4,7 +4,8 @@
  * Chrome sizes popups (25×25 to 800×600). Only the popup's own rectangle
  * covers the window, so the rest of Chord stays clickable. It closes on Esc,
  * when focus moves elsewhere in Chord, and when the window's page or layout
- * changes. Focus leaving Chord entirely (to copy a code from another app)
+ * changes; while it still loads, also as you go elsewhere, as a box asks, and
+ * as its window goes behind. Focus leaving Chord entirely (to copy a code from another app)
  * keeps it open.
  */
 import type { Rect } from '@chord/ipc';
@@ -81,9 +82,6 @@ export class ExtensionPopup implements FloatingView {
       this.showTimer = setTimeout(() => this.show(), 600);
     });
     contents.on('blur', () => {
-      // Still loading off the window, with a box that asks in sight: the box took the keyboard back, you didn't leave. It
-      // shows after, and has it then.
-      if (!this.shown && this.host.popupGivesWay()) return;
       // Focus moved within Chord (a click on the sidebar or the page): close. Focus left
       // Chord (another app): stay, so a code can be copied in. Open devtools also keep it.
       // Decided a turn later: a closing window (Chord quitting) blurs its views while it takes
@@ -149,8 +147,7 @@ export class ExtensionPopup implements FloatingView {
     this.place();
     const first = !this.shown;
     this.shown = true;
-    this.host.floatingMoved();
-    if (first) pageOf(this.view)?.focus();
+    this.host.popupShown(first);
   }
 
   close(reason: 'blur' | 'other' = 'other'): void {

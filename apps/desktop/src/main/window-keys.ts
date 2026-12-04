@@ -54,7 +54,7 @@ export interface There {
   menu: boolean;
   /** An extension's popup is on screen. */
   popup: boolean;
-  /** The keyboard may stay in the popup: it's on screen, or still loading off it with no box in sight that asks. */
+  /** The window has one, on screen or still loading off it. */
   popupKeeps: boolean;
 }
 

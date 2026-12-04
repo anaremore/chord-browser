@@ -715,3 +715,21 @@ describe('a split with a pane that has no page (#609 r1, B2: a sandboxed popup�
     expect(left.page.focus).not.toHaveBeenCalled();
   });
 });
+
+describe('a box that asks as another tab comes (#797, Neon on ebac184c)', () => {
+  it('keeps the keyboard it’s given: a tab switch doesn’t take its claim', () => {
+    const done = fake();
+    const { w, popover, osFocuses, cardUp } = newWindow();
+    w.setPopoverOver(true);
+    w.focusPopover('ask');
+    const other = new FakeView();
+    other.page.isFocused = () => focus.contents === other.page;
+    w.showTabs([other as unknown as WebContentsView], 0, null, []);
+    cardUp();
+    expect(popover.page.focus).toHaveBeenCalled();
+    other.page.focus.mockClear();
+    osFocuses(popover.page);
+    expect(other.page.focus).not.toHaveBeenCalled();
+    done();
+  });
+});

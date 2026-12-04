@@ -72,6 +72,7 @@ class FakeWindow extends EventEmitter {
   getContentBounds = () => ({ ...this.content });
   getBounds = () => this.getContentBounds();
   isDestroyed = () => false;
+  isFocused = () => FakeWindow.focused === this;
   isVisible = () => true;
   isMinimized = () => false;
   isMaximized = () => false;
@@ -113,6 +114,7 @@ const { AppWindow } = await import('../../src/main/window');
 const { PageDialogCards, windowCardDeps } = await import('../../src/main/page-dialog-card');
 const { send } = await import('../../src/main/ipc');
 const { sendAgentInput } = await import('../../src/main/control/input');
+const { ExtensionPopup } = await import('../../src/main/extensions/popup');
 
 const info = { url: 'http://localhost/staff', host: 'localhost', title: '', origin: null };
 
@@ -1063,24 +1065,6 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     expect(keys.now).toBe(s.tab.page);
   });
 
-  it('a popup that takes the keyboard while it loads off the window keeps it: taken away, it would close itself', () => {
-    const s = world();
-    s.tab.page.focus();
-    const view = new SimView();
-    view.setBounds({ x: -900, y: 0, width: 800, height: 600 });
-    s.w.showFloating({ view: view as unknown as WebContentsView, close: vi.fn() });
-    view.page.focus();
-    const lost = vi.fn();
-    view.page.on('blur', lost);
-    // With no box that asks, one that loses the keyboard while it loads was left by you: it closes, as ever.
-    expect(s.w.popupGivesWay()).toBe(false);
-    s.cardsOfSize();
-    s.window.emit('focus');
-    settled();
-    expect(lost).not.toHaveBeenCalled();
-    expect(keys.now).toBe(view.page);
-  });
-
   it('Chord’s views that load out of sight never take the keyboard with them (#848); the shell, first on screen, may', () => {
     const s = world();
     s.w.ensureMenuView();
@@ -1138,27 +1122,6 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     s.w.setHiddenPanes(new Set([s.tab.page as unknown as WebContents]));
     settled();
     expect(keys.now).not.toBe(s.beside.page);
-  });
-
-  it('a box that asks goes before a popup still loading off the window, which nobody sees', () => {
-    const s = world();
-    s.tab.page.focus();
-    box(s);
-    const view = new SimView();
-    view.setBounds({ x: -900, y: 0, width: 800, height: 600 });
-    const floating = { view: view as unknown as WebContentsView, close: vi.fn() };
-    s.w.showFloating(floating);
-    view.page.focus();
-    settled();
-    expect(keys.now).toBe(s.own.popover.page);
-    // What popup.ts asks, so that losing the keyboard to the box doesn't close it.
-    expect(s.w.popupGivesWay()).toBe(true);
-    // Shown, it's yours again: you opened it.
-    view.setBounds({ x: 700, y: 60, width: 400, height: 500 });
-    expect(s.w.popupGivesWay()).toBe(false);
-    view.page.focus();
-    settled();
-    expect(keys.now).toBe(view.page);
   });
 
   it('a frame’s glide hiding the box doesn’t make it come again: where you went since keeps the keyboard', () => {
@@ -1308,6 +1271,133 @@ describe('the keyboard is settled from what’s there and where you put it, afte
   });
 });
 
+/** With popup.ts itself: its page is loading off the window until it says its size. */
+describe('an extension’s popup while it loads', () => {
+  const settled = () => vi.advanceTimersByTime(1_000);
+  const press = (view: SimView) => (view.page.focus(), reaches(view.page, 'mouse'));
+  const box = (s: ReturnType<typeof world>) => (s.w.setPopoverOver(true), s.cardsOfSize(), s.w.focusPopover('ask'));
+  function open(s: ReturnType<typeof world>) {
+    const closed = vi.fn();
+    const popup = new ExtensionPopup(s.w, { extensionId: 'x', session: {} as Session, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), onClosed: closed });
+    const view = popup.view as unknown as SimView;
+    // Chromium gives a page that loads the keyboard, off the window or not.
+    const takes = () => view.page.focus();
+    const says = () => view.page.emit('console-message', { level: 'debug', frame: undefined, message: 'chord-popup-size:300x200' });
+    return { popup, view, closed, takes, says };
+  }
+
+  it('shows with the keyboard where you opened it and waited', () => {
+    const s = world();
+    s.tab.page.focus();
+    const it = open(s);
+    it.takes();
+    it.says();
+    settled();
+    expect(it.popup.isClosed).toBe(false);
+    expect(keys.now).toBe(it.view.page);
+  });
+
+  it('closes as a box that asks opens: what you type into the box never reaches it', () => {
+    const s = world();
+    s.tab.page.focus();
+    const it = open(s);
+    it.takes();
+    box(s);
+    it.says();
+    settled();
+    expect(it.popup.isClosed).toBe(true);
+    expect(keys.now).toBe(s.own.popover.page);
+  });
+
+  it('closes as its window goes behind: it never shows with a focus() that would bring Chord forward', () => {
+    const s = world();
+    s.tab.page.focus();
+    const it = open(s);
+    FakeWindow.focused = null;
+    keys.now = null;
+    s.window.emit('blur');
+    keys.asked = 0;
+    it.says();
+    settled();
+    expect(keys.asked).toBe(0);
+    expect(it.popup.isClosed).toBe(true);
+  });
+
+  it('shown to a window already behind, nobody is given the keyboard', () => {
+    const s = world();
+    s.tab.page.focus();
+    FakeWindow.focused = null;
+    keys.now = null;
+    const it = open(s);
+    keys.asked = 0;
+    it.says();
+    settled();
+    expect(keys.asked).toBe(0);
+  });
+
+  it.each([
+    ['the page', 'nothing up', (s: ReturnType<typeof world>) => s.tab, () => undefined],
+    ['the page', 'a save-password box up, which doesn’t ask', (s: ReturnType<typeof world>) => s.tab, (s: ReturnType<typeof world>) => (s.w.setPopoverOver(true), void s.cardsOfSize())],
+    ['the sidebar', 'a box that asked before it opened', (s: ReturnType<typeof world>) => s.own.shell, (s: ReturnType<typeof world>) => void box(s)],
+  ])('closes as you press %s while it loads, with %s', (_where, _with, at, up) => {
+    const s = world();
+    s.tab.page.focus();
+    up(s);
+    settled();
+    const it = open(s);
+    it.takes();
+    settled();
+    expect(keys.now).toBe(it.view.page);
+    press(at(s));
+    settled();
+    expect(it.popup.isClosed).toBe(true);
+    expect(keys.now).toBe(at(s).page);
+  });
+
+  it('closes as you press the page that has the keyboard, before it has taken any: no focus says so, the press does (Browser)', () => {
+    const s = world();
+    s.tab.page.focus();
+    const it = open(s);
+    s.w.leaveLoadingPopup();
+    expect(it.popup.isClosed).toBe(true);
+    expect(keys.now).toBe(s.tab.page);
+  });
+
+  it('opened while a box asks, it’s yours: you opened it, and it has the keyboard as it loads and once it shows', () => {
+    const s = world();
+    s.tab.page.focus();
+    box(s);
+    const it = open(s);
+    it.takes();
+    settled();
+    expect(keys.now).toBe(it.view.page);
+    it.says();
+    settled();
+    expect(keys.now).toBe(it.view.page);
+  });
+});
+
+describe('a sidebar that slid away behind another window (#797)', () => {
+  it('doesn’t keep the keyboard as you come back to Chord', () => {
+    const s = world();
+    s.w.setSidebar('collapsed', 240);
+    s.tab.page.focus();
+    s.w.setPeek(true);
+    s.own.shell.page.focus();
+    reaches(s.own.shell.page, 'mouse');
+    FakeWindow.focused = null;
+    keys.now = null;
+    s.w.setPeek(false);
+    FakeWindow.focused = s.window;
+    // The OS gives it back to the view that had it.
+    keys.now = s.own.shell.page;
+    s.own.shell.page.emit('focus');
+    s.window.emit('focus');
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(s.tab.page);
+  });
+});
+
 describe('the keyboard through whatever happens', () => {
   const STEPS = 60;
   const RUNS = 600;
@@ -1382,7 +1472,7 @@ describe('the keyboard through whatever happens', () => {
       }
       if (!box) {
         ops.push(['a box asks', () => comes(true)]);
-        ops.push(['a save-password box comes', () => comes(false), (prev) => cardViews().some((view) => view.page === prev) || prev === here?.page || prev === s.own.popover.page || (popup !== null && !popup.shown && prev === popup.view.page)]);
+        ops.push(['a save-password box comes', () => comes(false), (prev) => cardViews().some((view) => view.page === prev) || prev === here?.page || prev === s.own.popover.page]);
       } else {
         ops.push(['the box is answered', () => {
           box = false;
@@ -1407,7 +1497,7 @@ describe('the keyboard through whatever happens', () => {
           s.window.emit('focus');
         }, () => true]);
       } else {
-        ops.push(['go to another window', () => ((away = { was: keys.now }), (FakeWindow.focused = null), (keys.now = null)), () => true]);
+        ops.push(['go to another window', () => ((away = { was: keys.now }), (FakeWindow.focused = null), (keys.now = null), void s.window.emit('blur')), () => true]);
         if (!overlay) {
           ops.push(['open the bar or a list', () => {
             if (popup) popup.close();
@@ -1436,7 +1526,7 @@ describe('the keyboard through whatever happens', () => {
         } else if (!peek) ops.push(['close the bar', () => s.w.closeOverlay(undefined, random(3) > 0)]);
         // Chromium gives a page that loads the keyboard, off the window or not.
         if (popup && !popup.shown) ops.push(['the popup takes the keyboard as it loads', () => popup!.view.page.focus()]);
-        if (popup && !popup.shown) ops.push(['the popup shows', () => ((popup!.shown = true), popup!.view.setBounds({ x: 700, y: 60, width: 400, height: 500 }), popup!.view.page.focus())]);
+        if (popup && !popup.shown) ops.push(['the popup shows', () => ((popup!.shown = true), popup!.view.setBounds({ x: 700, y: 60, width: 400, height: 500 }), s.w.popupShown(true))]);
         // Clicking a pane makes it the one you're on, as Browser has it; a box is the tab's you're on, so not with one up.
         const onScreen = split ? [s.tab, s.beside] : single ? [single] : [];
         const clicked = onScreen[random(onScreen.length || 1)];
@@ -1504,8 +1594,6 @@ describe('the keyboard through whatever happens', () => {
       if (now !== was && now !== restored) {
         for (const [asking, its] of asks) if (now === its.view.page) expect(asking && its.waits(), `the keyboard went to a card with something over it; ${said()}`).toBe(false);
       }
-      // A box that asks goes before a popup nobody sees.
-      if (popup && !popup.shown && box && shown(s.own.popover)) expect(now, `the keyboard is with a popup still loading, a box up; ${said()}`).not.toBe(popup.view.page);
       full = (s.w as unknown as { pageFullScreen: boolean }).pageFullScreen;
       // A full screen hides all but the page, its card and the command bar: what's hidden has no keyboard.
       if (full && !peek && now) {
