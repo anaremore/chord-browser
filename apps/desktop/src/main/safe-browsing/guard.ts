@@ -30,8 +30,8 @@ export interface GuardDeps {
   check(urls: string[]): Promise<Verdict>;
   /** Whether this is the tab's page right now (not Peek's, a mini window's, or one being replaced). */
   isTab(contents: WebContents, nodeId: NodeId): boolean;
-  /** A page that isn't a tab's was flagged: it closes, and `url` opens as a tab (in `nodeId`'s window), where the warning shows. */
-  handOver(contents: WebContents, nodeId: NodeId, url: string): void;
+  /** A page that isn't a tab's was flagged: it closes, and `url` opens as a tab (in `nodeId`'s window), where the warning shows. False if it's none of those. */
+  handOver(contents: WebContents, nodeId: NodeId, url: string): boolean;
   /** The tab's page closes, whatever it's doing, and the warning takes its place. `nav`: the pages before it, for *Back to safety*; none, if there are none. */
   warn(nodeId: NodeId, threat: PageThreat, nav: NavState | null): void;
   /** The warning goes, and the tab loads the page before it, as a sleeping tab does. */
@@ -44,31 +44,41 @@ export interface GuardDeps {
   closeTab(nodeId: NodeId): void;
 }
 
-/** A main-frame navigation, with the addresses it has gone by. */
-interface Load {
-  urls: string[];
-  /** One of them is unsafe. */
+/** An address that was asked about. */
+interface Ask {
+  url: string;
+  /** It's unsafe, or a frame in its page is. */
   threat: PageThreat | null;
+  /** Called then, for every page that's there by it: its own, and what it wrote itself, there or in a page it opened. */
+  here: Set<() => void>;
 }
 
-/** One page's navigations, to know which page an answer is about. */
+/** What's asked about one page. The page that has arrived is asked about as it arrives, so it doesn't matter which load it came by. */
 interface Watch {
-  /** Those that may still arrive, the newest last. */
-  coming: Load[];
-  /** The one whose page is there: more than one, if they went to the same address. */
-  here: Load[];
-  /** The newest counts as soon as its answer is there, before it arrives. Not once you've asked for another that waits for the session. */
-  newest: Load | null;
-  /** Where the page that's there begins in the history: what comes after is its own. */
+  /** The page that's there: its address, and those it may have come by. None for a blank one. */
+  here: Ask[];
+  /** Where it begins in the history: what comes after is its own. */
   from: number;
-  /** Addresses that turned out unsafe here: never gone back to. */
-  bad: Set<string>;
+  /** Addresses set out for, till everything has come. */
+  out: Ask[];
+  /** The last of those: unsafe, it's closed before it's there. */
+  next: Ask[];
+  /** Those that went on to another address: whatever arrives may have come by them. */
+  by: Ask[];
+  /** Those that turned out unsafe here. */
+  bad: Ask[];
+  /** The blank page that was last set out for is a page's own, to write in. */
+  blank: boolean;
 }
 
 /** Electron keeps this many entries: past it, the first ones go. */
 const MOST_ENTRIES = 50;
 /** Its address, whatever part of it. */
 const pagePart = (url: string): string => url.split('#')[0]!;
+/** Content a page wrote itself, not something that was fetched: as safe as that page is. */
+const OWN = /^(blob|data|javascript|filesystem):/i;
+const BLANK = /^about:/i;
+const same = (a: string, b: string): boolean => a === b || (URL.canParse(a) && URL.canParse(b) && new URL(a).href === new URL(b).href);
 const originOf = (url: string): string => (URL.canParse(url) ? new URL(url).origin : url);
 
 export class SafeBrowsingGuard {
@@ -78,83 +88,141 @@ export class SafeBrowsingGuard {
   /** A private window's, kept with its session (in memory, gone with the window). */
   private readonly allowedPrivate = new WeakMap<Session, Set<string>>();
 
+  /** Addresses being asked about now. */
+  private readonly asking = new Map<string, Promise<Verdict>>();
+  /** Flagged as they were becoming tabs (Peek growing into one). */
+  private readonly late = new WeakMap<WebContents, () => void>();
+
   constructor(private readonly deps: GuardDeps) {}
 
   /** A tab's page, or a page that may become one (Peek, a mini window), under the tab's id. */
-  attach(contents: WebContents, nodeId: NodeId): void {
-    this.watch(contents, (watch, threat, arrived) => {
-      // Peek or a mini window: it closes, and the page opens as a tab, where the warning shows.
-      if (this.deps.isTab(contents, nodeId)) this.deps.warn(nodeId, threat, this.safeBefore(contents, watch, arrived));
-      else this.deps.handOver(contents, nodeId, threat.url);
+  attach(contents: WebContents, nodeId: NodeId, maker?: WebContents): void {
+    this.watch(contents, maker, (watch, threat, arrived) => {
+      const warn = () => this.deps.warn(nodeId, threat, this.safeBefore(contents, watch, arrived));
+      if (this.deps.isTab(contents, nodeId)) warn();
+      // Peek or a mini window: it closes, and the page opens as a tab, where the warning shows. One that's neither is on its
+      // way to being a tab, or going.
+      else if (!this.deps.handOver(contents, nodeId, threat.url)) this.late.set(contents, warn);
     });
   }
 
-  /** A popup a page opened (sign-in, payment): flagged, it closes and the warning shows in a tab beside its opener. */
-  attachPopup(contents: WebContents, openerNodeId: NodeId): void {
-    this.watch(contents, (_watch, threat) => this.deps.handOver(contents, openerNodeId, threat.url));
+  /** The page is a tab's from now on. */
+  adopted(contents: WebContents): void {
+    const warn = this.late.get(contents);
+    if (warn && this.late.delete(contents) && !contents.isDestroyed()) warn();
   }
 
-  private watch(contents: WebContents, onThreat: (watch: Watch, threat: PageThreat, arrived: boolean) => void): void {
-    const watch: Watch = { coming: [], here: [], newest: null, from: 0, bad: new Set() };
+  /** A popup a page opened (sign-in, payment): flagged, it closes and the warning shows in a tab beside its opener. */
+  attachPopup(contents: WebContents, openerNodeId: NodeId, maker?: WebContents): void {
+    this.watch(contents, maker, (_watch, threat) => this.deps.handOver(contents, openerNodeId, threat.url));
+  }
+
+  /** The answer about `url`, asked once at a time. */
+  private check(url: string): Promise<Verdict> {
+    const asked = this.asking.get(url) ?? this.deps.check([url]).finally(() => this.asking.delete(url));
+    this.asking.set(url, asked);
+    return asked;
+  }
+
+  private watch(contents: WebContents, maker: WebContents | undefined, onThreat: (watch: Watch, threat: PageThreat, arrived: boolean) => void): void {
+    const watch: Watch = { here: [], from: 0, out: [], next: [], by: [], bad: [], blank: false };
     this.watches.set(contents, watch);
     const flagged = (threat: PageThreat, arrived: boolean) => {
       // Once: the page is gone with it.
-      if (contents.isDestroyed() || !this.watches.delete(contents)) return;
-      watch.bad.add(pagePart(threat.url));
-      onThreat(watch, threat, arrived);
+      if (!contents.isDestroyed() && this.watches.delete(contents)) onThreat(watch, threat, arrived);
     };
+    const unsafeHere = () => {
+      const threat = watch.here.find((ask) => ask.threat)?.threat;
+      if (threat) flagged(threat, true);
+    };
+    const nowHere = (asks: Ask[]) => {
+      watch.here = asks;
+      for (const ask of asks) ask.here.add(unsafeHere);
+    };
+    // What a page opens is its own till something is fetched there.
+    nowHere([...((maker && this.watches.get(maker)?.here) ?? [])]);
+
     /** `then`: what an unsafe answer does. */
     const inspect = (url: string, then: (kind: PageThreat['kind']) => void) => {
       if (!this.deps.enabled() || !/^https?:/i.test(url) || this.isAllowed(contents.session, url)) return;
-      void this.deps.check([url]).then((verdict) => {
+      void this.check(url).then((verdict) => {
         if (verdict.verdict === 'unsafe') then(verdict.kind);
       });
     };
-    const inspectLoad = (load: Load, url: string) =>
+    const ask = (url: string): Ask => {
+      const asked: Ask = { url, threat: null, here: new Set() };
       inspect(url, (kind) => {
-        load.threat = { kind, url, frameUrl: null };
-        watch.bad.add(pagePart(url));
-        if (watch.here.includes(load)) flagged(load.threat, true);
-        else if (watch.newest === load) flagged(load.threat, false);
+        asked.threat = { kind, url, frameUrl: null };
+        watch.bad.push(asked);
+        for (const unsafe of [...asked.here]) unsafe();
+        if (watch.next.includes(asked)) flagged(asked.threat, false);
       });
-    const inspectFrame = (url: string) => {
+      return asked;
+    };
+    const askFrame = (url: string) => {
       const { here } = watch;
-      const page = contents.getURL();
+      const page = contents.getURL() || url;
       inspect(url, (kind) => {
-        if (watch.here === here) flagged({ kind, url: page || url, frameUrl: url }, true);
+        if (watch.here !== here) return;
+        const threat = { kind, url: page, frameUrl: url };
+        const pages = new Set(here.flatMap((asked) => [...asked.here]));
+        for (const asked of here) asked.threat = threat;
+        watch.bad.push({ url: page, threat, here: new Set() });
+        for (const unsafe of pages) unsafe();
+        // A blank page, with none.
+        flagged(threat, true);
       });
     };
     contents.on('did-start-navigation', (details) => {
       // Refused before it goes anywhere (own-loads.ts): the page that stays is still the one being checked.
       if (details.isSameDocument || (details.isMainFrame && unaskedLoad(contents))) return;
-      if (!details.isMainFrame) return inspectFrame(details.url);
-      const load: Load = { urls: [details.url], threat: null };
-      watch.coming.push(load);
-      watch.newest = load;
-      inspectLoad(load, details.url);
+      if (!details.isMainFrame) return askFrame(details.url);
+      if (BLANK.test(details.url)) watch.blank = Boolean(details.initiator);
+      const asked = ask(details.url);
+      watch.out.push(asked);
+      watch.next = [asked];
     });
     contents.on('did-redirect-navigation', (details) => {
-      if (!details.isMainFrame) return inspectFrame(details.url);
-      const load = watch.coming.at(-1);
-      if (!load) return;
-      load.urls.push(details.url);
-      inspectLoad(load, details.url);
+      if (!details.isMainFrame) return askFrame(details.url);
+      watch.by = [...watch.out];
+      const asked = ask(details.url);
+      watch.out.push(asked);
+      watch.next.push(asked);
     });
+    const calledOff = (url: string) => {
+      watch.out = watch.out.filter((asked) => !same(asked.url, url));
+      // With all that was on the way to it.
+      if (same(watch.next.at(-1)?.url ?? '', url)) watch.next = [];
+    };
     const arrived = (url: string) => {
-      const same = watch.coming.filter((load) => load.urls.at(-1) === url);
-      // Told by its address. One Electron writes another way could be any of them.
-      watch.here = same.length > 0 ? same : [...watch.coming];
-      // Those before the first it can be won't arrive any more.
-      if (same[0]) watch.coming = watch.coming.slice(watch.coming.indexOf(same[0]) + 1);
+      // What the page wrote itself is still that page, and it begins where that does.
+      calledOff(url);
+      if (OWN.test(url) || (BLANK.test(url) && watch.blank)) return;
       watch.from = contents.navigationHistory.getActiveIndex();
-      const threat = watch.here.find((load) => load.threat)?.threat;
-      if (threat) flagged(threat, true);
+      nowHere([ask(url), ...watch.by]);
+      unsafeHere();
     };
     contents.on('did-navigate', (_event, url) => arrived(url));
-    // An error page is a page too. (Called off, -3: the one before stays.)
+    // An error page is a page too. Called off (-3), the one before stays.
     contents.on('did-fail-provisional-load', (_event, code, _description, url, mainFrame) => {
-      if (mainFrame && code !== -3) arrived(url);
+      if (mainFrame && code === -3) calledOff(url);
+      else if (mainFrame) arrived(url);
     });
+    // Everything has come, or won't.
+    contents.on('did-stop-loading', () => {
+      if (!contents.isDestroyed() && !contents.isLoading()) Object.assign(watch, { out: [], next: [], by: [] });
+    });
+    // An entry that Chord takes off the list moves what comes after it (an agent's tab's first blank one).
+    const history = contents.navigationHistory;
+    const remove = history.removeEntryAtIndex?.bind(history);
+    if (remove) {
+      const removing = (index: number) => {
+        const removed = remove(index);
+        if (removed && index < watch.from) watch.from--;
+        return removed;
+      };
+      Object.defineProperty(history, 'removeEntryAtIndex', { configurable: true, writable: true, value: removing });
+    }
   }
 
   /** The pages before the flagged one, if any: not its own entries, and none that turned out unsafe. */
@@ -165,7 +233,9 @@ export class SafeBrowsingGuard {
     const own = originOf(contents.getURL());
     // So many that the first ones went: where it begins isn't known any more, so none of its site's.
     if (arrived && all.length >= MOST_ENTRIES) entries = all.slice(0, history.getActiveIndex()).filter((entry) => originOf(entry.url) !== own);
-    const last = entries.findLastIndex(({ url }) => url !== '' && !/^about:/i.test(url) && !watch.bad.has(pagePart(url)));
+    // Nor what was on the way to it.
+    const never = [...watch.bad, ...watch.by].map((asked) => asked.url);
+    const last = entries.findLastIndex(({ url }) => url !== '' && !BLANK.test(url) && !OWN.test(url) && !never.some((u) => pagePart(u) === pagePart(url)));
     const before = entries[last];
     // One that isn't restored by its history (a file) is loaded by its address.
     return before ? (trimNavState(entries.slice(0, last + 1), last) ?? { entries: [{ url: before.url, title: before.title }], index: 0 }) : null;
@@ -185,14 +255,14 @@ export class SafeBrowsingGuard {
 
   /**
    * A navigation you asked for is waiting for the page's session (tabs.ts' navigate, Neon's NSF1b on #323): it's the
-   * page's next one, so an answer still out about one on its way can't stop it. That one stops; its answer counts only if
-   * it arrives all the same (Opus's L1, round 2 of #323).
+   * page's next one. One that's on its way stops, so its answer can't stop yours; should it arrive all the same, it's
+   * asked about then (Opus's L1, round 2 of #323).
    */
   navigationQueued(contents: WebContents): void {
     const watch = this.watches.get(contents);
     if (!watch) return;
-    if (watch.coming.length > 0) contents.stop();
-    watch.newest = null;
+    if (watch.next.length > 0) contents.stop();
+    watch.next = [];
   }
 
   /** The warning's "Back to safety": the page before it, or the tab closes when there's none. */

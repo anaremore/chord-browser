@@ -4,7 +4,7 @@
  * an agent's tool call that a load is on its way (agents/pickers.ts' firstLoadPending, which pageLoaded waits on).
  */
 import { EventEmitter } from 'node:events';
-import { nodesFrom, type Command, type NodeId, type SidebarNode, type State } from '@chord/core';
+import { nodeOf, nodesFrom, type Command, type NodeId, type SidebarNode, type State } from '@chord/core';
 import type { Session, WebContents, WebContentsView } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeView, type FakeContents } from './fake-view';
@@ -652,6 +652,20 @@ describe('a page’s load waiting for its session (#189)', () => {
     expect(t.manager.history(NODE)).toEqual(nav);
     live[NODE] = { threat: null };
     expect(t.manager.ensure(NODE)).toBeDefined();
+  });
+
+  it('an address opened over a warning never has the title of the page before it', async () => {
+    const t = setup([]);
+    const node = nodeOf(t.manager['deps'].state(), NODE) as { title: string; url: string };
+    node.title = 'Your bank';
+    t.manager.warned(NODE, { entries: [{ url: FIRST, title: 'Your bank' }], index: 0 } as never);
+    node.url = SECOND;
+    t.manager.openOver(NODE, SECOND);
+    const page = (t.manager.get(NODE) as unknown as FakeView).page as FakeContents;
+    Object.assign(page, { getTitle: () => '', getURL: () => SECOND });
+    t.commands.length = 0;
+    page.emit('did-navigate', {}, SECOND, 200);
+    expect(JSON.stringify(t.commands)).not.toContain('Your bank');
   });
 
   it('an address opened over a warning comes after the pages before it; a file, or with none, by itself', () => {

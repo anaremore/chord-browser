@@ -1218,7 +1218,9 @@ export class TabManager {
     // One that isn't from the web is loaded by its address, as a restored history has none.
     this.pendingHistory.delete(nodeId);
     if (nav && /^https?:/i.test(url)) this.restoreHistoryOnLoad(nodeId, { entries: [...nav.entries.slice(0, nav.index + 1), { url, title: '' }], index: nav.index + 1 });
-    this.ensure(nodeId);
+    // Another page: never with the last one's title.
+    const page = pageOf(this.ensure(nodeId));
+    if (page) this.savedTitles.delete(page);
   }
 
   destroy(nodeId: NodeId): void {
@@ -1782,6 +1784,8 @@ export class TabManager {
   retrySandboxed(nodeId: NodeId): boolean {
     const node = nodeOf(this.deps.state(), nodeId);
     if (node?.kind !== 'tab' || !node.sandbox || this.views.has(nodeId) || this.remaking.has(nodeId) || isInternalUrl(node.url)) return false;
+    // Nor over a warning (ensure).
+    if (this.deps.state().live[nodeId]?.threat) return false;
     this.remake(nodeId, node);
     return true;
   }

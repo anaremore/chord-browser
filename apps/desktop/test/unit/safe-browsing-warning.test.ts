@@ -11,26 +11,36 @@ const BAD = 'https://bad.test/';
 const NEXT = 'https://next.test/';
 const normal = { isPersistent: () => true } as Session;
 
-function setup({ session = normal, tab = true, enabled = true } = {}) {
+function setup({ session = normal, tab = true, enabled = true, handed = true } = {}) {
   const live: Record<string, { threat: PageThreat | null }> = { n1: { threat: null } };
   const kept: { nav: NavState | null } = { nav: null };
+  const isTab = { now: tab };
   const answers: { url: string; say(unsafe: boolean): Promise<void> }[] = [];
+  /** What was answered once is there at once. */
+  const known = new Map<string, boolean>();
+  /** Every question that reached the lists. */
+  const asked: string[] = [];
+  const verdict = (unsafe: boolean) => (unsafe ? { verdict: 'unsafe', kind: 'phishing' } : { verdict: 'safe' });
   const deps = {
     state: () => ({ live }),
     dispatch: vi.fn(),
     enabled: () => enabled,
-    check: ([url]: string[]) =>
-      new Promise((done) =>
+    check: ([url]: string[]) => {
+      asked.push(url!);
+      if (known.has(url!)) return Promise.resolve(verdict(known.get(url!)!));
+      return new Promise((done) =>
         answers.push({
           url: url!,
           say: async (unsafe) => {
-            done(unsafe ? { verdict: 'unsafe', kind: 'phishing' } : { verdict: 'safe' });
+            known.set(url!, unsafe);
+            done(verdict(unsafe));
             await new Promise((r) => setImmediate(r));
           },
         }),
-      ),
-    isTab: () => tab,
-    handOver: vi.fn(),
+      );
+    },
+    isTab: () => isTab.now,
+    handOver: vi.fn(() => handed),
     warn: vi.fn((_id: string, threat: PageThreat, nav: NavState | null) => {
       live['n1']!.threat = threat;
       kept.nav = nav;
@@ -48,7 +58,12 @@ function setup({ session = normal, tab = true, enabled = true } = {}) {
       getURL: () => entries.at(-1) ?? '',
       isDestroyed: (): boolean => contents.gone,
       stop: vi.fn(),
-      navigationHistory: { getActiveIndex: () => entries.length - 1, getAllEntries: () => entries.map((url) => ({ url, title: `At ${url}` })) },
+      isLoading: () => false,
+      navigationHistory: {
+        getActiveIndex: () => entries.length - 1,
+        getAllEntries: () => entries.map((url) => ({ url, title: `At ${url}` })),
+        removeEntryAtIndex: (i: number) => entries.splice(i, 1).length > 0,
+      },
     });
     const starts = (url: string) => void contents.emit('did-start-navigation', { url, isMainFrame: true, isSameDocument: false });
     const comes = (url: string) => {
@@ -74,7 +89,7 @@ function setup({ session = normal, tab = true, enabled = true } = {}) {
     expect(at, `${url} was checked`).toBeGreaterThanOrEqual(0);
     return answers.splice(at, 1)[0]!.say(unsafe);
   };
-  return { guard, deps, page, answer, answers, live, kept };
+  return { guard, deps, page, answer, answers, asked, live, kept, isTab };
 }
 const warnedOf = (t: ReturnType<typeof setup>) => t.deps.warn.mock.calls.map(([, threat, nav]) => [threat.url, threat.frameUrl, nav?.entries.map((e) => e.url) ?? null]);
 
@@ -144,13 +159,17 @@ describe('a page on the list', () => {
     expect(t.deps.warn).not.toHaveBeenCalled();
   });
 
-  it('one that comes by another way of writing its address is still the one', async () => {
-    const t = setup();
-    const p = t.page();
-    p.starts(BAD);
-    p.comes('https://BAD.test');
-    await t.answer(BAD, true);
-    expect(t.deps.warn).toHaveBeenCalledOnce();
+  it('a load that was called off does nothing to the page that’s there', async () => {
+    for (const how of ['stopped', 'nothing came of it'] as const) {
+      const t = setup();
+      const p = t.page();
+      p.goes(BEFORE);
+      p.starts(BAD);
+      if (how === 'stopped') p.fails(BAD, -3);
+      else p.contents.emit('did-stop-loading');
+      await t.answer(BAD, true);
+      expect(t.deps.warn).not.toHaveBeenCalled();
+    }
   });
 
   it('nothing is checked with Safe Browsing off, nor what isn’t from the web', () => {
@@ -223,6 +242,9 @@ describe('the pages before it', () => {
     expect(await keptWhen([BEFORE, 'about:blank'], [`${BAD}#a`, `${BAD}b`])).toEqual([BEFORE]);
     expect(await keptWhen(['about:blank'])).toBeNull();
     expect(await keptWhen([''])).toBeNull();
+    expect(await keptWhen([BEFORE, 'blob:https://before.test/1'])).toEqual([BEFORE]);
+    // Nor another part of itself.
+    expect(await keptWhen([BEFORE, `${BAD}#part`])).toEqual([BEFORE]);
   });
   it('a file, by its address', async () => {
     expect(await keptWhen(['file:///a.html'])).toEqual(['file:///a.html']);
@@ -245,6 +267,66 @@ describe('the pages before it', () => {
     await u.answer(BAD, true);
     expect(warnedOf(u)[0]![2]).toHaveLength(50);
   });
+});
+
+describe('the pages before it, as the list changes', () => {
+  it('an address you opened that went on to it isn’t one of them, however often it’s tried', async () => {
+    const t = setup();
+    const p = t.page([BEFORE, 'https://short.test/']);
+    p.starts('https://short.test/');
+    p.redirected(BAD);
+    await t.answer(BAD, true);
+    expect(warnedOf(t)).toEqual([[BAD, null, [BEFORE]]]);
+  });
+
+  it('an entry Chord takes off the list: none of the page’s own is taken for one before it', async () => {
+    for (const [at, kept] of [[0, null], [1, [BEFORE]]] as const) {
+      const t = setup();
+      const p = t.page(at === 0 ? ['about:blank'] : [BEFORE]);
+      p.goes(BAD);
+      p.entries.push(`${NEXT}its-own`, `${NEXT}its-own-too`);
+      if (at === 1) p.entries.push(`${NEXT}last`);
+      (p.contents.navigationHistory as { removeEntryAtIndex(i: number): boolean }).removeEntryAtIndex(at === 0 ? 0 : 3);
+      if (at === 0) p.entries[0] = `${NEXT}as-it-says`;
+      await t.answer(BAD, true);
+      expect(warnedOf(t)[0]![2]).toEqual(kept);
+    }
+  });
+});
+
+it('one that’s gone by the time of its answer: nothing', async () => {
+  const t = setup();
+  const p = t.page();
+  p.goes(BAD);
+  p.contents.gone = true;
+  await t.answer(BAD, true);
+  expect(t.deps.warn).not.toHaveBeenCalled();
+});
+
+describe('a page that’s becoming a tab', () => {
+  it('is warned of once it’s one; never if it goes first', async () => {
+    for (const gone of [false, true]) {
+      const t = setup({ tab: false, handed: false });
+      const p = t.page();
+      p.goes(BEFORE);
+      p.goes(BAD);
+      t.guard.adopted(p.contents as never);
+      await t.answer(BAD, true);
+      expect(t.deps.warn).not.toHaveBeenCalled();
+      t.isTab.now = true;
+      p.contents.gone = gone;
+      for (let i = 0; i < 2; i++) t.guard.adopted(p.contents as never);
+      expect(warnedOf(t)).toEqual(gone ? [] : [[BAD, null, [BEFORE]]]);
+    }
+  });
+});
+
+it('an address is asked about once at a time, however many want to know', async () => {
+  const t = setup();
+  for (let i = 0; i < 3; i++) t.page().goes(BAD);
+  expect(t.asked).toEqual([BAD]);
+  await t.answer(BAD, true);
+  expect(t.deps.warn).toHaveBeenCalledTimes(3);
 });
 
 describe('your answer', () => {
@@ -273,12 +355,13 @@ describe('your answer', () => {
     await t.answer(BAD, true);
     t.guard.proceed('n1' as never);
     expect(t.deps.dispatch).toHaveBeenCalledWith({ t: 'tab.navigate', nodeId: 'n1', url: BAD });
+    t.asked.length = 0;
     t.page().goes(`${BAD}more`);
-    expect(t.answers).toEqual([]);
-    const other = Object.assign(new EventEmitter(), { session: { isPersistent: () => true }, isDestroyed: () => false });
+    expect(t.asked).toEqual([]);
+    const other = Object.assign(new EventEmitter(), { session: { isPersistent: () => true }, isDestroyed: () => true, navigationHistory: {} });
     t.guard.attach(other as never, 'n2' as never);
-    other.emit('did-start-navigation', { url: BAD, isMainFrame: true, isSameDocument: false });
-    expect(t.answers.length).toBe(session === normal ? 0 : 1);
+    other.emit('did-start-navigation', { url: `${BAD}more`, isMainFrame: true, isSameDocument: false });
+    expect(t.asked).toEqual(session === normal ? [] : [`${BAD}more`]);
   });
 });
 
@@ -288,13 +371,14 @@ describe('Visit anyway for a page with a frame that’s on the list', () => {
     const p = t.page();
     p.goes(NEXT);
     p.frame(BAD);
+    await t.answer(NEXT, false);
     await t.answer(BAD, true);
     t.guard.proceed('n1' as never);
-    t.answers.length = 0;
+    t.asked.length = 0;
     const q = t.page();
     q.goes(NEXT);
     q.frame(BAD);
-    expect(t.answers.map((a) => a.url)).toEqual([NEXT]);
+    expect([...new Set(t.asked)]).toEqual([NEXT]);
   });
 });
 

@@ -5,9 +5,10 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
+const fromWebContents = vi.hoisted(() => vi.fn());
 vi.mock('electron', () => {
   const any: object = new Proxy(function () {}, { get: (_t, k) => (k === 'then' ? undefined : any), apply: () => any, construct: () => any });
-  return new Proxy({} as Record<string | symbol, unknown>, { get: (_t, k) => (k === 'then' ? undefined : any), has: () => true });
+  return new Proxy({} as Record<string | symbol, unknown>, { get: (_t, k) => (k === 'then' ? undefined : k === 'BrowserWindow' ? { fromWebContents } : any), has: () => true });
 });
 
 const { Browser } = await import('../../src/main/browser');
@@ -367,28 +368,47 @@ describe('holdPages with Peeks as they are (#461, #469)', () => {
 });
 
 
-describe('Safe Browsing flags a popup’s page in Peek or a mini window (#606, SF2; #613 r1)', () => {
-  /** openFlaggedAsTab on a Browser with one Peek (w1) or one mini window showing the flagged page, marked `mark`. */
-  function flag(where: 'peek' | 'mini', mark: object | undefined) {
-    const dispatch = vi.fn();
-    const page = { id: 'page' };
-    const mini = { window: { close: vi.fn() } };
-    const self = Object.assign(Object.create(Browser.prototype) as object, {
-      tabs: { floatingSandbox: (id: string) => (id === 'f1' ? mark : undefined), get: () => undefined },
-      peeks: { windowOf: (id: string) => (where === 'peek' && id === 'f1' ? 'w1' : undefined), close: vi.fn() },
-      minis: { forContents: (c: object) => (where === 'mini' && c === page ? mini : undefined) },
-      windows: new Map([['w1', { id: 'w1', window: { focus: vi.fn() } }]]),
-      store: { state: { windows: {}, nodes: {} }, dispatch },
-      normalWindowForLinks: () => ({ id: 'w1', window: { focus: vi.fn() } }),
-    });
-    (Browser.prototype as unknown as { openFlaggedAsTab(c: object, n: string, u: string): void }).openFlaggedAsTab.call(self, page, 'f1', 'https://flagged.test/');
-    return dispatch.mock.calls.map(([c]) => c);
-  }
+/** openFlaggedAsTab on a Browser with one Peek (w1) or one mini window showing the flagged page, marked `mark`. */
+function flag(where: 'peek' | 'mini' | 'popup' | 'none', mark?: object, order: string[] = []) {
+  const dispatch = vi.fn();
+  const page = { id: 'page' };
+  const mini = { window: { close: () => void order.push('mini window closed') } };
+  fromWebContents.mockReturnValue({ destroy: () => void order.push('its window destroyed'), close: () => void order.push('its window asked') });
+  const self = Object.assign(Object.create(Browser.prototype) as object, {
+    tabs: { floatingSandbox: (id: string) => (id === 'f1' ? mark : undefined), get: () => undefined },
+    peeks: { windowOf: (id: string) => (where === 'peek' && id === 'f1' ? 'w1' : undefined), close: vi.fn() },
+    minis: { forContents: (c: object) => (where === 'mini' && c === page ? mini : undefined) },
+    windows: new Map([['w1', { id: 'w1', window: { focus: vi.fn() } }]]),
+    store: { state: { windows: {}, nodes: {} }, dispatch },
+    normalWindowForLinks: () => (order.push('a window for it'), { id: 'w1', window: { focus: vi.fn() } }),
+    popupOpener: new Map(where === 'popup' ? [[page, 'f1']] : []),
+    windowShowing: () => 'w1',
+  });
+  order.push(String((Browser.prototype as unknown as { openFlaggedAsTab(c: object, n: string, u: string): boolean }).openFlaggedAsTab.call(self, page, 'f1', 'https://flagged.test/')));
+  return dispatch.mock.calls.map(([c]) => c);
+}
 
+const flagged = (where: 'peek' | 'mini' | 'popup' | 'none', order: string[]) => flag(where, undefined, order).length;
+
+describe('Safe Browsing flags a popup’s page in Peek or a mini window (#606, SF2; #613 r1)', () => {
   it.each(['peek', 'mini'] as const)('%s: its tab keeps the mark, pending or marked; none, none', (where) => {
     for (const mark of [{ state: 'pending' }, { state: 'marked', opaque: true }, undefined]) {
       expect(flag(where, mark), JSON.stringify(mark)).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://flagged.test/', ...(mark ? { sandbox: mark } : {}) }]);
     }
+  });
+});
+
+describe('a page that’s no tab’s, flagged: what closes with it', () => {
+  const closes = (where: 'peek' | 'mini' | 'popup' | 'none') => {
+    const order: string[] = [];
+    return { opened: flagged(where, order), order };
+  };
+  it('a popup: its window, whatever its page says; a mini window, once there’s a window to go to', () => {
+    expect(closes('popup')).toEqual({ opened: 1, order: ['its window destroyed', 'true'] });
+    expect(closes('mini')).toEqual({ opened: 1, order: ['a window for it', 'mini window closed', 'true'] });
+  });
+  it('none of those (a tab’s page on its way out, or Peek’s on its way to being one): never the window it was in', () => {
+    expect(closes('none')).toEqual({ opened: 0, order: ['false'] });
   });
 });
 
@@ -413,6 +433,7 @@ describe('Safe Browsing’s warning in a tab', () => {
       windows: new Map([['w1', { id: 'w1' }]]),
       showPanes: () => order.push('panes'),
       syncPopovers: () => undefined,
+      syncParking: vi.fn(),
       safeBrowsing: { back: vi.fn(() => order.push('back')), proceed: vi.fn(() => order.push('proceed')) },
       userNavigates: vi.fn(),
       windowFor: () => ({ id: 'w1' }),
@@ -429,6 +450,7 @@ describe('Safe Browsing’s warning in a tab', () => {
     expect(t.store.state.live['n1']).toMatchObject({ threat: THREAT, loading: false, audible: false, crashed: false, canGoBack: true, canGoForward: false, agent: { tone: 'working' } });
     expect(t.node()).toMatchObject({ url: 'https://before.test/', title: 'Before', favicon: null });
     expect((t.self as unknown as { histories: { touch: unknown } }).histories.touch).toHaveBeenCalledWith('n1', true);
+    expect((t.self as unknown as { syncParking: unknown }).syncParking).toHaveBeenCalledOnce();
   });
 
   it('with none before it, by its own address; off screen, nothing is drawn', async () => {
@@ -445,6 +467,18 @@ describe('Safe Browsing’s warning in a tab', () => {
       t.call('backToSafety', { id: 'w1' });
       expect(t.order).toEqual(nav ? ['back'] : []);
     }
+  });
+
+  it('Back’s keys and the app menu’s do it too; a page opened over it is drawn', async () => {
+    const t = await warned(NAV);
+    t.order.length = 0;
+    Object.assign(t.self, { peeks: { contents: () => undefined }, pageIn: () => undefined, readers: { pageOf: () => undefined } });
+    t.call('runAction', 'nav.back', { id: 'w1', activeTabContents: null, focusSource: () => 'page' });
+    expect(t.order).toEqual(['back']);
+    t.order.length = 0;
+    (t.self as unknown as { tabs: object }).tabs = { openOver: (id: string, url: string) => t.order.push(`${id} ${url}`) };
+    t.call('runEffects', [{ e: 'view.openOver', nodeId: 'n1', url: 'https://next.test/' }]);
+    expect(t.order).toEqual(['n1 https://next.test/', 'panes']);
   });
 
   it('its buttons, only for a tab that window shows; the tab is yours from then, with its new page', async () => {

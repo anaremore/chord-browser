@@ -577,7 +577,7 @@ export class Browser {
         this.tabOfPage.set(contents, nodeId);
         this.passwordAssist.attachPage(contents);
         this.extensions.tabCreated(contents, nodeId);
-        this.safeBrowsing.attach(contents, nodeId);
+        this.safeBrowsing.attach(contents, nodeId, madeBy(contents));
         this.autoPip.attach(contents, nodeId);
         this.media.attach(contents, nodeId);
         this.siteZoom.attach(contents);
@@ -763,7 +763,7 @@ export class Browser {
           if (details.isMainFrame && !details.isSameDocument) this.leavingPage(contents, details.initiator);
         });
         contents.on('did-navigate', () => this.pageDialogs.arrived(contents));
-        this.safeBrowsing.attachPopup(contents, openerNodeId);
+        this.safeBrowsing.attachPopup(contents, openerNodeId, madeBy(contents));
         options.adBlocking.attachPage(contents);
         this.effects.attachPage(contents);
         attachContextMenu(contents, {
@@ -830,6 +830,7 @@ export class Browser {
         this.extensions.tabCreated(contents, nodeId);
         this.readers.detect(nodeId);
         this.adoptedAsking(contents);
+        this.safeBrowsing.adopted(contents);
       },
       changed: () => {
         this.syncPopovers();
@@ -2622,6 +2623,7 @@ export class Browser {
         this.extensions.tabCreated(page, nodeId);
         this.readers.detect(nodeId);
         this.adoptedAsking(page);
+        this.safeBrowsing.adopted(page);
       }
     } else {
       this.tabs.closeFloating(nodeId);
@@ -3105,7 +3107,7 @@ export class Browser {
    * shows the warning with its ways out. Peek and popups open beside the tab
    * they came from; a mini window's goes to the normal window used last.
    */
-  private openFlaggedAsTab(contents: WebContents, nodeId: NodeId, url: string): void {
+  private openFlaggedAsTab(contents: WebContents, nodeId: NodeId, url: string): boolean {
     const peeking = this.peeks.windowOf(nodeId);
     const peekWindow = peeking ? this.windows.get(peeking) : undefined;
     if (peekWindow) {
@@ -3113,7 +3115,7 @@ export class Browser {
       const sandbox = this.tabs.floatingSandbox(nodeId);
       this.peeks.close(peekWindow);
       this.store.dispatch({ t: 'tab.open', windowId: peekWindow.id, url, ...(sandbox ? { sandbox } : {}) });
-      return;
+      return true;
     }
     const mini = this.minis.forContents(contents);
     if (mini) {
@@ -3126,13 +3128,15 @@ export class Browser {
         this.store.dispatch({ t: 'tab.open', windowId: w.id, url, ...(sandbox ? { sandbox } : {}) });
         w.window.focus();
       }
-      return;
+      return true;
     }
-    if (this.tabs.get(nodeId)?.webContents === contents) return;
+    // Only a popup has a window of its own: what Electron says is any other page's window can be Chord's.
+    if (!this.popupOpener.has(contents)) return false;
     // Closed whatever its page says.
     BrowserWindow.fromWebContents(contents)?.destroy();
     const windowId = this.windowShowing(nodeId);
     if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url });
+    return true;
   }
 
   /** Safe Browsing's warning: the tab's page closes with what it was doing, and its frame says why. The tab goes by the page before it, if there's one. */
@@ -3155,6 +3159,8 @@ export class Browser {
   /** A tab's page went, or is to come, where it's on screen. */
   private showAgain(nodeId: NodeId): void {
     for (const w of this.windows.values()) if (shownTabs(this.store.state, w.id).includes(nodeId)) this.showPanes(w);
+    // One that was shared, out of sight.
+    this.syncParking();
     this.syncPopovers();
   }
 
