@@ -517,6 +517,22 @@ test('Settings: one is removed while the other is fetched: *Download* is off, an
   await tell(view(LIVE.none, { states: { live: LIVE.none, after: LIVE.fetching } }));
   await expect(way.getByRole('button', { name: /^Download/ })).toBeDisabled();
   await expect(way.getByRole('button', { name: 'NVIDIA’s license' })).toBeFocused();
+  // You pressed something in a row, and then clicked where there's nothing: what comes there brings the keyboard nowhere. With it there, it does.
+  for (const clicked of [true, false]) {
+    await tell(view(LIVE.ready));
+    await settings.waitForTimeout(600);
+    await way.getByRole('button', { name: /^Remove:/ }).click();
+    await expect(way.getByRole('button', { name: /^Keep it/ })).toBeFocused();
+    await settings.waitForTimeout(600);
+    await way.getByRole('button', { name: /^Keep it/ }).click();
+    await expect(way.getByRole('button', { name: /^Remove:/ })).toBeFocused();
+    if (clicked) await settings.getByRole('heading', { name: 'Dictation' }).click();
+    if (clicked) await settings.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await tell(view(LIVE.damaged));
+    await expect(way.getByRole('button', { name: /^Download again/ })).toBeVisible();
+    await settings.waitForTimeout(100);
+    expect([clicked, await settings.evaluate(() => document.activeElement === document.body)]).toEqual([clicked, clicked]);
+  }
 });
 
 test('little memory is said before the download, with what it needs; *Download* says how much it is and what it accepts', async () => {
