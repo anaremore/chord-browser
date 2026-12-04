@@ -40,7 +40,7 @@ pnpm test:e2e:linux proxies.spec.ts -g "SOCKS5" --repeat-each 5 > "$TEMP/e2e.log
   ```
 - **`--throttle <rate>`**: web pages' renderers that many times slower over CDP (`Emulation.setCPUThrottlingRate`), Chord's own views at full speed. For a page that's slow while Chord isn't (a loop in a page: 38–70 ms, then 149–272 ms at `--throttle 4`). On #117's race it made no difference (1 of 5 at `--throttle 4`, as without): that race needs Chord slow too, so reach for `--slow` first.
 - **Long runs** go in the background; wait for them to finish instead of polling.
-- **Read the exit code, then the log:** `tail -30 "$TEMP/e2e.log"` after the run. Never pipe the run itself through `head`, `tail` or `grep`: the pipe's status hides a failure. The last lines say `[e2e-linux] Passed` or what failed; details are in apps/desktop/test-results (Playwright's output, copied back).
+- **Read the exit code, then the log:** `tail -30 "$TEMP/e2e.log"` after the run. Never pipe the run itself through `head`, `tail` or `grep`: the pipe's status hides a failure. The last lines say `[e2e-linux] Passed` or what failed. **Exit code 4** says that nothing was tested, as the display never started: run it again. The details are in apps/desktop/test-results (Playwright's output, copied back).
 
 ## When the image won't build (WSL Docker credentials)
 

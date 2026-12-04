@@ -162,9 +162,10 @@ describe('a microphone that stops without a word (capture.ts)', () => {
 
   it.each<[string, (ms: number) => number | undefined, number | null]>([
     ['it goes on', (ms) => ms, null],
-    ['nothing ever comes: four seconds, for a headset that’s switching', () => 0, 4000],
-    ['it comes late, and goes on', (ms) => Math.max(0, ms - 3500), null],
-    ['it stops after three seconds: two more', (ms) => Math.min(ms, 3000), 5000],
+    ['nothing ever comes: five seconds, for a headset that’s switching, or a busy computer', () => 0, 5000],
+    ['it comes late, and goes on', (ms) => Math.max(0, ms - 4500), null],
+    ['it stops after three seconds: five more', (ms) => Math.min(ms, 3000), 8000],
+    ['it’s late by four seconds in the middle, and goes on', (ms) => (ms < 3000 ? ms : Math.max(3000, ms - 4000)), null],
     ['a browser that doesn’t count: never', () => undefined, null],
   ])('%s', async (_what, delivered, gone) => {
     const { said, timers } = await listen(delivered);

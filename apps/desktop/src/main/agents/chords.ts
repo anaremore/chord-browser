@@ -564,9 +564,9 @@ export class AgentChords {
     // A site asks for a sign-in on every retry and every page of it: one note per tab and origin (the note names
     // it) until the agent hears it.
     if (what === 'signin' && chord.notes.some((n) => n.what === 'signin' && n.nodeId === nodeId && n.detail === text)) return;
-    // A print, or another program (#712), the same: one per tab and way until the agent hears it (#336, Fable's S3: a page that
-    // loops, or 25 frames).
-    if ((what === 'print' || what === 'program') && chord.notes.some((n) => n.what === what && n.nodeId === nodeId && n.detail === text)) return;
+    // A print, another program (#712), or something that sends the tab elsewhere (own-loads.ts), the same: one per tab and way until the
+    // agent hears it (#336, Fable's S3: a page that loops, or 25 frames; an extension can try as often as it likes).
+    if ((what === 'print' || what === 'program' || what === 'moved') && chord.notes.some((n) => n.what === what && n.nodeId === nodeId && n.detail === text)) return;
     chord.notes.push({ nodeId, what, detail: text });
     if (chord.notes.length > NOTES_KEPT) chord.notes.splice(0, chord.notes.length - NOTES_KEPT);
   }

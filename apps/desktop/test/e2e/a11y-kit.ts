@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
 import { contrast, mixOklab, oklabToOklch, oklchToRgb, over, rgbToOklch, WORST_MATERIAL, type Appearance, type Oklch, type Rgb } from '@chord/tokens';
-import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
+import { _electron as electron, expect, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { watchForMainErrors } from './main-errors';
 
 export const appDir = resolve(import.meta.dirname, '../..');
@@ -29,6 +29,12 @@ export const isShell = (url: string) => url.startsWith('chord://shell') || url.i
 export const isOverlay = (url: string) => url.startsWith('chord://overlay') || url.includes('/overlay/index.html');
 export const isPopover = (url: string) => url.startsWith('chord://popover') || url.includes('/popover/index.html');
 export const isPreview = (url: string) => url.startsWith('chord://preview') || url.includes('/preview/index.html');
+/**
+ * For something that may be gone as it's pressed or read, a card that was answered or went with its page: how long it's waited for. Without this it's 30 s
+ * each time before a `.catch` goes on, in an Electron window, which was more than half of one spec (#831).
+ */
+export const GONE = { timeout: 2000 } as const;
+
 export const isSettings = (url: string) => url.startsWith('chord://settings') || url.includes('/settings/index.html');
 export const isArchive = (url: string) => url.startsWith('chord://archive') || url.includes('/archive/index.html');
 export const isMini = (url: string) => url.startsWith('chord://mini') || url.includes('/mini/index.html');
@@ -475,4 +481,30 @@ export async function audit(page: Page, label: string, options: AuditOptions): P
 export function expectClean(findings: Finding[]): void {
   const text = findings.map((f) => `${f.rule} (${f.impact}): ${f.help}\n  ${f.nodes.join('\n  ')}`).join('\n\n');
   expect(findings, text).toEqual([]);
+}
+
+/**
+ * It has listened for this long, or longer: each second shows for just that long, and a busy machine may look too late. If it hasn't, the error says what
+ * the panel showed, what dictation was at, and who had the keyboard (#874: one first use failed and left nothing to go by).
+ */
+export async function listenedFor(app: ElectronApplication, panel: Locator, seconds: number, timeout = 10_000): Promise<void> {
+  const shown = async () => {
+    const [time] = await panel.getByText(/^\d+:\d\d$/).allTextContents();
+    const [minutes, rest] = (time ?? '-1:00').split(':').map(Number);
+    return minutes! * 60 + rest!;
+  };
+  try {
+    await expect.poll(shown, { timeout, intervals: [100] }).toBeGreaterThanOrEqual(seconds);
+  } catch (error) {
+    const says = await panel.innerText().catch(String);
+    const at = await panel.page().evaluate(async () => JSON.stringify(await (window as unknown as { chord: { dictation: { models: { view(): Promise<unknown> } } } }).chord.dictation.models.view())).catch(String);
+    const keys = await app
+      .evaluate(({ BaseWindow, webContents }) => {
+        const windows = BaseWindow.getAllWindows().map((w) => `${w.getTitle()}${w.isFocused() ? ' (has the keyboard)' : ''}${w.isMinimized() ? ' (minimized)' : ''}`);
+        const pages = webContents.getAllWebContents().map((c) => `${c.getURL().slice(0, 60)}${c.isFocused() ? ' (focused)' : ''}`);
+        return JSON.stringify({ windows, pages });
+      })
+      .catch(String);
+    throw new Error(`${(error as Error).message}\nThe panel: ${says.slice(-600)}\nDictation: ${at}\nThe keyboard: ${keys}`, { cause: error });
+  }
 }

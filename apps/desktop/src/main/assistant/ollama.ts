@@ -12,7 +12,7 @@
  * Ollama itself refuses for any other (`:local`).
  */
 import { request as httpRequest, type IncomingMessage } from 'node:http';
-import { afterPage, afterTabs, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, namesCloud, plantedText, plantedWith, withoutLinks, type AssistantToolSpec } from '@chord/core';
+import { afterPage, afterTabs, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRef, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, namesCloud, plantedText, plantedWith, withoutLinks, type AssistantToolSpec } from '@chord/core';
 import type { AssistantSession, ProviderError, SessionEvents, SessionImage, ToolOutput } from './adapter';
 
 /** Where Ollama listens unless it's told otherwise. */
@@ -334,9 +334,10 @@ export function isWrittenCall(text: string): boolean {
   return /"(arguments|parameters)"\s*:/.test(start) || /"(name|function|tool|tool_name)"\s*:\s*"(list_tabs|read_tab|read_selection)"/.test(start);
 }
 
-/** Arguments a model gets nearly right: a number as a string. */
-export function localArgs(name: string, args: Record<string, unknown>): Record<string, unknown> {
+/** Arguments a model gets nearly right: a number as a string, and an attached tab by its label in `asked`, the message. */
+export function localArgs(name: string, args: Record<string, unknown>, asked: string): Record<string, unknown> {
   const out = { ...args };
+  if (typeof out['tab_id'] === 'string') out['tab_id'] = attachedRef(out['tab_id'], asked) ?? out['tab_id'];
   if (name === 'read_tab' && typeof out['start'] === 'string' && /^\d+$/.test(out['start'])) out['start'] = Number(out['start']);
   return out;
 }
@@ -578,7 +579,7 @@ export class OllamaSession implements AssistantSession {
       }
       let failed = false;
       for (const c of calls) {
-        const args = localArgs(c.function.name, c.function.arguments);
+        const args = localArgs(c.function.name, c.function.arguments, asked);
         const problem = badCall(tools, c.function.name, args);
         failed ||= problem !== null;
         if (problem === null && c.function.name === 'list_tabs' && this.pageSeen && !asksAboutTabs(asked)) {

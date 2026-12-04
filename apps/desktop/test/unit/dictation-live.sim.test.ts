@@ -11,7 +11,7 @@
 import { DICTATION_RATE, type DictationSign, type LateWords } from '@chord/core';
 import { describe, it, vi } from 'vitest';
 import { EngineError, type EnginePiece, type Written } from '../../src/main/dictation/engine';
-import { Dictation, KEPT_MS, LAST_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
+import { CAUGHT_UP_SECONDS, Dictation, KEPT_MS, LAG_SECONDS, LAST_MS, LATE_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
 import { LEAD, STEP, stepEnd, TAIL } from '../../src/main/dictation/steps';
 import { forSeeds, invariant, type Sim } from './sim-kit';
 
@@ -20,6 +20,14 @@ interface Talk {
   heard: Heard;
   closed: boolean;
   sent: number;
+  /** Steps written down, and how the engine did: three running that took longer than they last, or one three times as long. */
+  written: Set<number>;
+  behind: number;
+  paced: boolean;
+  /** What a step may take: one engine is quick for all of them. */
+  takes: number[];
+  /** Its words were ten seconds behind, and haven't caught up since. */
+  lagging: boolean;
   /** What each step says and whether there's speech in it: the same however often it's written down. */
   steps: Map<number, Written>;
   /** In the box, by step. */
@@ -55,7 +63,14 @@ async function run(sim: Sim): Promise<void> {
     what();
     ending = false;
   };
+  /** How far its words are behind what was said, in seconds. While you're not in its window none of them go in the box. */
+  const behind = (talk: Talk) => {
+    let done = 0;
+    while (!talk.alone && talk.written.has(done)) done++;
+    return (talk.sent - done * STEP) / DICTATION_RATE;
+  };
   let starting: DictationPlace | null = null;
+  let isNew = false;
   /** Whether the words of a step go in the box: main's rule, said again here. */
   const counts = (talk: Talk, n: number) => Array.from({ length: 10 }, (_, i) => talk.steps.get(n - i)).some((step) => step?.speech);
 
@@ -63,12 +78,13 @@ async function run(sim: Sim): Promise<void> {
     {
       may: () => true,
       capture: (heard) => {
-        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, steps: new Map(), box: [], ended: null, alone: false, stays: false, away: null, late: null, failed: false };
+        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, written: new Set(), behind: 0, paced: false, takes: rng.pick([[100], [100, 900], [100, 1500, 5000]]), lagging: false, steps: new Map(), box: [], ended: null, alone: false, stays: false, away: null, late: null, failed: false };
         talks.push(talk);
         return { finish: () => undefined, close: () => void (talk.closed = true) };
       },
       writer: () => {
-        const which = talks.length;
+        // Asked for as one starts, and again for its next try.
+        const which = isNew ? talks.length : talks.length - 1;
         const gone = new Set<number>();
         return {
           takes: 'steps',
@@ -82,10 +98,18 @@ async function run(sim: Sim): Promise<void> {
             // Each sample says where it was said.
             const at = samples.findIndex((value) => value !== 0);
             if (at >= 0) check(samples[at] === (((piece === 0 ? at - LEAD : stepEnd(piece - 1) + at) % 30_000) + 1), `the sound of step ${piece}`);
-            if (!talk.steps.has(piece)) talk.steps.set(piece, { text: rng.chance(0.7) ? ` ${which}.${piece}` : '', speech: rng.chance(speaks), took: rng.pick([100, 1500, 5000]) });
+            if (!talk.steps.has(piece)) talk.steps.set(piece, { text: rng.chance(0.7) ? ` ${which}.${piece}` : '', speech: rng.chance(speaks), took: rng.pick(talk.takes) });
             return new Promise<Written>((done, fail) => {
               const { text, speech, took } = talk.steps.get(piece)!;
-              answers.push({ says: () => done({ text: gone.has(session) && text ? ' late' : text, speech, took }), fails: () => {
+              answers.push({ says: () => {
+                if (!gone.has(session)) {
+                  talk.written.add(piece);
+                  if (piece > 0) talk.behind = took > 1120 ? talk.behind + 1 : 0;
+                  talk.paced ||= talk.behind >= 3 || (piece > 0 && took >= 3 * 1120);
+                  if (behind(talk) <= CAUGHT_UP_SECONDS) talk.lagging = false;
+                }
+                done({ text: gone.has(session) && text ? ' late' : text, speech, took });
+              }, fails: () => {
                 if (talk.away) talk.failed = true;
                 fail(new EngineError('crashed'));
               } });
@@ -105,6 +129,15 @@ async function run(sim: Sim): Promise<void> {
         if (sign.is === 'off' && talk && ['listening', 'working'].includes(is(place.window)) && talk.box.length > 0) {
           const stays = talk.stays || !ending;
           check((talk.ended === null) === stays, stays ? 'what came was taken out' : 'what came was left there');
+        }
+        // Too slow: said once its words are far behind, and not once they've caught up, unless it's slow for each of them.
+        if (sign.is === 'listening' && talk && sign.seconds > 0) {
+          const now = behind(talk);
+          if (now >= LAG_SECONDS) talk.lagging = true;
+          if (now <= CAUGHT_UP_SECONDS) talk.lagging = false;
+          if (talk.lagging) check(!!sign.slow, `${now} s behind, and not a word of it`);
+          // (A box that can't take words holds up what follows.)
+          else if (throws === 0 && !talk.paced) check(!sign.slow, `${now} s behind, and too slow all the same`);
         }
         if (sign.is === 'off') signs.delete(place.window);
         else signs.set(place.window, sign);
@@ -128,6 +161,7 @@ async function run(sim: Sim): Promise<void> {
         }
       },
       tidies: () => true,
+      coming: () => false,
       takeBack: (place) => {
         const talk = talks.at(-1)!;
         check(place.window === talk.place.window && talk.box.length > 0 && talk.ended === null, 'taken out there, and once');
@@ -151,7 +185,9 @@ async function run(sim: Sim): Promise<void> {
   const start = () => {
     starting = { window: window(), chat: rng.pick(['c1', 'c2']) };
     const place = starting;
+    isNew = true;
     end(() => dictation.start(place));
+    isNew = false;
     // The system's question may take the keyboard.
     if (rng.chance(0.3)) blur(place.window);
   };
@@ -182,6 +218,7 @@ async function run(sim: Sim): Promise<void> {
     if (now?.place.window === w) now.alone = false;
     dictation.focus(w);
   };
+  let late: number | null = null;
   const steps: [string, () => void][] = [
     ['start', start],
     ['start', start],
@@ -194,6 +231,12 @@ async function run(sim: Sim): Promise<void> {
     ['all of it is written down', () => answers.splice(0).forEach((answer) => answer.says())],
     ['not written down', () => void (rng.chance(0.5) && answers.splice(rng.int(answers.length || 1), 1)[0]?.fails())],
     ['done', () => dictation.done(window())],
+    ['a busy computer: you’re done, and the sound comes late, its first too', () => {
+      const now = talks.at(-1);
+      if (!now || now.closed || is(now.place.window) === 'off') return;
+      dictation.done(now.place.window);
+      late = rng.int(LAST_MS);
+    }],
     ['the last of it is in', () => talks.at(-1)?.heard.finished()],
     ['Esc', () => void (rng.chance(0.5) && end(() => dictation.cancel(window())))],
     ['its box goes', () => {
@@ -224,6 +267,12 @@ async function run(sim: Sim): Promise<void> {
     const [name, step] = rng.pick(steps);
     log(name);
     step();
+    if (late !== null) {
+      await sim.advance(late);
+      talk(rng.int(20));
+      talks.at(-1)?.heard.finished();
+      late = null;
+    }
     if (name === 'time') await sim.advance(rng.pick([5, 100, LAST_MS, 3000]));
     await sim.advance(0);
     invariant(wrong === null, wrong ?? '');
@@ -231,9 +280,9 @@ async function run(sim: Sim): Promise<void> {
   log('left alone');
   for (let i = 0; i < 4; i++) {
     for (const answer of answers.splice(0)) answer.says();
-    await sim.advance(LAST_MS);
+    await sim.advance(LAST_MS + LATE_MS);
     for (const w of windows) dictation.done(w);
-    await sim.advance(LAST_MS);
+    await sim.advance(LAST_MS + LATE_MS);
   }
   invariant(wrong === null, wrong ?? '');
   // Over by itself, or with something left to offer: every word that counts is there.

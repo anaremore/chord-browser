@@ -4,7 +4,8 @@
 # the unprivileged user chord. Not meant to run on your own machine.
 #
 # Installs, builds and runs the desktop E2E suite the way CI's Linux jobs do
-# (.github/workflows/ci.yml): the display setup below is CI's, line for line.
+# (.github/workflows/ci.yml): the display setup below is CI's, but that it waits
+# longer for a display on a busy machine, and says so if none comes (start-display.sh).
 # Arguments go to Playwright. CHORD_E2E_DISPLAY is x11 (Xvfb with openbox, the
 # default) or wayland (headless Weston). CHORD_E2E_SCREEN, when set, is Xvfb's
 # screen instead of xvfb-run's 1280x1024x24 (the screenshots, at 2×, need more).
@@ -60,10 +61,9 @@ case "$display" in
     xvfb=(xvfb-run -a)
     if [ -n "${CHORD_E2E_SCREEN:-}" ]; then xvfb+=(-s "-screen 0 $CHORD_E2E_SCREEN"); fi
     exec "${xvfb[@]}" sh -c '
+      . scripts/e2e-linux/start-display.sh
       ready="$(mktemp -u)"
-      openbox --startup "touch $ready" &
-      for i in $(seq 1 100); do [ -e "$ready" ] && break; sleep 0.1; done
-      [ -e "$ready" ] || { echo "openbox did not start"; exit 1; }
+      start_display openbox "[ -e $ready ]" openbox --startup "touch $ready"
       pnpm --filter @chord/desktop test:e2e "$@"
     ' sh "$@"
     ;;
@@ -71,9 +71,8 @@ case "$display" in
     # CI's "E2E (Wayland, headless Weston)" step.
     export XDG_RUNTIME_DIR="$(mktemp -d)"
     chmod 700 "$XDG_RUNTIME_DIR"
-    weston --backend=headless --socket=wayland-chord --idle-time=0 &
-    for i in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/wayland-chord" ] && break; sleep 0.1; done
-    [ -S "$XDG_RUNTIME_DIR/wayland-chord" ] || { echo "weston did not start"; exit 1; }
+    . scripts/e2e-linux/start-display.sh
+    start_display weston '[ -S "$XDG_RUNTIME_DIR/wayland-chord" ]' weston --backend=headless --socket=wayland-chord --idle-time=0
     unset DISPLAY
     export WAYLAND_DISPLAY=wayland-chord XDG_SESSION_TYPE=wayland
     pnpm --filter @chord/desktop test:e2e "$@"

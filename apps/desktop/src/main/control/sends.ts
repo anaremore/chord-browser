@@ -43,7 +43,8 @@
  */
 import { pageAddressWhy, type RiskWhy } from '@chord/core';
 import type { WebContents } from 'electron';
-import { frameSessionsOf } from './frame-sends';
+import { dropsUnasked } from '../own-loads';
+import { frameSessionsOf, type FrameSessions } from './frame-sends';
 
 /** Each command's limit (those whose answer is waited on). */
 const COMMAND_MS = 3000;
@@ -103,8 +104,10 @@ export interface SendHoldDeps {
    * for this hold, never empties them (the chat does, as it ends or you take the tab).
    */
   kept?: Set<string>;
-  /** #620: a frame went with what it was sending held: that's dropped, and said (never as the user's no). */
-  frameGone?(): void;
+  /** #620: a frame (this session's) went with what it was sending held: that's dropped, and said (never as the user's no). */
+  frameGone?(sessionId: string | undefined): void;
+  /** The record of frames a session is in, when it isn't the tab's own: a window of the group's (control/workers.ts). */
+  framesOf?(sessionId: string): FrameSessions | undefined;
 }
 
 /** What one action sent, held, so far. */
@@ -258,6 +261,8 @@ export function holdSends(contents: WebContents): void {
     // The tab's own page going on to another site than the one the assistant asked to go to (an open redirect: B3).
     const leave: RiskWhy | null = !why && read && type === 'Document' && !sessionId && hold.deps?.leaving?.(url) ? 'leave' : null;
     const p: Paused = { requestId: at.requestId, sessionId: sessionId || undefined, url, type, why: why ?? leave, by: (sessionId && hold.deps?.by?.(sessionId)) || null };
+    // The page itself loading again, and neither Chord, you nor the page asked for it (own-loads.ts): dropped, the page stays.
+    if (type === 'Document' && !sessionId && frameSessionsOf(contents).isTop(at.frameId) && dropsUnasked(contents, url)) return hold.drop(p);
     // A document the agent already asked about (open_tab): its first load goes.
     if (read && type === 'Document' && hold.once.delete(normalUrl(url))) return hold.go(p);
     if (read && !p.why) return hold.go(p);
@@ -277,13 +282,13 @@ export function holdSends(contents: WebContents): void {
     // #627 r2 (both reviewers' B, measured): a frame on its way out (its navigation, or its page's, under way): what it
     // sends now would be carded, then sent as its session detaches at the commit. Failed at once, said as the frame's.
     const going = () => {
-      const frames = frameSessionsOf(contents);
+      const frames = (p.sessionId && hold.deps?.framesOf?.(p.sessionId)) || frameSessionsOf(contents);
       if (!frames.isGoing(p.sessionId)) return false;
       // #627 r4 (Fable's S): the frame's own navigation request (a form's POST) is the navigation, asked as ever.
       if (type === 'Document' && frames.ownNavigation(p.sessionId, at.frameId)) return false;
       hold.drop(p);
       countDropped(contents, 1);
-      hold.deps?.frameGone?.();
+      hold.deps?.frameGone?.(p.sessionId);
       return true;
     };
     if (action) {
@@ -460,7 +465,7 @@ export function failHeldFrom(contents: object, from: ReadonlySet<string>, frame 
   }
   for (const p of failed) hold.drop(p);
   countDropped(contents, failed.length);
-  if (frame) hold.deps?.frameGone?.();
+  if (frame) hold.deps?.frameGone?.(failed[0]?.sessionId);
   askNext(hold);
 }
 

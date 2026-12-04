@@ -85,6 +85,11 @@ export class FrameSessions {
     this.top = frameId;
   }
 
+  /** Whether it's the page's own top frame. */
+  isTop(frameId: unknown): boolean {
+    return this.top !== null && frameId === this.top;
+  }
+
   /** Whether a frame session is going: what it sends now fails at once. */
   isGoing(session: string | undefined): boolean {
     return session !== undefined && this.goingNow.has(session);
@@ -106,13 +111,25 @@ export class FrameSessions {
 
   /**
    * #627 r4 (Fable's N, M3): the record taken on as the tab is already loading (a lease beginning mid-navigation): the
-   * top's navigation may be under way unseen, so every frame is going until the tab stops (fail closed).
+   * top's navigation may be under way unseen, so every frame is going until the tab stops (fail closed). Returns them: what
+   * they hold already fails, as for any that's going.
    */
-  loadingAtBegin(): void {
+  loadingAtBegin(): Set<string> {
     // The epoch ends only at the tab's stop (Fable's N, r5): no commit reads the top's loader meanwhile.
     this.topPending = true;
     this.loadingEpoch = true;
     for (const s of this.parentOf.keys()) this.mark(s, 'pending');
+    return new Set(this.parentOf.keys());
+  }
+
+  /** Whether its epoch is one taken on while the page was on its way. */
+  get takenLoading(): boolean {
+    return this.loadingEpoch;
+  }
+
+  /** Whether a session is going for nothing seen: a navigation was under way as it was taken on, and none has started since. */
+  onlyLoading(session: string | undefined): boolean {
+    return session !== undefined && this.loadingEpoch && this.topLatest === undefined && this.goingNow.get(session) === 'pending' && !this.ownAbove(session);
   }
 
   /**

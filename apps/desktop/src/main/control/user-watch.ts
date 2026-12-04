@@ -39,7 +39,7 @@ function unpackaged(): boolean {
 }
 import { withDebugger } from '../debugger-queue';
 import { isReleaseAlert } from '../dialog-release';
-import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
+import { navigationUnderWay, reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
 import { frameSessionsOf, onTrip, tabTripped, tripTab } from './frame-sends';
 import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
 import { WorkerHold } from './workers';
@@ -75,7 +75,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone' | 'frameLeft' | 'close' | 'memberClose' | 'asked';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone' | 'frameLeft' | 'close' | 'memberClose' | 'memberFrame' | 'memberLoading' | 'asked';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -311,15 +311,19 @@ function notePrint(lease: Lease): void {
 function noteMemberClose(lease: Lease, page: WebContents): void {
   if (lease.membersClosing.has(page)) return;
   lease.membersClosing.add(page);
-  // As noteUserTab's `fromPage` (#664 r1, Sonnet's S): a private or off chord's window, or one whose address can't be
-  // read, named by nothing.
-  let from: string | undefined;
+  lease.deps.note('memberClose', '', addressOf(page), page);
+}
+
+/**
+ * A window of the group's address, for its note, as noteUserTab's `fromPage` (#664 r1, Sonnet's S): a private or off
+ * chord's window, or one whose address can't be read, named by nothing.
+ */
+function addressOf(page: WebContents): string | undefined {
   try {
-    from = page.isDestroyed() ? undefined : page.getURL();
+    return page.isDestroyed() ? undefined : page.getURL();
   } catch {
-    from = undefined;
+    return undefined;
   }
-  lease.deps.note('memberClose', '', from, page);
 }
 
 /** #624: the page tried to close itself while held: said once a lease; the page is left open (Fable's review). */
@@ -655,10 +659,11 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   // #608: its sites' background workers, on this debugger, apart from its frames.
   lease.workers = new WorkerHold({
     key: contents,
-    // A window of the group going: never said as a frame's (#627's frameGone).
-    failFrom: (sessions) => failHeldFrom(contents, sessions, false),
+    // A window of the group going: never said as a frame's (#627's frameGone); a frame of one is, as that window's.
+    failFrom: (sessions, said) => failHeldFrom(contents, sessions, said),
     ownSites: () => reachSites(contents),
     send: (method, params, sessionId) => command(debug, method, params ?? {}, sessionId),
+    late: timedOut,
     // Its own sites and its group's (S6: a member's workers are taken too).
     sites: () => {
       const sites = reachSites(contents);
@@ -782,7 +787,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       // Its frame's address, so a dialog from a site the user keeps private is never said (#348, Argon's SF3).
       // Never Chord's own, which lets the page go on after a question whose frame went (dialog-release.ts).
       if (method === 'Page.javascriptDialogOpening' && isReleaseAlert(contents, p.message)) return;
-      if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);
+      // The page's own, or a frame's of the tab: never one of a window just let go of.
+      if (method === 'Page.javascriptDialogOpening' && (!sessionId || lease.sessions.has(sessionId))) return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);
     }
     // #620: a frame of the tab removed, or starting to navigate (it may move into the page's process): what's held from
     // its session, and its own frames', fails now, before its session detaches (which would send it).
@@ -862,8 +868,11 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
         await command(debug, 'Target.setAutoAttach', AUTO_ATTACH, frame);
         // Ended meanwhile: nothing more turned on there (Neon's SF2, round 2 of #346).
         if (lease.ended) return;
-        // What the frame's page sets off, caught too, before it runs.
-        await catching(frame);
+        // What the frame's page sets off, caught too, before it runs. Page is on as it's asked: one that runs already may
+        // have been on its way before that, unseen, so every frame is going until the tab stops.
+        const caught = catching(frame);
+        if (!waiting && !contents.isDestroyed() && navigationUnderWay(contents)) failHeldFrom(contents, frames.loadingAtBegin());
+        await caught;
       } catch {
         // A frame gone meanwhile (detached: no longer the lease's) isn't one that can't be held (Opus's note on #366).
         if (!handedOut && lease.sessions.has(frame)) lease.frameFailed = true;
@@ -937,9 +946,14 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       (lease.actions > 0 || Date.now() < lease.sendsUntil) &&
       (deps.siteOfPage(url) !== lease.going.site || (lease.going.https && /^http:/i.test(url))),
     // #620: a frame going with a send held: said.
-    frameGone: () => {
-      if (!lease.ended) deps.note('frameGone', '');
+    frameGone: (sessionId) => {
+      if (lease.ended) return;
+      const member = lease.workers.memberOf(sessionId);
+      if (!member) return deps.note('frameGone', '');
+      if (!member.frames.onlyLoading(sessionId)) deps.note('memberFrame', '', addressOf(member.page), member.page);
+      else if (lease.workers.sayLoading(member.page)) deps.note('memberLoading', '', addressOf(member.page), member.page);
     },
+    framesOf: (sessionId) => lease.workers.memberOf(sessionId)?.frames,
   });
   debug.on('message', lease.onMessage);
   // #608: the service workers' list asked for now, so it's in by the time the workers are taken.
