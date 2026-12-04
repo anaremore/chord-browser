@@ -44,7 +44,7 @@ export class WindowsAPI {
 
     window.once('closed', () => {
       this.ctx.store.windowDetailsCache.delete(windowId)
-      this.ctx.store.removeWindow(window)
+      this.ctx.store.forgetWindow(window)
       this.onRemoved(windowId)
     })
 
@@ -165,9 +165,8 @@ export class WindowsAPI {
   private async remove(event: ExtensionEvent, windowId: number = WindowsAPI.WINDOW_ID_CURRENT) {
     const win = this.getWindowFromId(windowId)
     if (!win) return
-    const removedWindowId = win.id
+    // Chord (#849): `onRemoved` is said as it closes, if it does.
     await this.ctx.store.removeWindow(win)
-    this.onRemoved(removedWindowId)
   }
 
   onCreated(windowId: number) {
