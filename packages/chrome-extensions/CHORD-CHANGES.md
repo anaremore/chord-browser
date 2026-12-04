@@ -144,3 +144,5 @@ window, whether it's active, loading or playing) is every extension's.
 - **`src/browser/index.ts`, `src/renderer/index.ts`** (#686): `enableStaticRulesets()` and the service workers'
   `chord.enableStaticRulesets` listener, both Chord's own (2026-10-22, above), are gone. They needed a service worker, and
   answered before Chromium had. Chord turns the rulesets on from a page of the extension instead (`main/extension-page.ts`).
+- **`src/browser/store.ts`, `src/browser/api/windows.ts`** (#849): `windows.remove` asks the app to close the window, whose page may keep it. It was
+  forgotten, and `onRemoved` said, before it closed. Both come as it closes now, once. `test/window-stays.test.ts`.

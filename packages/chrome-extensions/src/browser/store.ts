@@ -71,16 +71,19 @@ export class ExtensionStore extends EventEmitter {
     return win
   }
 
+  /** Chord (#849): asks the app to close it, which its page may stop. It's forgotten once it has closed (`forgetWindow`). */
   async removeWindow(window: Electron.BaseWindow) {
     if (!this.windows.has(window)) return
-
-    this.windows.delete(window)
 
     if (typeof this.impl.removeWindow === 'function') {
       await this.impl.removeWindow(window)
     } else {
       window.destroy()
     }
+  }
+
+  forgetWindow(window: Electron.BaseWindow) {
+    this.windows.delete(window)
   }
 
   getTabById(tabId: number) {
