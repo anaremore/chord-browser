@@ -221,7 +221,7 @@ async function run(sim: Sim) {
   }
 }
 
-it('page dialogs, in any order: a gone frame is never answered, and nothing is left open', { timeout: 60_000 }, async () => {
+it('page dialogs, in any order: a gone frame is never answered, and nothing is left open', async () => {
   await forSeeds(400, run);
   // About 1.5 s; a busy machine takes longer.
 }, 60_000);
