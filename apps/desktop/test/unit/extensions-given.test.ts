@@ -282,6 +282,19 @@ describe('giving', () => {
     }
   });
 
+  it('removed and back with Undo, both as it’s written down: no, and it hasn’t got it (Neon’s S2)', async () => {
+    const t = await chord();
+    t.saving = () => {
+      t.saving = () => undefined;
+      t.extensions.remove('default', ID);
+      t.state.extensions = { [KEY]: t.forgot! };
+      t.extensions.reconcile();
+    };
+    expect(await t.extensions.give('default', ID, A)).toBe(false);
+    await vi.waitFor(() => expect(t.has()).toEqual(OWN_HAS), 5_000);
+    expect(t.record()!.access!.given).toBeUndefined();
+  });
+
   it('removed as its new manifest is put in place: it isn’t loaded any more (Neon’s S4)', async () => {
     const t = await chord();
     const { extensions } = t;
@@ -324,8 +337,21 @@ describe('taking it back', () => {
     await t.extensions.give('default', ID, AB);
     t.saves = false;
     expect([await t.extensions.takeBack('default', ID, AB), t.has(), t.record()!.access!.given]).toEqual([false, OWN_HAS, undefined]);
+    // Nor by a second try, until it is (Neon's S1). It isn't taken out for that.
+    t.log.length = 0;
+    expect(await t.extensions.takeBack('default', ID, AB)).toBe(false);
     t.saves = true;
     expect(await t.extensions.takeBack('default', ID, AB)).toBe(true);
+    expect(t.log).toEqual(['not on the disk', 'on the disk']);
+  });
+
+  it('from one that’s removed, and Undo brings it back as that’s asked: it has it, so it’s not yes', async () => {
+    const t = await chord({ given: A });
+    const was = t.record()!;
+    t.extensions.remove('default', ID);
+    t.saving = () => void (t.state.extensions = { [KEY]: was });
+    expect(await t.extensions.takeBack('default', ID, A)).toBe(false);
+    expect(t.record()!.access!.given).toEqual(A);
   });
 
   it('a reload of its own that took longer than Chord waits ends after Chord’s: what it had then isn’t what it has (Opus)', async () => {
@@ -346,7 +372,7 @@ describe('taking it back', () => {
     await t.extensions.give('default', ID, A);
     t.log.length = 0;
     await t.extensions.takeBack('default', ID, { sites: ['https://have.example/*'], permissions: ['storage', 'tabs'] });
-    expect([t.log, t.has()]).toEqual([[], [...OWN_HAS, 'https://a.example/*']]);
+    expect([t.log, t.has()]).toEqual([['on the disk'], [...OWN_HAS, 'https://a.example/*']]);
   });
 
   it('as it loads itself again, with its files read before: it’s loaded once more as it comes in, without it', async () => {
