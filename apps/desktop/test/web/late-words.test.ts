@@ -1,129 +1,375 @@
 /**
- * What you said before you left a chat comes in the box that shows it by then (#861), with the real React: what the box shows, what it would send and
- * what's kept are one text, whatever you do to it next.
+ * What you said before you left a chat comes in the box that shows it by then (#861): the real panel, with the real React, the real unsent texts of main
+ * (assistant/drafts.ts) and what goes between them held back as long as a row says. What the box shows, what it would send and what's kept are one text.
  */
-import { spokenAt, type LateWords } from '@chord/core';
+import type { AssistantAction, AssistantView } from '@chord/ipc';
+import type { DictationSign } from '@chord/core';
 import { parseHTML } from 'linkedom';
-import { act, createElement, useEffect, useRef, useState } from 'react';
+import { act, createElement } from 'react';
 import type { createRoot as CreateRoot, Root } from 'react-dom/client';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type * as Module from '../../src/renderer/shell/late-words';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Drafts } from '../../src/main/assistant/drafts';
 
-const dom = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+const dom = parseHTML('<!doctype html><html><body></body></html>');
 const globals = globalThis as unknown as Record<string, unknown>;
-let createRoot: typeof CreateRoot;
-let late: typeof Module;
+const doc = dom.document as unknown as Document;
+type Area = HTMLTextAreaElement & { at?: [number, number] };
+type Words = { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean };
+/** A window's shell: what main says to its box. */
+interface Shell {
+  signs: Set<(sign: DictationSign) => void>;
+  words: Set<(words: Words) => void>;
+}
 
-type Box = HTMLTextAreaElement & { at: [number, number] };
+let createRoot: typeof CreateRoot;
+let Panel: (props: object) => unknown;
+/** The window that's being drawn. */
+let shell: Shell;
+let drafts: Drafts;
+/** What the boxes said to main, and whether it has come. */
+let said: AssistantAction[];
+let held: AssistantAction[] | null;
+let sent: string[];
+/** What was put in as typing does it, so it can be undone. */
+let typedIn: string[];
+const arrives = (action: AssistantAction) => {
+  if (action.do === 'draft') drafts.keep(action.threadId!, action.text, action.late);
+  if (action.do !== 'send') return;
+  drafts.send(action.threadId!, action.late);
+  sent.push(action.text);
+};
+
 beforeAll(async () => {
-  (dom.document as unknown as { oninput: null }).oninput = null;
-  for (const name of ['window', 'document', 'navigator', 'Node', 'Element', 'HTMLElement', 'Event']) {
-    if (!(name in globals) || name === 'window' || name === 'document') globals[name] = (dom as unknown as Record<string, unknown>)[name] ?? (dom.window as unknown as Record<string, unknown>)[name];
-  }
+  (doc as unknown as { oninput: null }).oninput = null;
+  const window = dom.window as unknown as Record<string, unknown>;
+  for (const name of ['window', 'document', 'navigator', 'Node', 'Element', 'HTMLElement', 'SVGElement', 'Event', 'CustomEvent']) if (!(name in globals) || name === 'window' || name === 'document') globals[name] = (dom as unknown as Record<string, unknown>)[name] ?? window[name];
   globals['IS_REACT_ACT_ENVIRONMENT'] = true;
-  // As a browser's: a new text has its cursor at its end, and `setRangeText` is none of React's business.
-  const area = Object.getPrototypeOf(dom.document.createElement('textarea')) as object;
+  const observer = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  const style = { lineHeight: '20', paddingBlockStart: '0', paddingBlockEnd: '0', minBlockSize: '0', getPropertyValue: () => '' };
+  for (const on of [globals, window]) Object.assign(on, { ResizeObserver: observer, IntersectionObserver: observer, getComputedStyle: () => style, requestAnimationFrame: (f: () => void) => setTimeout(f, 16), cancelAnimationFrame: clearTimeout, matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) });
+  window['chord'] = {
+    focus: { move: async () => undefined },
+    assistant: {
+      act: async (action: AssistantAction) => {
+        said.push(action);
+        if (held) held.push(action);
+        else arrives(action);
+      },
+    },
+    dictation: {
+      act: async () => undefined,
+      onSign: (on: (sign: DictationSign) => void) => (shell.signs.add(on), () => undefined),
+      onWords: (on: (words: Words) => void) => (shell.words.add(on), () => undefined),
+      models: { onChanged: () => () => undefined },
+    },
+  };
+  // As a browser's text box: a new text has its cursor at its end. And what's typed by the page's own hand goes where the cursor is.
+  const area = Object.getPrototypeOf(doc.createElement('textarea')) as object;
   const { get, set } = Object.getOwnPropertyDescriptor(area, 'value')!;
+  const active: Area[] = [];
   Object.defineProperties(area, {
     value: {
       configurable: true,
       get,
-      set(this: Box, text: string) {
+      set(this: Area, text: string) {
         if (text === get!.call(this)) return;
         set!.call(this, text);
         this.at = [text.length, text.length];
       },
     },
-    selectionStart: { configurable: true, get(this: Box) { return this.at?.[0] ?? 0; } },
-    selectionEnd: { configurable: true, get(this: Box) { return this.at?.[1] ?? 0; } },
-    setSelectionRange: { configurable: true, value(this: Box, from: number, to: number) { this.at = [from, to]; } },
-    setRangeText: { configurable: true, value(this: Box, text: string, from: number, to: number) { const now = get!.call(this) as string; set!.call(this, now.slice(0, from) + text + now.slice(to)); } },
+    // (linkedom has no such thing, and React puts its first text there.)
+    defaultValue: { configurable: true, get, set(this: Area, text: string) { this.value = text; } },
+    selectionStart: { configurable: true, get(this: Area) { return this.at?.[0] ?? 0; } },
+    selectionEnd: { configurable: true, get(this: Area) { return this.at?.[1] ?? 0; } },
+    setSelectionRange: { configurable: true, value(this: Area, from: number, to: number) { this.at = [from, to]; } },
+    focus: { configurable: true, value(this: Area) { active.splice(0, 1, this); } },
+    blur: { configurable: true, value() { active.length = 0; } },
   });
+  Object.assign(Object.getPrototypeOf(Object.getPrototypeOf(doc.createElement('span')) as object) as object, { scrollIntoView() {} });
+  Object.defineProperty(doc, 'activeElement', { configurable: true, get: () => active[0] ?? doc.body });
+  (doc as unknown as { hasFocus: unknown }).hasFocus = () => false;
+  (doc as unknown as { execCommand: unknown }).execCommand = (_: string, __: boolean, text: string) => {
+    typedIn.push(text);
+    const area = active[0]!;
+    const [from, to] = area.at!;
+    put(area, area.value.slice(0, from) + text + area.value.slice(to), from + text.length);
+  };
   ({ createRoot } = await import('react-dom/client'));
-  late = await import('../../src/renderer/shell/late-words');
+  ({ AssistantPanel: Panel } = (await import('../../src/renderer/shell/Assistant')) as unknown as { AssistantPanel: typeof Panel });
 });
 
-let root: Root;
-/** What Enter would send. */
-let sends = '';
-let kept: string[] = [];
-function Composer({ words, waits, draft }: { words: (LateWords & { n: number })[]; waits: boolean; draft: string }) {
-  const [text, setText] = useState(draft);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const seenRef = useRef(0);
-  late.useLateWords({
-    late: words,
-    seenRef,
-    input,
-    waits,
-    put: (value, n) => {
-      seenRef.current = n;
-      setText(value);
-      kept.push(value);
-    },
-  });
-  useEffect(() => {
-    sends = text;
-  });
-  // oxlint-disable-next-line react/refs -- it's handed on, as `ref={input}` is
-  return createElement('textarea', { ref: input, value: text, onChange: (e: { target: HTMLTextAreaElement }) => setText(e.target.value) });
+const VIEW = {
+  enabled: true, open: true, provider: 'claude', providers: [{ provider: 'claude', installed: true, signedIn: true }], chordOff: false, readsNothing: true, firstUse: false, localModels: false, thread: null, was: null, continueFrom: null, note: null, threads: [], messages: [], busy: false, startedAt: null, loading: null,
+  queue: [], attachments: [], attachable: [], readTabIds: [], error: null, context: null, pendingImages: [], imageThumbs: {}, codexImages: false, tabNames: {}, lookingInWsl: [], dictation: true, acting: false,
+} as unknown as AssistantView;
+const PROPS = { windowId: 'w1', info: { platform: 'linux' }, slide: { enter: { duration: 0 }, exit: { duration: 0 } } };
+
+/** The box's text by a key's own hand, and the page hears of it. */
+function put(area: Area, text: string, at: number) {
+  // (By the browser's own setter: React has one over it, to tell what it wrote itself.)
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(area) as object, 'value')!.set!.call(area, text);
+  area.at = [at, at];
+  area.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
 }
+const open: Root[] = [];
+/** A window with the panel open. */
+function panel(chat = 'c1') {
+  const mine: Shell = { signs: new Set(), words: new Set() };
+  const at = doc.body.appendChild(doc.createElement('div'));
+  const root = createRoot(at);
+  open.push(root);
+  const hears = (view: Partial<AssistantView> = {}) => {
+    if (view.chat) chat = view.chat;
+    shell = mine;
+    act(() => root.render(createElement(Panel as never, { ...PROPS, view: { ...VIEW, chat, draft: drafts.texts[chat] ?? '', late: drafts.lateIn(chat), ...view } } as never)));
+  };
+  hears();
+  const area = at.querySelector('textarea') as unknown as Area;
+  return {
+    area,
+    /** What main says of the chat by now is here. */
+    hears,
+    type: (text: string) =>
+      act(() => {
+        for (const letter of text) {
+          const from = area.selectionStart;
+          put(area, area.value.slice(0, from) + letter + area.value.slice(area.selectionEnd), from + 1);
+        }
+      }),
+    is: (text: string) => act(() => put(area, text, text.length)),
+    on: (type: string) => act(() => void area.dispatchEvent(new dom.Event(type, { bubbles: true }) as unknown as Event)),
+    enter: () =>
+      act(() => {
+        const event = new dom.Event('keydown', { bubbles: true, cancelable: true }) as unknown as Event;
+        Object.defineProperties(event, { key: { value: 'Enter' }, code: { value: 'Enter' }, nativeEvent: { value: {} } });
+        area.dispatchEvent(event);
+      }),
+    sign: (sign: object) => act(() => mine.signs.forEach((on) => on(sign as DictationSign))),
+    words: (text: string, how: Words['how'] = 'more') => act(() => mine.words.forEach((on) => on({ text, how, period: false }))),
+    closes: () => act(() => root.unmount()),
+  };
+}
+const time = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+const LISTENS = { is: 'listening', level: 0, seconds: 1 };
+const FAILED = { is: 'failed', why: 'engine', kept: true, left: '' };
+
 beforeEach(() => {
-  kept = [];
-  root = createRoot(dom.document.getElementById('root') as unknown as HTMLElement);
+  vi.useFakeTimers();
+  [drafts, said, held, sent, typedIn] = [new Drafts(), [], null, [], []];
+  (doc.activeElement as Area).blur?.();
 });
-afterEach(() => act(() => root.unmount()));
+afterEach(() => {
+  act(() => open.splice(0).forEach((root) => root.unmount()));
+  doc.body.textContent = '';
+  vi.useRealTimers();
+});
 
-const show = (words: (LateWords & { n: number })[], { waits = false, draft = '' } = {}) => {
-  act(() => root.render(createElement(Composer, { words, waits, draft })));
-  return dom.document.querySelector('textarea') as unknown as Box;
-};
-/** As a key does it: the text changes by itself, and then the page hears of it. */
-const type = (box: Box, text: string) =>
-  act(() => {
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box) as object, 'value')!.set!.call(box, text);
-    box.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
-  });
-const said = (text: string, n: number, was = '', at: LateWords['at'] = null) => ({ was, text, period: false, at, n });
-
-describe('words that come late, in the box', () => {
-  it.each(['', 'Typed'])('deleted at once, back to %j: they’re gone, and nothing is sent', (draft) => {
-    const box = show([], { draft });
-    show([said('one two', 1)], { draft });
-    const all = draft ? `${draft} one two` : 'one two';
-    expect([box.value, sends, kept]).toEqual([all, all, [all]]);
-    type(box, draft);
-    expect([box.value, sends]).toEqual([draft, draft]);
-    // Drawn again, with the same words in the chat: they're no news.
-    show([said('one two', 1)], { draft });
-    expect([box.value, sends, kept.length]).toEqual([draft, draft, 1]);
-  });
-
-  it('they wait while others show as you talk, and come once, in order', () => {
-    const words = [said('one', 1), said('two', 2)];
-    const box = show(words, { waits: true });
-    expect([box.value, kept]).toEqual(['', []]);
-    show(words);
-    expect([box.value, sends, kept]).toEqual(['one two', 'one two', ['one two']]);
+describe('what you said before you left the chat, in its box', () => {
+  it('hearing of it is never a reason to save; what you do next is saved with it', () => {
+    drafts.keep('c1', 'Typed');
+    const box = panel();
+    drafts.dictated('c1', { was: '', text: 'one two' });
+    box.hears();
+    time(5000);
+    expect([box.area.value, drafts.texts['c1'], said]).toEqual(['Typed one two', 'Typed one two', []]);
+    // Drawn again, it's no news.
+    box.hears();
+    box.is('Typed one');
+    time(400);
+    expect([box.area.value, drafts.texts['c1'], said.length]).toEqual(['Typed one', 'Typed one', 1]);
+    // Deleted: it's gone, and nothing is sent.
+    box.is('');
+    box.hears();
+    box.enter();
+    time(5000);
+    expect([box.area.value, drafts.texts['c1'], sent]).toEqual(['', '', []]);
   });
 
-  it('the cursor, and what’s selected, stay where they were; at the end, it goes on after them', () => {
-    const at = spokenAt('Say one to them', 4, 'one', 1);
-    for (const [from, to, after] of [[0, 3, [0, 3]], [4, 4, [4, 4]], [7, 11, [15, 19]], [5, 15, [5, 23]], [15, 15, [23, 23]]] as const) {
-      // (linkedom's box has its first text only once it's drawn again.)
-      show([], { draft: 'Say one to them' });
-      const box = show([], { draft: 'Say one to them' });
-      box.setSelectionRange(from, to);
-      show([said('one and two', 1, 'one', at)], { draft: 'Say one to them' });
-      expect([box.value, box.at], `${from}–${to}`).toEqual(['Say one and two to them', after]);
-      act(() => root.unmount());
-      root = createRoot(dom.document.getElementById('root') as unknown as HTMLElement);
+  it('a second window on the same chat, which nobody has touched: it shows all there is, and wipes nothing', () => {
+    const [a, b] = [panel(), panel()];
+    a.type('Typed');
+    a.sign({ is: 'asking' });
+    a.sign(LISTENS);
+    a.words('in part');
+    a.closes();
+    time(1000);
+    drafts.dictated('c1', { was: '', text: 'and late' });
+    b.hears();
+    time(5000);
+    expect([b.area.value, drafts.texts['c1']]).toEqual(['Typed in part and late', 'Typed in part and late']);
+    expect(b.area.at).toEqual([22, 22]);
+  });
+
+  it('while you’re typing, they wait for a pause, and the word you’re at stays whole', () => {
+    const box = panel();
+    box.type('we sho');
+    drafts.dictated('c1', { was: '', text: 'book the flight' });
+    box.hears();
+    time(600);
+    box.type('uld ');
+    expect(box.area.value).toBe('we should ');
+    // Saved meanwhile without them: they're main's, and stay.
+    time(999);
+    expect([box.area.value, drafts.texts['c1']]).toEqual(['we should ', 'we should  book the flight']);
+    time(1);
+    expect([box.area.value, box.area.at]).toEqual(['we should  book the flight', [10, 10]]);
+    box.type('go');
+    time(400);
+    expect([box.area.value, drafts.texts['c1']]).toEqual(['we should go book the flight', 'we should go book the flight']);
+  });
+
+  it('while you’re composing a word, however long that takes', () => {
+    const box = panel();
+    box.on('compositionstart');
+    box.type('に');
+    drafts.dictated('c1', { was: '', text: 'late' });
+    box.hears();
+    time(60_000);
+    expect(box.area.value).toBe('に');
+    box.type('ほ');
+    box.on('compositionend');
+    time(999);
+    expect(box.area.value).toBe('にほ');
+    time(1);
+    expect([box.area.value, box.area.at]).toEqual(['にほ late', [2, 2]]);
+  });
+
+  it('while you dictate again: after those words', () => {
+    const box = panel();
+    box.sign({ is: 'asking' });
+    drafts.dictated('c1', { was: '', text: 'first' });
+    box.hears();
+    box.sign(LISTENS);
+    box.words('second');
+    time(5000);
+    expect([box.area.value, drafts.texts['c1']]).toEqual(['', 'second first']);
+    box.sign({ is: 'off' });
+    expect(box.area.value).toBe('second');
+    time(1000);
+    expect([box.area.value, drafts.texts['c1']]).toEqual(['second first', 'second first']);
+  });
+
+  it('cancelled just before they come: what main had of it by then isn’t shown', () => {
+    const box = panel();
+    box.sign({ is: 'asking' });
+    box.sign(LISTENS);
+    box.words('second');
+    held = [];
+    box.words('', 'back');
+    box.sign({ is: 'off' });
+    drafts.dictated('c1', { was: '', text: 'first' });
+    box.hears();
+    time(0);
+    expect([box.area.value, drafts.texts['c1']]).toEqual(['first', 'second first']);
+    held.splice(0).forEach(arrives);
+    expect(drafts.texts['c1']).toBe('first');
+  });
+
+  it('sent in that pause: they weren’t in it, and are next', () => {
+    const box = panel();
+    box.type('Now this');
+    drafts.dictated('c1', { was: '', text: 'late' });
+    box.hears();
+    box.enter();
+    expect([sent, box.area.value, drafts.texts['c1']]).toEqual([['Now this'], '', 'late']);
+    box.hears();
+    time(1000);
+    expect([box.area.value, box.area.at]).toEqual(['late', [4, 4]]);
+    box.enter();
+    expect([sent, drafts.texts['c1']]).toEqual([['Now this', 'late'], undefined]);
+  });
+
+  it('what you typed is on its way as they’re put in: both are there, once', () => {
+    const box = panel();
+    box.type('Typed');
+    held = [];
+    time(400);
+    drafts.dictated('c1', { was: '', text: 'late' });
+    box.hears();
+    time(600);
+    expect(box.area.value).toBe('Typed late');
+    held.splice(0).forEach(arrives);
+    held = null;
+    expect(drafts.texts['c1']).toBe('Typed late');
+    box.type('!');
+    time(400);
+    expect(drafts.texts['c1']).toBe('Typed! late');
+  });
+
+  it('another chat, with words of its own: each once, in its own', () => {
+    drafts.dictated('c1', { was: '', text: 'one' });
+    drafts.dictated('c2', { was: '', text: 'two' });
+    const box = panel();
+    expect(box.area.value).toBe('one');
+    box.hears({ chat: 'c2' });
+    // (Typed at once: those that are there are no news.)
+    box.is('two,');
+    time(5000);
+    expect(box.area.value).toBe('two,');
+    drafts.dictated('c2', { was: '', text: 'three' });
+    box.hears();
+    time(5000);
+    box.type('!');
+    time(400);
+    expect([box.area.value, drafts.texts]).toEqual(['two,! three', { c1: 'one', c2: 'two,! three' }]);
+    // A new chat that gets its id with its first message is the same one.
+    box.is('');
+    box.type('more');
+    drafts.moved('c2', 'c3');
+    drafts.dictated('c3', { was: '', text: 'four' });
+    box.hears({ chat: 'c3', was: 'c2' });
+    time(1000);
+    expect(box.area.value).toBe('more four');
+  });
+
+  it('*Try again* and *Put it in* go where they were: after a failure, with late words after them', () => {
+    for (const [before, typed] of [['', ''], ['Say ', 'Say ']] as const) {
+      drafts = new Drafts();
+      const box = panel();
+      if (typed) box.type(typed);
+      box.area.focus();
+      box.sign({ is: 'asking' });
+      box.sign(LISTENS);
+      box.words('one two');
+      box.sign(FAILED);
+      expect(box.area.value).toBe(`${before}one two`);
+      drafts.dictated('c1', { was: '', text: 'late' });
+      box.hears();
+      time(1000);
+      expect(box.area.value).toBe(`${before}one two late`);
+      box.sign({ is: 'working' });
+      box.words(' three');
+      box.sign({ is: 'off' });
+      expect([box.area.value, drafts.texts['c1']]).toEqual([`${before}one two three late`, `${before}one two three late`]);
+      box.closes();
     }
   });
 
-  it('you’ve changed them: the box stays as it is, and that’s what is kept', () => {
-    const box = show([], { draft: 'Say none' });
-    show([said('one and two', 1, 'one', spokenAt('Say one', 4, 'one', 1))], { draft: 'Say none' });
-    expect([box.value, sends, kept]).toEqual(['Say none', 'Say none', ['Say none']]);
-  });
+  describe.each([true, false])('the box has the keyboard: %s', (has) => it.each<[string, [number, number], { was: string; text: string }, string, [number, number]]>([
+    ['Say one', [0, 3], { was: '', text: 'late' }, 'Say one late', [0, 3]],
+    ['Say one', [7, 7], { was: '', text: 'late' }, 'Say one late', [7, 7]],
+    ['Say one', [4, 7], { was: '', text: 'late' }, 'Say one late', [4, 7]],
+    // In front of a word it would be, with no space.
+    ['', [0, 0], { was: '', text: 'late' }, 'late', [4, 4]],
+    ['Say thr', [7, 7], { was: 'thr', text: 'three four' }, 'Say three four', [14, 14]],
+    ['Say thr', [3, 3], { was: 'thr', text: 'three four' }, 'Say three four', [3, 3]],
+  ])('%j with the cursor at %j, and %j comes: it stays, or is after them', (text, at, late, is, then) => {
+    const box = panel();
+    if (text) box.is(text);
+    time(1000);
+    box.area[has ? 'focus' : 'blur']();
+    box.area.at = [...at];
+    drafts.dictated('c1', late);
+    box.hears();
+    time(0);
+    expect([box.area.value, box.area.at, typedIn]).toEqual([is, then, has ? [is.slice(late.was ? 7 : text.length)] : []]);
+    // And what's typed next is.
+    box.is(`${is}!`);
+    box.enter();
+    expect([sent, said.filter((action) => action.do !== 'send')]).toEqual([[`${is}!`], text ? [{ do: 'draft', threadId: 'c1', text, late: 0 }] : []]);
+  }));
 });

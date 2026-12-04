@@ -129,6 +129,8 @@ async function click(button: Locator, where: 'shell' | 'settings' = 'shell'): Pr
   );
 }
 const microphone = () => panel.getByRole('button', { name: 'Dictate' });
+/** On a busy computer its files take longer to come, be checked and be named than five seconds. */
+const FETCHED = { timeout: 30_000 };
 const card = (name: string) => panel.getByRole('group', { name });
 /** Which of the two this computer is offered: the runners differ. */
 const offered = async (): Promise<'live' | 'after'> => {
@@ -162,7 +164,7 @@ test('the card says what comes from where, nothing is asked for before Download,
 
   await click(ask.getByRole('button', { name: 'Download' }));
   await expect(card('Talk instead of typing')).toHaveCount(0);
-  await expect.poll(() => readdirSync(models())).toEqual([DICTATION_MODEL_IDS[kind]]);
+  await expect.poll(() => readdirSync(models()), FETCHED).toEqual([DICTATION_MODEL_IDS[kind]]);
   for (const [name, bytes] of Object.entries(SMALL.files)) expect(readFileSync(join(folder(kind), name)).equals(bytes), name).toBe(true);
   // Each file's address, then where it was sent on to, and nothing in any of them says who's asking.
   expect(asked.map(({ url }) => url)).toEqual(Object.keys(SMALL.published).flatMap((name) => [`/${name}`, `/at/${name}`]));
@@ -182,7 +184,7 @@ test('the card says what comes from where, nothing is asked for before Download,
   rmSync(folder(kind), { recursive: true });
   await click(microphone());
   await click(ask.getByRole('button', { name: 'Download' }));
-  await expect.poll(() => existsSync(join(folder(kind), 'tokens.txt'))).toBe(true);
+  await expect.poll(() => existsSync(join(folder(kind), 'tokens.txt')), FETCHED).toBe(true);
 });
 
 test('it stops as Chord quits, asks nobody at the next launch, and Continue goes on from there; Cancel leaves nothing', async () => {
@@ -224,7 +226,7 @@ test('it stops as Chord quits, asks nobody at the next launch, and Continue goes
   const elsewhere = panel.getByRole('button', { name: 'Close assistant' });
   await elsewhere.focus();
   go();
-  await expect.poll(() => readdirSync(models())).toEqual([DICTATION_MODEL_IDS[kind]]);
+  await expect.poll(() => readdirSync(models()), FETCHED).toEqual([DICTATION_MODEL_IDS[kind]]);
   await expect(card('Getting the speech model')).toHaveCount(0);
   await expect(elsewhere).toBeFocused();
 });

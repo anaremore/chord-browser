@@ -11,7 +11,7 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_KINDS, DICTATION_MODEL_IDS, lateEdit, spokenAt, withEdit, type DictationKind } from '@chord/core';
+import { DICTATION_KINDS, DICTATION_MODEL_IDS, withLate, type DictationKind } from '@chord/core';
 import type { SpeechModel } from '@chord/core/speech-models';
 import { afterAll, beforeAll, it, vi } from 'vitest';
 import type { EnginePiece } from '../../src/main/dictation/engine';
@@ -127,18 +127,11 @@ async function run(sim: Sim): Promise<void> {
     model: () => modelInUse(kind, { here: DICTATION_KINDS, suits: kind }),
     wants: () => kind,
     tidies: () => true,
-    said: () => {
-      look();
-      const words = box.trimStart();
-      return words ? spokenAt(box, box.length - words.length, words, 1) : null;
-    },
     keep: (to, words) => {
       invariant(to === 'c1' && chat === null, 'words for a chat whose box is there');
       look();
-      const edit = lateEdit(box, words);
-      invariant(edit !== null, `“${words.was}” isn’t in “${box}”`);
       sim.log(`kept: ${JSON.stringify(words)}`);
-      box = withEdit(box, edit!);
+      box = withLate(box, words);
     },
     lost: () => void (failed = lost = true),
     engine: '/e',

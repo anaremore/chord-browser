@@ -73,7 +73,7 @@ function setup() {
       return [id, { id, shell: { webContents }, window: { isFocused: () => world.focused }, get isPrivate() { return world.private; } }];
     }),
   );
-  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), wants: () => modelWanted(world.kind, modelsHere(models)), tidies: () => false, engine: '/engine', microphone: '/microphone', worker: '/worker.js', choose: (kind: DictationKind) => void world.chosen.push((world.kind = kind)), said: () => null, keep: (...all: unknown[]) => void world.kept.push(all), lost: (...all: unknown[]) => void world.kept.push(all), on: () => world.on, changed: () => void world.changes++, here: (kind: DictationKind) => void world.here.push(kind), removed: (kind: DictationKind) => void world.removed.push(kind), choices: () => void world.choices++, test: { origin: 'http://127.0.0.1:1', models: MODELS } };
+  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), wants: () => modelWanted(world.kind, modelsHere(models)), tidies: () => false, engine: '/engine', microphone: '/microphone', worker: '/worker.js', choose: (kind: DictationKind) => void world.chosen.push((world.kind = kind)), keep: (...all: unknown[]) => void world.kept.push(all), lost: (...all: unknown[]) => void world.kept.push(all), on: () => world.on, changed: () => void world.changes++, here: (kind: DictationKind) => void world.here.push(kind), removed: (kind: DictationKind) => void world.removed.push(kind), choices: () => void world.choices++, test: { origin: 'http://127.0.0.1:1', models: MODELS } };
   const service = DictationService.make(deps)!;
   const press = (id = 'w1') => windows[id]!.shell.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
   const signs = (id = 'w1') => windows[id]!.shell.webContents.sent.filter(([channel]) => channel === 'dictation:sign').map(([, sign]) => sign.is);
@@ -199,7 +199,7 @@ it('the same, and then it’s told: they’re the chat’s they were said in, wi
   await t.write();
   t.service.shown('w1');
   await vi.advanceTimersByTimeAsync(0);
-  expect([t.words(), t.world.kept, t.signs().at(-1)]).toEqual([[], [['c1', { was: '', text: 'hello there', period: false, at: null }]], 'off']);
+  expect([t.words(), t.world.kept, t.signs().at(-1)]).toEqual([[], [['c1', { was: '', text: 'hello there' }]], 'off']);
 });
 
 it('the panel is closed while you talk: the engine stays till it’s written down, whichever model is chosen and whoever talks next', async () => {
@@ -220,7 +220,7 @@ it('the panel is closed while you talk: the engine stays till it’s written dow
   expect([t.service.writing, first.told]).toEqual(['after', 0]);
   const { changes } = t.world;
   await t.write();
-  expect([t.world.kept, t.service.writing, first.told, t.world.changes > changes]).toEqual([[['c1', { was: '', text: 'hello there', period: false, at: null }]], null, 1, true]);
+  expect([t.world.kept, t.service.writing, first.told, t.world.changes > changes]).toEqual([[['c1', { was: '', text: 'hello there' }]], null, 1, true]);
   first.ended();
   await vi.advanceTimersByTimeAsync(0);
 });
