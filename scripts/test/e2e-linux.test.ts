@@ -356,6 +356,8 @@ describe('a display that doesn’t start (#844)', () => {
 
   // Where the container runs: it looks at /proc.
   describe.runIf(process.platform === 'linux')('start_display', () => {
+    /** A display that runs on. Not into the test's own pipes, which it would wait for. */
+    const runs = 'exec sleep 2 >/dev/null 2>&1';
     const start = (command: string, seconds = 1) => {
       const dir = mkdtempSync(join(tmpdir(), 'chord-display-'));
       const script = `set -eu; . "${folder}/start-display.sh"; start_display it "[ -e ready ]" sh -c '${command}'; echo tested`;
@@ -365,14 +367,17 @@ describe('a display that doesn’t start (#844)', () => {
     };
 
     it('goes on as soon as it’s ready', () => {
-      expect(start('touch ready; exec sleep 2')).toEqual({ code: 0, tested: true, said: '' });
+      expect(start(`touch ready; ${runs}`)).toEqual({ code: 0, tested: true, said: '' });
     });
 
-    it('is started once more: one that ended, and one that hung', () => {
-      const ended = start('[ -e once ] && touch ready && exec sleep 2; touch once; exit 7');
+    it('is started once more: one that ended', () => {
+      const ended = start(`[ -e once ] && touch ready && ${runs}; touch once; exit 7`);
       expect(ended).toMatchObject({ code: 0, tested: true });
       expect(ended.said).toContain('try 1 of 2 (0 s of 1): it ended with 7');
-      const hung = start('[ -e once ] && touch ready && exec sleep 2; touch once; exec sleep 20');
+    });
+
+    it('is started once more: one that hung', () => {
+      const hung = start(`[ -e once ] && touch ready && ${runs}; touch once; exec sleep 20 >/dev/null 2>&1`);
       expect(hung).toMatchObject({ code: 0, tested: true });
       expect(hung.said).toContain('try 1 of 2 (1 s of 1): it runs, and never said it was ready');
     });
