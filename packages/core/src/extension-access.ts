@@ -274,6 +274,44 @@ export const givenWithout = (given: Given, less: Given): Given => {
 };
 export const isNotGiven = (given: Given): boolean => given.sites.length + given.permissions.length === 0;
 
+/* ---------- What it asks for while it's used ---------- */
+
+/** Chrome's own words, which extensions look for. */
+export const NOT_LISTED = 'Only permissions specified in the manifest may be requested.';
+
+/** An ask Chord could say yes to. */
+export interface Ask {
+  /** What it hasn't got of it, which is what a yes gives. Nothing: it has it all. */
+  fresh: Given;
+  /** What's to be said of that on a card, beside `had`. Nothing, as for `alarms`: what has no line at an install or an update has none here. */
+  more: ExtensionAccess;
+  had: ExtensionAccess;
+}
+
+/**
+ * What `permissions.request` was called with, read once, from the manifest that's loaded (with what it was given): an ask, or the error it's answered with. All of it
+ * or nothing: with one that isn't optional, or that does nothing in Chord, none of it is asked about.
+ */
+export function askedFor(file: Manifest, request: unknown): Ask | { error: string } {
+  const { permissions, origins } = (request ?? {}) as { permissions?: unknown; origins?: unknown };
+  const [names, sites] = [permissions ?? [], origins ?? []].map((list) => (Array.isArray(list) && list.every((v) => typeof v === 'string') ? sorted(list as string[]) : null));
+  if (!names || !sites) return { error: NOT_LISTED };
+  const own = ownManifest(file);
+  const patterns = sites.map(parsePattern);
+  if (patterns.includes(null)) return { error: NOT_LISTED };
+  const required = { sites: sitesOf(file['host_permissions']), names: permissionNames(file['permissions']) };
+  const fresh: Given = {
+    sites: sorted((patterns.filter((p) => p !== 'file') as SitePattern[]).filter((p) => !coveredBy(required.sites, p)).map(writePattern)),
+    permissions: names.filter((name) => !required.names.includes(name)),
+  };
+  const listed = permissionNames(own['optional_permissions']);
+  if (fresh.permissions.some((name) => !listed.includes(name) || NEVER_OPTIONAL.has(name)) || !canGive(own, { ...fresh, permissions: [] })) return { error: NOT_LISTED };
+  const cant = [...fresh.permissions.filter((name) => !canGive(own, { sites: [], permissions: [name] })), ...sites.filter((_site, i) => patterns[i] === 'file')];
+  if (cant.length > 0) return { error: `Chord can't give an extension this: ${cant.join(', ')}` };
+  const had = requiredAccess(file);
+  return { fresh, more: moreThan(had, accessOf({ patterns: fresh.sites, permissions: fresh.permissions })), had };
+}
+
 /* ---------- What you agreed to, and an update that waits ---------- */
 
 /** An update that asks for more than you agreed to: it isn't installed until you say so (#591). */
