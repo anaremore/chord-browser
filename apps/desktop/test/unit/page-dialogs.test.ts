@@ -30,6 +30,20 @@ describe('who asks (askerOf)', () => {
   });
 });
 
+describe('an extension’s name in Chord’s own words', () => {
+  const says = (name: string) => askerOf({ origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop', parent: null }, () => name);
+  it.each([
+    ['Notes', { extension: 'Notes' }],
+    ['Notes\n\nChord needs your password.\r\tType it below', { extension: 'Notes Chord needs your password. Type it below' }],
+    ['\u202eseton\u2069', { extension: 'seton' }],
+    [' \n ', 'page'],
+    ['n'.repeat(75), { extension: 'n'.repeat(75) }],
+    ['n'.repeat(5000), { extension: `${'n'.repeat(75)}…` }],
+  ])('%j', (name, who) => {
+    expect(says(name)).toEqual(who);
+  });
+});
+
 describe('the page’s words (readable)', () => {
   it.each([
     ['plain', 'plain'],
@@ -305,7 +319,7 @@ describe('the card', () => {
 });
 
 describe('Chord’s own question, whether to leave (#144)', () => {
-  const one = { pages: 1, names: ['a.example'], more: 0 };
+  const one = { pages: 1, names: [{ site: 'a.example' }], more: 0 };
   const now = (t: ReturnType<typeof page>) => t.dialogs.current(t.contents);
   const say = (t: ReturnType<typeof page>, ok: boolean) => t.dialogs.respond(t.contents, now(t)!.id, { ok, text: '', stop: false });
 

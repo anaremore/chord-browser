@@ -8,8 +8,9 @@
  * keeps it open.
  */
 import type { Rect } from '@chord/ipc';
-import { radius } from '@chord/tokens';
-import { WebContentsView, type Session } from 'electron';
+import { durations, radius } from '@chord/tokens';
+import { WebContentsView, type Session, type WebContents } from 'electron';
+import { uiScale } from '../platform';
 import { toWindowRect, type AppWindow, type FloatingView } from '../window';
 import { POPUP_MAX, popupPosition, popupSize } from './geometry';
 import { openableFrom } from './links';
@@ -25,9 +26,16 @@ export interface ExtensionPopupOptions {
   /** Links the popup opens go to tabs. */
   openTab(url: string): void;
   onClosed(reason: 'blur' | 'other'): void;
+  /** Its page is made: what it asks is Chord's card over it (page-dialogs.ts). */
+  made(contents: WebContents): void;
+  /** Whether that card has the keyboard. */
+  cardHasKeys(): boolean;
   /** What its first load waits for in its session (its proxy, its chord's ad-blocking rules; tabs.ts' whenProxied). */
   proxyReady?(session: Session): Promise<void> | null;
 }
+
+/** What its page asks needs this much room (PageDialogCard, a `prompt` with all it can have), at the interface's own size: a smaller popup grows while it asks. */
+const ASKING = { width: 340, height: 280 } as const;
 
 /** How far outside the window a popup waits while it measures itself. */
 const OFFSTAGE_GAP = 100;
@@ -37,8 +45,11 @@ export class ExtensionPopup implements FloatingView {
   readonly extensionId: string;
   private closed = false;
   private shown = false;
-  private size = { ...POPUP_MAX };
+  /** Its page's own, once it has said it. */
+  private size: { width: number; height: number } | null = null;
+  private asking = false;
   private showTimer: ReturnType<typeof setTimeout> | undefined;
+  private roomTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly host: AppWindow,
@@ -63,6 +74,9 @@ export class ExtensionPopup implements FloatingView {
     host.showFloating(this);
 
     const contents = this.view.webContents;
+    options.made(contents);
+    // A popup closes as you look away, and asks nothing about what's in it: nor does its page as it goes elsewhere by itself.
+    contents.on('will-prevent-unload', (event) => event.preventDefault());
     // The page's size, from the sizer in Chord's own isolated world (see sizer.ts for why).
     contents.on('dom-ready', () => {
       void contents.executeJavaScriptInIsolatedWorld(SIZER_WORLD, [{ code: SIZER_SCRIPT }]).catch(() => undefined);
@@ -78,22 +92,17 @@ export class ExtensionPopup implements FloatingView {
     });
     // A page that never reports a size still appears, at full size.
     contents.once('did-finish-load', () => {
-      this.showTimer = setTimeout(() => this.show(), 600);
+      this.showTimer = setTimeout(() => {
+        this.size ??= { ...POPUP_MAX };
+        this.show();
+      }, 600);
     });
-    contents.on('blur', () => {
-      // Focus moved within Chord (a click on the sidebar or the page): close. Focus left
-      // Chord (another app): stay, so a code can be copied in. Open devtools also keep it.
-      // Decided a turn later: a closing window (Chord quitting) blurs its views while it takes
-      // them down, and taking the popup out of the window in the middle of that crashes Chromium.
-      setImmediate(() => {
-        if (this.closed || this.host.window.isDestroyed() || contents.isDestroyed() || contents.isFocused()) return;
-        if (this.host.window.isFocused() && !contents.isDevToolsOpened()) this.close('blur');
-      });
-    });
+    contents.on('blur', () => this.lostKeys());
     contents.on('before-input-event', (event, input) => {
       if (input.type === 'keyDown' && input.key === 'Escape') {
         event.preventDefault();
-        this.close();
+        // Held since it was the card's: one press closes one of them.
+        if (!input.isAutoRepeat) this.close();
       }
     });
     // window.close() from the popup's page.
@@ -132,11 +141,43 @@ export class ExtensionPopup implements FloatingView {
     return this.closed;
   }
 
+  /**
+   * The keyboard left its page, or the card over it. Focus moved within Chord (a click on the sidebar or the page): close.
+   * Focus left Chord (another app): stay, so a code can be copied in. Open devtools also keep it, and that card does.
+   * Decided a turn later: a closing window (Chord quitting) blurs its views while it takes
+   * them down, and taking the popup out of the window in the middle of that crashes Chromium.
+   */
+  lostKeys(): void {
+    const contents = this.view.webContents;
+    setImmediate(() => {
+      if (this.closed || this.host.window.isDestroyed() || contents.isDestroyed() || contents.isFocused() || this.options.cardHasKeys()) return;
+      if (this.host.window.isFocused() && !contents.isDevToolsOpened()) this.close('blur');
+    });
+  }
+
+  /** Its page waits for your answer, or doesn't any more. One that asks as it loads, before it could say its size, shows for that. */
+  asks(asking: boolean): void {
+    clearTimeout(this.roomTimer);
+    const now = () => {
+      this.asking = asking;
+      if (asking) this.show();
+      else this.place();
+    };
+    // Answered, it keeps its room a moment: a double click's second press would land on the page behind it.
+    if (asking) now();
+    else this.roomTimer = setTimeout(now, durations.promptInputDelay);
+  }
+
   private place(): void {
-    if (this.closed) return;
+    const own = this.size;
+    // No size yet, and nothing asked any more: it stays as it is until its page says one, in a moment.
+    if (this.closed || this.host.window.isDestroyed() || !(own || this.asking)) return;
     const anchor = this.options.anchor && toWindowRect(this.options.anchor);
-    const { x, y } = popupPosition(this.size, anchor, this.host.frameBounds);
-    this.view.setBounds({ x, y, ...this.size });
+    const room = this.asking ? { width: Math.max(own?.width ?? 0, ASKING.width * uiScale()), height: Math.max(own?.height ?? 0, ASKING.height * uiScale()) } : own!;
+    const size = popupSize(room, this.host.frameBounds);
+    const { x, y } = popupPosition(size, anchor, this.host.frameBounds);
+    this.view.setBounds({ x, y, ...size });
+    this.host.placeCards();
   }
 
   /** Move into place at the measured size (again whenever the page's size changes). */
@@ -153,6 +194,7 @@ export class ExtensionPopup implements FloatingView {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.showTimer);
+    clearTimeout(this.roomTimer);
     this.host.releaseFloating(this);
     const contents = pageOf(this.view);
     if (contents) {

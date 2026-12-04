@@ -34,11 +34,11 @@ function Where({ leave: { pages, names, more } }: { leave: LeavingPages }) {
   if (names.length === 0) return <> {pages === 1 ? 'here' : 'on them'}</>;
   return (
     <>
-      {' on '}
       {names.map((name, i) => (
-        <Fragment key={name}>
-          {i > 0 && (i === names.length - 1 && more === 0 ? ' and ' : ', ')}
-          <bdi>{name}</bdi>
+        <Fragment key={JSON.stringify(name)}>
+          {i > 0 && (i === names.length - 1 && more === 0 ? ' and' : ',')}
+          {'extension' in name ? ' in the extension ' : i > 0 && 'site' in names[i - 1]! ? ' ' : ' on '}
+          <bdi>{'extension' in name ? name.extension : name.site}</bdi>
         </Fragment>
       ))}
       {more > 0 && ` and ${more} more`}

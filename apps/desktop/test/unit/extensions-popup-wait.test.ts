@@ -11,7 +11,8 @@ class FakeWindow extends EventEmitter {
   destroyed = false;
   readonly webContents = { session: {}, setWindowOpenHandler: vi.fn() };
   readonly loadURL = vi.fn(async () => undefined);
-  constructor() {
+  readonly showInactive = vi.fn();
+  constructor(readonly options: { show?: boolean } = {}) {
     super();
     FakeWindow.made.push(this);
   }
@@ -41,7 +42,7 @@ const tick = async () => {
 function popOut(waits: Array<ReturnType<typeof held>>) {
   FakeWindow.made.length = 0;
   const asked: object[] = [];
-  const extensions = new Extensions({ profileSession: () => ({}), proxyReady: (session: object) => (asked.push(session), waits.find((w) => !w.over)?.promise ?? null) } as never);
+  const extensions = new Extensions({ ownWindowMade: () => undefined, profileSession: () => ({}), proxyReady: (session: object) => (asked.push(session), waits.find((w) => !w.over)?.promise ?? null) } as never);
   (extensions as unknown as { openPopupWindow(p: string, u: string, d: object): unknown }).openPopupWindow('default', 'chrome-extension://x/popup.html', {});
   const win = FakeWindow.made[0]!;
   // Asked about the window's own session, every time (round 1 of #282).
@@ -72,7 +73,7 @@ describe('an extension’s pop-out waits for its session (#277)', () => {
     FakeWindow.made.length = 0;
     const failed = Promise.reject(new Error('no'));
     failed.catch(() => {});
-    const extensions = new Extensions({ profileSession: () => ({}), proxyReady: () => failed } as never);
+    const extensions = new Extensions({ ownWindowMade: () => undefined, profileSession: () => ({}), proxyReady: () => failed } as never);
     (extensions as unknown as { openPopupWindow(p: string, u: string, d: object): unknown }).openPopupWindow('default', 'chrome-extension://x/popup.html', {});
     await tick();
     expect(FakeWindow.made[0]!.loadURL).toHaveBeenCalledOnce();
@@ -86,4 +87,11 @@ describe('an extension’s pop-out waits for its session (#277)', () => {
     await tick();
     expect(win.loadURL).not.toHaveBeenCalled();
   });
+});
+
+it('an extension’s window that isn’t to have the keyboard is there all the same, as in Chrome: one nobody sees could wait for an answer for ever', () => {
+  FakeWindow.made.length = 0;
+  const extensions = new Extensions({ ownWindowMade: () => undefined, profileSession: () => ({}) } as never) as unknown as { openPopupWindow(p: string, u: string, d: object): unknown };
+  for (const focused of [false, true, undefined]) extensions.openPopupWindow('default', 'chrome-extension://x/own.html', { focused });
+  expect(FakeWindow.made.map((w) => [w.options.show, w.showInactive.mock.calls.length])).toEqual([[false, 1], [true, 0], [true, 0]]);
 });

@@ -42,9 +42,12 @@ class FakeWindow extends EventEmitter {
   setWindowButtonPosition = vi.fn();
 }
 
+/** What has the keyboard. */
+const focus = vi.hoisted(() => ({ window: null as unknown, page: null as unknown }));
 vi.mock('electron', async () => ({
   WebContentsView: (await import('./fake-view')).FakeView,
-  BaseWindow: FakeWindow,
+  webContents: { getFocusedWebContents: () => focus.page },
+  BaseWindow: Object.assign(FakeWindow, { getFocusedWindow: () => focus.window }),
   MessageChannelMain: class {},
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
   screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }), getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }) },
@@ -504,6 +507,28 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     s.w.showTabs([s.tab as unknown as WebContentsView], 0, null, []);
     expect(s.over(s.tab)).toBe(card);
     expect(card.getVisible()).toBe(true);
+  });
+
+  it('an extension’s popup has its own, just above it, and off with it; while it or that has the keyboard, the tab’s card may not take it', () => {
+    const s = asking();
+    focus.window = s.window;
+    const tabs = s.ask(s.tab);
+    const popup = new FakeView();
+    const floating = { view: popup, close: vi.fn() } as never;
+    s.w.showFloating(floating);
+    popup.setBounds({ x: 10, y: 20, width: 340, height: 280 });
+    const mayTake = (has: FakeView | null) => {
+      focus.page = has?.page ?? null;
+      return s.w.givesKeysTo(s.tab.page as never);
+    };
+    expect([mayTake(null), mayTake(popup)]).toEqual([true, false]);
+    const card = s.ask(popup);
+    expect([s.over(popup), card.getBounds(), s.over(s.tab)]).toEqual([card, popup.getBounds(), tabs]);
+    expect([mayTake(popup), mayTake(card), mayTake(null)]).toEqual([false, false, true]);
+    s.w.releaseFloating(floating);
+    s.w.placeCards();
+    expect([s.views.includes(popup), mayTake(s.tab)]).toEqual([false, true]);
+    focus.window = focus.page = null;
   });
 
   it('Peek’s is over Peek’s page, in its card', () => {

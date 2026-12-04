@@ -34,7 +34,7 @@
  * away and comes back, finds its own as they were. Answers nobody sees are paced (`unseen`): a page that loops on
  * `alert` asked main 3,700 times a second, 82% of a core, when each was answered at once.
  */
-import { hostOf, siteOf } from '@chord/core';
+import { cleanName, hostOf, siteOf } from '@chord/core';
 import type { LeavingPages, PageDialog } from '@chord/ipc';
 import type { WebContents } from 'electron';
 import { isReleaseAlert, releaseToken } from './dialog-release';
@@ -174,6 +174,9 @@ function cut(text: string, max: number): string {
   return text.length > max ? text.slice(0, /[\ud800-\udbff]/.test(text[max - 1]!) ? max - 1 : max) : text;
 }
 
+/** The longest name the store takes. One loaded from a folder may have a paragraph for its name, which would read as Chord's words. */
+const EXTENSION_NAME_MAX = 75;
+
 /** Who asks, from the frame's origin as Chromium has it. */
 export function askerOf(frame: Pick<AskingFrame, 'origin' | 'parent'>, extensionName: (id: string) => string | null): PageDialog['who'] {
   const other = frame.parent ? 'part' : 'page';
@@ -181,8 +184,8 @@ export function askerOf(frame: Pick<AskingFrame, 'origin' | 'parent'>, extension
     const { protocol, host } = new URL(frame.origin);
     if ((protocol === 'http:' || protocol === 'https:') && host) return { site: host };
     if (protocol === 'chrome-extension:') {
-      const name = extensionName(host);
-      if (name) return { extension: name };
+      const name = cleanName((extensionName(host) ?? '').replace(/\s+/g, ' '));
+      if (name) return { extension: name.length > EXTENSION_NAME_MAX ? `${cut(name, EXTENSION_NAME_MAX).trimEnd()}…` : name };
     }
   } catch {
     // "null": a sandboxed frame, a page with no site.
@@ -204,14 +207,14 @@ export const NAMED_MAX = 2;
 
 /** Which pages would be left, by their top frames. */
 export function leavingPages(frames: readonly Pick<AskingFrame, 'origin'>[], extensionName: (id: string) => string | null): LeavingPages {
-  const names = new Set<string>();
+  const names = new Map<string, LeavingPages['names'][number]>();
   let unnamed = 0;
   for (const { origin } of frames) {
     const who = askerOf({ origin, parent: null }, extensionName);
     if (typeof who === 'string') unnamed = 1;
-    else names.add('site' in who ? who.site : who.extension);
+    else names.set(JSON.stringify(who), who);
   }
-  const named = [...names].slice(0, NAMED_MAX);
+  const named = [...names.values()].slice(0, NAMED_MAX);
   return { pages: frames.length, names: named, more: named.length === 0 ? 0 : names.size - named.length + unnamed };
 }
 

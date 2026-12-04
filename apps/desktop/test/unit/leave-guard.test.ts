@@ -827,16 +827,18 @@ describe('what the card names (leavingPages)', () => {
     expect(['a', 'b', 'c'].map((id) => extensionAmong(pages, id))).toEqual(['Notes', 'Clock', null]);
   });
 
-  const name = (id: string) => (id.startsWith('abc') ? 'Notes' : null);
+  const name = (id: string) => (id.startsWith('abc') ? 'Notes' : id.startsWith('bcd') ? 'a.example' : null);
   it.each([
-    [['https://a.example'], { pages: 1, names: ['a.example'], more: 0 }],
+    [['https://a.example'], { pages: 1, names: [{ site: 'a.example' }], more: 0 }],
     [['null'], { pages: 1, names: [], more: 0 }],
-    [['https://a.example', 'https://a.example', 'https://a.example'], { pages: 3, names: ['a.example'], more: 0 }],
-    [['https://a.example', 'http://localhost:3000'], { pages: 2, names: ['a.example', 'localhost:3000'], more: 0 }],
-    [['https://a.example', 'https://b.example', 'https://c.example', 'https://d.example', 'https://b.example'], { pages: 5, names: ['a.example', 'b.example'], more: 2 }],
-    [['null', 'https://a.example', 'file://'], { pages: 3, names: ['a.example'], more: 1 }],
+    [['https://a.example', 'https://a.example', 'https://a.example'], { pages: 3, names: [{ site: 'a.example' }], more: 0 }],
+    [['https://a.example', 'http://localhost:3000'], { pages: 2, names: [{ site: 'a.example' }, { site: 'localhost:3000' }], more: 0 }],
+    [['https://a.example', 'https://b.example', 'https://c.example', 'https://d.example', 'https://b.example'], { pages: 5, names: [{ site: 'a.example' }, { site: 'b.example' }], more: 2 }],
+    [['null', 'https://a.example', 'file://'], { pages: 3, names: [{ site: 'a.example' }], more: 1 }],
     [['null', 'null'], { pages: 2, names: [], more: 0 }],
-    [['chrome-extension://abcdefghijklmnopabcdefghijklmnop'], { pages: 1, names: ['Notes'], more: 0 }],
+    [['chrome-extension://abcdefghijklmnopabcdefghijklmnop'], { pages: 1, names: [{ extension: 'Notes' }], more: 0 }],
+    // One that's called as a site is isn't that site.
+    [['https://a.example', 'chrome-extension://bcdefghijklmnopabcdefghijklmnopa'], { pages: 2, names: [{ site: 'a.example' }, { extension: 'a.example' }], more: 0 }],
   ])('%j', (origins, says) => {
     expect(leavingPages(origins.map((origin) => ({ origin })), name)).toEqual(says);
   });
