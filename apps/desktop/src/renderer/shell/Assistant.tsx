@@ -1034,7 +1034,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
           {view.attachable.filter((t) => !view.attachments.some((a) => a.nodeId === t.nodeId)).length === 0 && (
             <li role="none">
               <span role="menuitem" aria-disabled="true" tabIndex={-1} className={styles.muted}>
-                Every tab here is attached.
+                No other tabs to attach.
               </span>
             </li>
           )}
