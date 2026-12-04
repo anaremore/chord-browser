@@ -198,6 +198,32 @@ describe('adding an extension', () => {
     expect(await work.added).toMatchObject({ ok: true });
   });
 
+  it('its chord is deleted, or has another’s sign-ins by now: the card goes, and nothing’s added (N3)', async () => {
+    const t = chord();
+    const work = await begin(t, 'p-work', 'work');
+    const home = await begin(t, 'default', 'home');
+    const rest = { ...t.state.chords } as Record<string, object>;
+    delete rest['family'];
+    Object.assign(t.state, { chords: rest });
+    t.extensions.adding.chordsChanged();
+    expect([t.card('work') !== null, t.card() !== null]).toEqual([true, true]);
+    t.drawn.length = 0;
+    Object.assign(t.state, { chords: { ...rest, work: { name: 'Work', profileId: 'default' } } });
+    t.extensions.adding.chordsChanged();
+    expect(await work.added).toEqual({ ok: false, error: '', canceled: true });
+    expect([t.drawn, t.folders(), t.toasts]).toEqual([[['Page Helper', null]], ['default/a/1.0_0'], []]);
+    t.extensions.adding.respond('home', t.card()!.id, 'add');
+    expect(await home.added).toMatchObject({ ok: true });
+    // Gone as it was downloaded: no card for it.
+    expect(await (await begin(t, 'p-work', 'home', OTHER)).added).toMatchObject({ canceled: true });
+  });
+
+  it('an icon that isn’t a file’s name is none (N2)', async () => {
+    const t = chord({ ...NOTES, icons: { 16: 3, 32: null, 48: ['x'] } });
+    await begin(t);
+    expect(t.card()!.icon).toBeNull();
+  });
+
   it('two in one window: one card after the other, and an answer is only to the one that’s shown', async () => {
     const t = chord();
     const one = await begin(t, 'default', 'home');
@@ -253,6 +279,7 @@ describe('adding an extension', () => {
 
   it('for two profiles that differ only in case: each its own folder, though neither is in yet (#319)', async () => {
     const t = chord();
+    Object.assign(t.state.chords, { other: { name: 'Other', profileId: 'P-WORK' } });
     await begin(t, 'p-work');
     await begin(t, 'P-WORK', 'home');
     expect(new Set(t.folders().map((f) => f.toLowerCase())).size).toBe(2);
@@ -275,7 +302,10 @@ describe('adding an extension', () => {
     t.version = '2.0';
     const again = await begin(t, 'default', 'home');
     t.state.extensions = { [`default:${ID}`]: was };
-    await (t.extensions as unknown as { host(p: string, create: boolean): { load(path: string, id: string): Promise<unknown> } }).host('default', true).load(was.path, ID);
+    // As the store's change has it looked at: it's back at once, not once you've answered.
+    t.extensions.reconcile();
+    await settled();
+    expect([t.running(), t.card() !== null]).toEqual([['a'], true]);
     t.extensions.adding.respond('home', t.card()!.id, 'add');
     expect(await again.added).toMatchObject({ ok: true });
     expect([t.loads, t.state.extensions[`default:${ID}`]!.version]).toEqual([['a 1.0', 'a 1.0', 'a 2.0'], '2.0']);
@@ -286,12 +316,12 @@ describe('adding an extension', () => {
       disk.folders.clear();
       const t = chord();
       const { added } = await begin(t, 'default', 'home');
-      const back = { id: ID, profileId: 'default', name: 'Page Helper', version, source: 'store', path: '/x/default/back', notifiedVersion: version, pinned: false, installedAt: 1, updatedAt: 1, access: agreedTo(requiredAccess({})) } as InstalledExtension;
-      disk.folders.set('/x/default/back', { version });
+      const back = { id: ID, profileId: 'default', name: 'Page Helper', version, source: 'store', path: `/x/default/${ID}/back`, notifiedVersion: version, pinned: false, installedAt: 1, updatedAt: 1, access: agreedTo(requiredAccess({})) } as InstalledExtension;
+      disk.folders.set(`/x/default/${ID}/back`, { version });
       t.state.extensions = { [`default:${ID}`]: back };
       t.extensions.adding.respond('home', t.card()!.id, 'add');
       expect(await added).toEqual({ ok: true, name: 'Page Helper' });
-      expect([t.state.extensions[`default:${ID}`], t.folders()]).toEqual([back, ['x/default/back']]);
+      expect([t.state.extensions[`default:${ID}`], t.folders()]).toEqual([back, ['default/a/back']]);
     }
   });
 

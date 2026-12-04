@@ -7,8 +7,17 @@ import { join } from 'node:path';
 
 type Messages = Record<string, { message?: unknown; placeholders?: Record<string, { content?: unknown }> }>;
 
-/** A folder's name in `_locales`, and nothing else: `default_locale` is whatever the extension wrote. */
-const isLocale = (name: unknown): name is string => typeof name === 'string' && /^[a-z]{2,3}(_[a-z\d]{2,8})*$/i.test(name);
+/**
+ * A language as its folder in `_locales` is named, which is how Chromium looks for it, whatever letters the manifest has: `en_us` is `en_US`, `zh_hant_tw`
+ * is `zh_Hant_TW`. Null for anything else: `default_locale` is whatever the extension wrote.
+ */
+const folderOf = (locale: unknown): string | null =>
+  typeof locale === 'string' && /^[a-z]{2,3}([-_][a-z\d]{2,8})*$/i.test(locale)
+    ? locale
+        .split(/[-_]/)
+        .map((part, i) => (i === 0 ? part.toLowerCase() : part.length === 4 ? `${part[0]!.toUpperCase()}${part.slice(1).toLowerCase()}` : part.toUpperCase()))
+        .join('_')
+    : null;
 
 const lowered = <T>(record: Record<string, T> | undefined) => new Map(Object.entries(record ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
 
@@ -23,9 +32,10 @@ function messagesIn(dir: string, locale: string): ReturnType<typeof lowered<Mess
 export function packageName(dir: string, manifest: Readonly<Record<string, unknown>>, language: string): string {
   const name = typeof manifest['name'] === 'string' ? manifest['name'] : '';
   if (!name.includes('__MSG_')) return name;
-  const own = language.replaceAll('-', '_').split('_');
+  const own = (folderOf(language) ?? '').split('_');
   const locales = [...own.keys()].map((i) => own.slice(0, own.length - i).join('_'));
-  const catalogs = [...locales, manifest['default_locale']].filter(isLocale).map((locale) => messagesIn(dir, locale));
+  const catalogs = [...locales, folderOf(manifest['default_locale'])].map((locale) => (locale ? messagesIn(dir, locale) : null));
+  // Letters, digits, `_` and `@`: nothing else is a message's name to Chromium.
   return name.replace(/__MSG_([\w@]+)__/g, (whole, key: string) => {
     for (const catalog of catalogs) {
       const entry = catalog?.get(key.toLowerCase());

@@ -10,7 +10,9 @@ export interface AddingDeps {
   /** A normal window that shows this profile, the last used first; else the last used one. Never a private one. */
   windowFor(profileId: string): WindowId | undefined;
   isNormal(windowId: WindowId): boolean;
-  /** The chord's name, if it alone has this profile's sign-ins. */
+  /** Whether any chord has this profile's sign-ins. */
+  hasChord(profileId: string): boolean;
+  /** The chord's name, if it alone has them. */
   chordOf(profileId: string): string | null;
   /** The windows' cards are as `cardFor` says by now. */
   cardsChanged(): void;
@@ -45,6 +47,7 @@ export class AddCards {
   /** Whether to add it. `from`: the window it was asked for in, or none (Settings). Its window closing is a no. */
   ask(extension: Asked, from?: WindowId): Promise<boolean> {
     const { profileId, name, icon, asks } = extension;
+    if (!this.deps.hasChord(profileId)) return Promise.resolve(false);
     const windowId = from !== undefined && this.deps.isNormal(from) ? from : this.deps.windowFor(profileId);
     if (windowId === undefined) return Promise.reject(new Error('Open a Chord window first, so Chord can ask you about it.'));
     const card = { id: this.nextId++, name: extensionName(name, 'this extension'), icon, chord: this.deps.chordOf(profileId), lines: accessLines(asks), lot: isALot(asks) };
@@ -77,6 +80,20 @@ export class AddCards {
   }
 
   windowClosed(windowId: WindowId): void {
-    for (let at = this.waiting.length - 1; at >= 0; at--) if (this.waiting[at]!.windowId === windowId) this.waiting.splice(at, 1)[0]!.answer(false);
+    this.no((waiting) => waiting.windowId === windowId);
+  }
+
+  /** A chord was deleted, or shares another's sign-ins now: what was to be added to it isn't. */
+  chordsChanged(): void {
+    if (this.no(({ extension }) => !this.deps.hasChord(extension.profileId))) this.deps.cardsChanged();
+  }
+
+  private no(which: (waiting: Waiting) => boolean): boolean {
+    const gone = this.waiting.filter(which);
+    for (const waiting of gone) {
+      this.waiting.splice(this.waiting.indexOf(waiting), 1);
+      waiting.answer(false);
+    }
+    return gone.length > 0;
   }
 }

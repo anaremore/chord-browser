@@ -1112,6 +1112,7 @@ export class Browser {
       if (change.patches.some((p) => p.path[0] === 'chords' || (this.player.nodeId !== null && patchTouchesNode(p.path, this.player.nodeId)) || (p.path[0] === 'settings' && (p.path[1] === 'interface' || p.path[1] === 'uiScale')))) this.player.themeChanged();
       this.extensions.sync();
       if (change.patches.some((p) => p.path[0] === 'extensions')) this.extensions.reconcile();
+      if (change.patches.some((p) => p.path[0] === 'chords')) this.extensions.adding.chordsChanged();
       // Pictures of tabs that were closed, archived or unpinned go; turning previews off takes them all.
       // "Keep recent screenshots" turned off: the kept ones go.
       if (!change.state.settings.keepScreenshots && change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'keepScreenshots')) void this.options.screenshots.forgetAll();

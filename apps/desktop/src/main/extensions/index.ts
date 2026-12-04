@@ -169,7 +169,7 @@ const folderHasRulesets = (dir: string): boolean => {
 function manifestIcon(dir: string, manifest: ManifestShape, px: number): string | null {
   const icons = Object.entries(manifest.icons ?? {})
     .map(([s, path]) => [Number(s), path] as const)
-    .filter(([s]) => Number.isFinite(s))
+    .filter((icon): icon is [number, string] => Number.isFinite(icon[0]) && typeof icon[1] === 'string')
     .sort((a, b) => a[0] - b[0]);
   const pick = icons.find(([s]) => s >= px) ?? icons.at(-1);
   if (!pick) return null;
@@ -266,6 +266,7 @@ export class Extensions {
     this.adding = new AddCards({
       windowFor: (profileId) => this.windowOfProfile(profileId),
       isNormal: (windowId) => deps.windowById(windowId)?.isPrivate === false,
+      hasChord: (profileId) => this.hasChord(profileId),
       chordOf: (profileId) => {
         const chords = Object.values(deps.state().chords).filter((c) => c.profileId === profileId);
         return chords.length === 1 ? chords[0]!.name : null;
@@ -592,6 +593,10 @@ export class Extensions {
   }
 
   /** A normal window that shows a chord of this profile, the last used first; else the last used one. */
+  private hasChord(profileId: string): boolean {
+    return Object.values(this.deps.state().chords).some((c) => c.profileId === profileId);
+  }
+
   private windowOfProfile(profileId: string): WindowId | undefined {
     const { windows, chords } = this.deps.state();
     const last = this.deps.lastWindow();
@@ -900,11 +905,7 @@ export class Extensions {
       throw new Error(storeSaid(info?.status));
     }
     const path = await this.unpackFromStore(profileId, id, info.version, await this.deps.webStore.download(info), info.sha256);
-    try {
-      return await this.addUnpacked(profileId, id, info.version, path, windowId);
-    } finally {
-      this.unpacking.delete(path);
-    }
+    return this.addUnpacked(profileId, id, info.version, path, windowId);
   }
 
   /** You're asked, with nothing of it loaded yet. Then it's in, agreed to with what the card showed. */
@@ -970,13 +971,15 @@ export class Extensions {
     } catch (error) {
       // The worker removes what it wrote; if it died partway, this does.
       await this.removeFolder(path);
-      this.unpacking.delete(path);
       throw error;
+    } finally {
+      // From here on it's on the disk, and so taken (extensionFolder).
+      this.unpacking.delete(path);
     }
     return path;
   }
 
-  /** Folders an unpack is writing now, or that are unpacked and not yet in: each caller of `unpackFromStore` takes its own out. */
+  /** Folders an unpack is writing now. */
   private readonly unpacking = new Set<string>();
 
   /**
@@ -1305,7 +1308,7 @@ export class Extensions {
   /** Update one extension. */
   private async updateFromStore(e: InstalledExtension, version: string, crx: Buffer, sha256: string | null, allowed: ExtensionAccess | null = null): Promise<UpdateOutcome> {
     const path = await this.unpackFromStore(e.profileId, e.id, version, crx, sha256);
-    const came = await this.turns.run(extensionKey(e.profileId, e.id), () => this.putUpdateIn(e, version, path, allowed)).finally(() => this.unpacking.delete(path));
+    const came = await this.turns.run(extensionKey(e.profileId, e.id), () => this.putUpdateIn(e, version, path, allowed));
     if (typeof came === 'string') return came;
     await this.finishInstall(came);
     return 'in';
@@ -1448,7 +1451,7 @@ export class Extensions {
     if (this.starting) return;
     for (const e of Object.values(this.deps.state().extensions)) {
       const key = extensionKey(e.profileId, e.id);
-      if (this.unloadable.has(key) || this.comingBack.has(key) || this.loading.has(key) || this.installing.has(key) || this.updating.has(key)) continue;
+      if (this.unloadable.has(key) || this.comingBack.has(key) || this.loading.has(key) || this.updating.has(key)) continue;
       if (this.host(e.profileId, true)!.get(e.id)) continue;
       this.loading.add(key);
       void this.turns.run(key, () => this.loadInstalled(key)).finally(() => {

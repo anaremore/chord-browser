@@ -26,6 +26,8 @@ it.each<[string, Record<string, unknown>, string, string]>([
   ['its language', { name: '__MSG_name__', default_locale: 'en' }, 'pt-PT', 'Recortes de Portugal'],
   ['its default, with the key’s letters written otherwise', { name: '__MSG_NAME__', default_locale: 'en' }, 'fr', 'Note Clipper'],
   ['its default, for what its language hasn’t', { name: '__MSG_only__', default_locale: 'en' }, 'pt-BR', 'Only here'],
+  ['its default, in other letters than its folder', { name: '__MSG_name__', default_locale: 'PT-br' }, 'fr', 'Recortes'],
+  ['a name with a dash is none to Chromium', { name: '__MSG_na-me__', default_locale: 'en' }, 'en', '__MSG_na-me__'],
   ['messages that can’t be read', { name: '__MSG_name__', default_locale: 'en' }, 'de', 'Note Clipper'],
   ['more than the one', { name: '__MSG_name__: __MSG_only__', default_locale: 'en' }, 'en', 'Note Clipper: Only here'],
   ['with places in it', { name: '__MSG_of__', default_locale: 'en' }, 'en', 'Clipper for you, '],
