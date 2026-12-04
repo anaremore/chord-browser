@@ -396,8 +396,16 @@ test('its own window: each question is Chord’s card; with changes, closing it,
     // An extension's own `windows.remove` is a close like yours.
     page = await ownWindow(app, shell);
     await edit(page);
-    await page.evaluate(() => { const { chrome } = globalThis as unknown as { chrome: { windows: { getCurrent(): Promise<{ id: number }>; remove(id: number): Promise<void> } } }; void chrome.windows.getCurrent().then((w) => chrome.windows.remove(w.id)); });
-    await kept();
+    interface Windows {
+      chrome: { windows: { getCurrent(): Promise<{ id: number }>; getAll(): Promise<{ id: number }[]>; remove(id: number): Promise<void> } };
+    }
+    const own = await page.evaluate(async () => (await (globalThis as unknown as Windows).chrome.windows.getCurrent()).id);
+    // Kept, it's still there for its extension, which can ask again (#849).
+    for (let i = 0; i < 2; i++) {
+      await page.evaluate((id) => void (globalThis as unknown as Windows).chrome.windows.remove(id), own);
+      await kept();
+      expect(await page.evaluate(async () => (await (globalThis as unknown as Windows).chrome.windows.getAll()).map(({ id }) => id))).toContain(own);
+    }
 
     // Quit, and Leave.
     await app.evaluate(({ app: chord }) => void setTimeout(() => chord.quit(), 0));
