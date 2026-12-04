@@ -985,7 +985,7 @@ Then, in the same place:
 
 **Which model suits a computer.** Words as you talk with four processors or more and 8 GB of memory or more; on a Mac, with 16 GB or more, until an 8 GB one has been measured, and not with an Intel processor. The other one elsewhere. It's what Chord suggests, not a limit. You never choose a model by its name, and one you chose is never swapped for the other: while it isn't here, there's none, and the microphone asks, as the first time.
 
-**A computer that falls behind** with words as you talk is told *This computer is too slow to show words as you talk.*, with **Write when I stop instead**.
+**A computer that falls behind** with words as you talk (three steps running that take longer than they last, one that takes three times as long, or words ten seconds behind for whatever reason) is told *This computer is too slow to show words as you talk.*, with **Write when I stop instead**.
 
 **Settings → Assistant → Dictation.** Two rows, a radio group:
 
