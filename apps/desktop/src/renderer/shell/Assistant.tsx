@@ -1213,20 +1213,25 @@ function Setup({ view, windowId, introduced = false }: { view: AssistantView; wi
           if (p.provider === 'ollama') return <OllamaSetup key={p.provider} view={view} windowId={windowId} models={p.models} />;
           const name = p.wsl ? `${ASSISTANT_PROVIDER_NAMES[p.provider]} in WSL (${p.wsl})` : ASSISTANT_PROVIDER_NAMES[p.provider];
           const ready = p.installed && p.signedIn;
+          const inWsl = !p.installed && view.lookingInWsl.includes(p.provider);
+          // Until it's been looked for, nothing is said of it or offered (#881).
+          const looking = p.looking || inWsl;
           return (
             <li key={p.provider} className={styles.provider}>
               <div className={styles.providerText}>
                 <span className={styles.providerName}>{name}</span>
                 <span className={styles.muted}>
-                  {!p.installed
-                    ? view.lookingInWsl.includes(p.provider)
+                  {looking
+                    ? inWsl
                       ? 'Looking in WSL…'
-                      : 'Not installed'
-                    : `Installed ${p.version ?? ''}${p.signedIn ? ' · Signed in' : ''}${p.billing === 'api-key' ? ' · Using your API key' : ''}${p.tooOld ? ' · Needs an update' : ''}`}
+                      : 'Looking…'
+                    : !p.installed
+                      ? 'Not installed'
+                      : `Installed ${p.version ?? ''}${p.signedIn ? ' · Signed in' : ''}${p.billing === 'api-key' ? ' · Using your API key' : ''}${p.tooOld ? ' · Needs an update' : ''}`}
                 </span>
               </div>
               {/* Too old to say whether it's signed in: updating comes first. */}
-              {!p.installed || p.signedIn === null ? (
+              {looking ? null : !p.installed || p.signedIn === null ? (
                 <button
                   type="button"
                   className={styles.quiet}
