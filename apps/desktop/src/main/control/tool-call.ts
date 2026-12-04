@@ -95,9 +95,9 @@ function warnedWhy(call: Call, node: TabNode): string | null {
   return call.went?.() ? CONTROL_REFUSALS.warnedAfter : CONTROL_REFUSALS.warned;
 }
 
-/** What the user said or did about it stands, whatever came of the page. */
+/** What the user said or did about it stands, whatever came of the page. (Sends dropped as they didn't answer aren't: that says to do the step again.) */
 const THEIRS = new Set<string>([ACT_REFUSALS.sendsDenied, ACT_REFUSALS.sharedPaused]);
-const isTheirs = (why: string): boolean => why.startsWith('The user ') || THEIRS.has(why);
+const isTheirs = (why: string): boolean => (why.startsWith('The user ') && why !== ACT_REFUSALS.sendsDropped) || THEIRS.has(why);
 
 /**
  * The answer, if the warning came up during the call: its page was closed then, at any of a tool's waits, and each has its

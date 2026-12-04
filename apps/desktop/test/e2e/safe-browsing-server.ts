@@ -27,10 +27,10 @@ export interface FakeSafeBrowsing {
   requests: SafeBrowsingRequest[];
   /** Put an expression ("host/path") on a list, before Chord downloads the lists. */
   flag(expression: string, threat: number): void;
-  /** How long hashes.search takes to answer (ms). */
-  searchMs: number;
-  /** Its answers wait for this, if there is one. */
+  /** hashes.search' answers wait for this, if there is one. */
   held: Promise<void> | null;
+  /** How often hashes.search has answered. */
+  answers: number;
   close(): Promise<void>;
 }
 
@@ -69,13 +69,13 @@ export async function startSafeBrowsingServer({ noise = 0 }: { noise?: number } 
       body = encodeBatchGet(url.searchParams.getAll('names').map(list));
     } else if (url.pathname === '/v5/hashes:search') {
       if (fake.held) await fake.held;
-      if (fake.searchMs) await new Promise((r) => setTimeout(r, fake.searchMs));
       const asked = new Set(url.searchParams.getAll('hashPrefixes').map((p) => Buffer.from(p, 'base64').readUInt32BE(0)));
       const fullHashes = [...threats]
         .map(([hex, threat]) => ({ hash: Buffer.from(hex, 'hex'), threat }))
         .filter(({ hash }) => asked.has(prefixOf(hash)))
         .map(({ hash, threat }) => ({ fullHash: hash, details: [{ threatType: threat, attributes: [] }] }));
       body = encodeSearch({ fullHashes, cacheDurationMs: 300_000 });
+      fake.answers++;
     }
     if (!body) {
       res.writeHead(404);
@@ -87,8 +87,8 @@ export async function startSafeBrowsingServer({ noise = 0 }: { noise?: number } 
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const fake: FakeSafeBrowsing = {
-    searchMs: 0,
     held: null,
+    answers: 0,
     origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     requests,
     flag: (expression, threat) => threats.set(createHash('sha256').update(expression).digest('hex'), threat),

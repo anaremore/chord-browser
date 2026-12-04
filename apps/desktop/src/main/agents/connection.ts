@@ -227,9 +227,9 @@ export function agentConnection(hello: Omit<AgentHello, 'token'>, send: Send, de
         // Its own address allowed for its first load only: whether that came or not, never after (the final pass).
         if (why) forgetFirstLoad(contents, url);
         if (signal.aborted) return refused('stopped');
-        // Safe Browsing flagged it as it loaded, and closed it: the tab stays, with the warning. Nothing is said of a site the user keeps private.
+        // Safe Browsing flagged it as it loaded, and closed it: the tab stays, with the warning. Its load may have gone in (an address that deletes or signs out). Nothing is said of a site the user keeps private.
         const threat = deps.browser.store.state.live?.[nodeId]?.threat;
-        if (threat) return [url, threat.url].some((u) => isNeverReadable(u, neverSites())) ? closeNever(nodeId) : refused('warned');
+        if (threat) return [url, threat.url].some((u) => isNeverReadable(u, neverSites())) ? closeNever(nodeId) : refused('warnedAfter');
         if (contents.isDestroyed()) return { text: 'That tab closed while it loaded.', isError: true };
         // Its hold couldn't be finished, or its page never came (round 4 and the final pass of #112): never a tab that
         // would send unheld, nor a blank one reported as opened. The blank tab goes.
