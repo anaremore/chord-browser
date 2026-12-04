@@ -117,12 +117,22 @@ All of these, or it's told *no* with no card. Chrome gives an error for the firs
 6. **You haven't said *Not now* twice to the same list** since Chord started.
 7. **It's Manifest V3.** A V2 extension's asks stay refused, as today.
 
-What it already has is a yes at once, with no card, as in Chrome.
+What it already has is a yes at once, with no card and no click, as in Chrome.
+
+**What there's nothing to say of has no card either,** as `alarms`, `idle`, or `webNavigation` beside `tabs`. An install and an update say nothing of these, so a
+card for them would be empty. It needs the same click and the same page, and is given the same way.
+
+**A click is used up** by the first ask it could have been for, whatever comes of that. One made while the card is up is never for the next card: it goes with it. So
+a double click can't bring a second card after *Not now*.
+
+**Only *Not now* counts towards the two.** A card that went with its page doesn't, and *Allow* starts them again.
+
+**A site's path counts for nothing,** as in Chrome, whose own example asks for `https://www.google.com/`. What's read, shown and given is the whole site.
 
 The card belongs to what asked. It goes, as a no, when that page closes, goes elsewhere or is no longer the one shown, the window closes, the
 extension is removed, or after 5 minutes. If its worker asked, the card doesn't go because the worker is stopped for being idle.
 
-**Its buttons are dead for 500 ms,** and that time starts again at every click or key in that window while they are. So someone clicking or
+**Its buttons are dead for 500 ms,** and that time starts again at every click or key in that window while they are, and whenever the card moves. Main counts it, whatever the card's own page says. So someone clicking or
 typing fast never hits one.
 
 **Limits:** a keyboard shortcut, and a click in a website where its content script runs, don't count as a click on the extension. Chrome counts
