@@ -156,6 +156,8 @@ interface ThreadState extends DuetChat {
   delivering: symbol | null;
   /** A message is on its way to being answered, its reply not showing yet: the next one waits its turn. */
   sending: boolean;
+  /** Stop was pressed while a message was on its way: it goes to no app, and is in the chat to Retry. */
+  stoppedOnItsWay: boolean;
   /** The page Chord itself may read on in, with no card of its own for each part (a local model's long pages: S21). */
   readingOn: { nodeId: NodeId; url: string } | null;
   streaming: AssistantMessage | null;
@@ -596,6 +598,7 @@ export class AssistantService {
       box: new Map(),
       delivering: null,
       sending: false,
+      stoppedOnItsWay: false,
       readingOn: null,
       // The chat is the agent; its cards are approval messages in the chat.
       control: new ControlAgent(`duet:${randomUUID()}`, (card, signal) => this.showCard(state, card, signal)),
@@ -1105,7 +1108,8 @@ export class AssistantService {
       note: state.thread ? null : this.newNote(state),
       threads: this.recent.get(chordId) ?? [],
       messages: state.streaming ? [...state.messages.filter((m) => m.id !== state.streaming!.id), state.streaming] : state.messages,
-      busy: Boolean(state.streaming),
+      // A message on its way too: Send and Retry would do nothing then.
+      busy: Boolean(state.streaming || state.sending),
       startedAt: state.startedAt,
       loading: state.loading,
       queue: state.queue,
@@ -1464,6 +1468,7 @@ export class AssistantService {
         this.endActing(state, null);
         // Through the gate: a tool call in flight answers at once, and its card goes. The next message lets it go on.
         state.control.stop();
+        if (state.sending) state.stoppedOnItsWay = true;
         this.stopTurn(state);
         return;
       case 'reuseImages': {
@@ -1678,6 +1683,8 @@ export class AssistantService {
     // Before anything is waited for: another app picked meanwhile finds it so.
     if (provider === 'ollama') state.local = state.messages.some((m) => m.body.role === 'user' && !m.body.local) ? 'part' : 'all';
     state.sending = true;
+    state.stoppedOnItsWay = false;
+    this.schedulePush();
     // It's off again as the reply shows (begin); here, only if it never got that far.
     await this.begin(windowId, state, provider, trimmed, pending, reuse, reuseImages, tab).catch((error: unknown) => {
       if (!state.streaming) state.sending = false;
@@ -1763,6 +1770,7 @@ export class AssistantService {
     state.sending = false;
     state.startedAt = Date.now();
     this.schedulePush();
+    if (state.stoppedOnItsWay) return this.finishTurn(state, { status: 'interrupted' });
     await this.deliver(state, sent, pending);
   }
 
@@ -2115,15 +2123,16 @@ export class AssistantService {
       if (live) this.touch(state.thread.id, live);
     }
     this.schedulePush();
-    // After a failed reply they wait, as they are (#786): for Retry, Send, or the next message.
-    if (outcome.status !== 'error' && state.windowId) void this.sendNext(state, state.windowId);
+    // Only a reply that's done sends the next (#786). After one that failed or was cut off (another model, another chat,
+    // something turned off) they wait, as they are: for Retry, Send, or the next message.
+    if (outcome.status === 'done' && state.windowId) void this.sendNext(state, state.windowId);
   }
 
   /** The first message waiting goes, if one can now; else it stays where it is, shown as waiting. */
   private async sendNext(state: ThreadState, windowId: WindowId): Promise<void> {
     // Quitting: what's queued isn't sent, to a provider that's never started (#684).
     if (this.quitting || state.streaming || state.sending || state.queue.length === 0) return;
-    if (state.thread?.newer || this.gone.has(state.thread?.id ?? '') || this.settings.offChords.includes(state.chordId)) return;
+    if (!this.settings.enabled || state.thread?.newer || this.gone.has(state.thread?.id ?? '') || this.settings.offChords.includes(state.chordId)) return;
     const next = state.queue.shift()!;
     const with_ = state.queuedWith.shift() ?? [];
     const tab = state.queuedTab.shift() ?? null;

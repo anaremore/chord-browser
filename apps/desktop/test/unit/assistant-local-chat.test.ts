@@ -283,7 +283,7 @@ describe('a cloud app picked in a chat that was on this computer', () => {
     expect(await t.view()).toMatchObject({ thread: { id: t.local, provider: 'ollama' }, draft: `I moved from ${SECRET} today` });
   });
 
-  it('a queued message goes to the model it was for, in its own chat', async () => {
+  it('a queued message waits in its own chat, and goes to the model it was for when you send it there', async () => {
     const t = await localChat();
     await t.act({ do: 'send', text: 'First' });
     await settle();
@@ -292,7 +292,11 @@ describe('a cloud app picked in a chat that was on this computer', () => {
     await t.act(pickClaude);
     await settle();
     expect(await t.view()).toMatchObject({ thread: { id: null }, queue: [], busy: false });
-    await vi.waitFor(() => expect(t.of('ollama').flatMap((s) => s.sent).join('\n')).toContain(`Second, ${SECRET}`));
+    await t.act({ do: 'open', threadId: t.local });
+    expect(await t.view()).toMatchObject({ queue: [`Second, ${SECRET}`], busy: false });
+    await t.act({ do: 'sendWaiting', threadId: t.local });
+    await settle();
+    expect(t.of('ollama').flatMap((s) => s.sent).join('\n')).toContain(`Second, ${SECRET}`);
     expect(t.cloud()).toBe('');
   });
 
@@ -913,6 +917,125 @@ describe('messages waiting behind a reply (#786)', () => {
     expect(t.given()).toBe(1);
     t.store.dispatch({ t: 'settings.set', settings: { assistant: { offChords: [] } } });
     expect((await t.view()).queue).toEqual(['One', 'Two']);
+  });
+
+  /** Each thing that cuts a reply off but Stop, which empties the wait. */
+  const cuts: [string, (t: Awaited<ReturnType<typeof waiting>>) => unknown][] = [
+    ['you pick another model', (t) => t.act({ do: 'model', provider: 'claude', model: 'sonnet' })],
+    ['you pick another app', (t) => t.act({ do: 'model', provider: 'codex', model: null })],
+    ['you start a new chat', (t) => t.act({ do: 'new' })],
+    ['acting is turned on or off', (t) => t.store.dispatch({ t: 'settings.set', settings: { assistant: { acting: !t.store.state.settings.assistant.acting } } })],
+    ['it’s set to read nothing', (t) => t.store.dispatch({ t: 'settings.set', settings: { assistant: { readsNothing: true } } })],
+  ];
+
+  it.each(cuts)('%s while a reply streams, with messages waiting: only a reply that’s done sends the next, so they wait', async (_what, cut) => {
+    const t = await waiting('claude', 'One', 'Two');
+    const id = (await t.view()).thread!.id!;
+    await cut(t);
+    await moment();
+    await t.act({ do: 'open', threadId: id });
+    await moment();
+    expect(made.flatMap((s) => (s as Fake).sent)).toHaveLength(1);
+    expect(await t.view()).toMatchObject({ busy: false, queue: ['One', 'Two'] });
+    expect(await t.yours()).toEqual(['Ask']);
+  });
+
+  it('a cloud app picked in a local chat with words waiting: they go to no cloud app by themselves, and wait where they were written', async () => {
+    const t = await waiting('ollama', `Mind ${SECRET}`);
+    const id = (await t.view()).thread!.id!;
+    await t.act(pickClaude);
+    await moment();
+    expect(t.of('claude')).toEqual([]);
+    expect(await t.view()).toMatchObject({ busy: false, queue: [] });
+    await t.act({ do: 'open', threadId: id });
+    await moment();
+    expect(t.cloud()).toBe('');
+    expect(t.given()).toBe(1);
+    expect(await t.view()).toMatchObject({ busy: false, queue: [`Mind ${SECRET}`] });
+  });
+
+  it('models on this computer are turned off while one answers: what waits stays, also as they’re turned on again', async () => {
+    const t = await waiting('ollama', 'One');
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { localModels: false } } });
+    await moment();
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { localModels: true } } });
+    await moment();
+    expect(await t.view()).toMatchObject({ busy: false, queue: ['One'] });
+    expect(t.given()).toBe(1);
+  });
+
+  it('the assistant is turned off while a reply streams: when it’s done nothing waiting goes', async () => {
+    const t = await waiting('claude', 'One');
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { enabled: false } } });
+    t.say('claude', 'Yes.');
+    await moment();
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { enabled: true } } });
+    await moment();
+    expect(t.given()).toBe(1);
+    expect(await t.view()).toMatchObject({ busy: false, queue: ['One'] });
+  });
+
+  /** The next save of a message of yours is held until `go`: it's on its way meanwhile. */
+  function heldOnItsWay(app: { service: object }) {
+    const persistence = (app.service as unknown as { persistence: { assistant(op: { op: string; message?: AssistantMessage }): Promise<unknown> } }).persistence;
+    const was = persistence.assistant;
+    let go: () => void = () => undefined;
+    const gate = new Promise<void>((ok) => (go = ok));
+    persistence.assistant = async (op) => {
+      if (op.op === 'saveMessage' && op.message!.body.role === 'user') await gate;
+      return was(op);
+    };
+    return () => go();
+  }
+  /** A message on its way, held there: the first of a new chat, or one that was waiting. */
+  const onItsWay: [string, (provider: AssistantProvider) => Promise<{ t: Awaited<ReturnType<typeof waiting>>; go: () => void; sending: Promise<void>; before: number; text: string }>][] = [
+    [
+      'typed',
+      async (provider) => {
+        const t = await waiting(provider);
+        await t.answer(provider, 'Yes.');
+        const go = heldOnItsWay(t);
+        const sending = t.act({ do: 'send', text: 'On its way' });
+        await moment();
+        return { t, go, sending, before: 1, text: 'On its way' };
+      },
+    ],
+    [
+      'one that was waiting',
+      async (provider) => {
+        const t = await waiting(provider, 'One', 'Two');
+        await t.fail();
+        const go = heldOnItsWay(t);
+        const sending = t.act({ do: 'sendWaiting', threadId: (await t.view()).chat });
+        await moment();
+        return { t, go, sending, before: 1, text: 'One' };
+      },
+    ],
+  ];
+
+  it.each(onItsWay)('while a message is on its way (%s) the panel is busy: Send and Retry aren’t offered', async (_what, hold) => {
+    const { t, go, sending } = await hold('claude');
+    expect(await t.view()).toMatchObject({ busy: true });
+    go();
+    await sending;
+    await settle();
+    expect(await t.view()).toMatchObject({ busy: true });
+  });
+
+  it.each(providers.flatMap((provider) => onItsWay.map(([what, hold]) => [provider, what, hold] as const)))('%s: Stop while a message is on its way (%s): no app is given it, it’s in the chat with Retry, and nothing waits', async (provider, _what, hold) => {
+    const { t, go, sending, before, text } = await hold(provider);
+    await t.act({ do: 'stop' });
+    go();
+    await sending;
+    await settle();
+    expect(t.given()).toBe(before);
+    const view = await t.view();
+    expect(view).toMatchObject({ busy: false, queue: [] });
+    expect(view.messages.slice(-2).map((m) => [m.body.role, m.body.role === 'user' ? m.body.text : m.body.role === 'assistant' ? m.body.status : ''])).toEqual([['user', text], ['assistant', 'interrupted']]);
+    // Retry asks it, as for any reply you stopped.
+    await t.act({ do: 'retry' });
+    await settle();
+    expect(t.given()).toBe(before + 1);
   });
 
   it.each(['after a reply failed', 'behind a reply under way'])('Chord quits with messages waiting %s: none is sent, and their words are in that chat’s box, before what you’d typed', async (when) => {
