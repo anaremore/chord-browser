@@ -149,6 +149,8 @@ export function restoreExtensions(saved: readonly InstalledExtension[] | undefin
       path: e.path,
       notifiedVersion: typeof e.notifiedVersion === 'string' ? e.notifiedVersion : null,
       ...restoreRulesets(e.rulesets),
+      // Read and checked as it came out of the database (savedAgreement, which needs the Public Suffix List's module: not here).
+      ...(e.access ? { access: e.access } : {}),
       pinned: e.pinned !== false,
       installedAt: Number.isFinite(e.installedAt) ? e.installedAt : 0,
       updatedAt: Number.isFinite(e.updatedAt) ? e.updatedAt : 0,

@@ -74,6 +74,31 @@ describe('a write chord-data refused', () => {
     expect(trouble).toEqual([true, false]);
   });
 
+  it('written: only once it’s on the disk, so what it took the place of can be deleted', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { persistence } = await Persistence.open('/profile/chord.db');
+    let full = 1;
+    child.answer = () => (full-- > 0 ? FULL : { ok: true });
+    applied(persistence);
+    expect(await persistence.written()).toBe(false);
+    expect(await persistence.written()).toBe(true);
+    expect([child.writes.length, await persistence.written()]).toEqual([2, true]);
+    await persistence.close();
+    expect(await persistence.written()).toBe(false);
+  });
+
+  it('written: not if the database refused it for good', async () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { persistence } = await Persistence.open('/profile/chord.db');
+    child.answer = () => ({ ok: false, error: 'CHECK constraint failed' });
+    applied(persistence);
+    expect(await persistence.written()).toBe(false);
+    child.answer = () => ({ ok: true });
+    applied(persistence);
+    expect(await persistence.written()).toBe(true);
+    said.mockRestore();
+  });
+
   it('for what’s in it (it would fail for ever): dropped and reported, as before', async () => {
     const { persistence } = await Persistence.open('/profile/chord.db');
     child.answer = () => ({ ok: false, error: 'Error: NOT NULL constraint failed', passing: false });

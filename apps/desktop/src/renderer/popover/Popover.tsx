@@ -57,6 +57,7 @@ import { installingLabel, megabytes, PLAYER_FAILURES } from '../shared/player';
 import { chordStyle, useRootColorScheme } from '../shared/theme';
 import { api } from './api';
 import { EffectsCard } from './EffectsCard';
+import { ExtensionUpdateCard } from './ExtensionUpdateCard';
 import styles from './Popover.module.css';
 import { PromptKeys } from './prompt-keys';
 
@@ -1356,6 +1357,7 @@ const cardsShown = (state: PopoverState): string =>
     state.agentCard?.id,
     state.permission?.id,
     state.appLink?.id,
+    state.extensionUpdate?.id,
     state.share?.id,
     // Without its *Remember* it's shorter, and what's under it moves up.
     state.auth && [state.auth.id, state.auth.remember === null],
@@ -1426,7 +1428,7 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
   const menu = menuOnly ? state.passwordMenu : null;
   const hasCards = menuOnly
     ? Boolean(menu)
-    : Boolean(state.find || state.agentCard || state.permission || state.appLink || state.share || state.auth || state.passkey || state.passwordsUnlock || state.passwordSave || state.safeBrowsingOffer || state.drm || state.effects);
+    : Boolean(state.find || state.agentCard || state.permission || state.appLink || state.extensionUpdate || state.share || state.auth || state.passkey || state.passwordsUnlock || state.passwordSave || state.safeBrowsingOffer || state.drm || state.effects);
 
   // Main fits the view to the cards; with none, the view hides.
   useLayoutEffect(() => {
@@ -1479,6 +1481,7 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
         ))}
       {state.permission && <PermissionCard key={`permission:${state.permission.id}`} prompt={state.permission} />}
       {state.appLink && <AppLinkCard key={`appLink:${state.appLink.id}`} prompt={state.appLink} />}
+      {state.extensionUpdate && <ExtensionUpdateCard key={`extension:${state.extensionUpdate.id}`} card={state.extensionUpdate} />}
       {state.share && <ShareCard key={`share:${state.share.id}`} prompt={state.share} appearance={appearance} platform={info.platform} />}
       {state.auth && <AuthCard key={`auth:${state.auth.id}`} prompt={state.auth} />}
       {state.passkey && <PasskeyCard key={`passkey:${state.passkey.id}`} prompt={state.passkey} />}
