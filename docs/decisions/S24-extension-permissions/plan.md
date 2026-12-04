@@ -114,7 +114,7 @@ All of these, or it's told *no* with no card. Chrome gives an error for the firs
    page framed in a website, or in another extension's page, is refused, since the click could have been meant for what's around it.
 4. **Nothing of it runs:** it's not being added, updated or loaded. An update that's held is at rest, and doesn't count.
 5. **It has no other card up anywhere,** and no other extension's card is up in that window.
-6. **You haven't said *Not now* twice to the same list** since Chord started.
+6. **You haven't said *Not now* twice to a card that says the same** since Chord started, however it was asked for.
 7. **It's Manifest V3.** A V2 extension's asks stay refused, as today.
 
 What it already has is a yes at once, with no card and no click, as in Chrome.
@@ -126,6 +126,8 @@ card for them would be empty. It needs the same click and the same page, and is 
 a double click can't bring a second card after *Not now*.
 
 **Only *Not now* counts towards the two.** A card that went with its page doesn't, and *Allow* starts them again.
+
+**A site that another one in the ask covers is left out.** It gives nothing more, and the card doesn't name it.
 
 **A site's path counts for nothing,** as in Chrome, whose own example asks for `https://www.google.com/`. What's read, shown and given is the whole site.
 

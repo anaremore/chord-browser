@@ -31,14 +31,16 @@ says less than it gives, a yes that gives more than the card said, or one that c
 
 | | What could go wrong | What stops it | Test |
 | --- | --- | --- | --- |
-| B1 | A click, a double click or Enter meant for the page lands on the card as it appears | Its buttons do nothing for 500 ms, and that time starts again at every click or key in that window while they're dead. It never takes the focus by itself, and Enter outside it isn't its | unit; E2E: clicks and Enter right as it comes, and for a second after |
+| B1 | A click, a double click or Enter meant for the page lands on the card as it appears | Its buttons do nothing for 500 ms, and that time starts again at every click or key in that window while they're dead, a press on the card's own buttons too. It never takes the focus by itself, and Enter outside it isn't its | unit; E2E: clicks and Enter right as it comes, and for a second after |
 | B2 | The popup is moved or sized under the pointer so that a double click lands on *Allow* | As B1, and the 500 ms start again if the card moves | E2E |
 | B3 | The extension draws a card that looks like Chord's, or over it | The card is a view of Chord's own above the popup. A fake one gives nothing. The popup can't grow over it | E2E: the popup at its full size, the card on top |
 | B4 | The page is fullscreen, and the card is missed or faked | It waits until that ends, or goes after its 5 minutes | E2E |
 | B5 | Two asks, and *Allow* answers the other one | The card has an ID, and its exact list is kept in main. The renderer sends the ID and the choice, never a list | unit, sim |
 | B6 | The page changes what it asked for after the card is up | The list is copied as it comes, and is what's written. Nothing is read from the page again | unit |
 | B7 | The extension updates while the card is up, and the yes goes to another version | One queue for each extension. No update starts while its card is up, and no card while it updates. The yes names the version it was for | sim |
-| B8 | Worn down: it asks at every click until you give in | One card for each click of yours, and none by itself. *Allow* isn't highlighted when it's a lot. After two *Not now* to the same list, it's refused without a card until Chord starts again | unit; E2E: ten asks with one click, and a third after two *Not now* |
+| B8 | Worn down: it asks at every click until you give in | One card for each click of yours, and none by itself. *Allow* isn't highlighted when it's a lot. After two *Not now* to the same lines, it's refused without a card until Chord starts again. What else it asked for that the card doesn't show makes no other card | unit; E2E: ten asks with one click, and a third after two *Not now* |
+| B7a | What the card left out, as the extension had it already, comes in unsaid: it gives that up while the card is up | What's to be given and said is worked out again before the answer, from what it holds then. If either isn't the same, it's a no | unit, simulation |
+| B7b | The card can't be shown, and whoever asked waits for nothing | It's a no at once, with no timer left | unit |
 | B9 | It holds its own features back until you allow everything | A stated limit, as in Chrome. The card says what *everything* is | none |
 
 ## C. The card says less than it gives
