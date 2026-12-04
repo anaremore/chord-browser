@@ -567,12 +567,10 @@ export class AssistantService {
   }
 
   private chats = 0;
-  /** What each chat's draft is kept by, by its running name (`chatIn`), also once it isn't in memory any more. */
-  private readonly keyOf = new Map<string, string>();
 
   private blank(chordId: string, thread: AssistantThread | null): ThreadState {
     const name = String(++this.chats);
-    this.keyOf.set(name, thread?.id ?? `fresh:${chordId}`);
+    this.drafts.called(name, thread?.id ?? `fresh:${chordId}`);
     const state: ThreadState = {
       name,
       chordId,
@@ -1615,7 +1613,7 @@ export class AssistantService {
    * False: there was no room for all of them.
    */
   dictated(chat: string, words: LateWords): boolean {
-    const key = this.keyOf.get(chat);
+    const key = this.drafts.keyOf(chat);
     if (!key || this.gone.has(key)) return true;
     const all = this.drafts.dictated(key, words);
     void this.savePanel();
@@ -1724,7 +1722,6 @@ export class AssistantService {
       const name = this.newName(state.chordId);
       this.became.set(name, thread.id);
       this.was.set(thread.id, name);
-      this.keyOf.set(state.name, thread.id);
       this.named.set(state.chordId, (this.named.get(state.chordId) ?? 0) + 1);
       // Text that wasn't the message (a suggestion was pressed, say) is still this chat's.
       if (this.drafts.moved(`fresh:${state.chordId}`, thread.id)) void this.savePanel();
@@ -2668,7 +2665,6 @@ export class AssistantService {
     }
     for (const id of [...this.live.keys()]) this.end(id);
     // What's still being written down is nobody's any more.
-    this.keyOf.clear();
     this.showing.clear();
     const removed = (await this.persistence.assistant({ op: 'deleteAll' }).catch(() => ({ removed: [] }))).removed ?? [];
     this.leaveChats(removed);

@@ -1551,8 +1551,13 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
     await app.act({ do: 'send', text: 'Two', threadId: (await app.view()).chat });
     await settle();
     says(c, 'five');
-    // (What came just before that is still the box's to hear.)
-    expect(await app.view()).toMatchObject({ thread: { id: expect.any(String) as string }, draft: 'five', late: [{ text: 'four' }, { text: 'five' }] });
+    // (The one that came before that went with the message.)
+    expect(await app.view()).toMatchObject({ thread: { id: expect.any(String) as string }, draft: 'five', late: [{ text: 'five' }] });
+    // Said in it by the name it had first: it's the same chat, and the chord's next new one has nothing of it (Opus's B1).
+    says(b, 'six');
+    expect((await app.view()).draft).toBe('five six');
+    await app.act({ do: 'new' });
+    expect(await app.view()).toMatchObject({ draft: '', late: [] });
     // One that's deleted has none; nor has one nobody knows.
     await app.act({ do: 'delete', threadId: id });
     says(a, 'nobody’s');
@@ -1585,6 +1590,32 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
       comes: (text: string, was = '') => app.service.dictated(name, { was, text }),
     };
   };
+
+  it('words come, and every window hears of them, and they’re there after a restart', async () => {
+    const b = await box();
+    await b.save('Typed', 0);
+    const push = vi.spyOn(b.app.service as unknown as { schedulePush(): void }, 'schedulePush');
+    b.comes('and said');
+    expect(push).toHaveBeenCalledOnce();
+    await vi.waitFor(async () => {
+      const next = b.t.start();
+      await next.inner.opened;
+      expect((await next.view()).draft).toBe('Typed and said');
+    });
+  });
+
+  it('a message sent a moment after its chat was left stays there, with the words that came meanwhile, once', async () => {
+    const b = await box();
+    await b.send('One', 0);
+    await b.t.answer('ollama', 'Yes.');
+    const id = (await b.app.view()).thread!.id!;
+    b.comes('late');
+    await b.app.act({ do: 'new' });
+    // The box hadn't heard of them.
+    await b.app.act({ do: 'send', text: 'Typed', threadId: id, late: 0 });
+    await b.app.act({ do: 'open', threadId: id });
+    expect(await b.draft()).toBe('Typed late');
+  });
 
   it('you dictate again before the first words are there: they stay, whatever the box saves, and once', async () => {
     const b = await box();
@@ -1628,7 +1659,10 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
     b.comes('All of it');
     await b.send('Next', 0);
     expect(await b.draft()).toBe('All of it');
-    await b.send('All of it', await b.seen());
+    // It's the new chat's first message, so it has its id now: a box that still hasn't heard of them doesn't lose them.
+    await b.save('And', 0);
+    expect(await b.draft()).toBe('And All of it');
+    await b.send('And All of it', await b.seen());
     expect(await b.draft()).toBe('');
   });
 
