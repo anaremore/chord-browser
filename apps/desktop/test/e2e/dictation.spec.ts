@@ -532,10 +532,12 @@ test.describe('words as you talk', () => {
 });
 
 test('too slow, and the other model isn’t here: its card is in the box, and till it’s here words show as you talk, with no word of being slow', async () => {
+  test.setTimeout(120_000);
   await open(true, { live: true, worker: LIVE_WORKER.replace("return port.postMessage({ says: 'ready' });\n  port.postMessage(", "return port.postMessage({ says: 'ready' });\n  const answer = (said) => setTimeout(() => port.postMessage(said), 1300);\n  answer(") });
   await click(panel.getByRole('button', { name: 'Dictate' }));
   const slow = panel.getByText('This computer is too slow to show words as you talk.');
-  await expect(slow).toBeVisible({ timeout: 15_000 });
+  // It's judged by four steps of sound (4.5 s), and a busy Mac's fake microphone gives less than half of it in time.
+  await expect(slow).toBeVisible({ timeout: 30_000 });
   await click(panel.getByRole('button', { name: 'Write when I stop instead' }));
   await expect(box).toBeEditable({ timeout: 20_000 });
   const said = await box.inputValue();
