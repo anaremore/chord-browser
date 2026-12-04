@@ -3514,6 +3514,25 @@ describe('acting through the gate (S18 M2c)', () => {
       }
     });
 
+    it('a tab with Safe Browsing’s warning: every tool says so, also if it came up meanwhile, and once it’s answered the tab reads as ever', async () => {
+      const tools: [string, Record<string, unknown>][] = [['read_tab', {}], ['snapshot', {}], ['tab_screenshot', {}], ['wait_for', { text: 'x', timeout_ms: 10 }], ['click', { ref: 'e1' }], ['type', { ref: 'e1', text: 'x' }], ['navigate', { url: 'https://news.test/b' }], ['back', {}], ['read_form', {}], ['page_diagnostics', {}]];
+      for (const [tool, args] of tools)
+        // (page_diagnostics looks once: its page is gone by then.)
+        for (const meanwhile of tool === 'page_diagnostics' ? [false] : [false, true]) {
+          // The moment it's looked for: at the second look on, for one that came up meanwhile.
+          let looks = meanwhile ? -1 : 0;
+          const t = await acting({ act: { siteAllowed: () => true } });
+          const state = t.browser.store.state;
+          let up = true;
+          Object.defineProperty(t.browser.store, 'state', { configurable: true, get: () => ({ ...state, live: { n1: { get threat() { return up && looks++ >= 0 ? { url: 'https://bad.test/' } : null; } } } }) });
+          const out = await t.call(tool, { tab_id: t.tab, ...args });
+          expect(out.isError, `${tool} ${meanwhile}`).toBe(true);
+          expect(out.text, `${tool} ${meanwhile}`).toContain(CONTROL_REFUSALS.warned);
+          up = false;
+          expect((await t.call('read_tab', { tab_id: t.tab })).text ?? '').not.toContain(CONTROL_REFUSALS.warned);
+        }
+    });
+
     it('what the page’s response to an action was caught doing (a dialog, a picker, unload) goes in the next result, so the model never says done when the page said no (Claude’s S1, round 2 of #150)', async () => {
       const caught = ['The page showed a dialog (confirm: “Delete?”); it was answered Cancel'];
       const t = await acting({ act: { siteAllowed: () => true, caught: () => ({ caught: caught.splice(0), earlier: [] }) } });
