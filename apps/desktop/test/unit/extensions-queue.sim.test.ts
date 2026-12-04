@@ -1,0 +1,393 @@
+/**
+ * Two extensions' loads, unloads and folders (main/extensions/index.ts, host.ts) through hundreds of random orders of what can
+ * happen to them: added, updated, removed, Undo, their session's proxy changed, one loaded again by itself
+ * (`chrome.runtime.reload()`, which Electron does without Chord, and which can fail), a proxy that's slow to take, downloads and
+ * loads that are slow or fail, and Chord quit in the middle of any of it and launched again. The real Extensions and
+ * ExtensionHost, over a stand-in Electron and a disk in memory. The template: sim-kit.ts.
+ */
+import type { Command, InstalledExtension, State } from '@chord/core';
+import { EventEmitter } from 'node:events';
+import { describe, it, vi } from 'vitest';
+import { forSeeds, invariant, type Sim } from './sim-kit';
+
+/** More with SIM_SEEDS, by hand. */
+const SEEDS = Number(process.env['SIM_SEEDS']) || 1_000;
+
+/** The disk: each folder with its manifest. Paths with forward slashes, without a drive. */
+const disk = vi.hoisted(() => {
+  const folders = new Map<string, { manifest: Record<string, unknown>; going: boolean }>();
+  const norm = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '');
+  return { folders, norm, slow: async (): Promise<void> => undefined, log: (_line: string): void => undefined };
+});
+vi.mock('node:fs', async (original) => ({
+  ...(await original<object>()),
+  existsSync: (path: string) => disk.folders.has(disk.norm(path).replace(/\/manifest\.json$/, '')),
+  readFileSync: (path: string) => {
+    const folder = disk.folders.get(disk.norm(path).replace(/\/manifest\.json$/, ''));
+    if (!folder) throw new Error(`ENOENT ${path}`);
+    return JSON.stringify(folder.manifest);
+  },
+}));
+vi.mock('node:fs/promises', async (original) => ({
+  ...(await original<object>()),
+  readdir: async () => [],
+  cp: async () => undefined,
+  // Gone a file at a time: what's being deleted can't be loaded whole.
+  rm: async (path: string) => {
+    const folder = disk.folders.get(disk.norm(path));
+    if (folder) folder.going = true;
+    disk.log(`  disk: deleting ${disk.norm(path)}`);
+    await disk.slow();
+    disk.folders.delete(disk.norm(path));
+  },
+}));
+vi.mock('../../src/main/extensions/unpack', () => ({
+  unpackInWorker: async (_worker: string, { id, dest, version, crx }: { id: string; dest: string; version: string; crx: { rules: boolean } }) => {
+    await disk.slow();
+    disk.folders.set(disk.norm(dest), { manifest: manifest(id, version, crx.rules), going: false });
+  },
+}));
+vi.mock('../../src/main/extensions/rules-only', () => ({
+  writeRulesOnly: async (from: string, to: string) => {
+    await disk.slow();
+    const own = disk.folders.get(disk.norm(from));
+    if (!own?.manifest['declarative_net_request']) return false;
+    disk.folders.set(disk.norm(to), { manifest: { ...own.manifest, name: 'Rules', background: undefined }, going: false });
+    return true;
+  },
+}));
+vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
+vi.mock('@chord/chrome-extensions', () => ({ 
+  ElectronChromeExtensions: class extends EventEmitter {
+    private readonly engine: Engine;
+    constructor({ session }: { session: { extensions: Engine } }) {
+      super();
+      this.engine = session.extensions;
+    }
+    getActionState = () => ({ actions: [] });
+    dispatchRuntimeInstalled = (id: string) => this.engine.hear(id);
+    addTab() {}
+    selectTab() {}
+  },
+}));
+vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
+vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
+/** The hidden page that asks Chromium about rulesets: an answer that's slow, or none in time. */
+const page = vi.hoisted(() => ({ answer: async (): Promise<unknown> => ({}) }));
+vi.mock('../../src/main/extension-page', () => ({
+  ExtensionPages: class {
+    blank = async (_id: string, body: string, wanted?: { still(): boolean }) => {
+      const said = await page.answer();
+      if (wanted && !wanted.still()) throw new Error('No longer wanted');
+      return /return await enabled\(\)/.test(body) ? [] : said;
+    };
+    close() {}
+  },
+}));
+/** What a load waits for: the session's proxy, while it's being set. */
+const proxy = vi.hoisted(() => ({ taking: null as Promise<void> | null }));
+vi.mock('../../src/main/proxy', () => ({ proxies: { takenOrHeld: () => proxy.taking } }));
+
+const IDS = ['a'.repeat(32), 'b'.repeat(32)] as const;
+const keyOf = (id: string) => `default:${id}`;
+function manifest(id: string, version: string, rules: boolean): Record<string, unknown> {
+  return { id, manifest_version: 3, name: 'Fixture', version, background: { service_worker: 'sw.js' }, ...(rules ? { declarative_net_request: { rule_resources: [{ id: 'ads', enabled: true, path: 'r.json' }] } } : {}) };
+}
+
+const { Extensions } = await import('../../src/main/extensions/index');
+
+interface Loaded {
+  id: string;
+  path: string;
+  name: string;
+  version: string;
+  manifest: Record<string, unknown>;
+  /** Since when its worker can run (Chromium may start it before it says the load is done), whether it came in by itself, and whether Chord has started its worker. */
+  at: number;
+  itself: boolean;
+  worker: boolean;
+}
+
+/** Electron's `session.extensions`: loads take a while, and what's loaded is what the folder was. */
+class Engine extends EventEmitter {
+  readonly loaded = new Map<string, Loaded>();
+  /** Out by themselves: `getExtension` still answers for these, whether or not they come in again (measured in Electron 45.6). */
+  readonly out = new Map<string, Loaded>();
+  /** Chord's loads under way, and any there were two of at once. */
+  readonly inFlight = new Map<string, number>();
+  readonly overlaps: string[] = [];
+  /** Chord's own ad blocking, in the same session and not of the host's: loaded and taken out by others. */
+  ads = { id: 'p'.repeat(32), name: 'Blocking', version: '1', path: '/ads', url: '', manifest: {} };
+  adsIn = false;
+  /** It goes in or out, as ad blocking is turned on and off. */
+  turnAds(on: boolean) {
+    this.adsIn = on;
+    this.say(on ? 'extension-loaded' : 'extension-unloaded', this.ads);
+  }
+  /** Loads from a folder that was being deleted, or wasn't there. */
+  readonly torn: string[] = [];
+  constructor(private readonly sim: Sim) {
+    super();
+  }
+  private saying = false;
+  private say(event: string, ext: unknown) {
+    this.saying = true;
+    this.emit(event, {}, ext);
+    this.saying = false;
+  }
+  getExtension = (id: string) => (id === this.ads.id ? (this.adsIn ? this.ads : null) : (this.loaded.get(id) ?? this.out.get(id) ?? null));
+  getAllExtensions = () => [...this.loaded.values(), ...this.out.values()];
+  private put(path: string, { manifest }: { manifest: Record<string, unknown> }, since = Date.now(), itself = false) {
+    const ext: Loaded = { id: String(manifest['id']), path, name: String(manifest['name']), version: String(manifest['version']), manifest, at: since, itself, worker: false };
+    this.take(ext.id);
+    this.out.delete(ext.id);
+    this.loaded.set(ext.id, ext);
+    this.say('extension-loaded', ext);
+    return ext;
+  }
+  private take(id: string) {
+    const was = this.loaded.get(id);
+    if (!was) return;
+    this.loaded.delete(id);
+    this.say('extension-unloaded', was);
+  }
+  private async read(path: string, by: string) {
+    const at = disk.norm(path);
+    // Itself again takes 2 to 5 ms in Electron (measured, 25,000 rules in it); on a busy disk, longer.
+    const ms = by === 'reload' && this.sim.rng.chance(0.8) ? this.sim.rng.int(6) : this.sim.rng.int(400);
+    // Its files are read somewhere on the way, and it's in at the end.
+    const read = this.sim.rng.int(ms + 1);
+    await new Promise((done) => setTimeout(done, read));
+    const folder = disk.folders.get(at);
+    if (!folder || folder.going) {
+      this.torn.push(`${by} ${at}${folder ? ' as it was deleted' : ' gone'}`);
+      throw new Error(`Extension directory not found: ${at}`);
+    }
+    const since = Date.now();
+    await new Promise((done) => setTimeout(done, ms - read));
+    return { at, folder, since };
+  }
+  loadExtension = async (path: string) => {
+    const id = IDS.find((i) => path.includes(i))!;
+    const now = (this.inFlight.get(id) ?? 0) + 1;
+    this.inFlight.set(id, now);
+    const there = this.loaded.get(id);
+    if (there && !there.itself) this.overlaps.push(`load ${disk.norm(path)} over ${there.path}`);
+    if (now > 1) this.overlaps.push(`load ${disk.norm(path)}`);
+    this.sim.log(`  engine: load ${disk.norm(path)}`);
+    try {
+      const { at, folder, since } = await this.read(path, 'load');
+      if (this.sim.rng.chance(0.04)) throw new Error('would not load');
+      this.sim.log(`  engine: loaded ${at}`);
+      return this.put(at, folder, since);
+    } finally {
+      this.inFlight.set(id, this.inFlight.get(id)! - 1);
+    }
+  };
+  removeExtension = (id: string) => {
+    invariant(!this.saying, 'never taken out in the middle of Electron saying it came or went: that ends the browser');
+    invariant(id !== this.ads.id, 'Chord’s ad blocking is never taken out by this');
+    this.sim.log(`  engine: out ${this.loaded.get(id)?.path ?? 'already'}`);
+    this.out.delete(id);
+    this.take(id);
+  };
+  /** `chrome.runtime.reload()`: out at once, and in again from its folder, without Chord. A folder that's gone, or can't be read for now: not in again, and no word. */
+  reload(id: string) {
+    const ext = this.loaded.get(id);
+    if (!ext || ext.name === 'Rules') return;
+    this.sim.log(`  engine: the extension reloads itself from ${ext.path}`);
+    this.out.set(id, ext);
+    this.take(id);
+    const refused = this.sim.rng.chance(0.15);
+    this.read(ext.path, 'reload').then(
+      ({ at, folder, since }) => {
+        this.sim.log(`  engine: ${refused ? 'could not be read again' : 'reloaded'} ${at}`);
+        if (!refused) this.put(at, folder, since, true);
+      },
+      () => undefined,
+    );
+  }
+  /** A load's worker, started: it can fail at first. */
+  startWorker = async (scope: string) => {
+    const ext = this.loaded.get(new URL(scope).host);
+    await new Promise((done) => setTimeout(done, this.sim.rng.latency(100)));
+    if (!ext || this.loaded.get(ext.id) !== ext || this.sim.rng.chance(0.2)) throw new Error('no registration');
+    ext.worker = true;
+  };
+  /** `runtime.onInstalled`, sent to whatever is loaded: heard if its worker runs. */
+  hear = async (id: string) => {
+    await new Promise((done) => setTimeout(done, this.sim.rng.latency(100)));
+    return this.loaded.get(id)?.worker === true;
+  };
+}
+
+function world(sim: Sim) {
+  disk.folders.clear();
+  proxy.taking = null;
+  const wait = (max?: number) => new Promise<void>((done) => setTimeout(done, sim.rng.latency(max)));
+  disk.slow = () => new Promise<void>((done) => setTimeout(done, sim.rng.int(150)));
+  disk.log = (line) => sim.log(line);
+  page.answer = async () => {
+    await wait(sim.rng.chance(0.05) ? 8_000 : 200);
+    return {};
+  };
+  const state = { extensions: {} as Record<string, InstalledExtension>, removedExtensions: [] as InstalledExtension[], settings: {}, windows: {}, chords: {}, nodes: {} };
+  let served = 1;
+  const t = {
+    state,
+    engine: undefined as unknown as Engine,
+    session: undefined as unknown as { extensions: Engine },
+    extensions: undefined as unknown as InstanceType<typeof Extensions>,
+    /** What's been asked of the Chord that runs now. */
+    running: [] as Promise<unknown>[],
+    /** When its session's route last began to change, or had changed. */
+    routed: 0,
+    record: (id: string) => state.extensions[keyOf(id)],
+    publish: () => ++served,
+    undo(id: string) {
+      const removed = state.removedExtensions.find((e) => e.id === id);
+      if (!removed || t.record(id)) return;
+      state.extensions = { ...state.extensions, [keyOf(id)]: removed };
+      state.removedExtensions = state.removedExtensions.filter((e) => e !== removed);
+      t.extensions.reconcile();
+    },
+    launch() {
+      const engine = new Engine(sim);
+      const session = { extensions: engine, serviceWorkers: { startWorkerForScope: engine.startWorker }, isPersistent: () => true };
+      const extensions: InstanceType<typeof Extensions> = new Extensions({
+        state: () => state as unknown as State,
+        dispatch: (command: Command) => {
+          sim.log(`  store: ${command.t} ${command.t === 'extension.record' ? `${command.extension.version} in ${disk.norm(command.extension.path)}` : ''}`);
+          if (command.t === 'extension.record') state.extensions = { ...state.extensions, [keyOf(command.extension.id)]: command.extension };
+          else if (command.t === 'extension.forget') {
+            const { [keyOf(command.id)]: gone, ...others } = state.extensions;
+            state.extensions = others;
+            if (gone) state.removedExtensions = [...state.removedExtensions.filter((e) => e.id !== gone.id), gone];
+          }
+          // Browser calls it as the store changes.
+          queueMicrotask(() => extensions.reconcile());
+        },
+        profileSession: () => session as never,
+        root: '/ext',
+        preloadPath: 'unused',
+        unpackWorkerPath: 'unused',
+        webStore: {
+          check: async (asked: { id: string; version?: string }[]) => {
+            await wait();
+            return asked.map(({ id }) => ({ id, status: 'ok', version: `${served}.0`, codebase: 'x', sha256: null }));
+          },
+          download: async () => {
+            const rules = sim.rng.chance(0.4);
+            await wait(sim.rng.chance(0.1) ? 5_000 : 600);
+            if (sim.rng.chance(0.1)) throw new Error('no network');
+            return { rules };
+          },
+        },
+        windows: () => [],
+        windowById: () => undefined,
+        lastWindow: () => undefined,
+        liveTabs: () => [],
+        toast: () => undefined,
+        changed: () => undefined,
+      } as never);
+      Object.assign(t, { engine, session, extensions, running: [extensions.start()] });
+    },
+    /** Chord's gone in the middle of whatever it was doing, and what was still to Undo with it; it's launched again. */
+    async quit() {
+      t.extensions.closePages();
+      t.extensions.stop();
+      // What it's in the middle of now sets its timers first: none is left of it.
+      await sim.advance(0);
+      const now = Date.now();
+      vi.clearAllTimers();
+      // Which puts the clock back too.
+      vi.setSystemTime(now);
+      proxy.taking = null;
+      state.removedExtensions = [];
+      t.launch();
+    },
+  };
+  // Some are there from before.
+  for (const id of IDS) {
+    if (sim.rng.chance(0.5)) continue;
+    const path = `/ext/default/${id}/1.0_0`;
+    disk.folders.set(path, { manifest: manifest(id, '1.0', sim.rng.chance(0.4)), going: false });
+    state.extensions[keyOf(id)] = { id, profileId: 'default', name: 'Fixture', version: '1.0', source: 'store', path, notifiedVersion: '1.0', pinned: true, installedAt: 1, updatedAt: 1 };
+  }
+  t.launch();
+  return t;
+}
+
+const OPS = ['install', 'check', 'remove', 'undo', 'proxy', 'reload', 'advance', 'pin', 'ads', 'quit'] as const;
+
+describe('extensions’ loads, unloads and folders, in any order', () => {
+  it('one at a time, and what’s loaded in the end is what’s installed, from a folder that’s whole', { timeout: 600_000 }, async () => {
+    const quiet = [vi.spyOn(console, 'error'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'info')].map((spy) => spy.mockImplementation(() => undefined));
+    try {
+      await forSeeds(SEEDS, async (sim) => {
+        const t = world(sim);
+        const inside = () => t.extensions as unknown as { unloadable: Set<string>; turns: { last: Map<string, unknown> }; starting: boolean };
+        // Only some of it in each, and often to one of them: that's when things land in the middle of each other.
+        const ops = OPS.filter(() => sim.rng.chance(0.6));
+        const one = sim.rng.chance(0.6);
+        for (let step = 0; step < 30 && ops.length; step++) {
+          const op = sim.rng.pick(ops);
+          const id = one ? IDS[0] : sim.rng.pick(IDS);
+          sim.log(`${step} ${op} ${id[0]} (installed ${t.record(id)?.version ?? 'no'}, loaded ${t.engine.loaded.get(id)?.version ?? 'no'})`);
+          if (op === 'install') t.running.push(t.extensions.install('default', id));
+          else if (op === 'check') {
+            if (sim.rng.chance(0.8)) t.publish();
+            t.running.push(t.extensions.checkForUpdates());
+          } else if (op === 'remove' && t.record(id)) {
+            t.extensions.remove('default', id);
+            invariant(!t.engine.loaded.has(id), 'removed: out at once, whatever is under way');
+          } else if (op === 'undo') t.undo(id);
+          else if (op === 'proxy') {
+            const taking = new Promise<void>((done) => setTimeout(done, sim.rng.latency(1_500))).then(() => {
+              if (proxy.taking !== taking) return;
+              proxy.taking = null;
+              t.routed = Date.now();
+            });
+            proxy.taking = taking;
+            t.routed = Date.now();
+            const idle = IDS.filter((i) => t.record(i) && !inside().starting && !inside().turns.last.has(keyOf(i)));
+            t.running.push(t.extensions.restartIn(t.session as never));
+            for (const i of idle) invariant(!t.engine.loaded.has(i), `a new route: ${i[0]} is out at once, whatever the other is doing`);
+          } else if (op === 'ads') t.engine.turnAds(!t.engine.adsIn);
+          else if (op === 'reload') t.engine.reload(id);
+          else if (op === 'pin' && t.record(id)) t.state.extensions = { ...t.state.extensions, [keyOf(id)]: { ...t.record(id)!, pinned: !t.record(id)!.pinned } };
+          else if (op === 'quit' && sim.rng.chance(0.5)) await t.quit();
+          await sim.advance(sim.rng.chance(0.15) ? sim.rng.int(6_000) : sim.rng.int(120));
+          invariant(t.engine.overlaps.length === 0, `Chord never loads it while it's loading it, nor over one it loaded: ${t.engine.overlaps.join(', ')}`);
+        }
+        await sim.settle(60_000);
+        let answered = false;
+        void Promise.allSettled(t.running).then(() => (answered = true));
+        await sim.settle(60_000);
+        invariant(answered, 'whatever was asked is answered');
+        invariant([...t.engine.inFlight.values()].every((n) => n === 0), 'nothing still loading');
+        invariant(t.engine.torn.filter((l) => l.startsWith('load ')).length === 0, `Chord never loads a folder that's gone or going: ${t.engine.torn.join(', ')}`);
+        for (const id of IDS) {
+          const now = t.record(id);
+          const loaded = t.engine.loaded.get(id);
+          sim.log(`end: ${id[0]} installed ${now ? `${now.version} in ${disk.norm(now.path)}` : 'no'}, loaded ${loaded?.path ?? 'no'}`);
+          if (!now) {
+            invariant(!loaded, `removed, and not loaded: ${loaded?.path}`);
+            continue;
+          }
+          invariant(disk.folders.get(disk.norm(now.path))?.going === false, `its folder is there, and whole: ${now.path}`);
+          if (!loaded) {
+            invariant(inside().unloadable.has(keyOf(id)), 'installed, and not loaded though nothing says it won’t');
+            continue;
+          }
+          invariant(loaded.path === disk.norm(now.path), `what's loaded is the installed version: ${loaded.path}, not ${now.path}`);
+          invariant(loaded.at >= t.routed, 'it runs by the route there is now: loaded since it changed');
+          invariant(loaded.worker, 'its worker was started, however it came in');
+          invariant(now.notifiedVersion === now.version, `it heard that it was installed or updated: ${now.notifiedVersion}, not ${now.version}`);
+        }
+      });
+    } finally {
+      for (const spy of quiet) spy.mockRestore();
+    }
+  });
+});

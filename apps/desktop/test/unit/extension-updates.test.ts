@@ -61,6 +61,7 @@ vi.mock('../../src/main/extensions/host', () => ({
       engine.loads++;
       return { id, name: manifest.name, version: manifest.version, manifest };
     }
+    loadedFrom = (id: string) => engine.loaded.get(id) ?? null;
     unload(id: string) {
       engine.loaded.delete(id);
       engine.loads++;

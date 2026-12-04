@@ -52,14 +52,20 @@ vi.mock('../../src/main/extensions/host', () => ({
   WORKER_WAIT_MS: 15_000,
   ExtensionHost: class {
     readonly session = { serviceWorkers: { startWorkerForScope: async () => {} } };
+    private readonly loaded = new Map<string, object>();
     async load(path: string) {
       loads.push(path);
       const manifest = JSON.parse(readFileSync(join(path, 'manifest.json'), 'utf8')) as { name: string; version: string };
-      return { id: path.split(/[\\/]/).at(-2)!, name: manifest.name, version: manifest.version, manifest };
+      const ext = { id: path.split(/[\\/]/).at(-2)!, name: manifest.name, version: manifest.version, manifest };
+      this.loaded.set(ext.id, ext);
+      return ext;
     }
-    unload() {}
-    get() {
-      return null;
+    unload(id: string) {
+      this.loaded.delete(id);
+    }
+    loadedFrom = () => null;
+    get(id: string) {
+      return this.loaded.get(id) ?? null;
     }
     async notifyInstalled() {
       return true;

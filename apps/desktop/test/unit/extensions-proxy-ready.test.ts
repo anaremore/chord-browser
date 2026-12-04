@@ -182,7 +182,7 @@ describe('ExtensionHost.load waits for its session’s proxy (#468)', () => {
     const gate = new Promise<void>((resolve) => (release = resolve));
     const waiting = vi.spyOn(proxies, 'takenOrHeld').mockReturnValueOnce(gate).mockReturnValueOnce(null);
     const loadExtension = vi.fn(async () => ({ id: 'ext' }));
-    const host = Object.assign(Object.create(ExtensionHost.prototype) as object, { session: { extensions: { loadExtension } }, loads: new Map() }) as unknown as InstanceType<typeof ExtensionHost>;
+    const host = Object.assign(Object.create(ExtensionHost.prototype) as object, { session: { extensions: { loadExtension } }, loads: new Map(), asked: new Map(), cameMeanwhile: [], mine: new Set(), again: new Set(), loadsUnderWay: 0 }) as unknown as InstanceType<typeof ExtensionHost>;
     const loading = host.load('/x/ext');
     await flush();
     expect(loadExtension).not.toHaveBeenCalled();

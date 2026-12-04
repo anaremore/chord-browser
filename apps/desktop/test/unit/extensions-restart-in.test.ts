@@ -4,6 +4,7 @@
  * nothing is loaded a second time meanwhile; the session's restart runs once launch has loaded them.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { ExtensionQueue } from '../../src/main/extensions/queue';
 
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
@@ -20,6 +21,7 @@ function setup() {
   const host = {
     session: ses,
     get: (id: string) => (loaded.has(id) ? {} : undefined),
+    loadedFrom: () => null,
     unload: vi.fn((id: string) => void loaded.delete(id)),
     load: vi.fn(async () => void loaded.add('ext')),
   };
@@ -31,9 +33,11 @@ function setup() {
     updating: new Set(),
     loading: new Set(),
     unloadable: new Set(),
+    turns: new ExtensionQueue(() => 60_000, () => undefined),
     starting: false,
     scripts: { pending: () => null, hold: vi.fn() },
     restartAfterStart: new Set(),
+    settleAfterStart: [],
     sync: vi.fn(),
     startLoading: () => new Promise<void>((r) => (finishLoading = r)),
     finishInstall: vi.fn(async () => {}),
@@ -48,7 +52,7 @@ describe('restartIn (#331) and launch (#334)', () => {
     const { self, host } = setup();
     await self.restartIn(ses as never);
     expect(host.unload).toHaveBeenCalledWith('ext');
-    expect(host.load).toHaveBeenCalledWith('/x/ext/1_0');
+    expect(host.load).toHaveBeenCalledWith('/x/ext/1_0', 'ext');
   });
 
   it('during launch: nothing loaded twice meanwhile; the restart runs once launch has loaded everything', async () => {
