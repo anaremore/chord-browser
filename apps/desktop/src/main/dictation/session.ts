@@ -323,6 +323,12 @@ export class Dictation {
     return true;
   }
 
+  /** *Try again* there has to write something down. */
+  waits(window: string): boolean {
+    const session = this.of(window);
+    return session?.is === 'failed' && session.problem !== null && session.pieces.some((piece) => piece.text === null);
+  }
+
   /** What the box shows. If it can't be shown there's no box: the dictation is over, with what it holds. Whether it goes on. */
   private show(session: Session, sign: DictationSign): boolean {
     try {

@@ -258,6 +258,8 @@ export class DictationService {
         this.session.cancel(windowId);
         break;
       case 'again':
+        // It was damaged, and is gone: the card says so, and gets it again.
+        if (this.deps.model() === null && this.session.waits(windowId)) return 'model';
         this.session.again(windowId);
         break;
       case 'after':

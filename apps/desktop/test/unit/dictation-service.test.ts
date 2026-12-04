@@ -488,6 +488,16 @@ describe('the speech models', () => {
     t.heard().finished();
     await t.write();
     expect([t.words(), suspect.mock.calls]).toEqual([[], [['after']]]);
+    // Gone: Try again has nothing to write it down with, and the box's card is shown, with the sound still kept.
+    for (let i = 0; i < 8 && t.signs().at(-1) !== 'failed'; i++) {
+      made.engines.forEach((engine) => engine.ended());
+      await t.write();
+      await vi.advanceTimersByTimeAsync(61_000);
+    }
+    expect(t.signs().at(-1)).toBe('failed');
+    rmSync(model, { recursive: true });
+    const engines = made.engines.length;
+    expect([t.service.act('w1', 'again'), made.engines.length, t.signs().at(-1)]).toEqual(['model', engines, 'failed']);
     suspect.mockRestore();
   });
 
