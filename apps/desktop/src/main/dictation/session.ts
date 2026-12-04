@@ -75,7 +75,7 @@ export interface DictationDeps {
   saysSlow(): boolean;
   show(place: DictationPlace, sign: DictationSign): void;
   /** Words for the box: `all` of them at the cursor, `more` after the last ones as you talk, or the `whole` of those, tidied, as it ends. `period`: one belongs at their end, if nothing comes after them there. */
-  put(place: DictationPlace, text: string, how: 'all' | 'more' | 'whole', period: boolean): void;
+  put(place: DictationPlace, text: string, how: 'all' | 'more' | 'whole', period: boolean, n?: number): void;
   /** You cancelled: what came of it as you talked is taken out again. */
   takeBack(place: DictationPlace): void;
   /** The box had gone before it was all written down: the rest of the words, for the end of its chat's unsent text. */
@@ -169,8 +169,8 @@ interface Session {
   /** The capture is closed, or is as soon as it's made: nothing it says counts. */
   closed: boolean;
   pieces: Piece[];
-  /** What's in the box after each time words went there as you talk, and the steps they're from; and how many of those times the box has saved (`saved`). */
-  puts: { said: number; steps: number }[];
+  /** Each time words went to the box as you talk, by its number: what's in there after it, and the steps they're from; and how many of those times the box has saved (`saved`). */
+  puts: { n: number; said: number; steps: number }[];
   saved: number;
   /** What's in the box already, as you talk, and how many pieces have been seen to. */
   said: string;
@@ -210,6 +210,7 @@ export class Dictation {
   /** Those whose box has gone, written down to their end: the microphone is closed, nothing shows them, and another can start. */
   private readonly away = new Set<Session>();
   private ids = 0;
+  private sent = 0;
   private quitting = false;
 
   private constructor(private readonly deps: DictationDeps) {}
@@ -328,10 +329,10 @@ export class Dictation {
     if (session) this.leave(session, savedOf(session));
   }
 
-  /** The box has saved its text with the first `times` words that went there as you talk. */
-  has(window: string, times: number): void {
+  /** The box has saved its text with the words that went there as you talk, as far as number `n`. (One of an earlier dictation's says nothing here.) */
+  has(window: string, n: number): void {
     const session = this.of(window);
-    if (session) session.saved = Math.min(times, session.puts.length);
+    if (session) session.saved = Math.max(session.saved, session.puts.findIndex((put) => put.n === n) + 1);
   }
 
   /** Ctrl+. / ⌘.: the microphone closes now, and what was heard is written down in its box. A failure's line goes. */
@@ -707,9 +708,10 @@ export class Dictation {
         pieces[session.seen]!.put = true;
         continue;
       }
-      session.puts.push({ said: session.said.length, steps: session.seen + 1 });
+      const n = ++this.sent;
+      session.puts.push({ n, said: session.said.length, steps: session.seen + 1 });
       try {
-        this.deps.put(session.place, words, 'more', false);
+        this.deps.put(session.place, words, 'more', false, n);
       } catch {
         // Not in the box. They're written down, and Try again puts them there.
         session.said = said;

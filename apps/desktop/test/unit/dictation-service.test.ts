@@ -448,17 +448,29 @@ describe('words as you talk, in the window', () => {
   it('its engine is given steps, and the words go as more', async () => {
     const t = await live();
     expect([t.step.piece, t.step.samples.length, t.step.before.length]).toEqual([0, 19_400, 0]);
-    expect(t.all()).toEqual([{ text: 'hello', how: 'more', period: false }]);
+    expect(t.all()).toEqual([{ text: 'hello', how: 'more', period: false, n: 1 }]);
   });
 
   it('cancelled, they’re taken back there; in another chat by then, they aren’t', async () => {
     const t = await live();
     t.service.act('w1', 'cancel');
-    expect([t.all(), t.all('w2')]).toEqual([[{ text: 'hello', how: 'more', period: false }, { text: '', how: 'back', period: false }], []]);
+    expect([t.all(), t.all('w2')]).toEqual([[{ text: 'hello', how: 'more', period: false, n: 1 }, { text: '', how: 'back', period: false, n: 0 }], []]);
     const other = await live();
     other.world.chats['w1'] = 'another';
     other.service.act('w1', 'cancel');
-    expect(other.all()).toEqual([{ text: 'hello', how: 'more', period: false }]);
+    expect(other.all()).toEqual([{ text: 'hello', how: 'more', period: false, n: 1 }]);
+  });
+
+  it.each([[1, 'there'], [0, 'hello there']])('its window goes, and its box had saved as far as number %s: the rest is kept, once', async (n, rest) => {
+    const t = await live();
+    t.service.has('w1', n);
+    t.service.gone('w1');
+    for (let said = 1; said < t.engine.sent.length; said++) {
+      const { session, piece } = t.engine.sent[said]!;
+      t.engine.said({ says: 'tokens', session, piece, tokens: Uint16Array.of(...(said === 1 ? [1] : [])), speech: true });
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(t.world.kept).toEqual([['c1', { was: '', text: rest }]]);
   });
 
   it('*Write when I stop instead*: this one is written to its end, and then the other model is taken', async () => {

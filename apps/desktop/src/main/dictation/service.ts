@@ -219,14 +219,14 @@ export class DictationService {
             if (sign.is !== 'listening' && sign.is !== 'working') deps.changed();
           }
         },
-        put: (place, text, how, period) => {
+        put: (place, text, how, period, n = 0) => {
           const contents = shellOf(place);
           if (deps.chat(place.window) !== place.chat) throw new Error('another chat is open');
-          send(contents, 'dictation:words', { text, how, period });
+          send(contents, 'dictation:words', { text, how, period, n });
         },
         coming: () => DICTATION_KINDS.some((kind) => ['fetching', 'making'].includes(models.states[kind].is)),
         takeBack: (place) => {
-          if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back', period: false });
+          if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back', period: false, n: 0 });
         },
         keep: (place, words) => deps.keep(place.chat, words),
         lost: (place, why) => deps.lost(place.window, why),
@@ -367,9 +367,9 @@ export class DictationService {
     this.session.focus(windowId);
   }
 
-  /** The box has saved its text with so many of the words that went there as you talk. */
-  has(windowId: string, times: number): void {
-    this.session.has(windowId, times);
+  /** The box has saved its text with the words that went there as you talk, as far as number `n`. */
+  has(windowId: string, n: number): void {
+    this.session.has(windowId, n);
   }
 
   /** Its window closed, or its shell crashed or loads again. */

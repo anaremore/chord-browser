@@ -731,8 +731,10 @@ describe('its box goes before it’s written down (#861)', () => {
       await settle();
       expect(t.words.length).toBe(3);
       if (saved !== null) t.dictation.has('w1', saved);
-      // Another window's, or more than there were, is nobody's.
-      t.dictation.has('w2', 1);
+      // Another window's is nobody's, and what's saved stays saved.
+      t.dictation.has('w2', 3);
+      t.dictation.has('w1', 0);
+      if (saved === 3) t.dictation.has('w1', 1);
       return t;
     };
     const ends = async (t: ReturnType<typeof setup>) => {
@@ -746,7 +748,7 @@ describe('its box goes before it’s written down (#861)', () => {
       [null, { was: '', text: 'Hello there, everyone' }],
       [1, { was: '', text: 'there, everyone' }],
       [3, { was: 'every', text: 'everyone' }],
-      [9, { was: 'every', text: 'everyone' }],
+      [9, { was: '', text: 'Hello there, everyone' }],
     ])('it had saved %s of the three: the rest is kept', async (saved, words) => {
       const t = await threeSent(saved);
       t.dictation.gone('w1');
@@ -759,6 +761,27 @@ describe('its box goes before it’s written down (#861)', () => {
       u.microphone().heard.samples(sound());
       u.dictation.gone('w1');
       expect(await ends(u)).toEqual([[A, words]]);
+    });
+
+    it('what the last dictation’s box had saved, heard late, says nothing of this one’s', async () => {
+      const t = setup({ takes: 'steps' });
+      t.talk(3);
+      t.given[0]!.says(' Old');
+      t.given[1]!.says(' words');
+      await settle();
+      t.done();
+      for (const given of t.given.slice(2)) given.says('');
+      await settle();
+      const before = t.given.length;
+      t.talk(3);
+      t.given[before]!.says(' New');
+      t.given[before + 1]!.says(' ones');
+      await settle();
+      t.dictation.has('w1', 2);
+      t.dictation.gone('w1');
+      for (const given of t.given.slice(before + 2)) given.says('');
+      await settle();
+      expect(t.late).toEqual([[A, { was: '', text: 'New ones' }]]);
     });
 
     it('words the box couldn’t take once count when they’re there', async () => {
@@ -780,7 +803,8 @@ describe('its box goes before it’s written down (#861)', () => {
       t.given[before]!.says(' every');
       await settle();
       expect(t.words.map(([, words]) => words)).toEqual(['+Hello', '+ there,', '+ every']);
-      t.dictation.has('w1', 3);
+      // (The one that didn't go had a number too.)
+      t.dictation.has('w1', 4);
       t.dictation.gone('w1');
       for (const given of t.given.slice(before + 1)) given.says(given === t.given[before + 1] ? 'one' : '');
       await settle();
@@ -864,9 +888,25 @@ describe('its box goes before it’s written down (#861)', () => {
       t.dictation.moved('w1', null);
       expect(t.given.map((p) => p.piece)).toEqual(t.given.map((_, i) => i + 2));
       expect(t.given[0]!.before!.length).toBe(stepEnd(1) + LEAD);
-      for (const given of t.given) given.says({ 2: ' every', 3: 'one' }[given.piece] ?? '');
+      // (Whether it's speech goes by the steps before it too, and you were talking then.)
+      for (const given of t.given) given.says({ 2: ' every', 3: 'one' }[given.piece] ?? '', false);
       await settle();
       expect([t.late, t.words.length, kept()]).toEqual([[[A, { was: '', text: 'everyone' }]], 2, 0]);
+    });
+
+    it('it writes all of it anew, in steps, and is ten seconds behind as it begins: that isn’t said', async () => {
+      const t = setup();
+      t.talk(LAG_SECONDS + 4);
+      t.done();
+      for (const given of t.given) given.fails();
+      await settle();
+      t.given.length = 0;
+      t.world.takes = 'steps';
+      expect(t.dictation.again('w1')).toBe(true);
+      t.given[0]!.says(' Hello');
+      await settle();
+      expect(t.sign()).toEqual({ is: 'working' });
+      t.dictation.cancel('w1');
     });
 
     it('the first one wrote when you stop, and nothing is in the box yet: all of it', async () => {
