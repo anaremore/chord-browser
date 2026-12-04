@@ -238,7 +238,7 @@ describe('a dictation', () => {
     expect([t.words.length, t.sign()!.is, kept()]).toEqual([1, 'off', 0]);
   });
 
-  it('a busy computer gets the sound late, or some not at all: the clock goes by the time, so it says when its two minutes are nearly up', () => {
+  it('a busy computer gets the sound late, or some not at all: the clock goes by the time, so it says when its two minutes are nearly up', async () => {
     const t = setup();
     t.talk(0.1);
     // Ten seconds go by, with a second of sound in them.
@@ -252,9 +252,14 @@ describe('a dictation', () => {
       t.microphone().heard.samples(sound());
     }
     expect(t.sign()).toMatchObject({ is: 'listening', seconds: DICTATION_MAX_SECONDS - 2 });
-    // It ends as the clock says it does.
+    // It ends as the clock says it does, and what came is written down: nothing is lost, and it isn't "nothing heard".
     vi.advanceTimersByTime(2000);
     expect(t.sign()!.is).toBe('working');
+    t.microphone().heard.finished();
+    expect(t.given.length).toBeGreaterThan(0);
+    for (const piece of t.given) piece.says('words');
+    await settle();
+    expect([t.words.length, t.sign()!.is]).toEqual([1, 'off']);
   });
 
   it('the system clock is set back or on as you talk (NTP): the clock goes on as before, and it doesn’t stop early', () => {
