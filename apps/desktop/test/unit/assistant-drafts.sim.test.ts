@@ -26,6 +26,10 @@ interface Window {
   on: boolean;
   live: LiveWords | null;
   unsaved: (() => void) | null;
+  /** Done or Esc was pressed, and the box hasn't heard back. */
+  ending: boolean;
+  /** It's gone, and main hasn't heard: what comes there is nobody's. */
+  dead: boolean;
   /** You've asked for another chat, and don't see it yet. */
   going: boolean;
   /** What's still to be typed of a word. */
@@ -47,13 +51,14 @@ async function run(sim: Sim): Promise<void> {
   const all: Record<string, Map<string, number>> = { c1: new Map(), c2: new Map() };
   const counts = (chat: string, word: string, by: number) => all[chat]!.set(word, (all[chat]!.get(word) ?? 0) + by);
   const sent: Record<string, string[]> = { c1: [], c2: [] };
-  const windows = [0, 1].map((): Window => ({ toMain: [], toBox: [], chat: null, box: null, view: null, at: 0, on: false, live: null, unsaved: null, going: false, keys: null }));
+  const windows = [0, 1].map((): Window => ({ toMain: [], toBox: [], chat: null, box: null, view: null, at: 0, on: false, live: null, unsaved: null, ending: false, dead: false, going: false, keys: null }));
   /** The one you use. */
   let mine = windows[0]!;
   const name = (w: Window) => `w${windows.indexOf(w)}`;
 
   // Main's part.
-  let talk: { window: Window; chat: string; words: string[]; put: number } | null = null;
+  /** `saved`: how many of its words the box has said it has. */
+  let talk: { window: Window; chat: string; words: string[]; put: number; saved: number } | null = null;
   const away: { chat: string; words: string[] }[] = [];
   const push = (w: Window) => {
     const view = w.chat && { chat: w.chat, draft: drafts.texts[w.chat] ?? '', late: drafts.lateIn(w.chat) };
@@ -166,7 +171,7 @@ async function run(sim: Sim): Promise<void> {
       const w = mine;
       says(() => {
         if (talk || !w.chat) return;
-        talk = { window: w, chat: w.chat, words: words(), put: 0 };
+        talk = { window: w, chat: w.chat, words: words(), put: 0, saved: 0 };
         for (const word of talk.words) counts(talk.chat, word, 1);
         sim.log(`main: ${name(w)} talks in ${w.chat}: ${talk.words.join(' ')}`);
         w.toBox.push(() => {
@@ -184,32 +189,58 @@ async function run(sim: Sim): Promise<void> {
         w.box = { ...w.box!, yours: true };
         keep(w, withWords(w.live));
         save(w);
+        const now = talk;
+        w.toMain.push(() => {
+          if (now && talk === now) now.saved = put + 1;
+        });
         sim.log(`${name(w)} shows: ${withWords(w.live)}`);
       });
     },
     done: () => {
       if (!mine.on || !rng.chance(0.3)) return;
       const w = mine;
+      w.ending = true;
       says(() => {
-        if (talk?.window !== w) return;
+        if (talk?.window !== w) return void (w.ending = false);
         while (talk.put < talk.words.length) ops['words come']!();
         talk = null;
-        w.toBox.push(() => over(w));
+        w.toBox.push(() => {
+          w.ending = false;
+          over(w);
+        });
       });
     },
     cancel: () => {
       if (!mine.on || !rng.chance(0.2)) return;
       const w = mine;
+      w.ending = true;
       says(() => {
-        if (talk?.window !== w) return;
+        if (talk?.window !== w) return void (w.ending = false);
         for (const word of talk.words) counts(talk.chat, word, -1);
         const { put } = talk;
         talk = null;
         w.toBox.push(() => {
+          w.ending = false;
           if (put) keep(w, w.box!.text);
           save(w);
           [w.live, w.on] = [null, false];
         });
+      });
+    },
+    'its window goes, with what’s on its way there': () => {
+      // Not looked at: Done or Esc is on its way. The last words go with the window then, or what you cancelled stays. (What you've typed and isn't saved goes, as ever.)
+      if (mine.ending || mine.keys || mine.going || mine.unsaved || !mine.box || !rng.chance(0.2)) return;
+      const w = mine;
+      sim.log(`${name(w)} is gone, ${w.toBox.length} on their way there`);
+      [w.dead, w.box, w.view, w.on, w.live] = [true, null, null, false, null];
+      // What it had said comes first.
+      says(() => {
+        if (talk?.window === w) {
+          away.push({ chat: talk.chat, words: talk.words.slice(talk.saved) });
+          talk = null;
+        }
+        [w.toBox, w.dead] = [[], false];
+        shows(w, null);
       });
     },
     'another chat, or none': () => {
@@ -250,6 +281,7 @@ async function run(sim: Sim): Promise<void> {
     'it’s drawn again': () => push(rng.pick(windows)),
   };
   const arrives = () => {
+    for (const w of windows) if (w.dead) w.toBox = [];
     const ways = windows.flatMap((w) => [w.toMain, w.toBox]).filter((way) => way.length > 0);
     if (ways.length === 0) return false;
     rng.pick(ways).shift()!();

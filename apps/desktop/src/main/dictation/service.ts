@@ -349,6 +349,11 @@ export class DictationService {
     this.session.focus(windowId);
   }
 
+  /** The box has saved its text with so many of the words that went there as you talk. */
+  has(windowId: string, times: number): void {
+    this.session.has(windowId, times);
+  }
+
   /** Its window closed, or its shell crashed or loads again. */
   gone(windowId: string): void {
     this.session.gone(windowId);

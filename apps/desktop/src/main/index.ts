@@ -687,6 +687,7 @@ function registerIpc(): void {
     const service = await (dictation ??= makeDictation());
     return service?.act(senderWindow(sender).id, action) ?? null;
   });
+  handle('dictation:has', async (times, sender) => (await dictation)?.has(senderWindow(sender).id, times));
   handle('dictation:models', async (_request, sender) => {
     if (!dictationBuilt({ packaged: app.isPackaged })) return null;
     // Settings' own presses, as a shell's: fetching a model takes one.

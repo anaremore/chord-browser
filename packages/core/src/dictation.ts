@@ -154,7 +154,7 @@ export interface LateWords {
   text: string;
 }
 
-/** A chat's unsent text with them. A word that came in part is made whole if the text still ends in it. What you may be typing at that end stays a word of its own. */
+/** A chat's unsent text with them. A word that came in part is made whole if the text still ends in it. What you may be typing at that end stays a word of its own: after a space that's there already too, so you go on before them. */
 export function withLate(text: string, { was, text: words }: LateWords): string {
   const before = text.slice(0, text.length - was.length);
   if (was && text.endsWith(was) && !/[\p{L}\p{N}_]['’-]?$/u.test(before.slice(-3))) return before + words;

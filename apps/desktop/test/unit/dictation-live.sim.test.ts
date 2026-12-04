@@ -28,6 +28,8 @@ interface Talk {
   takes: number[];
   /** Its words were ten seconds behind, and haven't caught up since. */
   lagging: boolean;
+  /** How many of the words in its box are saved: they outlive a window that goes. */
+  saved: number;
   /** What each step says and whether there's speech in it: the same however often it's written down. */
   steps: Map<number, Written>;
   /** In the box, by step. */
@@ -78,7 +80,7 @@ async function run(sim: Sim): Promise<void> {
     {
       may: () => true,
       capture: (heard) => {
-        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, written: new Set(), behind: 0, paced: false, takes: rng.pick([[100], [100, 900], [100, 1500, 5000]]), lagging: false, steps: new Map(), box: [], ended: null, alone: false, stays: false, away: null, late: null, failed: false };
+        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, written: new Set(), behind: 0, paced: false, takes: rng.pick([[100], [100, 900], [100, 1500, 5000]]), lagging: false, saved: 0, steps: new Map(), box: [], ended: null, alone: false, stays: false, away: null, late: null, failed: false };
         talks.push(talk);
         return { finish: () => undefined, close: () => void (talk.closed = true) };
       },
@@ -230,6 +232,12 @@ async function run(sim: Sim): Promise<void> {
     ['written down', () => answers.splice(rng.int(answers.length || 1), 1)[0]?.says()],
     ['all of it is written down', () => answers.splice(0).forEach((answer) => answer.says())],
     ['not written down', () => void (rng.chance(0.5) && answers.splice(rng.int(answers.length || 1), 1)[0]?.fails())],
+    ['the box saves', () => {
+      const now = talks.at(-1);
+      if (!now || now.away) return;
+      now.saved = now.box.length;
+      dictation.has(now.place.window, now.box.length);
+    }],
     ['done', () => dictation.done(window())],
     ['a busy computer: you’re done, and the sound comes late, its first too', () => {
       const now = talks.at(-1);
@@ -245,6 +253,7 @@ async function run(sim: Sim): Promise<void> {
       const sign = signs.get(w);
       const heard = sign?.is === 'listening' || sign?.is === 'working' || (sign?.is === 'failed' && sign.kept);
       if (now && heard && !now.alone && now.place.chat !== chat) now.away = 'going';
+      if (chat === 'gone' && now?.away === 'going' && now.place.window === w) now.box.length = now.saved;
       keep(() => (chat === 'gone' ? dictation.gone(w) : dictation.moved(w, chat)));
     }],
     ['stop everything', () => void (rng.chance(0.2) && keep(() => dictation.stop()))],

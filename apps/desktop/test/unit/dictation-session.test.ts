@@ -721,6 +721,94 @@ describe('its box goes before it’s written down (#861)', () => {
     expect([t.words.length, t.late, t.rested.mock.calls.length]).toEqual([came ? 1 : 0, late ? [[A, late]] : [], 1]);
   });
 
+  describe('its window is gone, with words on their way to its box', () => {
+    /** Three steps' words have gone there, and it has saved so many of them. */
+    const threeSent = async (saved: number | null) => {
+      const t = setup({ takes: 'steps' });
+      t.talk(6);
+      for (const [i, text] of [' Hello', ' there,', ' every'].entries()) t.given[i]!.says(text);
+      await settle();
+      expect(t.words.length).toBe(3);
+      if (saved !== null) t.dictation.has('w1', saved);
+      // Another window's, or more than there were, is nobody's.
+      t.dictation.has('w2', 1);
+      return t;
+    };
+    const ends = async (t: ReturnType<typeof setup>) => {
+      for (const given of t.given.slice(3)) given.says(given === t.given[3] ? 'one' : '');
+      await settle();
+      expect([kept(), t.rested.mock.calls.length]).toEqual([0, 1]);
+      return t.late;
+    };
+
+    it.each<[number | null, { was: string; text: string }]>([
+      [null, { was: '', text: 'Hello there, everyone' }],
+      [1, { was: '', text: 'there, everyone' }],
+      [3, { was: 'every', text: 'everyone' }],
+      [9, { was: 'every', text: 'everyone' }],
+    ])('it had saved %s of the three: the rest is kept', async (saved, words) => {
+      const t = await threeSent(saved);
+      t.dictation.gone('w1');
+      expect(await ends(t)).toEqual([[A, words]]);
+      // Its sign can't be shown any more, and that says it first.
+      const u = await threeSent(saved);
+      u.deps.show = () => {
+        throw new Error('gone');
+      };
+      u.microphone().heard.samples(sound());
+      u.dictation.gone('w1');
+      expect(await ends(u)).toEqual([[A, words]]);
+    });
+
+    it('words the box couldn’t take once count when they’re there', async () => {
+      const t = setup({ takes: 'steps' });
+      t.talk(6);
+      const { put } = t.deps;
+      t.given[0]!.says(' Hello');
+      await settle();
+      t.deps.put = () => {
+        throw new Error('another chat is open');
+      };
+      t.given[1]!.says(' there,');
+      await settle();
+      t.done();
+      await settle();
+      t.deps.put = put;
+      const before = t.given.length;
+      expect(t.dictation.again('w1')).toBe(true);
+      t.given[before]!.says(' every');
+      await settle();
+      expect(t.words.map(([, words]) => words)).toEqual(['+Hello', '+ there,', '+ every']);
+      t.dictation.has('w1', 3);
+      t.dictation.gone('w1');
+      for (const given of t.given.slice(before + 1)) given.says(given === t.given[before + 1] ? 'one' : '');
+      await settle();
+      expect(t.late).toEqual([[A, { was: 'every', text: 'everyone' }]]);
+    });
+
+    it('the panel closed, or another chat: the box saves as it goes, so nothing is there twice', async () => {
+      for (const chat of [null, 'another']) {
+        const t = await threeSent(1);
+        t.dictation.moved('w1', chat);
+        expect(await ends(t)).toEqual([[A, { was: 'every', text: 'everyone' }]]);
+      }
+    });
+
+    it('and another model writes the rest: from what it had saved on', async () => {
+      const t = await threeSent(1);
+      t.done();
+      t.given[3]!.fails('memory');
+      await settle();
+      t.world.takes = 'pieces';
+      const before = t.given.length;
+      t.dictation.gone('w1');
+      expect(t.given.slice(before).map((p) => p.samples.length)).toEqual([6 * DICTATION_RATE - stepEnd(0)]);
+      t.given.at(-1)!.says('There, everyone.');
+      await settle();
+      expect(t.late).toEqual([[A, { was: '', text: 'There, everyone.' }]]);
+    });
+  });
+
   describe('another model is the one that’s used by then', () => {
     /** Two steps of it in the box, the third failed. */
     const twoIn = async () => {

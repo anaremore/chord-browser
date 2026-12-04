@@ -167,6 +167,9 @@ interface Session {
   /** The capture is closed, or is as soon as it's made: nothing it says counts. */
   closed: boolean;
   pieces: Piece[];
+  /** What's in the box after each time words went there as you talk, and the steps they're from; and how many of those times the box has saved (`saved`). */
+  puts: { said: number; steps: number }[];
+  saved: number;
   /** What's in the box already, as you talk, and how many pieces have been seen to. */
   said: string;
   seen: number;
@@ -237,7 +240,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, chosen: false, late: false, anew: false, kept: null, had: 0, cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null };
+    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], puts: [], saved: 0, said: '', seen: 0, behind: 0, slow: false, chosen: false, late: false, anew: false, kept: null, had: 0, cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
@@ -317,10 +320,16 @@ export class Dictation {
     if (session && session.place.chat !== chat) this.leave(session);
   }
 
-  /** The window closed, or its shell crashed or loads again: the same. */
+  /** The window closed, or its shell crashed or loads again: the same, but what was on its way to the box went with it. Only what it saved is in its chat's text. */
   gone(window: string): void {
     const session = this.of(window);
-    if (session) this.leave(session);
+    if (session) this.leave(session, savedOf(session));
+  }
+
+  /** The box has saved its text with the first `times` words that went there as you talk. */
+  has(window: string, times: number): void {
+    const session = this.of(window);
+    if (session) session.saved = Math.min(times, session.puts.length);
   }
 
   /** Ctrl+. / ⌘.: the microphone closes now, and what was heard is written down in its box. A failure's line goes. */
@@ -383,7 +392,7 @@ export class Dictation {
    * Its box has gone, and you said nothing of throwing it away: the microphone closes now, and what was heard is written down all the same. What has
    * failed is tried once more. (Words with no speech behind them go: there's nobody to ask about them.)
    */
-  private leave(session: Session): void {
+  private leave(session: Session, saved = { said: session.said.length, steps: Infinity }): void {
     const heard = session.is === 'listening' || session.is === 'working' || (session.is === 'failed' && session.problem !== null);
     // You'd left while the system asked: nothing it heard since is yours to keep.
     if (!heard || session.alone) return this.drop(session, 'stays');
@@ -395,7 +404,8 @@ export class Dictation {
     this.clear(session);
     this.shut(session);
     session.is = 'working';
-    session.away = session.said.length;
+    session.away = saved.said;
+    session.had = Math.min(session.had, saved.steps);
     this.over(session, session.said !== '');
     // Whoever was told may have ended everything.
     if (!this.away.has(session)) return;
@@ -482,7 +492,7 @@ export class Dictation {
     try {
       this.deps.show(session.place, sign);
     } catch {
-      if (this.session === session) this.leave(session);
+      if (this.session === session) this.leave(session, savedOf(session));
     }
     // It may have ended it, and started another: that one is nothing to whoever asked.
     return this.session === session;
@@ -695,11 +705,13 @@ export class Dictation {
         pieces[session.seen]!.put = true;
         continue;
       }
+      session.puts.push({ said: session.said.length, steps: session.seen + 1 });
       try {
         this.deps.put(session.place, words, 'more', false);
       } catch {
         // Not in the box. They're written down, and Try again puts them there.
         session.said = said;
+        session.puts.pop();
         session.problem ??= 'engine';
         return;
       }
@@ -823,6 +835,9 @@ export class Dictation {
 }
 
 const slow = (session: Session): { slow?: true } => (session.slow || session.late ? { slow: true } : {});
+
+/** What its chat's text has of it, if its box is gone with what was on its way there. */
+const savedOf = ({ puts, saved }: Session) => puts[saved - 1] ?? { said: 0, steps: 0 };
 
 /** Marks with no word of their own: not worth the word before them once more. */
 const MARKS = /^[.,;:!?…]+(?=\s|$)/;

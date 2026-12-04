@@ -19,6 +19,8 @@ type Words = { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boo
 interface Shell {
   signs: Set<(sign: DictationSign) => void>;
   words: Set<(words: Words) => void>;
+  /** What it said it has saved of the words that came, and what main had in the chat's text by then. */
+  has: [number, string][];
 }
 
 let createRoot: typeof CreateRoot;
@@ -62,6 +64,7 @@ beforeAll(async () => {
     },
     dictation: {
       act: async () => undefined,
+      has: async (times: number) => void shell.has.push([times, drafts.texts['c1'] ?? '']),
       onSign: (on: (sign: DictationSign) => void) => (shell.signs.add(on), () => undefined),
       onWords: (on: (words: Words) => void) => (shell.words.add(on), () => undefined),
       models: { onChange: () => () => undefined, get: async () => null },
@@ -118,7 +121,7 @@ function put(area: Area, text: string, at: number) {
 const open: Root[] = [];
 /** A window with the panel open. */
 function panel(chat = 'c1') {
-  const mine: Shell = { signs: new Set(), words: new Set() };
+  const mine: Shell = { signs: new Set(), words: new Set(), has: [] };
   const at = doc.body.appendChild(doc.createElement('div'));
   const root = createRoot(at);
   open.push(root);
@@ -251,6 +254,20 @@ describe('what you said before you left the chat, in its box', () => {
     expect(box.area.value).toBe('second');
     time(1000);
     expect([box.area.value, drafts.texts['c1']]).toEqual(['second first', 'second first']);
+  });
+
+  it('each time words come it says that it has them, once they’re saved; and begins again with the next dictation', () => {
+    const box = panel();
+    const has = shell.has;
+    for (const words of ['one', 'two']) {
+      box.sign({ is: 'asking' });
+      box.sign(LISTENS);
+      box.words(words);
+      box.words(' more');
+      box.sign({ is: 'off' });
+      time(1000);
+    }
+    expect(has).toEqual([[1, 'one'], [2, 'one more'], [1, 'one more two'], [2, 'one more two more']]);
   });
 
   it('cancelled just before they come: what main had of it by then isn’t shown', () => {
