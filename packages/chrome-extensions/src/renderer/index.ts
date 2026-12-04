@@ -42,7 +42,7 @@ const bridgeFor = (extensionId: string) => {
     invoke,
 
     addListener: (name: string, callback: any) => addExtensionListener(extensionId, name, callback),
-    removeListener: (name: string, callback: any) => removeExtensionListener(extensionId, name, callback),
+    removeListener: (name: string, key: number) => removeExtensionListener(extensionId, name, key),
 
     /** Chord (#732): main says this page's extension was loaded again under it. It's told how bringing it back went. */
     onLoadedAgain: (bringBack: () => Promise<void>) => {
@@ -178,14 +178,23 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   }
   const setIconMessage = invokeExtension('browserAction.setIcon')
 
+  /** Chord: what's listened for here of the library's events: each callback, with the key it's removed by (event.ts). */
+  const listening = new Map</* event */ string, Map<Function, number>>()
+
   class ExtensionEvent<T extends Function> implements chrome.events.Event<T> {
     constructor(private name: string) {}
 
     addListener(callback: T) {
-      electron.addListener(this.name, callback)
+      const keys = listening.get(this.name) ?? new Map<Function, number>()
+      listening.set(this.name, keys)
+      if (!keys.has(callback)) keys.set(callback, electron.addListener(this.name, callback))
     }
     removeListener(callback: T) {
-      electron.removeListener(this.name, callback)
+      const keys = listening.get(this.name)
+      const key = keys?.get(callback)
+      if (key === undefined) return
+      keys!.delete(callback)
+      electron.removeListener(this.name, key)
     }
 
     getRules(callback: (rules: chrome.events.Rule[]) => void): void
@@ -194,7 +203,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       throw new Error('Method not implemented.')
     }
     hasListener(callback: T): boolean {
-      throw new Error('Method not implemented.')
+      return listening.get(this.name)?.has(callback) ?? false
     }
     removeRules(ruleIdentifiers?: string[] | undefined, callback?: (() => void) | undefined): void
     removeRules(callback?: (() => void) | undefined): void
@@ -208,7 +217,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       throw new Error('Method not implemented.')
     }
     hasListeners(): boolean {
-      throw new Error('Method not implemented.')
+      return (listening.get(this.name)?.size ?? 0) > 0
     }
   }
 
@@ -353,6 +362,9 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
 
     return api
   }
+
+  /** Chord: what hears `storage.session`'s changes for `storage.onChanged`: one, also once this page was brought back and that's another frame's. */
+  let sessionListener: ((changes: Record<string, chrome.storage.StorageChange>) => void) | undefined
 
   /**
    * Factories for each additional chrome.* API.
@@ -620,16 +632,16 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
             areaName: 'local' | 'sync' | 'managed' | 'session',
           ) => void
 
-          let sessionListener: StorageCallback | undefined
-
           const originalAddListener = onChanged.addListener.bind(onChanged)
           onChanged.addListener = (callback: StorageCallback) => {
             // Connect to additional onChanged listeners.
             const hasListeners = onChanged.hasListeners()
             if (!hasListeners) {
+              const before = sessionListener
               sessionListener = (changes: StorageChangeRecord) =>
                 onChanged.dispatch(changes, 'session')
               session.onChanged.addListener(sessionListener)
+              if (before) session.onChanged.removeListener(before)
             }
 
             originalAddListener(callback)
@@ -877,7 +889,24 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       define(event, 'hasListener', { writable: true, value: (callback: any) => followed.heard.some(([heard]) => heard === hearer(callback)) })
       define(event, 'hasListeners', { writable: true, value: () => followed.heard.length > 0 })
     }
+    /** What each object here has of the API, and not of the page's own: that goes once the living one hasn't got it any more. */
+    const had = new WeakMap<object, Set<string>>()
+    const dropGone = (old: object, path: string, names: Set<string>) => {
+      for (const name of had.get(old) ?? []) {
+        if (names.has(name)) continue
+        Reflect.deleteProperty(old, name)
+        // With what was listened for there: given it again, the page has it as if it had just been opened.
+        const its = (event: string) => event === `${path}${name}` || event.startsWith(`${path}${name}.`)
+        for (const event of [...events.keys()].filter(its)) events.delete(event)
+        for (const event of [...listening.keys()].filter(its)) {
+          for (const key of listening.get(event)!.values()) electron.removeListener(event, key)
+          listening.delete(event)
+        }
+      }
+      had.set(old, names)
+    }
     const followAll = (object: any, path: string, depth: number) => {
+      had.set(object, new Set(Object.getOwnPropertyNames(object)))
       for (const name of Object.getOwnPropertyNames(object)) {
         const value = read(object, name)
         if (isNativeEvent(value)) {
@@ -914,6 +943,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
           define(old, name, { get: () => read(living, name), set: (own) => define(old, name, { writable: true, value: own }) })
         }
       }
+      dropGone(old, path, names)
     }
 
     let frame: HTMLIFrameElement | undefined
@@ -944,8 +974,8 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
           const definition = (apiDefinitions as any)[name]
           // With the same rule as when this page was made, and by what the extension has now.
           const ours = definition && (!definition.shouldInject || definition.shouldInject())
+          if (ours || base !== undefined) there.add(name)
           if (!ours && !isObject(base)) continue
-          there.add(name)
           const now = ours ? definition.factory(isObject(base) ? base : undefined) : base
           const mine = read(chrome, name)
           const kept = isObject(mine) ? mine : {}
@@ -953,7 +983,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
           define(chrome, name, { writable: true, value: kept })
         }
         // What was taken back isn't there any more.
-        for (const name of Object.getOwnPropertyNames(chrome)) if (isObject(read(chrome, name)) && !there.has(name)) delete (chrome as any)[name]
+        dropGone(chrome, '', there)
         const lastError = () => define(chrome.runtime, 'lastError', { get: () => read(living.runtime, 'lastError') })
         lastError()
         revived = { lastError }

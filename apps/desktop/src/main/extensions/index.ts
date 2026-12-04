@@ -776,10 +776,17 @@ export class Extensions {
 
   /** Every load of one that's installed: its folder says what its record does, whatever was left there (given.ts). If it fails, nothing of it runs. */
   private loadRecorded(host: ExtensionHost, e: InstalledExtension): Promise<Electron.Extension> {
-    return this.loadAsRecorded(host, e).catch((error: unknown) => {
-      host.failed(e.id);
-      throw error;
-    });
+    return this.loadAsRecorded(host, e).then(
+      (ext) => {
+        const key = extensionKey(e.profileId, e.id);
+        if (this.untold.has(key)) void host.workerRan(e.id).then(() => this.tellTakenBack(host, key));
+        return ext;
+      },
+      (error: unknown) => {
+        host.failed(e.id);
+        throw error;
+      },
+    );
   }
   private loadAsRecorded(host: ExtensionHost, e: InstalledExtension): Promise<Electron.Extension> {
     if (e.source !== 'store') return host.load(e.path, e.id);
@@ -892,10 +899,23 @@ export class Extensions {
       const host = this.host(profileId, false);
       if (host) {
         await host.inOneGo(id, () => this.loadAgain(host, key), () => this.readyAgain(host, id));
-        host.permissionsChanged(id, 'onRemoved', goes);
+        this.untold.set(key, givenTogether(this.untold.get(key) ?? NOT_GIVEN, goes));
+        this.tellTakenBack(host, key);
       }
       return saved;
     });
+  }
+
+  /** What was taken back that an extension hasn't been told of: it was loading itself again then, and nothing of it was there to hear. */
+  private readonly untold = new Map<string, Given>();
+  /** Told now, if it's there; else once it's loaded, with its worker up. Not what it's been given again since, and not one that's been removed. */
+  private tellTakenBack(host: ExtensionHost, key: string): void {
+    const untold = this.untold.get(key);
+    const e = this.deps.state().extensions[key];
+    if (!untold || (e && !host.get(e.id))) return;
+    this.untold.delete(key);
+    const goes = e && givenBut(untold, e.access?.given ?? NOT_GIVEN);
+    if (goes && !isNotGiven(goes)) host.permissionsChanged(e.id, 'onRemoved', goes);
   }
 
   /** Its worker is up, and Chromium has read its scripts in pages (#721): then what's allowed works at once. */

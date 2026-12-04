@@ -402,7 +402,8 @@ export class ExtensionHost {
     const { loaded, bringBack } = await this.lib.loadAgain(id, load);
     if (this.get(id)) {
       await within(ready(), AGAIN_READY_MS);
-      await bringBack();
+      // Removed meanwhile: its pages are dead, and would be waited for until they're late.
+      if (this.get(id)) await bringBack();
     }
     return loaded;
   }

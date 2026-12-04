@@ -12,8 +12,8 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
-/** Its open pages: what happens as they come back, and what they're told. */
-const pages = vi.hoisted(() => ({ back: async (): Promise<void> => undefined, told: [] as string[] }));
+/** Its open pages: what happens as they come back, and what they're told. What its worker's start waits for. */
+const pages = vi.hoisted(() => ({ back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined }));
 vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { getActionState = () => ({ actions: [] }); loadAgain = async (_id: string, load: () => Promise<unknown>) => ({ loaded: await load(), bringBack: async () => (await pages.back(), []) }); permissionsChanged = (_id: string, how: string, what: object) => void pages.told.push(`${how} ${JSON.stringify(what)}`); dispatchRuntimeInstalled = async () => true; } }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
@@ -32,6 +32,7 @@ type Manifest = Record<string, unknown>;
 const ID = 'a'.repeat(32);
 const KEY = `default:${ID}`;
 const OWN = { manifest_version: 3, name: 'Page Helper', version: '1.0', permissions: ['storage'], host_permissions: ['https://have.example/*'], optional_permissions: ['tabs', 'cookies'], optional_host_permissions: ['https://*/*'] };
+const WITH_WORKER = { ...OWN, background: { service_worker: 'sw.js' } };
 const A: Given = { sites: ['https://a.example/*'], permissions: [] };
 const AB: Given = { sites: ['https://a.example/*'], permissions: ['tabs'] };
 const WINDOW = { id: 'w1', isPrivate: false, window: { isFocused: () => false } };
@@ -43,7 +44,7 @@ let n = 0;
 let said: { mockRestore(): void; mock: { calls: unknown[][] } };
 beforeEach(() => {
   proxy.taking = null;
-  Object.assign(pages, { back: async () => undefined, told: [] });
+  Object.assign(pages, { back: async () => undefined, told: [], worker: async () => undefined });
   said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 afterEach(() => said.mockRestore());
@@ -96,6 +97,7 @@ async function chord({ given, file = OWN, launch = true }: { given?: Given; file
         t.electron.emit('extension-loaded', {}, loaded.get(ID));
       };
     },
+    session: undefined as unknown,
     extensions: undefined as unknown as InstanceType<typeof Extensions>,
   };
   t.electron = Object.assign(new EventEmitter(), {
@@ -118,7 +120,8 @@ async function chord({ given, file = OWN, launch = true }: { given?: Given; file
       if (loaded.delete(id)) t.electron.emit('extension-unloaded', {}, was);
     },
   });
-  const session = { extensions: t.electron, serviceWorkers: { startWorkerForScope: async () => undefined }, isPersistent: () => true };
+  const session = { extensions: t.electron, serviceWorkers: { startWorkerForScope: () => pages.worker() }, isPersistent: () => true };
+  t.session = session;
   t.extensions = new Extensions({
     state: () => t.state,
     dispatch: (command: { t: string; extension: InstalledExtension }) => {
@@ -351,6 +354,18 @@ describe('giving', () => {
     expect([await t.extensions.give('default', ID, A), t.has(), t.record()!.access!.given, pages.told]).toEqual([false, OWN_HAS, undefined, []]);
   });
 
+  it.each(['give', 'takeBack'] as const)('removed as its worker’s waited for (%s): its pages are dead, and nobody asks them (Neon’s S2 on #867)', async (how) => {
+    const t = await chord({ file: WITH_WORKER, ...(how === 'takeBack' ? { given: A } : {}) });
+    let asked = 0;
+    pages.back = async () => void asked++;
+    pages.worker = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      t.extensions.remove('default', ID);
+    };
+    await t.extensions[how]('default', ID, A);
+    expect([t.has(), asked, pages.told]).toEqual([undefined, 0, []]);
+  });
+
   it('the disk was full as it was loaded, so it runs with less than its record: asked for again, it’s a yes once it has it (Opus’s S2)', async () => {
     const t = await chord({ given: AB, launch: false });
     mkdirSync(join(t.path, 'manifest.json.chord-next', 'x'), { recursive: true });
@@ -462,6 +477,44 @@ describe('taking it back', () => {
     back();
     expect(t.has()).toContain('tabs');
     await vi.waitFor(() => expect(t.has()).toEqual(OWN_HAS), 5_000);
+  });
+
+  it('…and it’s told once its worker is up, having heard nothing as it was away (Neon’s S2 on #867)', async () => {
+    const t = await chord({ file: WITH_WORKER });
+    await t.extensions.give('default', ID, ALL);
+    const away = async (...back: Given[]) => {
+      pages.told.length = 0;
+      const comes = t.reloads();
+      for (const less of back) await t.extensions.takeBack('default', ID, less);
+      return comes;
+    };
+    let up = 0;
+    pages.worker = async () => void up++;
+    const comes = await away({ sites: ['https://b.example/*'], permissions: [] }, { sites: [], permissions: ['tabs'] });
+    expect(pages.told).toEqual([]);
+    comes();
+    await vi.waitFor(() => expect(pages.told).toEqual([`onRemoved ${JSON.stringify({ origins: ['https://b.example/*'], permissions: ['tabs'] })}`]), 5_000);
+    expect([t.has(), up]).toEqual([[...OWN_HAS, 'https://a.example/*'], 2]);
+    // Once.
+    await t.extensions.restartIn(t.session as never);
+    await settled();
+    expect(pages.told).toHaveLength(1);
+    // It doesn't come in by itself: Chord loads it, and tells it.
+    await away(A);
+    await (t.extensions as unknown as { loadInstalled(key: string): Promise<void> }).loadInstalled(KEY);
+    await vi.waitFor(() => expect(pages.told).toEqual([`onRemoved ${JSON.stringify({ origins: A.sites, permissions: [] })}`]), 5_000);
+  });
+
+  it('…and given again before it’s been told: it isn’t told that it went', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    const back = t.reloads();
+    await t.extensions.takeBack('default', ID, AB);
+    pages.told.length = 0;
+    back();
+    await t.extensions.give('default', ID, A);
+    await settled();
+    expect(pages.told.sort()).toEqual([`onAdded ${JSON.stringify({ origins: A.sites, permissions: [] })}`, `onRemoved ${JSON.stringify({ origins: [], permissions: ['tabs'] })}`]);
   });
 
   it('…and given again in that very moment, as it still runs with it: it’s written down as any other', async () => {

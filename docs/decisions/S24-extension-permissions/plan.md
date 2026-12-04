@@ -171,7 +171,8 @@ listens again for what the page listened for. Everything in it is the extension'
   A content script still sees the frame's.
 
 **The library keeps, through that load only:** `storage.session` and who may read it, menu items, the button's badge, icon and
-title, and what open pages listen for.
+title, and what open pages listen for. What was set with a permission that's gone by then goes with it: its menu items do, and a page's events of an API that was
+taken back, so an API that's given again is as in a page that's just opened.
 
 **What's lost:** what the worker kept in memory, its open ports and answers on their way, and a running native host. Chromium stops
 an idle worker by itself too, so an extension has to cope with most of that. If the *worker* asked, the code after the question
@@ -185,7 +186,8 @@ runs by itself on a site it was just given works at once (measured).
 ## Taking it back
 
 - ***Remove* in Settings,** with Undo. **The other way round from a yes:** the record first, on the disk, and then the load. A crash between
-  them leaves less. It then hears `onRemoved`.
+  them leaves less. It then hears `onRemoved`. If it was loading itself again just then, nothing of it was there to hear, so it's told once it's back with its
+  worker up, and not of what it's been given again since.
 - **By the extension itself** (`permissions.remove`): the record at once, and what Chord's library checks. It isn't loaded again for that, so
   Chromium's part goes at its next load, at the latest when Chord starts. It's the extension giving something up, so nothing is lost by that.
 - **Only what you allowed while using it.** What its manifest requires goes with the extension.

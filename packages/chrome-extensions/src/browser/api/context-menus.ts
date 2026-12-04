@@ -91,8 +91,17 @@ export class ContextMenusAPI {
     handle('contextMenus.removeAll', this.removeAll, { permission: 'contextMenus' })
 
     ctx.router.onGone((extensionId) => void this.menus.delete(extensionId))
+    // Chord (#732): loaded again without the permission. Given it again later, it makes them again.
+    ctx.permissions.onChanged((extensionId) => {
+      if (!this.isAllowed(extensionId)) this.menus.delete(extensionId)
+    })
 
     this.ctx.store.buildMenuItems = this.buildMenuItemsForExtension.bind(this)
+  }
+
+  /** Chord: asked as a menu is built, and as an item's clicked: one can be open as the permission's taken back. */
+  private isAllowed(extensionId: string) {
+    return this.ctx.permissions.has(extensionId, 'contextMenus')
   }
 
   private addContextItem(extensionId: string, props: ContextItemProps) {
@@ -197,7 +206,7 @@ export class ContextMenusAPI {
 
     for (const [extensionId, propItems] of this.menus) {
       const extension = sessionExtensions.getExtension(extensionId)
-      if (!extension) continue
+      if (!extension || !this.isAllowed(extensionId)) continue
 
       const extensionMenuItemOptions: ContextItemConstructorOptions[] = []
 
@@ -267,7 +276,7 @@ export class ContextMenusAPI {
 
     const menuItemOptions = []
 
-    if (extensionItems && extension && activeTab) {
+    if (extensionItems && extension && activeTab && this.isAllowed(extensionId)) {
       const conditions = {
         contextTypes: new Set<ContextMenuType>(['all', menuType]),
       }
@@ -320,7 +329,7 @@ export class ContextMenusAPI {
     webContents: Electron.WebContents,
     params?: Electron.ContextMenuParams,
   ) {
-    if (webContents.isDestroyed()) return
+    if (webContents.isDestroyed() || !this.isAllowed(extensionId)) return
 
     const tab = this.ctx.store.tabDetailsCache.get(webContents.id)
     if (!tab) {

@@ -9,10 +9,11 @@ type Callback = (...args: any[]) => void
  * Chord: each event's callbacks, by extension. Two extensions' content scripts in one page share this preload and the
  * event's channel, and each hears only its own: main says whose each event is, first.
  */
-const listenerMap = new Map</* event */ string, Map</* extensionId */ string, Set<Callback>>>()
+const listenerMap = new Map</* event */ string, Map</* extensionId */ string, Map</* key */ number, Callback>>>()
+let lastKey = 0
 
 const onEvent = (name: string) => (_event: Electron.IpcRendererEvent, extensionId: string, ...args: any[]) => {
-  for (const callback of [...(listenerMap.get(name)?.get(extensionId) ?? [])]) {
+  for (const callback of [...(listenerMap.get(name)?.get(extensionId)?.values() ?? [])]) {
     if (process.env.NODE_ENV === 'development') {
       console.log(name, '(result)', ...args)
     }
@@ -20,6 +21,10 @@ const onEvent = (name: string) => (_event: Electron.IpcRendererEvent, extensionI
   }
 }
 
+/**
+ * Chord: the answer is what it's removed by. A function that comes over Electron's bridge is a new one each time, so none could be found again by itself:
+ * each page or worker keeps its own callbacks' keys.
+ */
 export const addExtensionListener = (extensionId: string, name: string, callback: Callback) => {
   let extensions = listenerMap.get(name)
   if (!extensions) {
@@ -28,17 +33,18 @@ export const addExtensionListener = (extensionId: string, name: string, callback
     ipcRenderer.on(formatIpcName(name), onEvent(name))
   }
 
-  const callbacks = extensions.get(extensionId) ?? new Set()
+  const callbacks = extensions.get(extensionId) ?? new Map<number, Callback>()
   extensions.set(extensionId, callbacks)
-  if (callbacks.has(callback)) return
-  callbacks.add(callback)
+  const key = ++lastKey
+  callbacks.set(key, callback)
 
   // TODO: should these IPCs be batched in a microtask?
   if (callbacks.size === 1) ipcRenderer.send('crx-add-listener', extensionId, name)
+  return key
 }
 
-export const removeExtensionListener = (extensionId: string, name: string, callback: Callback) => {
+export const removeExtensionListener = (extensionId: string, name: string, key: number) => {
   const callbacks = listenerMap.get(name)?.get(extensionId)
-  if (!callbacks?.delete(callback)) return
+  if (!callbacks?.delete(key)) return
   if (callbacks.size === 0) ipcRenderer.send('crx-remove-listener', extensionId, name)
 }
