@@ -79,7 +79,10 @@ const draft = async () => (await view()).draft;
 const asked = () => app.evaluate(() => (globalThis as { asked?: unknown[] }).asked!.splice(0));
 const said = () => shell.getByTestId('announcer');
 const slow = { level: 0, seconds: 1, slow: true };
-/** True where the cursor can be seen in the box, or where it is instead: its line, by a copy of the text up to it. */
+/**
+ * True where the cursor can be seen in the box, or where it is instead: by a copy of the text up to it. Not the 6 px under it, which are the rest of its
+ * line and the box's own edge: Chromium, which shows the cursor too, may leave those out.
+ */
 const cursorInSight = () =>
   box.evaluate((el: HTMLTextAreaElement) => {
     const copy = el.cloneNode() as HTMLTextAreaElement;
@@ -88,8 +91,8 @@ const cursorInSight = () =>
     el.parentElement!.append(copy);
     const bottom = copy.scrollHeight;
     copy.remove();
-    const sees = el.scrollHeight > el.clientHeight && bottom <= el.scrollTop + el.clientHeight + 1 && bottom > el.scrollTop;
-    // (Seen once on GitHub's Windows, and not in 70 runs after: the numbers, should it be again.)
+    const sees = el.scrollHeight > el.clientHeight && bottom - 6 <= el.scrollTop + el.clientHeight + 1 && bottom > el.scrollTop;
+    // (The numbers, should it be seen again.)
     return sees || JSON.stringify({ bottom, top: el.scrollTop, shows: el.clientHeight, all: el.scrollHeight, at: el.selectionEnd, of: el.value.length, width: el.offsetWidth, focus: document.hasFocus(), readOnly: el.readOnly, scale: devicePixelRatio });
   });
 
