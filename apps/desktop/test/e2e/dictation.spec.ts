@@ -510,6 +510,7 @@ test('too slow, and the other model isn’t here: its card is in the box, and ti
   await click(card.getByRole('button', { name: 'Not now' }));
   await expect(card).toHaveCount(0);
   await box.fill('');
+  await shell.waitForTimeout(600);
   await click(panel.getByRole('button', { name: 'Dictate' }));
   await expect(panel.locator('[data-live-words]')).toContainText('with', { timeout: 15_000 });
   await expect(panel.getByText('0:08')).toBeVisible({ timeout: 15_000 });

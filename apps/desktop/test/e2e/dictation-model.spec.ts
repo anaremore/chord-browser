@@ -411,17 +411,17 @@ test('Settings: each model by itself, one download at a time, the one you asked 
   await expect(ways.getByRole('radio', { name: LIVE })).toBeChecked();
   await expect(ways).toContainText('Used once it’s downloaded. Until then the other one is.');
   await ways.screenshot({ path: join(capturesDir, 'dictation-settings-comes.png') });
-  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.focus());
-  await click(microphone());
-  await expect(panel.getByText('0:01')).toBeVisible();
-  await shell.keyboard.press('Enter');
-  await expect(panel.getByRole('textbox')).toHaveValue('hello there');
   await settings.getByRole('switch', { name: 'Dictate messages' }).click();
   await expect(ways).toHaveCount(0);
   await expect(microphone()).toHaveCount(0);
   await settings.getByRole('switch', { name: 'Dictate messages' }).click();
   await expect(microphone()).toBeVisible();
   await closeSettings(app);
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.focus());
+  await click(microphone());
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await click(panel.getByRole('button', { name: 'Done dictating' }));
+  await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('hello there');
 });
 
 test('a system in German is offered the model that writes it; *Other choices* opens Settings at Dictation', async () => {
