@@ -2,6 +2,7 @@
  * An extension's popup that comes late (#413): it takes the keyboard as it's shown, and only if you're still waiting for it. It can
  * take seconds (a slow computer, a stuck extension got going), and what you type or click meanwhile is meant for something else.
  */
+import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeContents, FakeView } from './fake-view';
 
@@ -24,7 +25,7 @@ beforeEach(() => {
 /** A popup whose button was pressed in the sidebar, or by a shortcut in the page. */
 function open(from: 'sidebar' | 'page' = 'sidebar', { windowFocused = true } = {}) {
   focused.now = from === 'sidebar' ? shell.page : page;
-  const own = { isDestroyed: () => false, isFocused: () => focused.window === own };
+  const own = Object.assign(new EventEmitter(), { isDestroyed: () => false, isFocused: () => focused.window === own });
   focused.window = windowFocused ? own : null;
   const onClosed = vi.fn();
   const host = { shell, showFloating: vi.fn(), releaseFloating: vi.fn(), window: own, frameBounds: { x: 0, y: 0, width: 800, height: 600, frameTop: 40 } };
@@ -32,7 +33,7 @@ function open(from: 'sidebar' | 'page' = 'sidebar', { windowFocused = true } = {
   const contents = (popup.view as unknown as FakeView).page;
   /** Its page says its size, and it's shown. */
   const comes = () => (popup as unknown as { show(): void }).show();
-  return { popup, contents, comes, onClosed };
+  return { popup, contents, comes, onClosed, own };
 }
 const press = (c: FakeContents) => c.emit('before-mouse-event', {}, { type: 'mouseDown' });
 
@@ -76,6 +77,40 @@ describe('a popup that comes late', () => {
     focused.now = null;
     t.comes();
     expect(t.popup.isClosed).toBe(false);
+    expect(t.contents.focus).not.toHaveBeenCalled();
+  });
+
+  it('shown while another app was in front: you come back, and it has the keyboard then', () => {
+    const t = open();
+    focused.window = null;
+    focused.now = null;
+    t.comes();
+    expect(t.contents.focus).not.toHaveBeenCalled();
+    focused.window = t.own;
+    focused.now = shell.page;
+    t.own.emit('focus');
+    expect(t.contents.focus).toHaveBeenCalledOnce();
+    expect(t.popup.isClosed).toBe(false);
+    expect(t.own.listenerCount('focus')).toBe(0);
+  });
+
+  it('shown while another app was in front: a press in the sidebar or the page on the way back closes it', () => {
+    const t = open();
+    focused.window = null;
+    t.comes();
+    press(shell.page);
+    expect(t.onClosed).toHaveBeenCalledWith('blur');
+    expect(t.own.listenerCount('focus')).toBe(0);
+  });
+
+  it('shown while another app was in front, and you come back to the page instead: closed, and nothing taken', () => {
+    const t = open();
+    focused.window = null;
+    t.comes();
+    focused.window = t.own;
+    focused.now = page;
+    t.own.emit('focus');
+    expect(t.onClosed).toHaveBeenCalledWith('blur');
     expect(t.contents.focus).not.toHaveBeenCalled();
   });
 

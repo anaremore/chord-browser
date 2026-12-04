@@ -246,8 +246,7 @@ export class ExtensionPopup implements FloatingView {
     if (front && front !== this.host.window) return true;
     if (!front) return false;
     const now = webContents.getFocusedWebContents();
-    const shell = pageOf(this.host.shell);
-    return Boolean(now && now !== this.from && now !== pageOf(this.view) && !(now === shell && this.from === shell));
+    return Boolean(now && now !== this.from && now !== pageOf(this.view));
   }
 
   /** Move into place at the measured size (again whenever the page's size changes). */
@@ -258,9 +257,23 @@ export class ExtensionPopup implements FloatingView {
     this.place();
     if (this.shown) return;
     this.shown = true;
+    if (this.host.window.isFocused()) return this.takeKeyboard();
+    // In another app meanwhile: shown, as one already shown stays, but the keyboard isn't taken from there. It is once you're back
+    // in this window, unless you've moved on by then. A press there meanwhile still closes it, as until now.
+    const back = (): void => {
+      if (this.closed) return;
+      if (this.movedOn()) this.close('blur');
+      else this.takeKeyboard();
+    };
+    const win = this.host.window;
+    win.once('focus', back);
+    this.unheard.push(() => void (win.isDestroyed() || win.off('focus', back)));
+  }
+
+  /** It has the keyboard now, and hears no press elsewhere any more: its own losing the keyboard says that from here. */
+  private takeKeyboard(): void {
     for (const stop of this.unheard.splice(0)) stop();
-    // In another app meanwhile: shown, as one already shown stays, but the keyboard isn't taken from there.
-    if (this.host.window.isFocused()) pageOf(this.view)?.focus();
+    pageOf(this.view)?.focus();
   }
 
   close(reason: 'blur' | 'other' = 'other'): void {
