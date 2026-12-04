@@ -666,6 +666,7 @@ As built in Phase 2. The assistant chats and reads. It fills a form only when yo
   - **It grows with its text,** wrapped lines included, however the text got there, and shrinks again. From 40% of the panel's height on it scrolls (#719). The chat above stays at its end if it was there, and otherwise doesn't move.
   - **You can make it taller:** drag the line above it. Split view's pill shows on that line while the pointer or the keyboard is there. It's 60% of the panel at most, and less where there's no room: a quarter of the panel stays the chat's, up to 112 px, so a waiting card's answers show, and Send and Stop are always whole (what's queued scrolls first). It's kept as a share of the panel's height for that window until it closes. Double-click puts it back to growing by itself, and so does dragging it down to one line. With the keyboard it's a separator after the chat: ↑ and ↓ (with Shift, further), and Enter for growing by itself.
   - Enter sends; Shift+Enter adds a line; ↑ in an empty composer recalls your last message; Esc stops a reply.
+  - **A microphone** beside Send writes down what you say into the box (§7.19; off in release builds).
   - Messages sent while the assistant is answering are **queued** as chips (removable) and go in order.
   - Send turns into **Stop** while a reply streams. Each chat keeps its own draft.
 - **States:** *Off* (not shown at all) · *Off in this chord* (a note and **Turn on in this chord**) · *Intro* · *Setup* · *Ready, empty* (three suggestion chips, and *Continue “title”* after 12 hours idle) · *Streaming* · *Needs approval* · *Provider error* (plain cause plus fix, e.g. "Claude Code isn't signed in. Run `claude auth login` in a terminal, then try again.").
@@ -906,6 +907,96 @@ A page's own `alert`, `confirm` and `prompt` (#240; the owner, 2026-12-03). The 
 - **Agents' tabs** ask no one (§7.17). Nor does a page while the assistant's own click is setting things off: its question is Cancel, and the chat says so.
 - **Motion:** it comes in as other cards do (`overlay`), or at once with reduced motion.
 - **Accessibility:** an `alertdialog` named by who asks and described by the message. Where it doesn't take the keyboard, it's announced politely. A message that scrolls is a Tab stop. The row's dot is read as *waiting for your answer*.
+
+### 7.19 Dictation: the message box's microphone
+
+S21 (#695; the owner's yes to [the mock](docs/decisions/S21-dictation/mock.html) on 2026-12-02, and to [words as you talk and the two ways](docs/decisions/S21-dictation/live-words.html) on 2026-12-03). What you say goes into the assistant's message box, written down on this computer. Nothing is sent until you send it. **Off in release builds** (`DICTATION_RELEASED`). What's marked *(#803)* is approved and not built yet: the first-use card, the download, and Settings' switch and buttons. A server of your own and a cloud service are later slices, and nothing on screen offers them before they're built.
+
+**The button.** A microphone beside Send (or Stop), whether the box is empty or not. Tooltip *Dictate (hold Ctrl+Shift+D)* (⌃⇧D on macOS), accessible name *Dictate*. It's there in a build with dictation once a speech model is on this computer; *(#803)* from the start, and the first press opens the first-use card. Private windows have no assistant, so no microphone.
+
+**Held or tapped.** With the keyboard in the message box, hold Ctrl+Shift+D (⌃⇧D) and talk: letting go is done. A tap (under 0.3 s) leaves it listening, and another tap is done. The keys go by their place on the keyboard (the D key). Letting go of any one of them is letting go, and so is the box or the window losing the keyboard while they're held. A press of the button starts it as it goes down. Main takes a start only within a second of a press of yours in that window, which it hears itself; if it didn't hear one (a screen reader's press can send none), the line under the box says so and names the shortcut.
+
+**While it listens,** the box is the sign: it isn't typed in, and the line you drag to make it taller isn't there. What you'd typed stays above, and below it one row:
+
+| State | The row |
+|---|---|
+| Asking the system | a spinner, *Opening the microphone…*, ✕ |
+| Listening | a dot in `danger`, *Listening*, 17 bars in `accent` that move with your voice, the time (*0:07*), ✕ and ✓ |
+| Writing it down | a spinner, *Writing it down…*, ✕ |
+
+- ✕ is *Cancel dictation* (tooltip *Cancel (Esc)*). ✓, the accent circle where Send sits, is *Done dictating* (*Done (Enter, or let go of the keys)*).
+- It stops by itself after two minutes, and says *Stops by itself in 10 seconds.* under the box before it does.
+- Where there's little room, what's typed gives way: ✕ and ✓ are always whole. In a box you made taller, it stays as tall.
+- The spinner stands still with reduced motion. The bars have no motion of their own: they change as the loudness does, ten times a second. In forced colors the dot and bars are `CanvasText`.
+
+**Words as you talk** (the model that shows them). They go into the box itself, about every second, at the cursor or in place of what's selected, with a space on either side where one is missing. What has shown never changes while you talk. With the other model, the words come when you're done.
+
+**Tidied as it ends** (#811). What you said is tidied once, in English, with either model: *um* and *uh* go, and prices, percentages and web addresses are written as people type them (*$5.95*, *20%*, *example.com/news*). A statement of five words or more with no mark at its end gets a period, if nothing comes after it in the box; never a question mark. Where it isn't sure, it changes nothing: *twenty or thirty dollars* stays. It's done here by rules alone (`packages/core/src/spoken.ts`, whose tests have more of what stays than of what changes), only ever to what you dictated, and it's the same one Undo. A dictation that's cut off (Ctrl+. / ⌘., another chat, the panel closed) stays as it showed. Settings' **Tidy up what I say** turns it off.
+
+**How it ends.**
+
+| What you do | What happens |
+|---|---|
+| ✓, Enter, letting go, the second tap | Done: *Writing it down…* until the last words are in. Nothing is sent |
+| Enter again before the last word is in | Nothing. Once it's done, Enter sends, as ever, so a message never goes without its last word |
+| ✕ or Esc | Over, and the words that came as you talked are taken out again: the box is as it was |
+| Ctrl+. / ⌘., another chat, the panel closed | Over. Words already in the box stay |
+| The window loses the keyboard, the computer locks or sleeps, the microphone is unplugged or muted | The microphone closes, and what was heard is written down |
+| Two minutes | Done |
+
+- While it's on, Enter and Esc are dictation's first, whatever else is waiting: they never answer a card in the chat or stop a reply. Held down, they count once.
+- **One Undo takes out all that came** in one dictation. (Not for words that arrived while the keyboard was somewhere else in Chord.)
+- The words are put in as typing puts them, and saved with that chat at once. They go only to the window, chat and dictation they were said in.
+
+**Words offered after.** The engine writes a word or two for some noise with nobody talking. A small speech detector listens too, and words with no speech behind them stay out of the box. One line under it, with a microphone icon: *Left out: “No.”*, or *Maybe heard: “Yeah.”* when that's all there was, and **Put it in**. At most 60 characters show, then …. They're kept two minutes, and go with Esc, typing, sending, a new dictation, another chat, the window, sleep and quitting. A screen reader hears the line and *Put it in?* when it's quiet.
+
+**When it can't.** One line under the box with a warning sign, announced at once, and the way out. What you'd typed stays. The first Esc closes it; typing or sending does too.
+
+| What happened | The line | The button |
+|---|---|---|
+| The system refuses the microphone | *Chord can’t use your microphone.* and *macOS is set not to let it.* or *Windows is set not to let it.* | **Open Settings** (the system's own); on Linux, **Try again** |
+| No microphone | *No microphone found.* | **Try again** |
+| Nothing heard | *Nothing heard. Is the right microphone on?* | **Try again** |
+| It couldn't be written down | *Chord couldn’t write that down.* | **Try again** |
+| Too little free memory | *There isn’t enough free memory to write that down. Close something, then try again.* | **Try again** |
+| Another window is dictating | *You’re already dictating in another window.* | |
+| Main didn't hear the press | *That didn’t start it. Hold Ctrl+Shift+D in the message box instead.* | |
+
+*Try again* writes down the sound that was kept, which is up to two minutes' worth, for two minutes; with none kept it starts over.
+
+**The first time** *(#803)*. The first press opens a card in the panel, *Talk instead of typing*, for the model that suits this computer:
+
+- Words as you talk: *Your words show as you talk, in English. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 660 MB download from Hugging Face, once. While you dictate it takes about 1 GB of memory.* · *The model is made by NVIDIA. By downloading it you accept NVIDIA’s license.* (the last two words a link) · the license's own credit, *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*
+- Writes when you stop: *Your words are written down when you stop talking, in English and 24 other European languages. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 670 MB download from Hugging Face, once. While you dictate it takes about 1.2 GB of memory.*
+- **Other choices** (opens Settings) · **Not now** · **Download**. Nothing downloads before *Download*.
+
+Then, in the same place:
+
+| State | The card |
+|---|---|
+| Downloading | *Getting the speech model*, *240 of 670 MB. You can keep browsing.*, **Cancel** |
+| Stopped | *The download stopped*, *Chord has 240 of 670 MB and picks up from there.*, **Remove it** · **Continue** |
+| Checking and preparing it, after the last byte (it can take more than ten seconds) | *Getting the speech model ready*, a progress bar, **Cancel** |
+| The model was changed or damaged on disk | *The speech model was damaged, so Chord removed it.*, **Download again** |
+
+What it says with too little room on the disk or too little memory comes with #803.
+
+**Which model suits a computer.** Words as you talk with four processors or more and 8 GB of memory or more; on a Mac, with 16 GB or more, until an 8 GB one has been measured, and not with an Intel processor. The other one elsewhere. It's what Chord suggests, not a limit. You never choose a model by its name, and one you chose is never swapped for the other: while it isn't here, there's none *(#803: the microphone then asks, as the first time)*. *(Decided 2026-12-03, not built yet: the Mac's 16 GB, which the code still has at 8, and the next paragraph.)*
+
+**A computer that falls behind** with words as you talk is told *This computer is too slow to show words as you talk.*, with **Write when I stop instead**.
+
+**Settings → Assistant → Dictation.** Two rows, a radio group:
+
+| Row | Says |
+|---|---|
+| **Shows words as you talk** | *English. Better where it’s noisy.* · *660 MB. Takes 1 GB of memory while you dictate.* |
+| **Writes when you stop** | *English and 24 other European languages.* · *670 MB. Takes 1.2 GB of memory while you dictate.* |
+
+Under them: *Nemotron Speech Streaming 0.6b by NVIDIA. Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.* (NVIDIA's is the license's own sentence, here and on the card; the line built so far says *by NVIDIA, NVIDIA Open Model License*.) As built, the group is there once a model is on this computer, and a row whose model isn't is off. *(#803)* Above them a switch, **Dictate messages**, *A microphone in the message box. Hold ⌃⇧D to talk. Nothing is sent until you send it.* Each row has **Download** or **Remove**, and a download its progress and **Cancel**; before the first model's download its row adds *By downloading it you accept NVIDIA’s license.*, and afterwards it keeps a link, *NVIDIA’s license*. While you dictate, in any window, **Remove** is off, with *You're dictating.* beside it. While the other model downloads, the one you have goes on working; once it's here it's the one used. Which one you chose stays on this computer: it isn't synced or exported.
+
+Between the two rows and that line, in a card of its own, a switch, on by default: **Tidy up what I say**, *In English: leaves out “um” and “uh”, and writes prices, percentages and web addresses as you’d type them.* It's read as a dictation starts. It's synced and exported with your other settings, as it isn't about the computer.
+
+**Accessibility.** Screen readers hear *Listening*, *Writing it down*, *Done* and *Stops by itself in 10 seconds.* through the shell's live region. Problem lines are alerts. The box keeps the keyboard throughout. Not tried yet with VoiceOver or Narrator ([docs/testing/dictation.md](docs/testing/dictation.md)).
 
 ## 8. Key flows
 
@@ -1394,6 +1485,7 @@ Hotkeys are a first-class feature. Every action in Chord is reachable from the k
   - ⇧⌫ / Shift+Delete removes the selected history suggestion (Chrome's key).
   - ⌘C / Ctrl+C with no text selected copies the selected result's address.
   - Esc closes; in ⌘L mode it also restores the address.
+- **The assistant's message box** (§7.19): hold ⌃⇧D / Ctrl+Shift+D to dictate, or tap it to start and again to stop. While it listens, Enter is done and Esc cancels. This key isn't in the shortcut registry yet, so Settings → Keyboard shortcuts can't change it (§14.1).
 - **Developer tools** (§7.16): ⌘⇧D / Ctrl+Shift+D pops them out or docks them; F12 (⌘⌥I) closes them; ⌘R / Ctrl+R reloads their page.
 - **Sidebar** (focused via F6 or a click):
   - ↑ ↓ move; ← → fold and unfold folders.
