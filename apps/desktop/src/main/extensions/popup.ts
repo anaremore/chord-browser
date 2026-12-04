@@ -39,6 +39,7 @@ export interface ExtensionPopupOptions {
 
 /** One whose process was ended for being stuck, how long its page is given to come then. */
 const AGAIN_MS = 10_000;
+const SAY_BY_MS = 60_000;
 
 /** How far outside the window a popup waits while it measures itself. */
 const OFFSTAGE_GAP = 100;
@@ -169,7 +170,12 @@ export class ExtensionPopup implements FloatingView {
     });
     /** One whose process was ended has that long to come. No more is done for it then, so it's said. */
     const orSay = async (): Promise<void> => {
-      while (!(await whileRunning(AGAIN_MS, () => came || this.closed))) if (came || this.closed) return;
+      // On a computer that gives Chord no time, a minute by the clock all the same: the popup isn't left open and empty for good.
+      const until = Date.now() + SAY_BY_MS;
+      while (!(await whileRunning(AGAIN_MS, () => came || this.closed))) {
+        if (came || this.closed) return;
+        if (Date.now() > until) break;
+      }
       this.close();
       this.options.stillStuck();
     };

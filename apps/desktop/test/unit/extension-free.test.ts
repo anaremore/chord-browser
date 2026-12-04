@@ -10,8 +10,9 @@ const pages: Page[] = [];
 let lands = false;
 /** What Chromium says of the process's work, in seconds, or nothing. */
 let worked: number | null = 1;
-/** Whether a process told to end goes. */
+/** Whether a process told to end goes, and how long it takes to be heard. */
 let goes = true;
+let goneAfter = 5;
 class Page extends FakeContents {
   ended = false;
   constructor() {
@@ -31,7 +32,7 @@ class Page extends FakeContents {
     this.ended = true;
     // What it's asked after this has a new process.
     lands = true;
-    if (goes) setTimeout(() => this.emit('render-process-gone'), 5);
+    if (goes) setTimeout(() => this.emit('render-process-gone'), goneAfter);
   };
 }
 vi.mock('electron', async () => {
@@ -56,7 +57,7 @@ const { COMES_MS, LOOK_MS } = await import('../../src/main/extensions/stuck');
 /** A host with one extension, 'one', loaded: with a service worker or without, and running or not. */
 function host({ worker = true, running = false, starts = async (): Promise<unknown> => undefined } = {}) {
   const startWorkerForScope = vi.fn(starts);
-  const session = { serviceWorkers: { getAllRunning: () => (running ? { 1: { scope: 'chrome-extension://one/', renderProcessId: 9 } } : {}), startWorkerForScope } };
+  const session = { extensions: { getExtension: () => ({}) }, serviceWorkers: { getAllRunning: () => (running ? { 1: { scope: 'chrome-extension://one/', renderProcessId: 9 } } : {}), startWorkerForScope } };
   const h = Object.create(ExtensionHost.prototype) as InstanceType<typeof ExtensionHost>;
   Object.assign(h, {
     session,
@@ -76,6 +77,7 @@ beforeEach(() => {
   lands = false;
   worked = 1;
   goes = true;
+  goneAfter = 5;
   vi.useFakeTimers();
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
@@ -147,23 +149,60 @@ describe('a stuck extension', () => {
     expect((t.h as unknown as { looking: Map<string, unknown> }).looking.size).toBe(0);
   });
 
-  it('what its process does isn’t known: never ended', async () => {
+  it.each([['isn’t known', null], ['isn’t a number', Number.NaN]])('what its process does %s: never ended', async (_how, reading) => {
     const t = host();
-    worked = null;
+    worked = reading;
     const was = t.look();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(await was).toBe(false);
     expect(pages.some((p) => p.ended)).toBe(false);
   });
 
-  it('its process is told to end and doesn’t go: that isn’t its one time', async () => {
+  it('its process is heard to end late: that was its one time, and it’s got going all the same', async () => {
+    const t = host();
+    goneAfter = 4_000;
+    const presses = [t.look(), t.look(), t.look()];
+    await vi.advanceTimersByTimeAsync(COMES_MS + LOOK_MS + 3_000);
+    presses.push(t.look());
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await Promise.all(presses)).toEqual([true, true, true, true]);
+    expect(pages.filter((p) => p.ended)).toHaveLength(1);
+    expect(t.h.wasEnded('one')).toBe(true);
+    expect(t.startWorkerForScope).toHaveBeenCalledOnce();
+  });
+
+  it('its process is told to end and is never heard to: never told again, and said to have been', async () => {
     const t = host();
     goes = false;
     const was = t.look();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(await was).toBe(false);
-    expect(pages).toHaveLength(1);
-    expect(t.h.wasEnded('one')).toBe(false);
+    expect(await t.look()).toBe(false);
+    expect(pages.filter((p) => p.ended)).toHaveLength(1);
+    expect(t.h.wasEnded('one')).toBe(true);
+  });
+
+  it('taken out while its worker is waited for: not said to be got going', async () => {
+    const t = host({ starts: () => Promise.reject(new Error('Failed to start service worker.')) });
+    t.loadAgain.mockImplementation(async () => {
+      const inner = t.h as unknown as { loads: Map<string, number> };
+      inner.loads.set('one', 2);
+      setTimeout(() => inner.loads.set('one', 3), 1_000);
+      return true;
+    });
+    const was = t.look();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await was).toBe(false);
+  });
+
+  it('a worker start that never settles: what waits for it doesn’t wait for ever', async () => {
+    const t = host({ starts: () => new Promise(() => undefined) });
+    const was = t.look();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await was;
+    const ran = t.h.workerRan('one');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await ran).toBe(false);
   });
 
   it('asked for again while it’s being got going, its load another by then: the same look', async () => {

@@ -47,6 +47,8 @@ const OTHERS = 30;
 
 test('an extension that’s stuck opens from its button all the same, and its worker runs again', async () => {
   test.slow();
+  // Its setup is made to get stuck, and that's shown on Linux only (#836): elsewhere it may not, and then it shows nothing.
+  test.skip(process.platform !== 'linux', 'its setup is shown to get stuck on Linux only');
   const root = mkdtempSync(join(tmpdir(), 'chord-stuck-'));
   const folder = (name: string, files: Record<string, string>) => {
     const dir = join(root, name);

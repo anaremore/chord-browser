@@ -134,6 +134,8 @@ const frames = (): WebFrameMain[] =>
 
 /** How long one got going has for its first page, for its worker, and to be loaded again: a healthy one took 8 s on a busy computer. */
 const FIRST_PAGE_MS = 15_000;
+/** How long its process has to be heard to end, once told: it was 5 ms in the container, and a starved computer can take seconds. */
+const GONE_MS = 15_000;
 const WORKER_MS = 15_000;
 const LOAD_AGAIN_MS = 30_000;
 
@@ -375,12 +377,10 @@ export class ExtensionHost {
             end: async () => {
               // Said first: the load's own tries to start its worker end with it.
               this.ended.set(id, this.loads.get(id));
+              // It counts as its one time whenever its end is heard, or if it never is: it's never told to end twice.
               const gone = new Promise<boolean>((resolve) => contents.once('render-process-gone', () => resolve(true)));
               contents.forcefullyCrashRenderer();
-              if (await waited(gone, 3_000, over)) return true;
-              // It's still there, as far as anyone heard: its one time isn't used up.
-              this.ended.delete(id);
-              return false;
+              return Boolean(await waited(gone, GONE_MS, () => this.pages.isClosed));
             },
           };
         },
@@ -402,10 +402,17 @@ export class ExtensionHost {
       const start = this.startWorkerOf(id).then(() => true, () => false);
       const started = await waited(start, WORKER_MS, over);
       if (over()) return false;
-      if (started !== false) this.workers.set(id, start);
+      let now = loadOver;
+      // What waits for its worker (its install step) never waits longer than a load's own start would.
+      if (started !== false) this.workers.set(id, within(start, WORKER_WAIT_MS).then((ran) => ran ?? false));
       // Not loaded again (an update is under way, or it's gone, or it wouldn't): there's nothing to ask a page of.
       else if (!(await waited(loadAgain(), LOAD_AGAIN_MS, () => this.pages.isClosed))) return false;
-      else await waited(Promise.resolve(this.workers.get(id)), 3_000, () => this.pages.isClosed);
+      else {
+        now = this.loadOver(id);
+        await waited(Promise.resolve(this.workers.get(id)), 3_000, () => this.pages.isClosed || now());
+      }
+      // Taken out meanwhile (an update, a removal): its page is that load's to ask for.
+      if (now() || !this.session.extensions.getExtension(id)) return false;
     } finally {
       page.close();
     }

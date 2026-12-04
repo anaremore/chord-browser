@@ -47,6 +47,8 @@ const UPDATE_DEADLINE_MS = 15 * 60_000;
 /** Chrome checks for extension updates about every five hours. */
 const UPDATE_INTERVAL_MS = 5 * 60 * 60 * 1000;
 const FIRST_UPDATE_CHECK_MS = 60 * 1000;
+/** A stuck extension's note isn't said twice in this time. A press takes longer than it to come to nothing. */
+const SAID_AGAIN_MS = 5_000;
 /** The toolbar's icons are 16 px; they're rendered at 2× for sharp HiDPI. */
 const ACTION_ICON_PX = 32;
 const NEW_TAB_URL = 'about:blank';
@@ -188,9 +190,9 @@ export class Extensions {
   /** The button a popup is about to open under (set just before the library asks Chord to show it). */
   private pendingAnchor: { extensionId: string; windowId: WindowId; anchor: Rect } | null = null;
   /** A popup that just closed because its own button was pressed: the click shouldn't reopen it. */
-  /** Extensions that you were told aren't answering: once each until Chord quits. */
-  private readonly saidStuck = new Set<string>();
   private lastBlurClose: { windowId: WindowId; extensionId: string; at: number } | null = null;
+  /** When you were last told that an extension isn't answering: at each press that comes to nothing, but once for two windows' at once. */
+  private readonly saidStuck = new Map<string, number>();
   private readonly barSent = new Map<WindowId, string>();
   private readonly iconCache = new Map<string, string | null>();
   private readonly installing = new Map<string, Promise<InstallResult>>();
@@ -355,8 +357,8 @@ export class Extensions {
           wasEnded: () => this.host(profileId, false)?.wasEnded(extensionId) ?? false,
           stillStuck: () => {
             const key = extensionKey(profileId, extensionId);
-            if (this.saidStuck.has(key)) return;
-            this.saidStuck.add(key);
+            if (Date.now() - (this.saidStuck.get(key) ?? -Infinity) < SAID_AGAIN_MS) return;
+            this.saidStuck.set(key, Date.now());
             this.deps.toast(w.id, `${this.deps.state().extensions[key]?.name ?? 'The extension'} isn’t answering. Quit Chord and open it again to use it.`);
           },
           openTab: (link) => this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: link }),

@@ -86,7 +86,11 @@ describe('the toolbar’s extension popup and an extension that’s stuck (#836)
     t.options.stillStuck();
     expect(t.toast).toHaveBeenCalledWith('w1', 'Note Clipper isn’t answering. Quit Chord and open it again to use it.');
     t.options.stillStuck();
-    expect(t.toast, 'once until Chord quits').toHaveBeenCalledOnce();
+    expect(t.toast, 'two windows at once').toHaveBeenCalledOnce();
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+    t.options.stillStuck();
+    later.mockRestore();
+    expect(t.toast, 'the next press').toHaveBeenCalledTimes(2);
     const gone = popup({ record: false });
     gone.options.stillStuck();
     expect(gone.toast).toHaveBeenCalledWith('w1', 'The extension isn’t answering. Quit Chord and open it again to use it.');

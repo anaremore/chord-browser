@@ -184,4 +184,21 @@ describe('one whose process was ended before', () => {
     expect(t.popup.isClosed).toBe(false);
     expect(t.stillStuck).not.toHaveBeenCalled();
   });
+
+  it('on a computer that gives Chord no time: said after a minute all the same', async () => {
+    const t = open();
+    t.end();
+    t.free(false);
+    const now = Date.now;
+    let clock = now();
+    // Each step of 0.1 s takes a second.
+    vi.spyOn(Date, 'now').mockImplementation(() => (clock += 1_000));
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+    }
+    expect(t.popup.isClosed).toBe(true);
+    expect(t.stillStuck).toHaveBeenCalledOnce();
+  });
 });

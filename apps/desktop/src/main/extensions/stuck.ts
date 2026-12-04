@@ -9,6 +9,9 @@
  * disk, gets no answer, and the process does no work meanwhile.
  */
 
+/** A reading that can be trusted: one that isn't, or that falls, is as good as none. */
+const known = (seconds: number | null): seconds is number => typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0;
+
 /** How long a page is given to come before this looks. On a computer with twice the work it could do, the slowest took 0.2 s. */
 export const COMES_MS = 2_000;
 /** How long it's looked at then. */
@@ -41,7 +44,7 @@ export async function endIfStuck({ empty, worked, inUse, wait }: StuckDeps, over
     const before = worked(pid);
     if (!(await wait(LOOK_MS - 500)) || over()) return false;
     const after = worked(pid);
-    if (answered || pid !== page.pid() || before === null || after === null || after - before > IDLE_S || inUse(page.processId())) return false;
+    if (answered || pid !== page.pid() || !known(before) || !known(after) || after < before || after - before > IDLE_S || inUse(page.processId())) return false;
     return await page.end();
   } finally {
     page.close();
