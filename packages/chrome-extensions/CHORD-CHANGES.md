@@ -146,3 +146,5 @@ window, whether it's active, loading or playing) is every extension's.
   answered before Chromium had. Chord turns the rulesets on from a page of the extension instead (`main/extension-page.ts`).
 - **`src/browser/store.ts`, `src/browser/api/windows.ts`** (#849): `windows.remove` asks the app to close the window, whose page may keep it. It was
   forgotten, and `onRemoved` said, before it closed. Both come as it closes now, once. `test/window-stays.test.ts`.
+- **The same two files** (#858): a window that has closed is never added or listed, and `windows.create` fails if it closes before it's there. Each window is
+  watched once, also when its last tab goes and another comes. A closed window is no longer the last focused one.

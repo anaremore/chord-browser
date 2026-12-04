@@ -31,7 +31,13 @@ export class WindowsAPI {
     this.ctx.store.on('window-added', this.observeWindow.bind(this))
   }
 
+  /** Chord (#858): the store forgets a window with no tabs, and has it again with the next one. It's the same one, watched already. */
+  private watched = new WeakSet<Electron.BaseWindow>()
+
   private observeWindow(window: Electron.BrowserWindow) {
+    if (this.watched.has(window)) return
+    this.watched.add(window)
+
     const windowId = window.id
 
     window.on('focus', () => {
@@ -44,7 +50,7 @@ export class WindowsAPI {
 
     window.once('closed', () => {
       this.ctx.store.windowDetailsCache.delete(windowId)
-      this.ctx.store.forgetWindow(window)
+      this.ctx.store.forgetWindow(window, windowId)
       this.onRemoved(windowId)
     })
 
@@ -119,7 +125,9 @@ export class WindowsAPI {
   }
 
   private getAll(event: ExtensionEvent, options?: chrome.windows.QueryOptions) {
-    return Array.from(this.ctx.store.windows).map((win) => this.windowFor(event, win, options))
+    return Array.from(this.ctx.store.windows)
+      .filter((win) => !win.isDestroyed())
+      .map((win) => this.windowFor(event, win, options))
   }
 
   private async create(event: ExtensionEvent, details: chrome.windows.CreateData) {

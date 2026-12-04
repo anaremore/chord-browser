@@ -36,7 +36,7 @@ async function setup(app: { removeWindow?: (window: Win) => void } = {}) {
   await call('windows.create', {})
   sent.length = 0
   const all = () => (call('windows.getAll') as { id: number }[]).map(({ id }) => id)
-  return { made, call, sent, all }
+  return { made, store, call, sent, all }
 }
 
 it('its page keeps it (Stay): the extension still finds it, hears nothing, and can ask again', async () => {
@@ -67,4 +67,58 @@ it('closed by you: said once, and the app isn’t asked to close it', async () =
   const t = await setup({ removeWindow })
   t.made.closes()
   expect([t.sent, t.all(), removeWindow.mock.calls]).toEqual([[['windows.onRemoved', 7]], [], []])
+})
+
+it('it closes before the extension has it: not added, never said, and the extension hears why', async () => {
+  const t = await setup({})
+  const gone = new Win(8)
+  t.store.impl.createWindow = async () => {
+    gone.closes()
+    return gone as never
+  }
+  await expect(t.call('windows.create', {})).rejects.toThrow('The window has closed')
+  expect([t.sent, t.all()]).toEqual([[], [7]])
+})
+
+it('one that’s gone and still in the store isn’t listed', async () => {
+  const t = await setup({})
+  t.made.destroyed = true
+  expect([t.all(), t.call('windows.get', 7)]).toEqual([[], { id: -1 }])
+})
+
+it('a tab comes as its window has closed: the window isn’t added', async () => {
+  const t = await setup({})
+  const gone = new Win(8)
+  gone.closes()
+  t.store.addTab({ id: 1 } as never, gone as never)
+  expect([[...t.store.windows], t.sent]).toEqual([[t.made], []])
+})
+
+it('its last tab goes, and another comes: watched once, so it’s said to have come once, and gone once', async () => {
+  const t = await setup({})
+  const browser = new Win(9)
+  const tab = (id: number) => ({ id }) as never
+  for (const id of [1, 2, 3]) {
+    t.store.addTab(tab(id), browser as never)
+    const added = [...t.store.tabs].at(-1)!
+    expect(t.all()).toEqual([7, 9])
+    if (id < 3) t.store.removeTab(added)
+  }
+  browser.emit('focus')
+  browser.closes()
+  expect(t.sent.map(([name, what]) => [name, (what as { id?: number }).id ?? what])).toEqual([['windows.onCreated', 9], ['windows.onFocusChanged', 9], ['windows.onRemoved', 9]])
+  expect(t.all()).toEqual([7])
+})
+
+it('the last focused one closes: none is, until another gets the focus', async () => {
+  const t = await setup({})
+  expect(t.call('windows.getLastFocused')).toMatchObject({ id: 7 })
+  t.made.closes()
+  expect([t.store.lastFocusedWindowId, t.call('windows.getLastFocused')]).toEqual([undefined, null])
+  const [next, other] = [new Win(9), new Win(10)]
+  for (const window of [next, other]) t.store.addWindow(window as never)
+  expect(t.call('windows.getLastFocused')).toMatchObject({ id: 9 })
+  // Another that closes changes nothing.
+  other.closes()
+  expect(t.call('windows.getLastFocused')).toMatchObject({ id: 9 })
 })
