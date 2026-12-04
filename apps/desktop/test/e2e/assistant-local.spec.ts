@@ -500,6 +500,29 @@ test('↑ in an empty box brings your message back with what’s behind it, and 
     await box.fill('');
     await box.pressSequentially('Mine');
     await expect.poll(saved).toEqual([['Mine'], []]);
+
+    // Sent, or in another chat: Undo has nothing there. It brought back the words from before, as your own, and another chat's.
+    const undone = async () => {
+      const seen: string[] = [];
+      for (let i = 0; i < 8; i++) {
+        await box.press('ControlOrMeta+z');
+        seen.push(await box.inputValue());
+      }
+      return [...new Set(seen)];
+    };
+    await box.press('Enter');
+    await expect(panel.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+    await expect(box).toHaveValue('');
+    await expect(box).toBeFocused();
+    expect(await undone()).toEqual(['']);
+    await box.pressSequentially('Only in this chat');
+    await expect.poll(saved).toEqual([['Only in this chat'], []]);
+    await panel.getByRole('button', { name: 'Chats' }).click();
+    await panel.getByRole('menuitem', { name: 'New chat' }).click();
+    await expect(box).toHaveValue('');
+    await box.click();
+    expect(await undone()).toEqual(['']);
+    await expect(panel.getByRole('separator', { name: 'Message box height' })).toBeVisible();
   } finally {
     await app.close();
   }

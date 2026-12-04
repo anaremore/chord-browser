@@ -47,7 +47,7 @@ import {
 import type { AssistantAction, AssistantBehind, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
 import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, TriangleAlert, X } from 'lucide-react';
 import { motion, useIsPresent, type Transition } from 'motion/react';
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { durations } from '@chord/tokens';
 import { useMenu } from '../shared/a11y';
 import { AssistantIcon } from '../shared/icons';
@@ -872,7 +872,18 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
   words.current ??= new BoxWords(view.draftFrom);
   const [picking, setPicking] = useState(false);
   const picker = useMenu(picking, () => setPicking(false));
-  const input = useRef<HTMLTextAreaElement>(null);
+  const input = useRef<HTMLTextAreaElement | null>(null);
+  /**
+   * Each text of its own has a text box of its own (a chat's, and what's written after a message is sent): the browser's Undo goes with
+   * the box, or it would bring back what was sent, or another chat's words. The keyboard stays where it was.
+   */
+  const [fresh, setFresh] = useState(0);
+  const typing = useRef(false);
+  const boxIs = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) typing.current = input.current !== null && document.activeElement === input.current;
+    input.current = el;
+    if (el && typing.current) el.focus({ preventScroll: true });
+  }, []);
   const [share, setShare] = useBoxShare();
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // A different chat brings its own draft.
@@ -891,6 +902,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
     if (view.was === null || view.was !== boxOf.current) {
       setText(draft);
       words.current!.shows(view.draftFrom);
+      if (boxOf.current !== chat) setFresh((n) => n + 1);
     }
     boxOf.current = chat;
     return save;
@@ -900,13 +912,6 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
   useEffect(() => {
     if (!present) save();
   }, [present]);
-  useEffect(() => {
-    // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
-    if (draftSeed.n === 0 || draftSeed.thread !== chat) return;
-    setText(draftSeed.text);
-    words.current!.reuse(draftSeed.from);
-    input.current?.focus();
-  }, [draftSeed]);
   const update = (value: string, undone = false) => {
     setText(value);
     words.current!.has(value, undone);
@@ -914,6 +919,14 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
     unsaved.current = { text: value, threadId: chat, behind: words.current!.behind };
     draftTimer.current = setTimeout(save, 400);
   };
+  useEffect(() => {
+    // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
+    if (draftSeed.n === 0 || draftSeed.thread !== chat) return;
+    words.current!.reuse(draftSeed.from);
+    // Kept as a draft too, as anything else in the box is.
+    update(draftSeed.text);
+    input.current?.focus();
+  }, [draftSeed]);
   // Words you said are kept at once: the panel may close the next moment, and come back with the last text that was.
   const dictated = (value: string) => {
     update(value);
@@ -928,6 +941,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
     act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId: chat, behind: words.current!.behind });
     setText('');
     words.current!.shows([]);
+    setFresh((n) => n + 1);
     unsaved.current = null;
     clearTimeout(draftTimer.current);
   };
@@ -964,7 +978,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
   return (
     <div className={styles.composer}>
       {/* Not while it listens: the box isn't yours to type in then, and is drawn another way. */}
-      {!dictating.on && <BoxEdge box={input} share={share} onShare={setShare} />}
+      {!dictating.on && <BoxEdge key={fresh} box={input} share={share} onShare={setShare} />}
       {view.queue.length > 0 && (
         <ul className={styles.queue} aria-label="Waiting to send">
           {view.queue.map((q, i) => (
@@ -1047,7 +1061,8 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
       )}
       <div className={styles.inputRow} data-dictating={dictating.on || undefined}>
         <textarea
-          ref={input}
+          key={fresh}
+          ref={boxIs}
           className={styles.input}
           data-sized={share === null ? undefined : true}
           style={share === null ? undefined : ({ '--box-share': share } as CSSProperties)}

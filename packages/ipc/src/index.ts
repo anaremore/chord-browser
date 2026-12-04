@@ -1420,7 +1420,6 @@ export interface StatePatchEvent {
 
 const AssistantProviderSchema = z.enum(ASSISTANT_PROVIDERS);
 
-/** What the panel asks main to do. Everything is checked again in main (scope, private, never-sites). */
 /**
  * Where a box's words came from, beside what the person typed (S23): the sites that were behind its draft (null: not known), and the
  * chat's own messages whose words were put back in it.
@@ -1428,6 +1427,7 @@ const AssistantProviderSchema = z.enum(ASSISTANT_PROVIDERS);
 const AssistantBehindSchema = z.strictObject({ from: z.array(z.string().max(300)).max(200).nullable(), reused: z.array(id).max(50) });
 export type AssistantBehind = z.infer<typeof AssistantBehindSchema>;
 
+/** What the panel asks main to do. Everything is checked again in main (scope, private, never-sites). */
 export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('toggle'), open: z.boolean().optional() }),
   /** Settings → Assistant, from the panel (what it can read). */

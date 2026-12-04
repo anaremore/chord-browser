@@ -1848,7 +1848,8 @@ export class AssistantService {
     // The composer's images go with this message, kept with the chat; a retry sends its own again.
     for (const p of pending) await this.images.save(p.image, p.bytes, p.thumb);
     // Deleted meanwhile, or that was tried: it isn't this chat's any more.
-    if (state.over) return this.images.remove(pending.map((p) => p.image));
+    // One that an earlier message has is that message's too (Edit and send again): only what nobody has goes.
+    if (state.over) return this.images.remove(pending.map((p) => p.image).filter(({ id }) => !state.messages.some((m) => m.body.role === 'user' && m.body.images?.some((i) => i.id === id))));
     const images = nothing ? [] : (reuseImages ?? pending.map((p) => p.image));
     // What's in an image came from elsewhere (Neon's B3 on #151).
     if (images.length > 0) state.elsewhere = true;
@@ -2071,7 +2072,7 @@ export class AssistantService {
     const thread = state.thread!;
     for (;;) {
       // Quitting began, before this or while it waited: no session that would outlive it (#684).
-      if (this.quitting || this.gone.has(thread.id)) return null;
+      if (this.quitting || state.over || this.gone.has(thread.id)) return null;
       const { provider, model } = thread;
       // A message on its way as a local model was picked goes to that one too: the chat has been local from here.
       if (provider === 'ollama') state.local ??= 'part';
@@ -2117,7 +2118,7 @@ export class AssistantService {
       const instructionsFile = join(this.root, 'instructions', `${thread.id}.md`);
       await writeFile(instructionsFile, instructions, { encoding: 'utf8', mode: 0o600 });
       // Nothing is waited for from here to the session.
-      if (wants() !== wanted || state.local || this.quitting || this.gone.has(thread.id)) continue;
+      if (wants() !== wanted || state.local || this.quitting || state.over || this.gone.has(thread.id)) continue;
       if (launch.wsl) this.wslIsUp();
       // Another delivery made it meanwhile.
       if (this.live.get(thread.id)?.session.alive) continue;
@@ -2912,7 +2913,10 @@ export class AssistantService {
     for (const threadId of ids) {
       const known = !this.unsaved.has(threadId) || (await this.persistence.assistant({ op: 'thread', threadId }).then((r) => Boolean(r.thread), () => true));
       if (known) there.push(threadId);
-      else this.unsaved.delete(threadId);
+      else {
+        this.unsaved.delete(threadId);
+        this.dropDrafts(threadId);
+      }
     }
     for (const id of there) this.gone.delete(id);
     return there;
