@@ -954,12 +954,12 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
     expect(await alarms()).toEqual([true, true, true]);
     expect(await look()).toEqual({ ...after, apis: ['alarms', 'power', 'cookies'] });
     expect((await calls()).filter((h) => !/^added|workerHeard/.test(h))).toEqual(CALLS);
-    await hook('extensionTakeBack', { sites: ['http://127.0.0.1/*'], permissions: ['alarms', 'power', 'nativeMessaging'] });
+    await hook('extensionTakeBack', { sites: ['http://127.0.0.1/*'], permissions: ['alarms', 'nativeMessaging', 'power'] });
     const less = await look();
     console.log('[#732 pages] taken back', JSON.stringify(less));
     expect(less).toEqual({ ...after, worker: { url: `${own}/p.html`, frame: 0, alarms: false }, runs: less.runs, reads: less.reads, apis: ['cookies'] });
     expect([String(less.runs).startsWith('fails'), String(less.reads).startsWith('fails')]).toEqual([true, true]);
-    expect(await calls()).toEqual([...CALLS, `removed ${JSON.stringify({ origins: ['http://127.0.0.1/*'], permissions: ['alarms', 'power', 'nativeMessaging'] })}`].sort());
+    expect(await calls()).toEqual([...CALLS, `removed ${JSON.stringify({ origins: ['http://127.0.0.1/*'], permissions: ['alarms', 'nativeMessaging', 'power'] })}`].sort());
 
     // So is a page whose own rules allow no frames: the extension's own isn't asked about.
     expect(await look(other)).toEqual({ ...(JSON.parse(JSON.stringify(less).replaceAll('p.html', 'q.html')) as typeof less), typed: ['half a note', undefined], worker: { url: `${own}/q.html`, frame: 0, alarms: false }, runs: expect.stringContaining('fails') as unknown });
