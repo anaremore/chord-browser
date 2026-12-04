@@ -35,7 +35,7 @@ import { writeRulesOnly } from './rules-only';
 import { putsScriptsInPages, ScriptsReady } from './scripts-ready';
 import { unpackInWorker } from './unpack';
 import { isNewerVersion, type WebStore } from './webstore';
-import { pageOf } from '../view-page';
+import { live, pageOf } from '../view-page';
 
 /**
  * One extension's update (download, unpack, load, the install step) fails if
@@ -412,9 +412,10 @@ export class Extensions {
    */
   private closeWindowsOf(profileId: string, id: string): void {
     for (const [win, opened] of this.popupWindows) {
+      // (A window or a page may be gone already, or have crashed: what's left of the removal goes on.)
       const contents = win.isDestroyed() ? null : win.webContents;
       // (Its first page may still wait for its session.)
-      if (contents && opened.profileId === profileId && (contents.mainFrame.url || opened.url).startsWith(`chrome-extension://${id}/`)) contents.close();
+      if (live(contents) && opened.profileId === profileId && (contents.getURL() || opened.url).startsWith(`chrome-extension://${id}/`)) contents.close();
     }
   }
 

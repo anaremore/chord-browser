@@ -9,7 +9,30 @@ import { describe, expect, it, vi } from 'vitest';
 class FakeWindow extends EventEmitter {
   static made: FakeWindow[] = [];
   destroyed = false;
-  readonly webContents = { session: {}, setWindowOpenHandler: vi.fn(), mainFrame: { url: '' }, close: vi.fn() };
+  url = '';
+  pageGone = false;
+  private readonly page = {
+    session: {},
+    setWindowOpenHandler: vi.fn(),
+    isDestroyed: () => this.pageGone,
+    getURL: () => {
+      if (this.pageGone) throw new TypeError('Object has been destroyed');
+      return this.url;
+    },
+    // As Electron's, once its page has crashed or is gone.
+    get mainFrame(): never {
+      throw new Error('Render frame was disposed before WebFrameMain could be accessed');
+    },
+    close: vi.fn(),
+  };
+  /** The page, whatever has become of its window. */
+  get made() {
+    return this.page;
+  }
+  get webContents() {
+    if (this.destroyed) throw new TypeError('Object has been destroyed');
+    return this.page;
+  }
   readonly loadURL = vi.fn(async () => undefined);
   readonly showInactive = vi.fn();
   constructor(readonly options: { show?: boolean } = {}) {
@@ -96,8 +119,10 @@ it('an extension’s own windows close with it: its pages, or the first still to
     openPopupWindow(profileId: string, url: string, details: object): unknown;
     closeWindowsOf(profileId: string, id: string): void;
   };
-  const rows: [string, string, string, boolean][] = [
+  const rows: [string, string, string, boolean, ('its window is gone' | 'its page is gone')?][] = [
     // [profile, what it was opened with, what it shows, whether it closes]
+    ['default', 'chrome-extension://x/own.html', 'chrome-extension://x/own.html', false, 'its window is gone'],
+    ['default', 'chrome-extension://x/own.html', 'chrome-extension://x/own.html', false, 'its page is gone'],
     ['default', 'chrome-extension://x/own.html', 'chrome-extension://x/own.html', true],
     ['default', 'chrome-extension://x/own.html', '', true],
     ['default', 'https://example.com/', 'chrome-extension://x/back.html', true],
@@ -107,9 +132,12 @@ it('an extension’s own windows close with it: its pages, or the first still to
     ['work', 'chrome-extension://x/own.html', 'chrome-extension://x/own.html', false],
   ];
   for (const [profileId, url] of rows) extensions.openPopupWindow(profileId, url, {});
-  for (const [i, [, , shows]] of rows.entries()) FakeWindow.made[i]!.webContents.mainFrame.url = shows;
+  for (const [i, [, , shows]] of rows.entries()) FakeWindow.made[i]!.url = shows;
+  // (Neither of the first two keeps the others, or the rest of the removal, from going on.)
+  const all = [...FakeWindow.made];
+  for (const [i, row] of rows.entries()) Object.assign(all[i]!, { destroyed: row[4] === 'its window is gone', pageGone: row[4] === 'its page is gone' });
   extensions.closeWindowsOf('default', 'x');
-  expect(rows.map((_, i) => FakeWindow.made[i]!.webContents.close.mock.calls.length === 1)).toEqual(rows.map((row) => row[3]));
+  expect(rows.map((_, i) => all[i]!.made.close.mock.calls.length === 1)).toEqual(rows.map((row) => row[3]));
 });
 
 it('an extension’s window that isn’t to have the keyboard is there all the same, as in Chrome: one nobody sees could wait for an answer for ever', () => {

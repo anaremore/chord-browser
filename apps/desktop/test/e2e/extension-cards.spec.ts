@@ -472,6 +472,23 @@ test('its extension is taken out: its own windows go, with changes or a question
   }
 });
 
+test('its own window has crashed: it goes too as its extension is taken out, and the extension is gone', async () => {
+  const { app, shell } = await open();
+  try {
+    const page = await ownWindow(app, shell);
+    const id = new URL(page.url()).host;
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer());
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.webContents.isCrashed()))).toEqual([true]);
+    await runAction(shell, 'app.settings');
+    await (await pageWhere(app, isSettings)).evaluate((ext) => (window as unknown as { chord: { extensions: { remove(profileId: string, id: string): Promise<void> } } }).chord.extensions.remove('default', ext), id);
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(0);
+    await closeSettings(app);
+    await expect(button(shell)).toHaveCount(0);
+  } finally {
+    await end(app);
+  }
+});
+
 for (const appearance of ['light', 'dark'] as const) {
   test(`how its popup looks before and while it asks (${appearance})`, async () => {
     test.skip(!systemPointerAvailable, 'the screen itself');
