@@ -54,6 +54,8 @@ const NEW_TAB_URL = 'about:blank';
 export interface ExtensionsDeps {
   state(): State;
   dispatch(command: Command): void;
+  /** Do this once these commands may be done in this window: a Peek you've used there may ask first (#144), and it rejects if you stay. */
+  onceMayDo<T>(commands: readonly Command[], work: () => T, w: AppWindow): Promise<T>;
   profileSession(profileId: string): Session;
   /** What a page's first load waits for in its session (its proxy, its chord's ad-blocking rules; tabs.ts' whenProxied). */
   proxyReady?(session: Session): Promise<void> | null;
@@ -275,12 +277,19 @@ export class Extensions {
         const w = (named && !named.isPrivate ? named : undefined) || this.deps.lastWindow();
         if (!w) throw new Error('No window to open a tab in');
         const nodeId = uuidv7();
-        const before = this.deps.state();
-        this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: url ?? NEW_TAB_URL, background: !active, id: nodeId });
-        const contents = openedTab(before, this.deps.state(), w.id, nodeId) ? this.deps.ensureTab(nodeId) : undefined;
-        if (!contents) throw new Error('The tab could not be opened');
-        if (contents.session !== this.host(profileId, false)?.session) throw new Error('The tab opened in another profile');
-        return [contents, w.window];
+        const command: Command = { t: 'tab.open', windowId: w.id, url: url ?? NEW_TAB_URL, background: !active, id: nodeId };
+        return this.deps.onceMayDo(
+          [command],
+          () => {
+            const before = this.deps.state();
+            this.deps.dispatch(command);
+            const contents = openedTab(before, this.deps.state(), w.id, nodeId) ? this.deps.ensureTab(nodeId) : undefined;
+            if (!contents) throw new Error('The tab could not be opened');
+            if (contents.session !== this.host(profileId, false)?.session) throw new Error('The tab opened in another profile');
+            return [contents, w.window];
+          },
+          w,
+        );
       },
       selectTab: (contents, base) => {
         const nodeId = this.deps.nodeFor(contents);
@@ -313,8 +322,15 @@ export class Extensions {
         // Chord opens new windows only from its own UI for now: the pages go to tabs in the last window.
         const w = this.deps.lastWindow();
         if (!w) throw new Error('No window');
-        for (const url of urls) this.deps.dispatch({ t: 'tab.open', windowId: w.id, url });
-        return w.window;
+        const opens = urls.map((url): Command => ({ t: 'tab.open', windowId: w.id, url }));
+        return this.deps.onceMayDo(
+          opens,
+          () => {
+            for (const command of opens) this.deps.dispatch(command);
+            return w.window;
+          },
+          w,
+        );
       },
       closeWindow: (base) => {
         if (base instanceof BrowserWindow && this.popupWindows.has(base)) base.close();

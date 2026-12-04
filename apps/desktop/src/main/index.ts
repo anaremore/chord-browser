@@ -454,7 +454,11 @@ function registerIpc(): void {
     // An import's toast: its history goes too, and a running import stops first. A Chord file's takes back all it changed.
     if (command.t === 'import.undo') {
       if (passwordTransfers?.owns(command.importId)) return void passwordTransfers.undo(command.importId);
-      return fileImporter?.owns(command.importId) ? fileImporter.undo(command.importId) : importer!.undo(command.importId);
+      const { importId } = command;
+      const undo = () => (fileImporter?.owns(importId) ? fileImporter.undo(importId) : importer!.undo(importId));
+      // The tabs it brought may have changes of yours by now (#144): then it's done once you leave them.
+      const asked = (): void => void (browser!.mayDo([command], asked, w) && undo().catch((error: unknown) => console.error('[chord] an import’s Undo failed:', error)));
+      return browser!.mayDo([command], asked, w) ? undo() : undefined;
     }
     // A toast's Undo for Effects: they live in main, not in the store.
     if (command.t === 'effects.undo') return browser!.effects.undo(command.token);
@@ -485,7 +489,7 @@ function registerIpc(): void {
       browser!.setSidebar(w, command.sidebar);
       return w.frameChanged();
     }
-    browser!.store.dispatch(scopeToWindow(command, w.id));
+    browser!.yours(scopeToWindow(command, w.id), w);
   });
   handle('nav:command', ({ action }, sender) => {
     // The page itself, behind its reader view if it has one open.
@@ -521,8 +525,7 @@ function registerIpc(): void {
   handle('overlay:open', ({ mode, anchor }, sender) => {
     const w = senderWindow(sender);
     // The sidebar's address bar and buttons: a Peek (one still waiting for the overlay too) goes first, as for ⌘L.
-    browser!.peeks.close(w);
-    w.openOverlay(mode, mode === 'edit' ? browser!.activeUrl(w.id) : '', anchor ?? null, 'shell');
+    browser!.closePeek(w, () => w.openOverlay(mode, mode === 'edit' ? browser!.activeUrl(w.id) : '', anchor ?? null, 'shell'));
   });
   handle('download:action', ({ id, action }) => downloads.run(id, action));
   handle('safeBrowsing:status', () => safeBrowsing.status());
@@ -616,7 +619,7 @@ function registerIpc(): void {
     await browser!.windowFor(sender)?.frameChanged();
   });
   handle('settings:snapshot', () => browser!.settingsSnapshot());
-  handle('settings:set', (settings) => browser!.store.dispatch({ t: 'settings.set', settings }));
+  handle('settings:set', (settings) => browser!.yours({ t: 'settings.set', settings }));
   handle('settings:theme', ({ chordId, theme }) => browser!.store.dispatch({ t: 'chord.theme', chordId, theme }));
   handle('settings:about', () => ({
     version: app.getVersion(),
@@ -651,7 +654,13 @@ function registerIpc(): void {
   handle('settings:defaultBrowser', () => defaultBrowserStatus());
   handle('settings:updateStatus', () => updates.status());
   handle('settings:checkForUpdates', () => updates.checkNow());
-  handle('update:restart', () => updates.restart());
+  handle('update:restart', () => {
+    // Asked before the installer starts, which it does before Chord quits (#144).
+    const restart = () => {
+      if (browser!.mayQuit(restart)) updates.restart();
+    };
+    restart();
+  });
   handle('settings:makeDefaultBrowser', async () => {
     await makeDefaultBrowser();
     return defaultBrowserStatus();
@@ -948,9 +957,26 @@ if (!app.requestSingleInstanceLock()) {
     if (browser?.windowCount === 0) browser.start();
   });
 
+  // The session ends (a Linux logout or shutdown), or someone ends Chord by hand: it quits as it does from its menu, and asks
+  // nothing (#144), or the computer would wait for an answer. Electron's own handler can't be
+  // told from the menu's Quit, and is put there after this script runs, so this takes its place once the app is ready.
+  if (process.platform !== 'win32') {
+    void app.whenReady().then(() => {
+      for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+        // Once: a second one ends Chord at once, as it does with Electron's.
+        process.once(signal, () => {
+          browser?.quitsAnyway();
+          app.quit();
+        });
+      }
+    });
+  }
+
   // Every part of Chord ends, then unsaved changes are written, before quitting (each with a limit: quit.ts, and close()).
   let flushed = false;
   app.on('before-quit', (event) => {
+    // Pages with unsaved changes: one card for all of them, and Chord quits if you leave (#144).
+    if (browser && !browser.mayQuit(() => app.quit())) return event.preventDefault();
     // Every window open now comes back next launch, so their closing isn't forgetting them.
     browser?.prepareToQuit();
     // Downloads Safe Browsing held, never kept: their unfinished files go.

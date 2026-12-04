@@ -54,6 +54,7 @@
     "interface-size.spec.ts": 4.1,
     "keyboard.spec.ts": 21.8,
     "launch.spec.ts": 143.5,
+    "leave-page.spec.ts": 120,
     "links.spec.ts": 16.7,
     "media.spec.ts": 34.4,
     "page-worlds.spec.ts": 1.4,

@@ -2,11 +2,14 @@
  * A page's `alert`, `confirm` or `prompt` (DESIGN.md §7.18, #240): a card at the top middle of that page, which is dimmed
  * behind it. The first line is Chord's: who asks, as main read it from the frame. What's below is the page's own words,
  * as plain text. The page waits until you answer.
+ *
+ * Or Chord's own question (#144): whether to leave a page with unsaved changes. *Stay* has the keyboard, and Enter and Esc
+ * are both *Stay*, at once: no key loses your work unless you go to *Leave* for it.
  */
-import type { PageDialog, PageDialogState, SystemInfo } from '@chord/ipc';
+import type { LeavingPages, PageDialog, PageDialogState, SystemInfo } from '@chord/ipc';
 import { DIALOG_TEXT_MAX } from '@chord/ipc';
 import { durations } from '@chord/tokens';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { PromptKeys } from '../popover/prompt-keys';
 import { useLive, type Live } from '../shared/live';
 import { chordStyle, useRootColorScheme } from '../shared/theme';
@@ -26,6 +29,23 @@ function Who({ who, kind }: Pick<PageDialog, 'who' | 'kind'>) {
   );
 }
 
+/** Where the pages are, each name whole and apart from the words around it. */
+function Where({ leave: { pages, names, more } }: { leave: LeavingPages }) {
+  if (names.length === 0) return <> {pages === 1 ? 'here' : 'on them'}</>;
+  return (
+    <>
+      {' on '}
+      {names.map((name, i) => (
+        <Fragment key={name}>
+          {i > 0 && (i === names.length - 1 && more === 0 ? ' and ' : ', ')}
+          <bdi>{name}</bdi>
+        </Fragment>
+      ))}
+      {more > 0 && ` and ${more} more`}
+    </>
+  );
+}
+
 const isCancel = (target: EventTarget) => target instanceof HTMLElement && target.hasAttribute('data-cancel');
 const isField = (target: EventTarget) => target instanceof HTMLInputElement && target.type === 'text';
 
@@ -34,6 +54,7 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
   const form = useRef<HTMLFormElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const ok = useRef<HTMLButtonElement>(null);
+  const { leave } = dialog;
   const message = useRef<HTMLParagraphElement>(null);
   const [text, setText] = useState(dialog.text);
   const [stop, setStop] = useState(false);
@@ -49,9 +70,14 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
 
   useLayoutEffect(() => {
     const el = message.current;
-    if (el) setScrolls(el.scrollHeight > el.clientHeight + 1);
+    // Looked at again as it changes size: it's drawn before its view is over the page, which has no room for it yet.
+    const look = () => void (el && setScrolls(el.scrollHeight > el.clientHeight + 1));
+    look();
+    const sizes = new ResizeObserver(look);
+    if (el) sizes.observe(el);
     // Drawn: main shows it.
     void api.dialog.drawn(dialog.id);
+    return () => sizes.disconnect();
   }, [dialog.id]);
 
   // At once, and it stays there: a screen reader reads the card from where the keyboard is, and a move would cut it off.
@@ -91,6 +117,8 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
     api.dialog.answer(dialog.id, { ok: yes, text: yes && dialog.kind === 'prompt' ? text : '', stop }).catch(() => setSent(false));
   };
 
+  const question = leave ? leave.pages === 1 ? 'Leave this page?' : `Leave ${leave.pages} pages?` : <Who who={dialog.who} kind={dialog.kind} />;
+
   return (
     <form
       ref={form}
@@ -101,6 +129,8 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
       aria-labelledby={`${ids}-who`}
       aria-describedby={`${ids}-message`}
       onKeyDownCapture={(e) => {
+        // Enter held from what you did (an address, a form) isn't Stay: you'd never see the question.
+        if (leave && e.repeat && (e.key === 'Enter' || e.key === ' ')) return e.preventDefault();
         if (!keys.keydown({ key: e.key, repeat: e.repeat, field: isField(e.target), cancel: isCancel(e.target) })) e.preventDefault();
       }}
       onKeyUpCapture={(e) => {
@@ -114,18 +144,28 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
       }}
       onSubmit={(e) => {
         e.preventDefault();
+        if (leave) return answer(false);
         if (keys.ready) answer(true);
       }}
     >
       <p className="sr-only" role="status" aria-live="polite">
-        {announced && <Who who={dialog.who} kind={dialog.kind} />}
+        {announced && question}
       </p>
-      <p id={`${ids}-who`} className={styles.who}>
-        <Who who={dialog.who} kind={dialog.kind} />
+      <p id={`${ids}-who`} className={leave ? styles.question : styles.who}>
+        {question}
       </p>
-      {/* One that scrolls can be scrolled from the keyboard. */}
-      <p ref={message} id={`${ids}-message`} className={styles.message} dir="auto" {...(scrolls ? { tabIndex: 0, role: 'group', 'aria-label': 'Message' } : {})}>
-        {dialog.message}
+      {/* One that scrolls can be scrolled from the keyboard. Its words have the id: a screen reader would have the label for them. */}
+      <p ref={message} className={styles.message} dir="auto" {...(scrolls ? { tabIndex: 0, role: 'group', 'aria-label': 'Message' } : {})}>
+        <span id={`${ids}-message`}>
+          {leave ? (
+            <>
+              What you changed
+              <Where leave={leave} /> may not be saved.
+            </>
+          ) : (
+            dialog.message
+          )}
+        </span>
       </p>
       {dialog.kind === 'prompt' && (
         <input
@@ -148,14 +188,19 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
         </label>
       )}
       <div className={styles.actions}>
-        {dialog.kind !== 'alert' && (
+        {leave && (
+          <button type="button" className={styles.secondary} aria-disabled={sent || !armed || undefined} onClick={() => keys.ready && answer(true)}>
+            Leave
+          </button>
+        )}
+        {!leave && dialog.kind !== 'alert' && (
           <button type="button" className={styles.secondary} data-cancel onClick={() => answer(false)}>
             Cancel
           </button>
         )}
         {/* Never `disabled`, which would drop the keyboard: `submit` refuses a press before its moment. */}
-        <button ref={ok} type="submit" className={styles.primary} aria-disabled={sent || !armed || undefined}>
-          OK
+        <button ref={ok} type="submit" className={styles.primary} data-cancel={leave ? '' : undefined} aria-disabled={sent || (!leave && !armed) || undefined}>
+          {leave ? 'Stay' : 'OK'}
         </button>
       </div>
     </form>
@@ -169,7 +214,8 @@ export function PageDialogCard({ info: infoSource, state: stateSource }: { info:
   useRootColorScheme(appearance);
   useLayoutEffect(() => void document.documentElement.toggleAttribute('data-reduced-motion', state.reducedMotion), [state.reducedMotion]);
   return (
-    <div className={styles.root} style={style} data-scrim={Boolean(state.dialog) || undefined}>
+    // A click beside the card is nothing to it, and leaves the keyboard where it is: Esc still answers.
+    <div className={styles.root} style={style} data-scrim={Boolean(state.dialog) || undefined} onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
       {state.dialog && <Card key={state.dialog.id} dialog={state.dialog} shown={state.shown} />}
     </div>
   );

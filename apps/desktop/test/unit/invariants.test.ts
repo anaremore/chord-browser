@@ -116,6 +116,14 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
     "the E2E hook's list of the three events (CHORD_E2E only), subscribed on the next line",
     CHECKS,
   ],
+  // A page's first use since it loaded (#144, leave-guard.ts).
+  'leave-guard.ts': [
+    // Your next key in a page that was asked, which counted as a click: from then on it's yours (gained).
+    CHECKS,
+    'the list of the three events, subscribed below it: the assistant may have changed something in your tab too, so its input counts',
+    'the list of the three events, subscribed below it: the assistant may have changed something in your tab too, so its input counts',
+    'the list of the three events, subscribed below it: the assistant may have changed something in your tab too, so its input counts',
+  ],
   // watchYourHands (your key, your click: never an agent's input, never a key Chord takes, #549), then the reserved keys.
   'keyboard.ts': [CHECKS, CHECKS, CHECKS],
   'mini-window.ts': ["a mini window's page and bar: never an agent's (agent tabs open no windows: tabs.ts openFrom); recheck in M2e"],
@@ -442,10 +450,12 @@ const LOADS: Record<string, [string, string, string][]> = {
   'main/dictation/page.ts': [['loadURL', 'contents', "the speech engine's own page (S21): its own session, sealed first (seal): no site, and no proxy of yours"]],
   'main/extensions/index.ts': [['loadURL', 'win', "an extension's own window (chrome.windows.create): after its session's wait (proxyReady), as a tab's first load"]],
   'main/extensions/popup.ts': [['loadURL', 'contents', "an extension's popup: after its session's wait (proxyReady), as a tab's first load"]],
+  'main/leave-again.ts': [['reload', 'location', "in the page (#144): what it set off itself, done again on Leave, as its own script would; no load of Chord's"]],
   'main/load-gate.ts': [['loadURL', 'contents', 'every page’s own loadURL, wrapped as the page is made (#712): what’s listed here goes through it']],
   'main/own-loads.ts': [['goToIndex', 'history', 'from a blank page nobody asked for, to the page before it: at once, as Back to safety is']],
   'main/tabs.ts': [
     ['loadURL', 'contents', 'start: what load, a tab’s first load and a restored history that failed do, each started by the gate (queueLoad, or whenProxied in ensure and restoreInto)'],
+    ['reload', 'this', 'reload’s own again (#144): Leave, after its page asked; this.reload, the gate'],
     ['reloadIgnoringCache', 'contents', 'reload (Hard Reload): started by the gate (queueLoad)'],
     ['reload', 'contents', 'reload: started by the gate (queueLoad)'],
     ['loadURL', 'contents', 'reopenAt: started by the gate (queueLoad)'],
