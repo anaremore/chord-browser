@@ -36,6 +36,20 @@ export function mayUseMicrophone({ contents, permission, mainFrame, url, types }
 
 const walled = new WalledSession('chord-dictation-microphone', mayUseMicrophone);
 
+/** As long as a name is. */
+const NAME = 60;
+/**
+ * What you'd know it by: `Default - Yeti Nano (046d:0ab7)` is *Yeti Nano*. Empty where it says only that it's the default one (Linux). A device
+ * says its name itself, so it's one line and no longer than a name.
+ */
+export function microphoneName(label: string): string {
+  const name = label.replace(/[\p{C}\p{Z}]+/gu, ' ').trim().replace(/^(?:Default|Communications) - /, '').replace(/ \((?:Built-in|Virtual|Bluetooth|[0-9a-f]{4}:[0-9a-f]{4})\)$/i, '');
+  if (/^(?:default|communications)?$/i.test(name)) return '';
+  const characters = Array.from(name);
+  return characters.length > NAME ? `${characters.slice(0, NAME).join('').trimEnd()}…` : name;
+}
+const named = (data: unknown): data is { named: string } => typeof data === 'object' && data !== null && 'named' in data && typeof data.named === 'string';
+
 /** Whether the system lets Chord use the microphone; macOS asks you the first time. Linux has no such setting. */
 export async function systemAllows(platform = process.platform): Promise<boolean> {
   if (platform !== 'darwin' && platform !== 'win32') return true;
@@ -72,6 +86,7 @@ export function openMicrophone({ app, proxies, allows = systemAllows }: Micropho
   port.on('message', ({ data }: { data: unknown }) => {
     if (closed) return;
     if (data instanceof Int16Array) heard.samples(data);
+    else if (named(data)) heard.named(microphoneName(data.named));
     else if (data === 'open') heard.started();
     else if (data === 'finished') heard.finished();
     else if (data === 'refused' || data === 'missing') heard.failed(data);

@@ -963,7 +963,7 @@ S21 (#695; the owner's yes to the mock on 2026-12-02, and to words as you talk a
 |---|---|---|
 | The system refuses the microphone | *Chord can’t use your microphone.* and *macOS is set not to let it.* or *Windows is set not to let it.* | **Open Settings** (the system's own); on Linux, **Try again** |
 | No microphone | *No microphone found.* | **Try again** |
-| Nothing heard | *Nothing heard. Is the right microphone on?* | **Try again** |
+| Nothing heard | *Nothing heard from “Yeti Nano”. Is it on, and the right one?*, by the name the system has for it (60 characters at most); *Nothing heard. Is the right microphone on?* where it says none, as most Linux systems don't | **Try again** |
 | It couldn't be written down | *Chord couldn’t write that down. What you said is still here.* | **Try again** |
 | Too little free memory | *There isn’t enough free memory to write that down. What you said is still here: close something, then try again.* | **Try again** |
 | Another window is dictating | *You’re already dictating in another window.* | |

@@ -37,6 +37,8 @@ export interface Capture {
 
 /** What the capture says. Nothing of it counts once it's closed. */
 export interface Heard {
+  /** What it's called, before it's open. Empty when it can't be told. */
+  named(name: string): void;
   /** The microphone is open. */
   started(): void;
   /** A message of samples, unchecked. */
@@ -168,6 +170,8 @@ interface Session {
   id: number;
   is: 'asking' | 'listening' | 'working' | 'failed';
   capture: Capture | null;
+  /** What the microphone is called. */
+  microphone: string;
   /** The capture is closed, or is as soon as it's made: nothing it says counts. */
   closed: boolean;
   pieces: Piece[];
@@ -247,7 +251,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], puts: [], saved: 0, said: '', seen: 0, behind: 0, slow: false, chosen: !this.deps.saysSlow(), leftWindow: false, late: false, anew: false, kept: null, had: 0, cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null };
+    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, microphone: '', closed: false, pieces: [], puts: [], saved: 0, said: '', seen: 0, behind: 0, slow: false, chosen: !this.deps.saysSlow(), leftWindow: false, late: false, anew: false, kept: null, had: 0, cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
@@ -520,6 +524,7 @@ export class Dictation {
     let capture: Capture;
     try {
       capture = this.deps.capture({
+        named: counts((name) => void (session.microphone = name)),
         started: counts(() => this.started(session)),
         samples: counts((message) => this.samples(session, message)),
         // Before anyone asked: it won't go on.
@@ -798,7 +803,8 @@ export class Dictation {
     session.kept ??= performance.now();
     session.timer = setTimeout(() => this.expire(session), KEPT_MS);
     quietly(() => session.writer.cancel(id));
-    this.show(session, { is: 'failed', why, kept, left: session.left });
+    const from = why === 'nothing' && session.microphone !== '' ? { microphone: session.microphone } : {};
+    this.show(session, { is: 'failed', why, kept, left: session.left, ...from });
   }
 
   /**

@@ -24,6 +24,7 @@ it.each<[Shown, Platform, string | null, string | null]>([
   [failed('refused'), 'linux', 'Chord can’t use your microphone.', 'Try again: start'],
   [failed('missing'), 'win32', 'No microphone found.', 'Try again: start'],
   [failed('nothing'), 'win32', 'Nothing heard. Is the right microphone on?', 'Try again: start'],
+  [{ ...(failed('nothing') as object), microphone: 'Yeti Nano' } as Shown, 'win32', 'Nothing heard from “Yeti Nano”. Is it on, and the right one?', 'Try again: start'],
   // Words with nobody's voice behind them: shown, to be put in or not.
   [failed('nothing', false, 'Yeah.'), 'win32', 'Maybe heard: “Yeah.”', 'Put it in: again'],
   [failed('part', false, 'No.'), 'win32', 'Not sure you said: “No.”', 'Put it in: again'],

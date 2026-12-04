@@ -107,7 +107,8 @@ export type DictationSign =
   | { is: 'asking' }
   | { is: 'listening'; level: number; seconds: number; slow?: boolean; waits?: boolean }
   | { is: 'working'; slow?: boolean }
-  | { is: 'failed'; why: DictationProblem; kept: boolean; left: string };
+  /** `microphone`: the one nothing was heard from, as the system calls it, where it says. */
+  | { is: 'failed'; why: DictationProblem; kept: boolean; left: string; microphone?: string };
 
 /** What the box asks main for. `settings` opens the system's own, about the microphone; `choices` opens Chord's, about how it writes; `after`: write when I stop instead. */
 export const DICTATION_ACTIONS = ['start', 'done', 'letGo', 'cancel', 'again', 'settings', 'choices', 'after'] as const;

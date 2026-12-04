@@ -57,7 +57,7 @@ export function lineFor(shown: Shown, platform: Platform): Line | null {
   const { why, kept, left } = shown;
   // The words themselves, so you see at a glance whether you said them.
   if (left || why === 'part') return { text: `${why === 'nothing' ? 'Maybe heard' : 'Not sure you said'}: “${short(left)}”`, kind: 'maybe', button: { label: 'Put it in', says: 'again' } };
-  const text = PROBLEMS[why] + (why === 'refused' ? (REFUSED[platform] ?? '') : '');
+  const text = (shown.microphone ? `Nothing heard from “${shown.microphone}”. Is it on, and the right one?` : PROBLEMS[why]) + (why === 'refused' ? (REFUSED[platform] ?? '') : '');
   if (why === 'refused' && DICTATION_SETTINGS[platform]) return { text, kind: 'problem', button: { label: 'Open Settings', says: 'settings' } };
   // What's kept is written down; otherwise you say it again.
   return { text, kind: 'problem', button: { label: 'Try again', says: kept ? 'again' : 'start' } };

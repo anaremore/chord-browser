@@ -50,7 +50,7 @@ vi.mock('electron', async () => {
   };
 });
 
-const { mayUseMicrophone, openMicrophone, systemAllows } = await import('../../src/main/dictation/microphone');
+const { microphoneName, mayUseMicrophone, openMicrophone, systemAllows } = await import('../../src/main/dictation/microphone');
 const { session, systemPreferences } = await import('electron');
 
 const proxies = { exempt: (create: () => unknown) => create() } as never;
@@ -63,7 +63,7 @@ const page = () => (made.views.at(-1) as FakeView).page as FakeContents;
 
 function open(allows: () => Promise<boolean> = () => Promise.resolve(true)) {
   const said: string[] = [];
-  const capture = openMicrophone({ app: '/app', proxies, allows }, { started: () => said.push('started'), samples: (m) => said.push(`samples ${(m as Int16Array).length}`), finished: () => said.push('finished'), failed: (why) => said.push(`failed ${why}`) });
+  const capture = openMicrophone({ app: '/app', proxies, allows }, { named: (name) => said.push(`named ${name}`), started: () => said.push('started'), samples: (m) => said.push(`samples ${(m as Int16Array).length}`), finished: () => said.push('finished'), failed: (why) => said.push(`failed ${why}`) });
   return { capture, said };
 }
 
@@ -166,9 +166,24 @@ describe('its walls', () => {
   });
 });
 
+it.each([
+  ['Default - MacBook Pro Microphone (Built-in)', 'MacBook Pro Microphone'],
+  ['Microphone (Yeti Nano) (046d:0ab7)', 'Microphone (Yeti Nano)'],
+  ['Communications - Headset (My Headphones)', 'Headset (My Headphones)'],
+  // Another language's word for it stays: it's a name all the same.
+  ['Standard - Mikrofon (USB)', 'Standard - Mikrofon (USB)'],
+  ['Default', ''],
+  ['', ''],
+  [' \n\u202e ', ''],
+  ['One\u202e\nTwo\u0000  Three', 'One Two Three'],
+  ['𠮷'.repeat(70), `${'𠮷'.repeat(60)}…`],
+])('a microphone that says it’s %j is called %j', (label, name) => expect(microphoneName(label)).toBe(name));
+
 describe('what the view says', () => {
   it.each<[unknown, string]>([
     ['open', 'started'],
+    [{ named: 'Default - Yeti Nano (046d:0ab7)' }, 'named Yeti Nano'],
+    [{ named: 5 }, 'failed gone'],
     [new Int16Array(1600), 'samples 1600'],
     ['finished', 'finished'],
     ['refused', 'failed refused'],
