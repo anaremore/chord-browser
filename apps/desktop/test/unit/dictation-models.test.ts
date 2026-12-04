@@ -16,7 +16,7 @@ beforeEach(() => void (root = mkdtempSync(join(tmpdir(), 'chord-models-'))));
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 function setup() {
-  const world = { writes: null as DictationKind | null, held: false, asked: [] as string[], here: [] as DictationKind[], ended: [] as DictationKind[], changes: 0 };
+  const world = { writes: null as DictationKind | null, held: false, asked: [] as string[], here: [] as DictationKind[], removed: [] as DictationKind[], ended: [] as DictationKind[], changes: 0 };
   let go: (() => void) | null = null;
   const ask: Ask = async (url, _from, signal) => {
     world.asked.push(url);
@@ -32,6 +32,7 @@ function setup() {
     writes: (kind) => world.writes === kind,
     endEngine: async (kind) => (world.ended.push(kind), true),
     here: (kind) => void world.here.push(kind),
+    removed: (kind) => void world.removed.push(kind),
     changed: () => void world.changes++,
     model: (kind) => ({ ...SMALL_MODEL, id: DICTATION_MODEL_IDS[kind], name: kind }),
     work: (job: ModelJob) => runModelJob(job),
@@ -99,10 +100,13 @@ it('the one that writes a dictation down isn’t removed meanwhile; the other is
   await t.models.act('live', 'remove');
   expect([t.is(), t.world.ended]).toEqual([['ready', 'ready'], []]);
   await t.models.act('after', 'remove');
-  expect([t.is(), t.world.ended]).toEqual([['ready', 'none'], ['after']]);
+  expect([t.is(), t.world.ended, t.world.removed]).toEqual([['ready', 'none'], ['after'], ['after']]);
   t.world.writes = null;
   await t.models.act('live', 'remove');
-  expect(t.is()).toEqual(['none', 'none']);
+  expect([t.is(), t.world.removed]).toEqual([['none', 'none'], ['after', 'live']]);
+  // There's nothing to take away: it isn't said that you did.
+  await t.models.act('live', 'remove');
+  expect(t.world.removed).toHaveLength(2);
 });
 
 it('Chord quits: it stops with what there is, and none starts; it stays open after all: one can', async () => {

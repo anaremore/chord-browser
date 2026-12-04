@@ -125,6 +125,7 @@ async function run(sim: Sim): Promise<void> {
     chat: () => chat,
     models,
     model: () => modelInUse(kind, { here: DICTATION_KINDS, suits: kind }),
+    wants: () => kind,
     tidies: () => true,
     keep: (to, words) => {
       invariant(to === 'c1' && chat === null, 'words for a chat whose box is there');
@@ -140,11 +141,11 @@ async function run(sim: Sim): Promise<void> {
     worker: '/w.js',
     on: () => true,
     changed: () => undefined,
-    here: () => undefined,
+    removed: () => undefined,
     choices: () => undefined,
     test: { origin: 'http://127.0.0.1:1', models: { live: pinned('live'), after: pinned('after') } },
-    after: () => {
-      kind = 'after';
+    choose: (next) => {
+      kind = next;
       changed();
     },
   })!;

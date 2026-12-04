@@ -69,6 +69,8 @@ export interface DictationDeps {
   writer(): Writer;
   /** What's said is tidied as it ends: *Tidy up what I say*, as it is when you start. */
   tidies(): boolean;
+  /** A computer that's too slow for words as you talk is told of. */
+  saysSlow(): boolean;
   show(place: DictationPlace, sign: DictationSign): void;
   /** Words for the box: `all` of them at the cursor, `more` after the last ones as you talk, or the `whole` of those, tidied, as it ends. `period`: one belongs at their end, if nothing comes after them there. */
   put(place: DictationPlace, text: string, how: 'all' | 'more' | 'whole', period: boolean): void;
@@ -212,7 +214,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, chosen: false, cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null };
+    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], said: '', seen: 0, behind: 0, slow: false, chosen: !this.deps.saysSlow(), cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.

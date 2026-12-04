@@ -60,6 +60,10 @@ export function wrongWith(kind: DictationKind, state: SpeechModelState): string 
 }
 /** Said before anything is fetched. It may pass, so *Download* still works. */
 export const shortOfMemory = (needs: number): string => `This computer doesn’t have enough free memory to dictate right now. It needs ${gigabytes(needs)}.`;
+/** *Neither of Chord’s speech models writes Japanese.* */
+export const unwritten = (language: string): string => `Neither of Chord’s speech models writes ${new Intl.DisplayNames('en', { type: 'language' }).of(language)}.`;
+/** Chosen, or on its way, and the other is used till it's here. */
+export const comes = (kind: DictationKind, view: SpeechModelsView): boolean => view.used !== null && view.used !== kind && (view.wants === kind || fetching(view) === kind);
 /** Main didn't take it for a press of yours. */
 export const UNHEARD = 'That press didn’t count. Press it again.';
 

@@ -35,19 +35,21 @@ export interface DictationServiceDeps {
   /** The models' folder, and the one that's used now; null when there's none. */
   models: string;
   model(): DictationKind | null;
+  /** The one you want. Till it's here, the other may be used. */
+  wants(): DictationKind;
   /** *Tidy up what I say*. */
   tidies(): boolean;
   /** Words that were written down once their box had gone: they're this chat's unsent text. */
   keep(chat: string, words: LateWords): void;
   /** The same, and not all of it could be. */
   lost(windowId: string, why: 'engine' | 'memory'): void;
-  /** The other way to write is chosen, if its model is here; otherwise Settings is opened where it's chosen. */
-  after(): void;
-  /** One you asked for is here: it's the one that's used now. */
-  here(kind: DictationKind): void;
+  /** This way to write is chosen: you said so, or its model, which you asked for, is here. */
+  choose(kind: DictationKind): void;
+  /** You took this one away: if the other is here, that's your choice now. */
+  removed(kind: DictationKind): void;
   /** Something about the models changed, or whether you're dictating. */
   changed(): void;
-  /** Settings → Assistant, where they're chosen. */
+  /** Settings → Assistant → Dictation, where they're chosen. */
   choices(): void;
   /** The assistant and dictation are on. */
   on(): boolean;
@@ -161,6 +163,8 @@ class Engines {
 export class DictationService {
   /** Something of a dictation is shown: it's going on, or has failed and can be tried again. */
   private open = false;
+  /** The card has said that the model you want was damaged, and is gone. Till it's here again, the other is used. */
+  private toldDamaged = false;
 
   private constructor(
     private readonly session: Dictation,
@@ -199,6 +203,8 @@ export class DictationService {
         // One that's still written down without its box has its engine to the end, whatever you chose since.
         writer: () => engines.get((session?.writes ? engines.kind : null) ?? deps.model()!),
         tidies: deps.tidies,
+        // You've chosen the other already, and it isn't here yet.
+        saysSlow: () => deps.wants() === 'live',
         show: (place, sign) => {
           try {
             send(shellOf(place), 'dictation:sign', sign);
@@ -233,7 +239,8 @@ export class DictationService {
       worker: deps.worker,
       writes: (kind) => service.writing === kind,
       endEngine: (kind) => engines.end(kind),
-      here: deps.here,
+      here: deps.choose,
+      removed: deps.removed,
       changed: deps.changed,
       source: speechSource(deps.proxies, deps.test?.origin),
       ...(deps.test && { model: (kind: DictationKind) => deps.test!.models[kind] }),
@@ -247,18 +254,28 @@ export class DictationService {
     return service;
   }
 
-  /** `model`: there's no model to write it down with, so the box's card is shown. */
+  /** The box's card is shown, for the model you want. The press that did it is used up, here and in the preload: it downloads nothing. */
+  private card(windowId: string): 'model' {
+    const shell = this.deps.window(windowId)?.shell.webContents;
+    if (shell) this.deps.presses.take(shell);
+    return 'model';
+  }
+
+  /** There's no model to write it down with, or the one you want was damaged, and you haven't been told. */
+  private needsCard(): boolean {
+    const damaged = this.modelStates[this.deps.wants()].is === 'damaged';
+    const tell = damaged && !this.toldDamaged;
+    this.toldDamaged = damaged;
+    return tell || this.deps.model() === null;
+  }
+
+  /** `model`: the box's card is shown (`card`). */
   act(windowId: string, action: DictationAction): Started | 'model' | null {
     switch (action) {
       case 'start': {
         const chat = this.deps.chat(windowId);
-        if (chat !== null && this.deps.model() === null) {
-          // Used up, here and in the preload: it opened the card, and downloads nothing.
-          const shell = this.deps.window(windowId)?.shell.webContents;
-          if (shell) this.deps.presses.take(shell);
-          return 'model';
-        }
-        return chat === null ? 'no' : this.session.start({ window: windowId, chat });
+        if (chat === null) return 'no';
+        return this.needsCard() ? this.card(windowId) : this.session.start({ window: windowId, chat });
       }
       case 'done':
         this.session.done(windowId);
@@ -276,7 +293,8 @@ export class DictationService {
         // What you've said so far is written all the same.
         this.session.chose(windowId);
         this.session.done(windowId);
-        this.deps.after();
+        this.deps.choose('after');
+        if (this.deps.model() !== 'after') return this.card(windowId);
         break;
       case 'settings': {
         const address = DICTATION_SETTINGS[process.platform];

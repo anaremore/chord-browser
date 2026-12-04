@@ -21,6 +21,7 @@ import {
   sortedChords,
   dictationBuilt,
   type Command,
+  type DictationKind,
   type Repaired,
   type WindowId,
   type SpeechModelsView,
@@ -41,7 +42,7 @@ import { AfterLaunch } from './after-launch';
 import { showDevelopmentDockIcon } from './app-icon';
 import { Browser } from './browser';
 import { AssistantService } from './assistant/service';
-import { modelInUse, modelsHere } from './dictation/model';
+import { modelInUse, modelsHere, modelWanted } from './dictation/model';
 import { tidyModels } from './dictation/model-files';
 import { Presses } from './dictation/press';
 import type { DictationService } from './dictation/service';
@@ -175,7 +176,11 @@ const presses = new Presses();
 let dictation: Promise<DictationService | null> | undefined;
 /** The speech models' folder. A development build can be given another, and other pages for its engine and microphone (the tests' own). */
 const speechModels = () => devEnv('CHORD_SPEECH_MODELS') ?? join(app.getPath('userData'), 'speech-models');
-const modelNow = (at = modelsHere(speechModels())) => modelInUse(browser?.store.state.settings.assistant.dictation ?? null, at);
+const speechModelNow = (at = modelsHere(speechModels())) => {
+  const chosen = browser?.store.state.settings.assistant.dictation ?? null;
+  return { used: modelInUse(chosen, at), wants: modelWanted(chosen, at) };
+};
+const chooseSpeechModel = (kind: DictationKind) => void browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: kind } } });
 const dictationOn = () => {
   const settings = browser?.store.state.settings.assistant;
   return dictationBuilt({ packaged: app.isPackaged }) && Boolean(settings?.enabled && settings.dictate);
@@ -183,7 +188,7 @@ const dictationOn = () => {
 const speechModelsView = (service: DictationService): SpeechModelsView => {
   // One look at the disk: this is made for every megabyte that comes.
   const at = modelsHere(speechModels());
-  return { states: service.modelStates, wants: browser!.store.state.settings.assistant.dictation ?? at.suits, used: modelNow(at), writing: service.writing, short: service.short };
+  return { states: service.modelStates, ...speechModelNow(at), unwritten: at.unwritten, writing: service.writing, short: service.short };
 };
 const makeDictation = () =>
   import('./dictation/service').then(({ DictationService }) => {
@@ -195,7 +200,8 @@ const makeDictation = () =>
       chat: (windowId) => assistant?.chatIn(windowId) ?? null,
       on: dictationOn,
       models: speechModels(),
-      model: () => modelNow(),
+      model: () => speechModelNow().used,
+      wants: () => speechModelNow().wants,
       tidies: () => Boolean(browser?.store.state.settings.assistant.tidyDictation),
       keep: (chat, words) => assistant?.dictated(chat, words),
       lost: (windowId, why) =>
@@ -203,14 +209,14 @@ const makeDictation = () =>
           id: 'dictation:lost',
           message: why === 'memory' ? 'There wasn’t enough free memory to write down all you said.' : 'Chord couldn’t write down all you said.',
         }),
-      after: () => {
-        if (modelsHere(speechModels()).here.includes('after')) browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: 'after' } } });
-        else browser?.openSettings('assistant');
+      choose: chooseSpeechModel,
+      // With neither here, the card offers the one you'd chosen.
+      removed: (kind) => {
+        const other = modelsHere(speechModels()).here.find((here) => here !== kind);
+        if (other) chooseSpeechModel(other);
       },
-      // You asked for it, so it's your choice from now on: while it isn't here, the other isn't taken in its place.
-      here: (kind) => void browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: kind } } }),
       changed: () => tellModels(),
-      choices: () => browser?.openSettings('assistant'),
+      choices: () => browser?.openSettings('assistant/dictation'),
       worker: join(app.getAppPath(), 'out/main/speech-model.js'),
       engine: devEnv('CHORD_DICTATION_ENGINE') ?? join(app.getAppPath(), 'out/main/dictation-engine'),
       microphone: join(app.getAppPath(), 'out/main/dictation-microphone'),

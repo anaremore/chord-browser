@@ -37,7 +37,7 @@ function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
   const late: [DictationPlace, LateWords | 'engine' | 'memory'][] = [];
   const rested = vi.fn();
   const signs = new Map<string, DictationSign>();
-  const world = { may: true, throws: false, tidies: true, atOnce: null as ((heard: Heard) => void) | null };
+  const world = { may: true, throws: false, tidies: true, saysSlow: true, atOnce: null as ((heard: Heard) => void) | null };
   const writer = {
     takes,
     warm: vi.fn((session: number) => void log.push(`warm ${session}`)),
@@ -57,6 +57,7 @@ function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
     },
     writer: () => writer,
     tidies: () => world.tidies,
+    saysSlow: () => world.saysSlow,
     show: (place, sign) => {
       if (sign.is !== 'listening' || signs.get(place.window)?.is !== 'listening') log.push(`${place.window} ${sign.is}`);
       signs.set(place.window, sign);

@@ -2,13 +2,14 @@
 import { DEFAULT_SETTINGS, DICTATION_KINDS, formatKeys, type DictationKind, type Platform, type SpeechModelAction, type SpeechModelsView } from '@chord/core';
 import type { SettingsSnapshot } from '@chord/ipc';
 import { useEffect, useRef, useState } from 'react';
-import { arrived, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
+import { arrived, comes, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
 import { still } from '../shared/still';
 import { api } from './api';
 import { RadioGroup, Row, Switch } from './controls';
 import styles from './Settings.module.css';
 
-export function Dictation({ settings, platform }: { settings: SettingsSnapshot['settings']; platform: Platform }) {
+/** `focus`: goes up each time Settings is opened here. */
+export function Dictation({ settings, platform, focus }: { settings: SettingsSnapshot['settings']; platform: Platform; focus: number }) {
   const { dictate, enabled, tidyDictation } = settings.assistant;
   const [view, setView] = useState<SpeechModelsView | null>(null);
   useEffect(() => {
@@ -24,10 +25,19 @@ export function Dictation({ settings, platform }: { settings: SettingsSnapshot['
     // What you choose changes what's used.
   }, [settings.assistant.dictation]);
   const set = (patch: Partial<SettingsSnapshot['settings']['assistant']>) => void api.settings.set({ assistant: patch });
-  const chosen = view && (view.used ?? view.wants);
+  const title = useRef<HTMLHeadingElement>(null);
+  const there = view !== null;
+  // Once the ways are there too, and at the one that's chosen. With dictation off there are none, and it's the title.
+  useEffect(() => {
+    if (focus === 0 || (dictate && !there)) return;
+    title.current?.scrollIntoView({ block: 'start' });
+    (title.current?.parentElement?.querySelector<HTMLElement>('[data-still] > [aria-checked="true"]') ?? title.current)?.focus({ preventScroll: true });
+  }, [focus, there]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
-      <h2 className={styles.groupTitle}>Dictation</h2>
+      <h2 ref={title} tabIndex={-1} className={styles.groupTitle}>
+        Dictation
+      </h2>
       <div className={styles.group}>
         <Row
           label="Dictate messages"
@@ -41,7 +51,7 @@ export function Dictation({ settings, platform }: { settings: SettingsSnapshot['
         <>
           <RadioGroup className={`${styles.group} ${styles.groupAfter}`} label="How it writes">
             {DICTATION_KINDS.map((kind) => (
-              <Way key={kind} kind={kind} view={view} chosen={chosen === kind} on={enabled} choose={() => set({ dictation: kind })} />
+              <Way key={kind} kind={kind} view={view} chosen={view.wants === kind} on={enabled} choose={() => set({ dictation: kind })} />
             ))}
           </RadioGroup>
           <div className={`${styles.group} ${styles.groupAfter}`}>
@@ -73,12 +83,21 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
   const pressed = useRef(false);
   const row = useRef<HTMLDivElement>(null);
   const was = useRef(state.is);
+  /** *Remove* was pressed, and asks. */
+  const [asks, setAsks] = useState(false);
   useEffect(() => {
     // Not as the page is opened.
     if (was.current !== state.is) still(row.current);
     was.current = state.is;
-    if (pressed.current && document.activeElement === document.body) main.current?.focus();
   }, [state.is]);
+  useEffect(() => {
+    if (pressed.current && document.activeElement === document.body) main.current?.focus();
+  }, [state.is, asks]);
+  /** Another press in the same place does nothing, and the keys stay in this row. */
+  const take = () => {
+    still(row.current);
+    pressed.current = true;
+  };
   const button = (label: string, action: SpeechModelAction, disabled = false) => (
     <button
       ref={label === 'Remove it' ? null : main}
@@ -88,9 +107,25 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
       aria-describedby={action === 'download' ? `way-${kind}-size way-${kind}-note` : undefined}
       disabled={disabled}
       onClick={() => {
-        still(row.current);
-        pressed.current = true;
+        take();
+        setAsks(false);
         void api.settings.speechModels.act(kind, action).then((heard) => setUnheardAt(heard ? null : state.is));
+      }}
+    >
+      {label}
+    </button>
+  );
+  const ask = (label: string, asked: boolean, disabled = false) => (
+    <button
+      key={label}
+      ref={main}
+      type="button"
+      className={styles.linkButton}
+      aria-label={`${label}: ${way.name}`}
+      disabled={disabled}
+      onClick={() => {
+        take();
+        setAsks(asked);
       }}
     >
       {label}
@@ -99,7 +134,14 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
   // One at a time, and for the assistant's own box.
   const waits = other !== null || !on;
   const actions = () => {
-    if (state.is === 'ready') return button('Remove', 'remove', writing);
+    if (state.is === 'ready' && asks)
+      return (
+        <>
+          {ask('Keep it', false)}
+          {button('Remove it', 'remove', writing)}
+        </>
+      );
+    if (state.is === 'ready') return ask('Remove', true, writing);
     if (other === kind) return button('Cancel', 'cancel');
     const again = state.is === 'damaged' ? 'Download again' : state.is === 'room' ? 'Try again' : picksUp(state) ? 'Continue' : state.is === 'stopped' ? 'Try again' : 'Download';
     if (!hasRest(state)) return button(again, 'download', waits);
@@ -127,17 +169,24 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
         </span>
       </button>
       <div className={styles.wayActions}>{actions()}</div>
-      <Note kind={kind} view={view} writing={writing} on={on} unheard={unheardAt === state.is} />
+      <Note kind={kind} view={view} writing={writing} on={on} unheard={unheardAt === state.is} asks={asks && state.is === 'ready'} />
     </div>
   );
 }
 
 /** Under a model's words: how far it is, what's wrong, why it can't be fetched now, or the license that comes with it. */
-function Note({ kind, view, writing, on, unheard }: { kind: DictationKind; view: SpeechModelsView; writing: boolean; on: boolean; unheard: boolean }) {
+function Note({ kind, view, writing, on, unheard, asks }: { kind: DictationKind; view: SpeechModelsView; writing: boolean; on: boolean; unheard: boolean; asks: boolean }) {
   const state = view.states[kind];
   const done = progress(state);
   const what = state.is === 'fetching' ? arrived(kind, state.have) : 'Getting the speech model ready';
-  const says = [unheard ? UNHEARD : null, wrongWith(kind, state), writing ? 'You’re dictating.' : null, !on && done === null && state.is !== 'ready' ? 'Turn on the assistant to download it.' : null].filter((line) => line !== null);
+  const says = [
+    unheard ? UNHEARD : null,
+    asks ? `Remove it? Getting it back is a ${WAYS[kind].size} download.` : null,
+    wrongWith(kind, state),
+    writing ? 'You’re dictating.' : null,
+    comes(kind, view) ? 'Used once it’s downloaded. Until then the other one is.' : null,
+    !on && done === null && state.is !== 'ready' ? 'Turn on the assistant to download it.' : null,
+  ].filter((line) => line !== null);
   const license = (
     <button type="button" className={styles.wayLink} onClick={() => void api.settings.openUrl(NVIDIA_LICENSE)}>
       NVIDIA’s license

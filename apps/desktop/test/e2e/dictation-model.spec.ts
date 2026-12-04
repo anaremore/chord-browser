@@ -73,7 +73,7 @@ const models = () => join(root, 'models');
 const folder = (kind: 'live' | 'after') => join(models(), DICTATION_MODEL_IDS[kind]);
 const origin = () => `http://speech.test:${port}`;
 
-async function open(): Promise<void> {
+async function open({ languages = ['en-US'] }: { languages?: string[] } = {}): Promise<void> {
   const engine = join(root, 'main/dictation-engine');
   if (!existsSync(engine)) {
     cpSync(join(appDir, 'out/main/dictation-engine'), engine, { recursive: true });
@@ -95,6 +95,7 @@ async function open(): Promise<void> {
     },
     { profile: join(root, 'profile'), args: ['--use-fake-device-for-media-stream', '--host-resolver-rules=MAP speech.test 127.0.0.1'] },
   );
+  await app.evaluate(({ app: chord }, list) => void (chord.getPreferredSystemLanguages = () => list), languages);
   if (process.platform !== 'linux') await app.evaluate(({ systemPreferences }) => void (systemPreferences.getMediaAccessStatus = () => 'granted'));
   shell = await pageWhere(app, isShell);
   await windowsHaveKeys(app);
@@ -395,19 +396,41 @@ test('Settings: each model by itself, one download at a time, the one you asked 
   await expect(button('Remove', LIVE)).toBeVisible();
   await expect(ways.getByRole('radio', { name: LIVE })).toBeChecked();
   expect(readdirSync(models()).sort()).toEqual(Object.values(DICTATION_MODEL_IDS).sort());
-  // The one that's used goes: the other isn't taken in its place, and the microphone asks.
+  // The one that's used goes, once you've said so twice: the other is taken in its place.
   await click(button('Remove', LIVE), 'settings');
+  await expect(ways).toContainText('Remove it? Getting it back is a 660 MB download.');
+  expect(existsSync(folder('live'))).toBe(true);
+  await click(button('Remove it', LIVE), 'settings');
   await expect(button('Download', LIVE)).toBeVisible();
   await expect(button('Download', LIVE)).toBeFocused();
-  await expect(ways.getByRole('radio', { name: LIVE })).toBeChecked();
-  expect(existsSync(folder('live'))).toBe(false);
-  await ways.getByRole('radio', { name: AFTER }).click();
   await expect(ways.getByRole('radio', { name: AFTER })).toBeChecked();
+  expect(existsSync(folder('live'))).toBe(false);
+  // Chosen all the same, and not here: the other is used until it is, and the microphone works.
+  await ways.getByRole('radio', { name: LIVE }).click();
+  await expect(ways.getByRole('radio', { name: LIVE })).toBeChecked();
+  await expect(ways).toContainText('Used once it’s downloaded. Until then the other one is.');
+  await ways.screenshot({ path: join(capturesDir, 'dictation-settings-comes.png') });
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.focus());
+  await click(microphone());
+  await expect(panel.getByText('0:01')).toBeVisible();
+  await shell.keyboard.press('Enter');
+  await expect(panel.getByRole('textbox')).toHaveValue('hello there');
   await settings.getByRole('switch', { name: 'Dictate messages' }).click();
   await expect(ways).toHaveCount(0);
   await expect(microphone()).toHaveCount(0);
   await settings.getByRole('switch', { name: 'Dictate messages' }).click();
   await expect(microphone()).toBeVisible();
+  await closeSettings(app);
+});
+
+test('a system in German is offered the model that writes it; *Other choices* opens Settings at Dictation', async () => {
+  await open({ languages: ['de-DE', 'en-US'] });
+  await click(microphone());
+  expect(await offered()).toBe('after');
+  await click(card('Talk instead of typing').getByRole('button', { name: 'Other choices' }));
+  const settings = await pageWhere(app, isSettings);
+  await expect(settings.getByRole('radio', { name: 'Writes when you stop' })).toBeFocused();
+  await expect(settings.getByRole('heading', { name: 'Dictation' })).toBeInViewport();
   await closeSettings(app);
 });
 

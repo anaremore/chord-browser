@@ -219,7 +219,12 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     if (action !== 'letGo' && action !== 'settings') input.current?.focus();
     void api.dictation.act(action).then((started) => {
       // It listens: Enter and Esc are its own, however soon.
-      if (started === 'started') over(input.current);
+      if (started === 'started') {
+        over(input.current);
+        // You talk, with the model that's here.
+        setAsks(false);
+        setToCard(0);
+      }
       else if (started === 'model') {
         // Once more while it's there: to the card.
         if (asksForModel) setToCard((n) => n + 1);

@@ -51,13 +51,13 @@ type SectionId = (typeof SECTIONS)[number]['id'];
 
 const isSection = (value: string): value is SectionId => SECTIONS.some((s) => s.id === value);
 /**
- * A section, `appearance/colors` (Appearance with the chord's colors open in the theme editor), or
+ * A section, `appearance/colors` (Appearance with the chord's colors open in the theme editor), `assistant/dictation` (Assistant at Dictation), or
  * `privacy/proxy/<chord id>` (Privacy at its Proxy group, with that chord's own open; none for just the group).
  */
-const parseSection = (value: string): { section: SectionId; colors: boolean; proxy: string | null } | null => {
+const parseSection = (value: string): { section: SectionId; colors: boolean; dictation: boolean; proxy: string | null } | null => {
   const [id, sub, chordId] = value.split('/');
   if (!id || !isSection(id)) return null;
-  return { section: id, colors: id === 'appearance' && sub === 'colors', proxy: id === 'privacy' && sub === 'proxy' ? (chordId ?? '') : null };
+  return { section: id, colors: id === 'appearance' && sub === 'colors', dictation: id === 'assistant' && sub === 'dictation', proxy: id === 'privacy' && sub === 'proxy' ? (chordId ?? '') : null };
 };
 const initialHash = () => parseSection(decodeURIComponent(location.hash.slice(1)));
 const initialSection = (): SectionId => initialHash()?.section ?? 'general';
@@ -480,6 +480,7 @@ export function Settings({ info: infoSource, snapshot: snapshotSource, about }: 
   };
   // Each "Edit colors…" from a chord's menu is a new request to open the editor; each "Its own…" proxy, to open the chord's.
   const [editColors, setEditColors] = useState(() => (initialHash()?.colors ? 1 : 0));
+  const [dictationFocus, setDictationFocus] = useState(() => (initialHash()?.dictation ? 1 : 0));
   const [proxyFocus, setProxyFocus] = useState<ProxyFocus | null>(() => {
     const proxy = initialHash()?.proxy;
     return proxy === null || proxy === undefined ? null : { n: 1, chordId: proxy || null };
@@ -491,6 +492,7 @@ export function Settings({ info: infoSource, snapshot: snapshotSource, about }: 
         if (!parsed) return;
         setSection(parsed.section);
         if (parsed.colors) setEditColors((n) => n + 1);
+        setDictationFocus((n) => (parsed.dictation ? n + 1 : 0));
         if (parsed.proxy !== null) setProxyFocus((last) => ({ n: (last?.n ?? 0) + 1, chordId: parsed.proxy || null }));
       }),
     [],
@@ -524,8 +526,9 @@ export function Settings({ info: infoSource, snapshot: snapshotSource, about }: 
                 aria-current={current ? 'page' : undefined}
                 onClick={() => {
                   setSection(s.id);
-                  // Coming back to Privacy by hand starts at its top.
+                  // Coming back to Privacy or Assistant by hand starts at its top.
                   setProxyFocus(null);
+                  setDictationFocus(0);
                   history.replaceState(null, '', `#${s.id}`);
                 }}
               >
@@ -556,7 +559,7 @@ export function Settings({ info: infoSource, snapshot: snapshotSource, about }: 
               {section === 'sites' && <SitesSection snapshot={snapshot} />}
               {section === 'extensions' && <ExtensionsSection snapshot={snapshot} />}
               {section === 'data' && <YourDataSection snapshot={snapshot} info={info} onUpdates={checkForUpdates} />}
-              {section === 'assistant' && <AssistantSettings snapshot={snapshot} platform={info.platform} />}
+              {section === 'assistant' && <AssistantSettings snapshot={snapshot} platform={info.platform} dictationFocus={dictationFocus} />}
               {section === 'agents' && <AgentsSettings snapshot={snapshot} />}
               {section === 'shortcuts' && <ShortcutsSection snapshot={snapshot} info={info} />}
               {section === 'about' && <About about={about} snapshot={snapshot} />}

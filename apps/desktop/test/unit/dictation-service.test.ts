@@ -15,7 +15,7 @@ const made = vi.hoisted(() => ({ packaged: false, opened: [] as string[], power:
 vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
   made.power = new Emitter();
-  return { app: { get isPackaged() { return made.packaged; } }, powerMonitor: made.power, shell: { openExternal: (address: string) => void made.opened.push(address) }, session: { fromPartition: () => ({ setSpellCheckerEnabled: () => undefined }) }, net: {} };
+  return { app: { get isPackaged() { return made.packaged; }, getPreferredSystemLanguages: () => ['en-US'] }, powerMonitor: made.power, shell: { openExternal: (address: string) => void made.opened.push(address) }, session: { fromPartition: () => ({ setSpellCheckerEnabled: () => undefined }) }, net: {} };
 });
 vi.mock('../../src/main/dictation/microphone', () => ({
   openMicrophone: (options: unknown, heard: unknown) => {
@@ -35,7 +35,7 @@ vi.mock('../../src/main/dictation/memory', () => ({ lowMemory: () => false, memo
 vi.mock('../../src/main/ipc', () => ({ send: (contents: { sent: unknown[] }, channel: string, payload: unknown) => void contents.sent.push([channel, payload]) }));
 
 const { SpeechModels } = await import('../../src/main/dictation/models');
-const { modelFolder, modelInUse, modelsHere } = await import('../../src/main/dictation/model');
+const { modelFolder, modelInUse, modelsHere, modelWanted } = await import('../../src/main/dictation/model');
 const { DictationService } = await import('../../src/main/dictation/service');
 const { Presses } = await import('../../src/main/dictation/press');
 
@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 function setup() {
-  const world = { chats: { w1: 'c1', w2: 'c2' } as Record<string, string | null>, focused: true, shellFocused: true, private: false, destroyed: false, kind: 'after' as DictationKind, asked: 0, kept: [] as unknown[], on: true, changes: 0, here: [] as DictationKind[], choices: 0 };
+  const world = { chats: { w1: 'c1', w2: 'c2' } as Record<string, string | null>, focused: true, shellFocused: true, private: false, destroyed: false, kind: 'after' as DictationKind, chosen: [] as DictationKind[], kept: [] as unknown[], on: true, changes: 0, removed: [] as DictationKind[], choices: 0 };
   const presses = new Presses();
   const windows = Object.fromEntries(
     ['w1', 'w2'].map((id) => {
@@ -73,7 +73,7 @@ function setup() {
       return [id, { id, shell: { webContents }, window: { isFocused: () => world.focused }, get isPrivate() { return world.private; } }];
     }),
   );
-  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), tidies: () => false, engine: '/engine', microphone: '/microphone', worker: '/worker.js', after: () => void world.asked++, keep: (...all: unknown[]) => void world.kept.push(all), lost: (...all: unknown[]) => void world.kept.push(all), on: () => world.on, changed: () => void world.changes++, here: (kind: DictationKind) => void world.here.push(kind), choices: () => void world.choices++, test: { origin: 'http://127.0.0.1:1', models: MODELS } };
+  const deps = { proxies: 'the proxies' as never, presses, window: (id: string) => windows[id] as never, chat: (id: string) => world.chats[id] ?? null, models, model: () => modelInUse(world.kind, modelsHere(models)), wants: () => modelWanted(world.kind, modelsHere(models)), tidies: () => false, engine: '/engine', microphone: '/microphone', worker: '/worker.js', choose: (kind: DictationKind) => void world.chosen.push((world.kind = kind)), keep: (...all: unknown[]) => void world.kept.push(all), lost: (...all: unknown[]) => void world.kept.push(all), on: () => world.on, changed: () => void world.changes++, removed: (kind: DictationKind) => void world.removed.push(kind), choices: () => void world.choices++, test: { origin: 'http://127.0.0.1:1', models: MODELS } };
   const service = DictationService.make(deps)!;
   const press = (id = 'w1') => windows[id]!.shell.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
   const signs = (id = 'w1') => windows[id]!.shell.webContents.sent.filter(([channel]) => channel === 'dictation:sign').map(([, sign]) => sign.is);
@@ -457,9 +457,8 @@ describe('words as you talk, in the window', () => {
   it('*Write when I stop instead*: this one is written to its end, and then the other model is taken', async () => {
     const t = await live();
     t.service.act('w1', 'after');
-    expect([t.world.asked, t.microphone().finished]).toEqual([1, 1]);
-    // What the choice does (index.ts).
-    t.world.kind = 'after';
+    expect([t.world.chosen, t.microphone().finished]).toEqual([['after'], 1]);
+    // As the choice does (index.ts).
     t.service.modelChanged();
     expect([t.engine.told, t.signs().at(-1)]).toEqual([0, 'working']);
     t.heard().finished();
@@ -480,7 +479,6 @@ describe('words as you talk, in the window', () => {
     // It fails instead: the sound, or the words that are offered, stay for Try again, and the other model waits.
     const bad = await live();
     bad.service.act('w1', 'after');
-    bad.world.kind = 'after';
     bad.service.modelChanged();
     bad.heard().finished();
     bad.engine.said({ says: 'failed', session: bad.engine.sent.at(-1)!.session, piece: bad.engine.sent.at(-1)!.piece });
@@ -500,20 +498,71 @@ describe('words as you talk, in the window', () => {
     expect(made.engines.at(-1)!.told).toBe(1);
     // With none under way it’s at once.
     const idle = setup();
-    idle.service.act('w1', 'after');
-    expect(idle.world.asked).toBe(1);
+    expect(idle.service.act('w1', 'after')).toBeNull();
+    expect(idle.world.chosen).toEqual(['after']);
+  });
+
+  it('*Write when I stop instead*, and that one isn’t here: it’s chosen, the card is shown, and till it’s here words show as you talk, with no word of being slow', async () => {
+    const t = await live();
+    const take = vi.spyOn(Presses.prototype, 'take');
+    rmSync(join(model, 'encoder.data'));
+    t.press();
+    expect([t.service.act('w1', 'after'), t.world.chosen, t.signs().at(-1)]).toEqual(['model', ['after'], 'working']);
+    // Its press is used up.
+    expect([take.mock.results.map(({ value }) => value as boolean), t.service.act('w1', 'start')]).toEqual([[true], 'no']);
+    take.mockRestore();
+    t.service.act('w1', 'cancel');
+    /** One more, each step of which takes four seconds. */
+    const slow = async () => {
+      made.engines.forEach((engine) => engine.ended());
+      t.talk();
+      for (let i = 0; i < 4; i++) t.heard().samples(new Int16Array(16_000).fill(3000));
+      const engine = made.engines.at(-1)!;
+      engine.said({ says: 'ready' });
+      for (let i = 0; i < engine.sent.length; i++) {
+        await vi.advanceTimersByTimeAsync(4000);
+        const { session, piece } = engine.sent[i]!;
+        engine.said({ says: 'tokens', session, piece, tokens: Uint16Array.of(0), speech: true });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      const said = t.windows['w1']!.shell.webContents.sent.some(([, sign]) => 'slow' in sign);
+      t.service.act('w1', 'cancel');
+      return [(engine.options as { model: { pinned: unknown } }).model.pinned, said];
+    };
+    expect(await slow()).toEqual([MODELS.live, false]);
+    // (It is said to whoever hasn't chosen.)
+    t.world.kind = 'live';
+    expect(await slow()).toEqual([MODELS.live, true]);
   });
 });
 
 describe('the speech models', () => {
   it.each(['tokens.txt', 'encoder.data'])('with no %s there’s none: the card is shown, and nothing opens', (name) => {
     const t = setup();
-    rmSync(join(model, name));
+    for (const kind of DICTATION_KINDS) rmSync(join(modelFolder(models, kind), name));
     expect([t.start(), made.microphones.length, t.signs()]).toEqual(['model', 0, []]);
     t.world.chats['w1'] = null;
     expect(t.start()).toBe('no');
     t.service.act('w1', 'choices');
     expect(t.world.choices).toBe(1);
+  });
+
+  it('the one you want was damaged: the card says so once, and after that the other is used', async () => {
+    const t = setup();
+    const states = vi.spyOn(SpeechModels.prototype, 'states', 'get').mockReturnValue({ live: { is: 'ready' }, after: { is: 'damaged' } });
+    rmSync(join(model, 'encoder.data'));
+    expect([t.start(), made.microphones.length]).toEqual(['model', 0]);
+    expect([t.start(), made.microphones.length]).toEqual(['started', 1]);
+    t.service.act('w1', 'cancel');
+    expect(t.start()).toBe('started');
+    t.service.act('w1', 'cancel');
+    // It was got again, and is damaged once more.
+    states.mockReturnValue({ live: { is: 'ready' }, after: { is: 'ready' } });
+    expect(t.start()).toBe('started');
+    t.service.act('w1', 'cancel');
+    states.mockReturnValue({ live: { is: 'ready' }, after: { is: 'damaged' } });
+    expect(t.start()).toBe('model');
+    states.mockRestore();
   });
 
   it('another list of words is never read: the model is looked at, and goes', async () => {

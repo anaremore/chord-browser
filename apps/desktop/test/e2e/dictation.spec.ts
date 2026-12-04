@@ -492,6 +492,31 @@ test.describe('words as you talk', () => {
   });
 });
 
+test('too slow, and the other model isn’t here: its card is in the box, and till it’s here words show as you talk, with no word of being slow', async () => {
+  await open(true, { live: true, worker: LIVE_WORKER.replace("return port.postMessage({ says: 'ready' });\n  port.postMessage(", "return port.postMessage({ says: 'ready' });\n  const answer = (said) => setTimeout(() => port.postMessage(said), 1300);\n  answer(") });
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  const slow = panel.getByText('This computer is too slow to show words as you talk.');
+  await expect(slow).toBeVisible({ timeout: 15_000 });
+  await click(panel.getByRole('button', { name: 'Write when I stop instead' }));
+  await expect(box).toBeEditable({ timeout: 20_000 });
+  const said = await box.inputValue();
+  expect(said).not.toBe('');
+  const card = panel.getByRole('group', { name: 'Writes when you stop' });
+  await expect(card).toContainText('It needs its own speech model: a 670 MB download');
+  await panel.screenshot({ path: join(capturesDir, 'dictation-slow-card.png') });
+  expect((await app.windows()).some((page) => page.url().includes('settings'))).toBe(false);
+  await click(card.getByRole('button', { name: 'Not now' }));
+  await expect(card).toHaveCount(0);
+  await box.fill('');
+  await click(panel.getByRole('button', { name: 'Dictate' }));
+  await expect(panel.locator('[data-live-words]')).toContainText('with', { timeout: 15_000 });
+  await expect(panel.getByText('0:08')).toBeVisible({ timeout: 15_000 });
+  await expect(slow).toHaveCount(0);
+  await press('Enter');
+  await expect(box).toBeEditable({ timeout: 20_000 });
+  await expect(card).toHaveCount(0);
+});
+
 test('both models are here: Settings says which is used, and another is used from the next dictation on', async () => {
   await open(true, { live: true });
   const other = join(root, 'models', DICTATION_MODEL_IDS.after);

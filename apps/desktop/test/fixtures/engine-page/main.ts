@@ -111,6 +111,7 @@ const api = {
       lost: () => undefined,
       rested: () => undefined,
       tidies: () => false,
+      saysSlow: () => true,
     }, { packaged: false })!;
     return dictation.start({ window, chat: 'c1' }) === 'started';
   },

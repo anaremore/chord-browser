@@ -26,6 +26,8 @@ export interface SpeechModelsDeps {
   endEngine(kind: DictationKind): Promise<boolean>;
   /** One you asked for is here. */
   here(kind: DictationKind): void;
+  /** You took one away. */
+  removed(kind: DictationKind): void;
   changed(): void;
   model?(kind: DictationKind): SpeechModel;
   /** Runs one job with the files: a thread of its own, unless a test does it. */
@@ -128,10 +130,12 @@ export class SpeechModels {
       case 'cancel':
         this.wanted.delete(kind);
         return store.cancel();
-      case 'remove':
+      case 'remove': {
         if (this.deps.writes(kind)) return;
+        const was = store.ready;
         this.wanted.delete(kind);
-        await store.remove();
+        if ((await store.remove()) && was) this.deps.removed(kind);
+      }
     }
   }
 

@@ -21,7 +21,7 @@ let box: Locator;
 
 const NONE: SpeechModelState = { is: 'none' };
 const LIVE = { none: NONE, fetching: { is: 'fetching', have: 240e6, total: 660e6 }, stopped: { is: 'stopped', why: 'you', have: 240e6, total: 660e6 }, broke: { is: 'stopped', why: 'broke', have: 240e6, total: 660e6 }, room: { is: 'room', needs: 1.5e9, have: 0 }, full: { is: 'room', needs: 1.5e9, have: 240e6 }, damaged: { is: 'damaged' }, ready: { is: 'ready' } } as const satisfies Record<string, SpeechModelState>;
-const view = (live: SpeechModelState, more: Partial<SpeechModelsView> = {}): SpeechModelsView => ({ states: { live, after: NONE }, wants: 'live', used: live.is === 'ready' ? 'live' : null, writing: null, short: null, ...more });
+const view = (live: SpeechModelState, more: Partial<SpeechModelsView> = {}): SpeechModelsView => ({ states: { live, after: NONE }, wants: 'live', used: live.is === 'ready' ? 'live' : null, unwritten: null, writing: null, short: null, ...more });
 
 test.beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'chord-presses-'));
@@ -284,6 +284,48 @@ test('another model is chosen while the card is open: it’s that one’s card, 
   await download.click();
   expect(await did()).toEqual(['download after']);
   await tell(view(LIVE.none));
+});
+
+test('the other way is chosen, and its model isn’t here: its own card says what it needs, and goes once it’s here', async () => {
+  const [ready, after] = [LIVE.ready, (state: SpeechModelState) => ({ states: { live: LIVE.ready, after: state }, wants: 'after' }) as const];
+  await open(view(ready, after(NONE)));
+  const own = panel.getByRole('group', { name: 'Writes when you stop' });
+  await expect(said()).toHaveText('Writes when you stop needs its own speech model. Press Tab to go to it.');
+  await expect(own).toContainText('It needs its own speech model: a 670 MB download');
+  await expect(own).toContainText('Until it’s here, dictation goes on as it is.');
+  await shell.waitForTimeout(600);
+  await own.getByRole('button', { name: 'Download' }).click();
+  expect(await did()).toEqual(['download after']);
+  await tell(view(ready, after({ is: 'fetching', have: 240e6, total: 670e6 })));
+  await expect(panel.getByRole('group', { name: 'Getting the speech model' })).toContainText('240 of 670 MB');
+  await tell(view(ready, { ...after(LIVE.ready), used: 'after' }));
+  await expect(panel.locator('[role="group"][aria-label*="speech model"]')).toHaveCount(0);
+  await expect(said()).toHaveText('Chord writes when you stop now.');
+});
+
+test('a language neither model writes: the card says so', async () => {
+  await open(view(LIVE.none, { unwritten: 'ja' }));
+  await expect(card()).toContainText('Neither of Chord’s speech models writes Japanese.');
+});
+
+test('Settings: *Remove* asks in its row, with the keyboard on the way back; a double click takes nothing away', async () => {
+  await tell(view(LIVE.ready, { states: { live: LIVE.ready, after: LIVE.ready } }));
+  const way = settings.locator('[data-still]').filter({ has: settings.getByRole('radio', { name: 'Shows words as you talk' }) });
+  await did();
+  await settings.waitForTimeout(600);
+  await way.getByRole('button', { name: /^Remove/ }).dblclick();
+  await expect(way.getByRole('status')).toHaveText('Remove it? Getting it back is a 660 MB download.');
+  await expect(way.getByRole('button', { name: /^Keep it/ })).toBeFocused();
+  expect(await did()).toEqual([]);
+  await settings.waitForTimeout(600);
+  await way.getByRole('button', { name: /^Keep it/ }).click();
+  await expect(way.getByRole('button', { name: /^Remove:/ })).toBeFocused();
+  await expect(way.getByRole('status')).toHaveText('');
+  await settings.waitForTimeout(600);
+  await way.getByRole('button', { name: /^Remove:/ }).click();
+  await settings.waitForTimeout(600);
+  await way.getByRole('button', { name: /^Remove it/ }).click();
+  expect(await did()).toEqual(['remove live']);
 });
 
 test('little memory is said before the download, with what it needs; *Download* says how much it is and what it accepts', async () => {

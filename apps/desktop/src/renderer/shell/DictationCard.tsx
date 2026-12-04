@@ -1,5 +1,6 @@
 /**
- * The card the microphone opens while there's no speech model (S21 slice 4; the approved looks are in docs/decisions/S21-dictation). Nothing
+ * The card the microphone opens while there's no speech model, and *Write when I stop instead* while that way's own isn't here (S21 slice 4; the
+ * approved looks are in docs/decisions/S21-dictation). Nothing
  * is fetched before *Download*. It can be closed while it's going on, and the microphone opens it again.
  *
  * The keyboard stays in the message box as it opens: what you type then is yours, and never an answer to it. Tab, or the microphone once more,
@@ -9,7 +10,7 @@ import type { DictationKind, SpeechModelsView } from '@chord/core';
 import { durations } from '@chord/tokens';
 import { Mic, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
-import { arrived, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, shortOfMemory, stopped, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
+import { arrived, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, shortOfMemory, stopped, UNHEARD, unwritten, WAYS, wrongWith } from '../shared/speech-models';
 import { still } from '../shared/still';
 import { announce } from './announce';
 import { api } from './api';
@@ -44,10 +45,16 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
   const card = useRef<HTMLDivElement>(null);
   const what = useId();
   const agree = useId();
-  const here = view !== null && view.used !== null;
+  const here = view !== null && view.used === view.wants;
+  /** You can dictate already, with the other one. */
+  const second = view !== null && !here && view.used !== null;
+  const was = useRef(second);
+  useEffect(() => {
+    if (!here) was.current = second;
+  }, [here, second]);
   // It's here: the microphone is what you wanted. What you're typing meanwhile isn't interrupted.
   const arrivedNow = useEffectEvent(() => {
-    announce('You can talk now.');
+    announce(was.current && view!.used === 'after' ? 'Chord writes when you stop now.' : 'You can talk now.');
     still(card.current);
     close(nobodys(card.current));
   });
@@ -59,7 +66,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
   const state = view && kind && view.states[kind];
   const shown = state !== null && !here;
   const doing = state !== null && progress(state) !== null;
-  const opened = useEffectEvent(() => announce(`${doing ? 'Getting the speech model.' : (kind && state && wrongWith(kind, state)) || 'Dictation needs a speech model first.'} Press Tab to go to it.`));
+  const opened = useEffectEvent(() => announce(`${doing ? 'Getting the speech model.' : (kind && state && wrongWith(kind, state)) || (second && kind ? `${WAYS[kind].name} needs its own speech model.` : 'Dictation needs a speech model first.')} Press Tab to go to it.`));
   useEffect(() => {
     if (shown) opened();
   }, [shown]);
@@ -214,6 +221,21 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       </>,
       { away: hasRest(state), under: terms(state.is === 'damaged') },
     );
+  if (second)
+    return part(
+      way.name,
+      <>
+        <p>{way.card}</p>
+        <p id={what}>
+          It needs its own speech model: a <b>{way.size}</b> download from Hugging Face, once. While you dictate it takes about {way.memory} of memory. Until it’s here, dictation goes on as it is.
+        </p>
+      </>,
+      <>
+        {notNow}
+        {download('Download')}
+      </>,
+      { under: terms(true) },
+    );
   return part(
     'Talk instead of typing',
     <>
@@ -221,6 +243,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
       <p id={what}>
         It needs a speech model first: a <b>{way.size}</b> download from Hugging Face, once. While you dictate it takes about {way.memory} of memory.
       </p>
+      {view.unwritten && <p>{unwritten(view.unwritten)}</p>}
       {view.short !== null && <p>{shortOfMemory(view.short)}</p>}
     </>,
     <>
