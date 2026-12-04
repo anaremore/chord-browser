@@ -88,6 +88,8 @@
     "tab-counts.spec.ts": 5.1,
     "toasts.spec.ts": 2.6,
     "today.spec.ts": 32.6,
+    "warning-in-event.spec.ts": 12.5,
+    "warning-stays.spec.ts": 205,
     "web.spec.ts": 16.7,
     "your-data.spec.ts": 25.5
   },
