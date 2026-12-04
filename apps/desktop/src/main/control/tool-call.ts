@@ -51,6 +51,8 @@ const isTab = (browser: ControlBrowser) => (id: NodeId) => nodeOf(browser.store.
 export function resolveTab(call: Call, ref: unknown, unknown: string): TabNode | ToolOutput {
   const found = call.scope.refs.resolve(ref, isTab(call.browser));
   if (!found.ok) return refuse(found.why === 'closed' ? CONTROL_REFUSALS.closed : unknown);
+  // Safe Browsing's warning stands in the page's place: there is none, for any tool.
+  if (call.browser.store.state.live?.[found.id]?.threat) return refuse(CONTROL_REFUSALS.warned);
   return nodeOf(call.browser.store.state, found.id) as TabNode;
 }
 
@@ -95,6 +97,8 @@ export function blockedAfter(call: Call, nodeId: NodeId, page: ControlPage | nul
   const now = nodeOf(call.browser.store.state, nodeId);
   if (now?.kind !== 'tab') return CONTROL_REFUSALS.closed;
   if (!call.scope.readable(now)) return unreadable(call.scope, now);
+  // It came up meanwhile, or it's the tab you have on screen (no ref): the page is gone with it.
+  if (call.browser.store.state.live?.[nodeId]?.threat) return CONTROL_REFUSALS.warned;
   if (page?.gone()) return unread;
   // Its page waits for your answer (#240): nothing in it answers till then, so that's said at once, never a read that
   // times out. After a step that went in, the step's own result stands.

@@ -123,6 +123,7 @@ export const CONTROL_REFUSALS = {
   notOpen: 'Chord isn’t open. Ask the user to open Chord, then call this tool again.',
   closed: 'That tab is closed. Use list_tabs for the tabs there are now.',
   /** #240: the page's own question, in Chord's card over it. Nothing in the page answers till the user does. */
+  warned: 'Chord closed that page and is warning the user about it: it may be dangerous. There’s nothing to read or do there till they’ve answered. Tell them, or use another tab.',
   asking: 'The page is showing a message and waits for the user’s answer. Ask them to answer it, then try again.',
   paused: 'The user is using this tab right now. Wait for them to finish, then call this tool again.',
 } as const;

@@ -51,6 +51,8 @@ export interface GuardDeps {
 /** An address that was asked about. */
 interface Ask {
   url: string;
+  /** Another address led to it. */
+  led?: boolean;
   /** It's unsafe, or a frame in its page is. */
   threat: PageThreat | null;
   /** Called then, for every page that's there by it: its own, and what it wrote itself, there or in a page it opened. */
@@ -196,6 +198,7 @@ export class SafeBrowsingGuard {
       if (!details.isMainFrame) return askFrame(details.url);
       watch.by = [...watch.out];
       const asked = ask(details.url);
+      asked.led = true;
       watch.out.push(asked);
       watch.next.push(asked);
     });
@@ -207,13 +210,16 @@ export class SafeBrowsingGuard {
       if (same(watch.next.at(-1)?.url ?? '', url) && (came || !watch.out.some((asked) => same(asked.url, url)))) watch.next = [];
     };
     const arrived = (url: string) => {
+      // Set out for by its own address, and nothing led to it: it came by nothing else.
+      const ways = watch.out.filter((asked) => same(asked.url, url));
+      const by = ways.length > 0 && !ways.some((asked) => asked.led) ? [] : watch.by;
       ended(url, true);
       const written = OWN.test(url);
       const sent = watch.sent.get(url);
       // What the page wrote itself is still that page, and it begins where that does.
       if ((written || BLANK.test(url)) && (sent === watch.here || sent === undefined || (written && !sent))) return;
       watch.from = contents.navigationHistory.getActiveIndex();
-      nowHere(url, sent ?? [ask(url), ...watch.by]);
+      nowHere(url, sent ?? [ask(url), ...by]);
       unsafeHere();
     };
     contents.on('did-navigate', (_event, url) => arrived(url));
