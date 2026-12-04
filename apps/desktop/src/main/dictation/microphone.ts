@@ -36,17 +36,29 @@ export function mayUseMicrophone({ contents, permission, mainFrame, url, types }
 
 const walled = new WalledSession('chord-dictation-microphone', mayUseMicrophone);
 
-/** As long as a name is. */
+/** As long as a name is, in letters as you see them. */
 const NAME = 60;
+/** Marks on one letter: more than a real name has, fewer than piles up over the lines around it. */
+const MARKS = 2;
+const letters = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 /**
  * What you'd know it by: `Default - Yeti Nano (046d:0ab7)` is *Yeti Nano*. Empty where it says only that it's the default one (Linux). A device
- * says its name itself, so it's one line and no longer than a name.
+ * says its name itself, so it's one line, no longer than a name, with no marks above or below the text around it, and no letter cut from its mark.
  */
 export function microphoneName(label: string): string {
-  const name = label.replace(/[\p{C}\p{Z}]+/gu, ' ').trim().replace(/^(?:Default|Communications) - /, '').replace(/ \((?:Built-in|Virtual|Bluetooth|[0-9a-f]{4}:[0-9a-f]{4})\)$/i, '');
+  const name = label
+    // (Not the joiners: some letters and emoji are made with them.)
+    .replace(/(?:(?![\u200c\u200d])[\p{C}\p{Z}])+/gu, ' ')
+    .replace(new RegExp(`(\\p{M}{${MARKS}})\\p{M}+`, 'gu'), '$1')
+    .trim()
+    .replace(/^(?:Default|Communications) -(?: |$)/, '')
+    // A mark or joiner with no letter of its own sits on what's before the name.
+    .replace(/^[\s\p{M}\u200c\u200d]+/u, '')
+    .trimEnd()
+    .replace(/ \((?:Built-in|Virtual|Bluetooth|[0-9a-f]{4}:[0-9a-f]{4})\)$/i, '');
   if (/^(?:default|communications)?$/i.test(name)) return '';
-  const characters = Array.from(name);
-  return characters.length > NAME ? `${characters.slice(0, NAME).join('').trimEnd()}…` : name;
+  const seen = Array.from(letters.segment(name), ({ segment }) => segment);
+  return seen.length > NAME ? `${seen.slice(0, NAME).join('').trimEnd()}…` : name;
 }
 const named = (data: unknown): data is { named: string } => typeof data === 'object' && data !== null && 'named' in data && typeof data.named === 'string';
 

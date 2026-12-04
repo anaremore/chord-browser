@@ -240,8 +240,8 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       else if (view.used === null) setShown(notHere);
       const stopped = was && !latest.current.asksForModel ? DICTATION_KINDS.find((kind) => ['fetching', 'making'].includes(was.states[kind].is) && fellBy(view.states[kind])) : undefined;
       if (stopped) setFell({ is: 'fell', kind: stopped, state: view.states[stopped], unheard: false });
-      // It goes on, or was taken away.
-      else setFell((now) => (now && view.states[now.kind].is === now.state.is ? now : null));
+      // It goes on, or was taken away. Or the other one is coming, or has come: then the note is old, and its Continue would do nothing.
+      else setFell((now) => (now && view.states[now.kind].is === now.state.is && !DICTATION_KINDS.some((other) => other !== now.kind && (['fetching', 'making'].includes(view.states[other].is) || other === come)) ? now : null));
     };
     const offModels = api.dictation.models.onChanged((view) => {
       events++;
@@ -432,6 +432,8 @@ export function DictateButton({ dictating, platform }: { dictating: Dictating; p
       className={`${styles.iconButton} ${styles.dictate}`}
       data-steady
       aria-label="Dictate"
+      // How far the model is, for a screen reader too, and not only in the tooltip. The name stays *Dictate*: that's what you say to press it.
+      aria-description={comes ? `${toStart(platform)} ${comes.says}` : undefined}
       title={[`Dictate. ${toStart(platform)}`, comes?.says].filter(Boolean).join('\n')}
       onPointerDown={(e) => {
         if (e.button !== 0) return;

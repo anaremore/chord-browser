@@ -439,6 +439,9 @@ test('how far it is, with its card closed: a ring round the microphone, which st
   await expect(card()).toHaveCount(0);
   await expect(ring).toHaveCount(2);
   await expect(microphone()).toHaveAttribute('title', /^Dictate\. .+\nGetting the speech model: 36%\.$/);
+  // A screen reader has it too, with the name as it was.
+  await expect(microphone()).toHaveAttribute('aria-description', /^.+ Getting the speech model: 36%\.$/);
+  await expect(microphone()).toHaveAccessibleName('Dictate');
   const left = () => ring.last().evaluate((c) => Math.round((100 * parseFloat(c.getAttribute('stroke-dashoffset')!)) / parseFloat(c.getAttribute('stroke-dasharray')!)));
   expect(await left()).toBe(64);
   await tell(view({ ...LIVE.fetching, have: 330e6 }));
@@ -451,6 +454,7 @@ test('how far it is, with its card closed: a ring round the microphone, which st
   await tell(view(LIVE.ready));
   await expect(ring).toHaveCount(0);
   await expect(microphone()).toHaveAttribute('title', /^Dictate\. [^\n]+$/);
+  await expect(microphone()).not.toHaveAttribute('aria-description');
   // The panel is opened while one comes: it has it at once.
   await tell(view(LIVE.fetching));
   for (const open of [false, true]) {
@@ -499,6 +503,15 @@ test('it stops with the card closed: a line in the card’s place says so, stays
   await stops();
   await tell(view(LIVE.none));
   await expect(line).toHaveCount(0);
+  // The other one is got while it's up: it goes, as its Continue would do nothing now, and isn't back once that one has come and you type.
+  await stops();
+  await tell(view(LIVE.broke, { states: { live: LIVE.broke, after: LIVE.fetching }, wants: 'after' }));
+  await expect(line).toHaveCount(0);
+  await tell(view(LIVE.broke, { states: { live: LIVE.broke, after: LIVE.ready }, wants: 'after', used: 'after' }));
+  await box.pressSequentially('!');
+  await shell.waitForTimeout(200);
+  await expect(line).toHaveCount(0);
+  await tell(view(LIVE.none));
   // You dictate with the other one as it stops: once you're done.
   const sign = (next: DictationSign) => app.evaluate(({ webContents }, what) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.send('dictation:sign', what), next);
   const other = (after: SpeechModelState) => tell(view(LIVE.ready, { states: { live: LIVE.ready, after } }));

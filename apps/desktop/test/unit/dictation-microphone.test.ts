@@ -177,6 +177,17 @@ it.each([
   [' \n\u202e ', ''],
   ['One\u202e\nTwo\u0000  Three', 'One Two Three'],
   ['𠮷'.repeat(70), `${'𠮷'.repeat(60)}…`],
+  // Only the word for the default one, with what came after it gone.
+  ['Default - ', ''],
+  ['Communications -', ''],
+  // Marks and joiners with no letter of their own go, and a pile of marks on one letter is cut to two.
+  ['\u0301\u0301Mic', 'Mic'],
+  ['Default - \u0301Mic', 'Mic'],
+  ['\u200d\u200c', ''],
+  [`M${'\u0336'.repeat(40)}ic`, 'M\u0336\u0336ic'],
+  // The cut never takes a letter from its mark, or an emoji from the ones it's joined to.
+  [`${'a'.repeat(59)}e\u0301xyz`, `${'a'.repeat(59)}e\u0301…`],
+  ['\u{1f469}\u200d\u{1f469}\u200d\u{1f467}'.repeat(61), `${'\u{1f469}\u200d\u{1f469}\u200d\u{1f467}'.repeat(60)}…`],
 ])('a microphone that says it’s %j is called %j', (label, name) => expect(microphoneName(label)).toBe(name));
 
 describe('what the view says', () => {
