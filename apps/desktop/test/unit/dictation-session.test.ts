@@ -192,6 +192,27 @@ describe('a dictation', () => {
     expect([t.words.length, t.sign()!.is, kept()]).toEqual([1, 'off', 0]);
   });
 
+  it('you left the window, and that ended it: that’s said once it’s over. Not if you were done already', async () => {
+    const over = async (go: (t: ReturnType<typeof setup>) => void) => {
+      const t = setup();
+      go(t);
+      t.microphone().heard.finished();
+      for (const piece of t.given) piece.says('words');
+      await settle();
+      return t.sign();
+    };
+    const left = { is: 'off', left: true };
+    expect(await over((t) => (t.talk(1), t.dictation.blur('w1')))).toEqual(left);
+    // Back, and gone again, as it's written down: it still ended there.
+    expect(await over((t) => (t.talk(1), t.dictation.blur('w1'), t.dictation.focus('w1'), t.dictation.blur('w1')))).toEqual(left);
+    expect(await over((t) => (t.talk(1), t.dictation.done('w1'), t.dictation.blur('w1')))).toEqual({ is: 'off' });
+    expect(await over((t) => (t.talk(1), t.dictation.letGo('w1')))).toEqual({ is: 'off' });
+    // Another window's is no business of this one.
+    expect(await over((t) => (t.talk(1), t.dictation.blur('w2'), t.dictation.done('w1')))).toEqual({ is: 'off' });
+    // It only asked: nothing was stopped that you'd said.
+    expect(await over((t) => (t.dictation.start(A), t.dictation.blur('w1'), t.microphone().heard.started(), t.microphone().heard.samples(sound()), vi.advanceTimersByTime(FOCUS_MS)))).toEqual({ is: 'off' });
+  });
+
   it('the same chat’s box, or another window’s: it goes on', () => {
     const t = setup();
     t.talk(1);
@@ -1142,6 +1163,20 @@ describe('words as you talk', () => {
   /** Sound for `n` steps: the first is 0.7 s, then 1.12 s each. */
   const seconds = (n: number) => Math.ceil((stepEnd(n - 1) / DICTATION_RATE) * 10) / 10;
   const steps = () => setup({ takes: 'steps' });
+
+  it('its model isn’t loaded yet: that’s said, until it is; not with one that writes when you stop', () => {
+    for (const takes of ['steps', 'pieces', 'all'] as const) {
+      const t = setup({ takes });
+      t.writer.ready = false;
+      t.talk(2);
+      const waits = () => (t.sign() as { waits?: true }).waits ?? false;
+      expect([takes, t.sign()!.is, waits()]).toEqual([takes, 'listening', takes === 'steps']);
+      t.writer.ready = true;
+      t.microphone().heard.samples(sound());
+      expect([takes, t.sign()!.is, waits()]).toEqual([takes, 'listening', false]);
+      t.dictation.cancelAll();
+    }
+  });
 
   it('each step goes to the engine as it comes, with what came before it, and its words to the box at once, in order', async () => {
     const t = steps();

@@ -9,28 +9,32 @@
 import type { DictationKind, SpeechModelsView } from '@chord/core';
 import { durations } from '@chord/tokens';
 import { Mic, X } from 'lucide-react';
-import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { arrived, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, shortOfMemory, STARTS_WITH, stopped, UNHEARD, unwritten, WAYS, wrongWith } from '../shared/speech-models';
-import { still } from '../shared/still';
+import { changing, still } from '../shared/still';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
 
-/** The models, while the card is there. */
-function useModels(): SpeechModelsView | null {
+/** The models, while the card is there. `changed`: for once the card shows what's new (still.ts). */
+function useModels(card: RefObject<HTMLElement | null>): { view: SpeechModelsView | null; changed(): void } {
   const [view, setView] = useState<SpeechModelsView | null>(null);
+  const changed = useRef<(() => void) | null>(null);
   useEffect(() => {
     let later = false;
     const off = api.dictation.models.onChanged((next) => {
       later = true;
+      // The panel as it is until now.
+      changed.current = changing(card.current);
       setView(next);
     });
     void api.dictation.models.view().then((now) => {
       if (!later) setView(now);
     });
     return off;
-  }, []);
-  return view;
+  }, [card]);
+  // As it opens: the press that opened it has had its own.
+  return { view, changed: () => (changed.current ? changed.current() : still(card.current)) };
 }
 
 /** The keys are in this card, or nowhere. */
@@ -41,16 +45,16 @@ const nobodys = (card: HTMLElement | null): boolean => {
 
 /** `go`: goes up as the keyboard is to go to the card. */
 export function DictationCard({ go, close, onLink }: { go: number; close(focus?: boolean): void; onLink(url: string): void }) {
-  const view = useModels();
   const card = useRef<HTMLDivElement>(null);
+  const { view, changed: settled } = useModels(card);
   const what = useId();
   const agree = useId();
   const here = view !== null && view.used === view.wants;
   /** You can dictate already, with the other one. */
   const second = view !== null && !here && view.used !== null;
-  // It's here, which the line under the box says: the microphone is what you wanted. What you're typing meanwhile isn't interrupted.
+  // It's here, which the line in its place says: the microphone is what you wanted. What you're typing meanwhile isn't interrupted.
   const arrivedNow = useEffectEvent(() => {
-    still(card.current);
+    settled();
     close(nobodys(card.current));
   });
   useEffect(() => {
@@ -86,7 +90,7 @@ export function DictationCard({ go, close, onLink }: { go: number; close(focus?:
   // The button you pressed is gone with what it was for: the keys go to the card, and not to what's there now.
   const before = useRef({ which, is });
   const changed = useEffectEvent(() => {
-    still(card.current);
+    settled();
     if (shown && before.current.which !== which && document.activeElement === document.body) card.current?.focus();
     // It stopped by itself.
     if (state && before.current.which.startsWith(kind!) && (before.current.is === 'fetching' || before.current.is === 'making') && (is === 'stopped' || is === 'room')) announce(wrongWith(kind, state) ?? '');

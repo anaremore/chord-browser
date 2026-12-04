@@ -359,6 +359,36 @@ test('too slow for it: the line has its button, goes as it’s pressed, with Esc
   expect(await asked()).toEqual(['after']);
 });
 
+test('what it says while you wait: that words come in a moment, how long there is, that it takes long, and that it stopped as you left', async () => {
+  const line = (text: string) => panel.getByText(text, { exact: true });
+  await send(sign('asking'), sign('listening', { level: 0, seconds: 1, waits: true }));
+  await expect(line('Words come in a moment.')).toBeVisible();
+  await expect(said()).toHaveText('Listening. Words come in a moment.');
+  await send(sign('listening', { level: 0, seconds: 89 }));
+  await expect(line('Words come in a moment.')).toHaveCount(0);
+  await expect(line('1:29')).toBeVisible();
+  // The last half minute.
+  await send(sign('listening', { level: 0, seconds: 96 }));
+  await expect(line('1:36 of 2:00')).toBeVisible();
+  await send(sign('working'));
+  const long = line('This takes longer than usual. What you said is still here.');
+  await shell.waitForTimeout(6000);
+  await expect(long).toHaveCount(0);
+  await expect(long).toBeVisible();
+  await expect(said()).toHaveText('This takes longer than usual. What you said is still here.');
+  const left = line('Stopped when you left this window.');
+  await send(['words', { text: 'one', how: 'all' }], sign('off', { left: true }));
+  await expect(long).toHaveCount(0);
+  await expect(left).toBeVisible();
+  await expect(box).toHaveValue('one');
+  await box.press('Escape');
+  await expect(left).toHaveCount(0);
+  await send(sign('asking'), sign('off', { left: true }));
+  await expect(left).toBeVisible();
+  await box.pressSequentially('x');
+  await expect(left).toHaveCount(0);
+});
+
 test('the keyboard stays the box’s after a click on the words; with some of them selected Esc, Enter and the shortcut still work', async () => {
   for (const [key, action] of [['Escape', 'cancel'], ['Enter', 'done'], ['Control+Shift+KeyD', 'done']] as const) {
     await box.fill('Dear you');

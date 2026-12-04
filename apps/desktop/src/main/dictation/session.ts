@@ -245,7 +245,7 @@ export class Dictation {
     const session = this.of(window);
     if (!session) return;
     session.focused = false;
-    session.leftWindow = session.is === 'listening' && !session.alone;
+    session.leftWindow ||= session.is === 'listening' && !session.alone;
     this.finish(session);
   }
 

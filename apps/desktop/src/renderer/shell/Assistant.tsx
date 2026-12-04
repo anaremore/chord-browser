@@ -1003,6 +1003,7 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
         </ul>
       )}
       {dictating.asksForModel && !dictating.on && <DictationCard go={dictating.toCard} close={dictating.closeCard} onLink={onLink} />}
+      <DictationLine dictating={dictating} platform={platform} over />
       <div className={styles.chips}>
         {view.pendingImages.map((p, i) => (
           <span key={p.id} className={styles.imageChip}>

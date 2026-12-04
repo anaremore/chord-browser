@@ -77,9 +77,9 @@ describe('the speech engine, from main', () => {
     const a = outcome(t.engine.write(piece(1, 0)));
     const b = outcome(t.engine.write(piece(1, 1)));
     expect(t.engines).toHaveLength(1);
-    expect(t.last().given).toEqual([]);
+    expect([t.last().given, t.engine.ready]).toEqual([[], false]);
     t.last().ready();
-    expect(t.last().given).toEqual([piece(1, 0)]);
+    expect([t.last().given, t.engine.ready]).toEqual([[piece(1, 0)], true]);
     t.last().words('one');
     await settle();
     expect([a.is, b.is]).toEqual(['words: one', 'open']);

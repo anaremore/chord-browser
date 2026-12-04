@@ -351,6 +351,7 @@ export function DictateButton({ dictating, platform }: { dictating: Dictating; p
     <button
       type="button"
       className={styles.iconButton}
+      data-steady
       aria-label="Dictate"
       title={`Dictate. ${toStart(platform)}`}
       onPointerDown={(e) => {
@@ -419,9 +420,12 @@ export function DictationLive({ dictating: { shown, say } }: { dictating: Dictat
   );
 }
 
-/** One line under the box: that it stops soon, or that it couldn't, with the way out (dictation-line.ts). */
-export function DictationLine({ dictating: { shown, say }, platform }: { dictating: Dictating; platform: Platform }) {
-  const line = lineFor(shown, platform);
+/**
+ * One line under the box: that it stops soon, or that it couldn't, with the way out (dictation-line.ts). That the model has come is said over
+ * the box, where its card was: the microphone stays where it is, as you're about to click it.
+ */
+export function DictationLine({ dictating: { shown, say }, platform, over = false }: { dictating: Dictating; platform: Platform; over?: boolean }) {
+  const line = (shown.is === 'here') === over ? lineFor(shown, platform) : null;
   if (!line) return null;
   if (line.kind === 'soon') return <p className={styles.dictationLine}>{line.text}</p>;
   const { button } = line;

@@ -90,6 +90,8 @@ async function run(sim: Sim): Promise<void> {
   let starting: DictationPlace | null = null;
   let quit = false;
   const pieces = rng.chance(0.7);
+  /** Windows you left while one listened there. */
+  const left = new Set<string>();
   const windows = ['w1', 'w2'];
   const open = () => microphones.filter((m) => !m.closed);
 
@@ -157,6 +159,8 @@ async function run(sim: Sim): Promise<void> {
       if (owed !== null) check(next.is === 'failed' && next.why === 'part' && next.left === owed, `words with no speech behind them are offered: ${owed}`);
       owed = null;
       if (next.is === 'failed') check(next.left === (next.why === 'nothing' || next.why === 'part' ? leftWords(microphones.at(-1)!) : ''), `all that’s left is offered, and only then: ${next.why} ${next.left}`);
+      if (next.is === 'asking') left.delete(place.window);
+      if (next.is === 'off') check(!next.left || left.has(place.window), 'you left a window, it says, and you didn’t');
       if (next.is === 'off') signs.delete(place.window);
       // One that can't be shown ends it: it's shown as nothing, as its window is gone.
       try {
@@ -296,8 +300,8 @@ async function run(sim: Sim): Promise<void> {
     ['done', () => dictation.done(window())],
     ['done', () => dictation.done(window())],
     ['letting go', () => dictation.letGo(window())],
-    ['the window loses the keyboard', () => { const w = window(); blurred.set(w, Date.now()); dictation.blur(w); }],
-    ['the window loses the keyboard', () => { const w = window(); blurred.set(w, Date.now()); dictation.blur(w); }],
+    ['the window loses the keyboard', () => { const w = window(); blurred.set(w, Date.now()); if (sign(w) === 'listening') left.add(w); dictation.blur(w); }],
+    ['the window loses the keyboard', () => { const w = window(); blurred.set(w, Date.now()); if (sign(w) === 'listening') left.add(w); dictation.blur(w); }],
     ['the window has it again', () => { const w = window(); blurred.delete(w); dictation.focus(w); }],
     ['Esc', () => void (rng.chance(0.5) && dictation.cancel(window()))],
     ['another chat, or the panel closed', () => { if (!rng.chance(0.5)) return; const w = window(); const chat = rng.pick(['c1', 'c2', null]); if (signs.get(w)?.chat === chat) dictation.moved(w, chat); else goes(w, () => dictation.moved(w, chat)); }],

@@ -201,6 +201,68 @@ test.describe('one thing happens, and it’s the first', () => {
     });
 });
 
+test('the microphone counts at once where it was before the change: you may have waited for it', async () => {
+  const at = async () => (await microphone().boundingBox())!;
+  const press = async (where: { x: number; y: number; width: number; height: number }, times = 1) => {
+    await shell.mouse.move(where.x + where.width / 2, where.y + where.height / 2);
+    for (let clickCount = 1; clickCount <= times; clickCount++) {
+      await shell.mouse.down({ clickCount });
+      await shell.mouse.up({ clickCount });
+    }
+  };
+  const here = panel.getByText('You can talk now:');
+  for (const how of ['a click', 'a double click', 'a click, with the card in another state just before', 'Enter', 'Enter, held down', 'a suggestion in the card’s place'] as const) {
+    await open(view(LIVE.fetching));
+    const before = await at();
+    if (how.startsWith('Enter')) await microphone().focus();
+    if (how === 'Enter, held down') await shell.keyboard.down('Enter');
+    if (how === 'a click, with the card in another state just before') await tell(view({ is: 'making', done: 0.9 }));
+    await did();
+    const cardAt = (await card().boundingBox())!;
+    await tell(view(LIVE.ready));
+    await expect(here).toBeVisible();
+    // The line is in the card's place: what you're about to click hasn't moved.
+    expect([how, await at()]).toEqual([how, before]);
+    if (how === 'a suggestion in the card’s place') await press(cardAt);
+    else if (how === 'Enter') await shell.keyboard.press('Enter');
+    else if (how === 'Enter, held down') for (let i = 0; i < 5; i++) await shell.keyboard.down('Enter');
+    else await press(before, how === 'a double click' ? 2 : 1);
+    await shell.waitForTimeout(150);
+    expect([how, await did(), await box.inputValue()]).toEqual([how, how === 'Enter, held down' || how === 'a suggestion in the card’s place' ? [] : ['start'], 'half a message']);
+    await shell.keyboard.up('Enter');
+  }
+  // What was pressed is the card's: its second click is nobody's, and the microphone's own is.
+  await open(view(LIVE.none));
+  const last = (await card().getByRole('button', { name: 'Not now' }).boundingBox())!;
+  await press(last, 2);
+  await expect(card()).toHaveCount(0);
+  expect(await did()).toEqual([]);
+  await press(await at());
+  await expect.poll(did).toEqual(['start']);
+  await expect(card()).toBeVisible();
+  // The panel has just got another width: it's where it is now that counts. Moved since the change, it doesn't.
+  const widen = (by: number) =>
+    panel.evaluate((el, px) => {
+      const wide = el.getBoundingClientRect().width;
+      (el as HTMLElement).style.setProperty('inline-size', `${wide + px}px`, 'important');
+      return el.getBoundingClientRect().width - wide;
+    }, by);
+  for (const when of ['before', 'since'] as const) {
+    await open(view(LIVE.fetching));
+    const was = await at();
+    if (when === 'before') expect(Math.abs(await widen(60))).toBeGreaterThan(10);
+    await tell(view(LIVE.ready));
+    await expect(here).toBeVisible();
+    if (when === 'since') expect(Math.abs(await widen(60))).toBeGreaterThan(10);
+    const now = await at();
+    expect([when, now.x === was.x]).toEqual([when, false]);
+    await press(now);
+    await shell.waitForTimeout(150);
+    expect([when, await did()]).toEqual([when, when === 'before' ? ['start'] : []]);
+    await panel.evaluate((el) => (el as HTMLElement).style.removeProperty('inline-size'));
+  }
+});
+
 test('after that half second the next press counts, with the keyboard where it was left', async () => {
   await tell(view(LIVE.ready));
   const button = (label: string) => settings.getByRole('button', { name: `${label}: Shows words as you talk`, exact: true });
@@ -224,6 +286,55 @@ test('after that half second the next press counts, with the keyboard where it w
   await button('Continue').focus();
   await settings.keyboard.press('Enter');
   await expect(button('Cancel')).toBeFocused();
+});
+
+test('the model is here: that’s said in the card’s place and to a screen reader, also with the card closed, and goes as you type or with Esc', async () => {
+  const first = panel.getByText(/^You can talk now: click the microphone, or hold .+\.$/);
+  const second = panel.getByText('Chord uses the model you downloaded now.', { exact: true });
+  await open(view(LIVE.fetching));
+  await tell(view(LIVE.ready));
+  await expect(first).toBeVisible();
+  await expect(card()).toHaveCount(0);
+  await expect(said()).toHaveText('You can talk now.');
+  await expect(box).toBeFocused();
+  await box.pressSequentially('!');
+  await expect(first).toHaveCount(0);
+  // Closed meanwhile; and the other one, with one here already.
+  for (const [line, before, after] of [
+    [first, view(LIVE.fetching), view(LIVE.ready)],
+    [second, { ...view(LIVE.ready), states: { live: LIVE.ready, after: LIVE.fetching }, wants: 'after' }, { ...view(LIVE.ready), states: { live: LIVE.ready, after: LIVE.ready }, wants: 'after', used: 'after' }],
+  ] as const) {
+    await open(before);
+    await shell.keyboard.press('Escape');
+    await expect(card()).toHaveCount(0);
+    await tell(after);
+    await expect(line).toBeVisible();
+    await shell.waitForTimeout(600);
+    await box.press('Escape');
+    await expect(line).toHaveCount(0);
+    // Not again at the next change.
+    await tell({ ...after, wants: 'live' });
+    await shell.waitForTimeout(200);
+    await expect(line).toHaveCount(0);
+  }
+});
+
+test('Settings has its shortcut in the list, which the search finds, and the models’ licenses in About', async () => {
+  const go = (name: string) => settings.getByRole('navigation').getByText(name, { exact: true }).click();
+  await go('Keyboard shortcuts');
+  const row = settings.getByText('Dictate: hold it to talk, or tap it to start and stop', { exact: true });
+  await expect(row).toBeVisible();
+  const search = settings.getByRole('searchbox').or(settings.getByPlaceholder(/search|filter/i)).first();
+  await search.fill('tap it');
+  await expect(row).toBeVisible();
+  await expect(settings.getByText(/^No shortcut matches/)).toHaveCount(0);
+  await search.fill('no such thing');
+  await expect(row).toHaveCount(0);
+  await expect(settings.getByText(/^No shortcut matches/)).toBeVisible();
+  await search.fill('');
+  await go('About');
+  await expect(settings.getByText(/Licensed by NVIDIA Corporation under the NVIDIA Open Model License\. Parakeet TDT 0\.6b v3 by NVIDIA, CC BY 4\.0\./)).toBeVisible();
+  await go('Assistant');
 });
 
 test('what you type goes on all the while, also right after the microphone by mouse; Enter sends once that half second is over', async () => {
