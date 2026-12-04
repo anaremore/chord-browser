@@ -199,7 +199,8 @@ runs by itself on a site it was just given works at once (measured).
   without a word. Settings still offers it, and says that it gets no updates, with security fixes among them, and since when.
 - **What you allowed while using it** stays if the new version still lists it, as optional or required. Otherwise it's dropped. If the new version
   requires that very thing, nobody's asked. What's only covered by a wide one you allowed is new: the wide one can be taken back, and what came in
-  under it as required couldn't.
+  under it as required couldn't. Once you've allowed all that a held update asks for, its card and its row in Settings go, and the next check
+  puts it in.
 - **Extensions from before this** count as agreed to with what they require the day Chord first runs this. Nobody is asked about
   what they've had for months.
 - **After #690:** the manifest is written once the new version is unpacked and let through, before its stand-in is made. The
