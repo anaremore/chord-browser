@@ -639,3 +639,17 @@ describe('wall-clock budgets: only in *.perf.test.ts', () => {
     expect(found, 'a wall-clock budget flakes beside every other file (issue #85): move it to a *.perf.test.ts (pnpm test:perf)').toEqual([]);
   });
 });
+
+describe('a window gives a view the keyboard in one place (#797)', () => {
+  const calls = (file: string) =>
+    code(readFileSync(join(MAIN, file), 'utf8'))
+      .split('\n')
+      .map((line) => line.trim())
+      // The OS window's own (`window.focus()`) brings Chord forward; these are views'.
+      .filter((line) => /(?<![wW]indow)\??\.focus\(\)/.test(line));
+
+  it('window.ts: only settleKeys; its pages’ cards: only in a window of the page’s own', () => {
+    expect(calls('window.ts')).toEqual(['target.focus();']);
+    expect(calls('page-dialog-card.ts')).toEqual(['if (!this.deps.settle(contents) && when()) to.focus();']);
+  });
+});

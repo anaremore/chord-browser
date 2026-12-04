@@ -106,7 +106,13 @@ function newWindow() {
     vi.runOnlyPendingTimers();
   };
   const cardUp = () => w.setPopoverSize(360, 200);
-  return { w, page, window, popover, shell, osFocuses, comesBack, cardUp };
+  /** A press in `c`, which is how you put the keyboard somewhere (window.ts, `chosen`): its focus comes with it. */
+  const press = (c: FakeContents) => {
+    focus.contents = c;
+    c.emit('before-mouse-event', {}, { type: 'mouseDown' });
+    c.emit('focus');
+  };
+  return { w, page, window, popover, shell, osFocuses, comesBack, cardUp, press };
 }
 
 const fake = () => {
@@ -140,18 +146,21 @@ describe('coming back to a window, never the keyboard on a floating view that do
     cardUp();
     w.focusPopover();
     page.page.focus.mockClear();
-    for (const visible of [true, false]) {
-      popover.setVisible(visible);
+    let moving = false;
+    Object.defineProperty((w as unknown as { snapshots: object }).snapshots, 'active', { get: () => moving });
+    for (moving of [false, true]) {
+      cardUp();
+      expect(popover.getVisible()).toBe(!moving);
       comesBack(popover.page);
-      expect(page.page.focus, String(visible)).not.toHaveBeenCalled();
+      expect(page.page.focus, String(moving)).not.toHaveBeenCalled();
     }
     done();
   });
 
   it('back to where the keyboard was as the window went behind: the shell (its address bar), not the page', () => {
     const done = fake();
-    const { page, popover, shell, comesBack } = newWindow();
-    focus.contents = shell.page;
+    const { page, popover, shell, comesBack, press } = newWindow();
+    press(shell.page);
     comesBack(popover.page);
     expect(shell.page.focus).toHaveBeenCalled();
     expect(page.page.focus).not.toHaveBeenCalled();
@@ -242,9 +251,10 @@ describe('a card never takes the keyboard on its own (#200)', () => {
     const hidden = newWindow();
     hidden.w.focusRegion('popover');
     hidden.cardUp();
-    hidden.page.page.focus.mockClear();
+    hidden.shell.page.focus.mockClear();
     hidden.osFocuses(hidden.popover.page);
-    expect(hidden.page.page.focus).toHaveBeenCalled();
+    // Back where that F6 left you: the shell.
+    expect(hidden.shell.page.focus).toHaveBeenCalled();
     const shown = newWindow();
     shown.cardUp();
     shown.w.focusRegion('popover');
@@ -260,8 +270,8 @@ describe('a card never takes the keyboard on its own (#200)', () => {
 
   it('back to where the keyboard was when the card came: the shell, not the page (B3)', () => {
     const done = fake();
-    const { page, popover, shell, osFocuses, cardUp } = newWindow();
-    focus.contents = shell.page;
+    const { page, popover, shell, osFocuses, cardUp, press } = newWindow();
+    press(shell.page);
     cardUp();
     osFocuses(popover.page);
     expect(shell.page.focus).toHaveBeenCalled();
@@ -357,11 +367,10 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
 
   it('the keyboard going to the shell ends it too, without a blur (B2: blur may not come on macOS)', () => {
     const done = fake();
-    const { w, page, popover, shell, comesBack, cardUp } = newWindow();
+    const { w, page, popover, shell, comesBack, cardUp, press } = newWindow();
     cardUp();
     w.focusPopover();
-    focus.contents = shell.page;
-    shell.page.emit('focus');
+    press(shell.page);
     page.page.focus.mockClear();
     comesBack(popover.page);
     expect(shell.page.focus).toHaveBeenCalled();
@@ -568,12 +577,13 @@ describe('the last push (#245, Opus’s round 3)', () => {
     done();
   });
 
-  it('a card asked for while the keyboard was in the shell gives it back to the shell when answered (noteKeysWere in focusPopover)', () => {
+  it('a card asked for while the keyboard was in the shell gives it back to the shell when answered', () => {
     const done = fake();
-    const { w, page, popover, shell, cardUp } = newWindow();
+    const { w, page, popover, shell, cardUp, press } = newWindow();
     focus.contents = null;
     cardUp();
-    focus.contents = shell.page;
+    press(shell.page);
+    page.page.focus.mockClear();
     w.focusPopover('ask');
     focus.contents = popover.page;
     w.popoverDoneAsking();

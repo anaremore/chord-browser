@@ -1,6 +1,6 @@
 /**
- * Who gets a window's keyboard when something goes (#797): one pure function, from what's there, where the keyboard is,
- * and where it was before what's going took it. As with the views' order (window-stack.ts), nothing else decides.
+ * Where a window's keyboard belongs (#797): one pure function, from what's there, where the keyboard is, and where you
+ * put it. As with the views' order (window-stack.ts), nothing else decides, and AppWindow.settleKeys alone acts on it.
  *
  * It stays where you type unless that has gone. It's never moved to what you can't see or what has something over it, and
  * never left on, or sent to, a page that's asking while a box of Chord's that takes a secret or a yes of yours is up: what
@@ -24,17 +24,21 @@ export type Place =
   | 'overlay'
   /** The sidebar, the toolbar and the assistant. */
   | 'shell'
-  /** Anything else you see: another pane, its card, developer tools. */
+  /** Anything else you see with nothing over it: another pane or its card, developer tools. */
   | 'other';
 
 /** What a window has, as far as its keyboard goes. */
 export interface There {
+  /** The page you're on is there to type in: not an empty window, nor one behind Chord's error, nor Peek's before its card. */
+  page: boolean;
   /** The page you're on is asking: it has a card. */
   asking: boolean;
   /** Something is over that card. */
   cardCovered: boolean;
   /** The popover shows. */
   popover: boolean;
+  /** The keyboard may stay in the popover: on macOS, only once Chord or a press of yours put it there (#200). */
+  popoverKeeps: boolean;
   /** It holds a box that takes a secret or a yes of yours. */
   box: boolean;
   /** That page's card lies over the popover, even in part. */
@@ -42,8 +46,9 @@ export interface There {
   /** Something is over the popover and the page: the command bar or a list, or a page filling the screen. */
   barOrFull: boolean;
   overlay: boolean;
-  /** The shell can be typed in where you see it. */
+  /** The shell can be typed in where you see it: not a sidebar that has just slid away. */
   shell: boolean;
+  /** The keyboard may stay in the menu under a field. */
   menu: boolean;
   popup: boolean;
 }
@@ -52,7 +57,7 @@ export interface There {
 export function usable(place: Place, w: There): boolean {
   switch (place) {
     case 'page':
-      return !w.asking;
+      return w.page && !w.asking;
     case 'card':
       return w.asking && !w.cardCovered;
     case 'box':
@@ -65,9 +70,10 @@ export function usable(place: Place, w: There): boolean {
       return w.overlay;
     case 'shell':
       return w.shell;
-    // Only a click gives the menu the keyboard; and the rest is nobody's to send it to.
-    case 'menu':
     case 'other':
+      return true;
+    // Only a click gives the menu the keyboard.
+    case 'menu':
       return false;
   }
 }
@@ -79,14 +85,14 @@ export function usable(place: Place, w: There): boolean {
 export function stays(place: Place, w: There): boolean {
   switch (place) {
     case 'page':
-      return !(w.asking && w.box);
+      return w.page && !(w.asking && w.box);
     // A card that waits drops every key: under a box, they're the box's.
     case 'card':
       return w.asking && !(w.cardCovered && w.box);
     case 'box':
-      return w.popover && w.box;
+      return w.popover && w.popoverKeeps && w.box;
     case 'find':
-      return w.popover && !w.box;
+      return w.popover && w.popoverKeeps && !w.box;
     case 'menu':
       return w.menu;
     case 'popup':
@@ -101,16 +107,46 @@ export function stays(place: Place, w: There): boolean {
 }
 
 /**
- * Where the keyboard belongs. `now`: where it is, null when nobody you see has it. `was`: where it was before what's
- * going took it, the likeliest first. The page you're on is its card while it asks. With nowhere to go, it stays.
+ * Where `place` takes the keyboard, now: the page you're on is its card while it asks. `box`: or the box that covers
+ * that, for keys that have to go somewhere; one on its way to the page waits for the page.
  */
-export function keysTo(now: Place | null, was: readonly (Place | null)[], w: There): Place | null {
+function landing(place: Place, w: There, box: boolean): Place | null {
+  if (place === 'page' && w.asking) return usable('card', w) ? 'card' : box && usable('box', w) ? 'box' : null;
+  return usable(place, w) ? place : null;
+}
+
+/** A place you put the keyboard; `choice` is the caller's own. */
+export interface Put<Choice> {
+  place: Place;
+  choice: Choice;
+}
+
+/** Where the keyboard goes, and the choice that sends it there, if one does. */
+export interface To<Choice> {
+  place: Place;
+  from?: Put<Choice>;
+}
+
+/**
+ * Where the keyboard belongs; null: where it is. `now`: where it is, null when nobody you see has it. `wanted`: what a
+ * press or a command sent it to that it hasn't reached yet, the most urgent first. `chosen`: everywhere you put it, the
+ * latest first, for when what has it can't keep it. With nowhere to go, it stays.
+ */
+export function keysTo<Choice>(now: Place | null, wanted: readonly Put<Choice>[], chosen: readonly Put<Choice>[], w: There): To<Choice> | null {
+  for (const from of wanted) {
+    const place = landing(from.place, w, false);
+    if (place) return { place, from };
+  }
   // A page that asks has its card for the keyboard.
-  if (now && stays(now, w)) return now === 'page' && usable('card', w) ? 'card' : now;
-  for (const wanted of [...was, 'box', 'overlay', 'card', 'page', 'shell'] as const) {
-    const place = wanted === 'page' && w.asking ? 'card' : wanted;
-    if (place && usable(place, w)) return place;
+  if (now && stays(now, w)) return now === 'page' && usable('card', w) ? { place: 'card' } : null;
+  for (const from of chosen) {
+    const place = landing(from.place, w, true);
+    if (place) return { place, from };
+  }
+  for (const otherwise of ['box', 'overlay', 'card', 'page', 'shell'] as const) {
+    const place = landing(otherwise, w, true);
+    if (place) return { place };
   }
   // Nowhere: it stays, but never with a page that's asking while a box is up.
-  return now === 'page' && w.asking && w.box ? 'shell' : now;
+  return now === 'page' && w.asking && w.box ? { place: 'shell' } : null;
 }

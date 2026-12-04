@@ -1,38 +1,59 @@
 /**
- * Who gets a window's keyboard when something goes (window-keys.ts, #797): a table of what happens, and every state there
- * is against the rules in words. window-asking.test.ts runs the same rules over a whole window, at random.
+ * Where a window's keyboard belongs (window-keys.ts, #797): a table of what happens, and every state there is against the
+ * rules in words. window-asking.test.ts runs the same rules over a whole window, at random.
  */
 import { describe, expect, it } from 'vitest';
-import { keysTo, usable, type Place, type There } from '../../src/main/window-keys';
+import { keysTo, stays, usable, type Place, type Put, type There } from '../../src/main/window-keys';
 
-const quiet: There = { asking: false, cardCovered: false, popover: false, box: false, popoverCovered: false, barOrFull: false, overlay: false, shell: true, menu: false, popup: false };
+const quiet: There = { page: true, asking: false, cardCovered: false, popover: false, popoverKeeps: true, box: false, popoverCovered: false, barOrFull: false, overlay: false, shell: true, menu: false, popup: false };
 /** A sign-in box over the card of the page you're on. */
 const boxOverCard: Partial<There> = { asking: true, cardCovered: true, popover: true, box: true };
 
+const puts = (places: Place[]): Put<number>[] => places.map((place, choice) => ({ place, choice }));
+/** Where the keyboard is after: where it was, or where it's moved to. */
+const after = (now: Place | null, wanted: Place[], chosen: Place[], there: Partial<There>) => keysTo(now, puts(wanted), puts(chosen), { ...quiet, ...there })?.place ?? now;
+
 describe('where the keyboard goes', () => {
-  it.each<[string, Place | null, (Place | null)[], Partial<There>, Place | null]>([
+  it.each<[string, Place | null, Place[], Partial<There>, Place | null]>([
     ['stays where you type', 'shell', ['page'], { asking: true }, 'shell'],
     ['find stays though a page’s card has come over it: it types nothing there', 'find', [], { asking: true, popover: true, popoverCovered: true }, 'find'],
     ['a popup stays', 'popup', [], { asking: true, popup: true, cardCovered: true }, 'popup'],
     ['a page that asks has its card for it', 'page', [], { asking: true }, 'card'],
     ['the command bar goes, from the page', null, ['page'], {}, 'page'],
     ['from the sidebar', null, ['shell', 'page'], {}, 'shell'],
-    ['over a card: the card', null, ['card', 'shell'], { asking: true }, 'card'],
+    ['over a card: the card', null, ['page', 'shell'], { asking: true }, 'card'],
     ['over a card with a sign-in box on it: the box', null, ['box'], boxOverCard, 'box'],
-    ['the same, where the card had them before the box came', 'card', ['card'], boxOverCard, 'box'],
-    ['a page that asked while the bar was open, a box up: the box, never the page', null, ['page', 'page'], boxOverCard, 'box'],
-    ['a list that goes as your page asks, a box up: the box', 'overlay', ['box', 'card'], boxOverCard, 'box'],
-    ['the same with no box: the card', 'overlay', ['box', 'card'], { asking: true }, 'card'],
-    ['the sidebar slid in with the keyboard, a box up: the box', 'shell', ['page'], { ...boxOverCard, shell: false }, 'box'],
+    ['a save-password box that comes while the card has it', 'card', ['page'], boxOverCard, 'box'],
+    ['you were on the page, and it asks under a box: the box, before where you were before that', null, ['page', 'shell'], boxOverCard, 'box'],
+    ['a page that has the keyboard as it asks, a box up', 'page', ['page', 'shell'], boxOverCard, 'box'],
+    ['the sidebar slid away with the keyboard, a box up: the box', 'shell', ['page'], { ...boxOverCard, shell: false }, 'box'],
     ['the same with no box: the card', 'shell', ['page'], { asking: true, shell: false }, 'card'],
-    ['a popup closed: where you were as it opened', null, ['shell'], {}, 'shell'],
+    ['a popup closed: where you were before it', null, ['shell', 'page'], {}, 'shell'],
     ['find, once what covered it has gone', null, ['find'], { popover: true }, 'find'],
-    ['not find while it’s covered', null, ['find'], { popover: true, popoverCovered: true, asking: true }, 'card'],
+    ['not find while it’s covered', null, ['find', 'page'], { popover: true, popoverCovered: true, asking: true }, 'card'],
     ['not a box under the command bar', 'card', [], { ...boxOverCard, barOrFull: true, overlay: true }, 'overlay'],
     ['the menu is never given it', null, ['menu'], { menu: true }, 'page'],
-    ['you were on a page that has since asked: its card, before anything else', null, ['page'], { asking: true, overlay: true }, 'card'],
-  ])('%s', (_what, now, was, there, to) => {
-    expect(keysTo(now, was, { ...quiet, ...there })).toBe(to);
+    ['a popover that may not keep it (macOS: nobody gave it to it): back where you were', 'find', ['page'], { popover: true, popoverKeeps: false }, 'page'],
+    ['an empty window, or a page behind Chord’s error: there’s no page to send it to', null, ['page'], { page: false }, 'shell'],
+    ['nor to the sidebar that has just slid away', 'shell', ['page'], { page: false, shell: false }, 'shell'],
+    ['another pane, or developer tools, you were in', null, ['other', 'page'], {}, 'other'],
+  ])('%s', (_what, now, chosen, there, to) => {
+    expect(after(now, [], chosen, there)).toBe(to);
+  });
+
+  it.each<[string, Place | null, Place[], Partial<There>, Place | null]>([
+    ['sent somewhere, it leaves where it is', 'page', ['overlay'], { overlay: true }, 'overlay'],
+    ['not while that’s covered: it waits where it is', 'card', ['find'], { asking: true, popover: true, popoverCovered: true }, 'card'],
+    ['the first that can be reached', 'page', ['page', 'overlay'], { page: false, overlay: true }, 'overlay'],
+    ['to a page that asks: its card', 'shell', ['page'], { asking: true }, 'card'],
+    ['on its way to a page that asks, a box over its card: it waits where it is', 'shell', ['page'], boxOverCard, 'shell'],
+  ])('%s', (_what, now, wanted, there, to) => {
+    expect(after(now, wanted, [], there)).toBe(to);
+  });
+
+  it('says which choice sent it there, so the window knows what it has reached', () => {
+    expect(keysTo('page', puts(['find', 'overlay']), [], { ...quiet, overlay: true })).toEqual({ place: 'overlay', from: { place: 'overlay', choice: 1 } });
+    expect(keysTo('page', [], [], quiet)).toBeNull();
   });
 });
 
@@ -47,33 +68,38 @@ describe('in every state', () => {
       // A box is a card of the popover's.
       if (w.box && !w.popover) continue;
       for (const now of [null, ...PLACES]) {
-        for (const was of [null, ...PLACES]) {
+        for (const chosen of [null, ...PLACES]) {
           states++;
-          const to = keysTo(now, [was], w);
-          const said = () => `${now} (was ${was}) ${JSON.stringify(w)} → ${to}`;
-          // Where it can be sent: where it was, or one of the places there always is something to say of.
-          const nowhere = !([was, 'box', 'overlay', 'card', 'page', 'shell'] as const).some((place) => place && usable(place === 'page' && w.asking ? 'card' : place, w));
-          if (nowhere) {
-            // Nowhere to send it: it stays, or goes off a page that asks to the shell.
-            expect([now, 'shell'], said()).toContain(to);
-          } else if (to !== now) {
+          const to = after(now, [], chosen ? [chosen] : [], w);
+          const said = () => `${now} (chose ${chosen}) ${JSON.stringify(w)} → ${to}`;
+          if (to !== now) {
+            const nowhere = !(['box', 'overlay', 'card', 'page', 'shell', ...(chosen ? [chosen] : [])] as Place[]).some((place) => usable(place === 'page' && w.asking ? 'card' : place, w));
+            // Nowhere to send it: only off a page that asks, to the shell.
+            if (nowhere) expect([now, to], said()).toEqual(['page', 'shell']);
             // Moved: to something there, with nothing over it. Never to a page that asks.
-            expect(to && usable(to, w), said()).toBe(true);
-            if (to === 'page') expect(w.asking, said()).toBe(false);
+            else expect(to && usable(to, w), said()).toBe(true);
+            if (to === 'page') expect(w.asking || !w.page, said()).toBe(false);
             if (to === 'find') expect(w.popoverCovered, said()).toBe(false);
             if (to === 'card') expect(w.cardCovered, said()).toBe(false);
-            // Moved only because what had it can't keep it: gone or hidden; a page that asks (its card takes it); or a
-            // card that waits under a box.
-            const gone = !now || (now === 'box' && !(w.box && w.popover)) || (now === 'find' && !(w.popover && !w.box)) || (now === 'menu' && !w.menu) || (now === 'popup' && !w.popup) || (now === 'overlay' && !w.overlay) || (now === 'shell' && !w.shell) || (now === 'card' && !w.asking);
+            // Moved only because what had it can't keep it: gone, hidden or not its to keep; a page that asks (its card
+            // takes it); or a card that waits under a box.
+            const popoverGone = !(w.popover && w.popoverKeeps);
+            const gone = !now || (now === 'page' && !w.page) || (now === 'box' && (!w.box || popoverGone)) || (now === 'find' && (w.box || popoverGone)) || (now === 'menu' && !w.menu) || (now === 'popup' && !w.popup) || (now === 'overlay' && !w.overlay) || (now === 'shell' && !w.shell) || (now === 'card' && !w.asking);
             const asks = now === 'page' && w.asking;
             const underBox = now === 'card' && w.cardCovered && w.box;
             expect(gone || asks || underBox, said()).toBe(true);
+          } else if (now && !stays(now, w) && !keysTo(now, [], chosen ? puts([chosen]) : [], w)) {
+            // Left, with nothing sending it there again, where it can't stay: only with nowhere else.
+            expect((['box', 'overlay', 'card', 'page', 'shell'] as Place[]).filter((place) => place !== now && usable(place === 'page' && w.asking ? 'card' : place, w)), said()).toEqual([]);
           }
           // Never left on, or sent to, a page that's asking while a box is up.
           if (w.asking && w.box) expect(to, said()).not.toBe('page');
+          // Sent somewhere, it goes there or stays by the same rules; never to what can't take it.
+          const sent = keysTo(now, chosen ? puts([chosen]) : [], [], w);
+          if (sent?.from) expect(usable(sent.place, w), `sent: ${said()}`).toBe(true);
         }
       }
     }
-    expect(states).toBe(76_800);
-  });
+    expect(states).toBe(307_200);
+  }, 60_000);
 });

@@ -16,6 +16,12 @@ const ui = vi.hoisted(() => ({ scale: 1 }));
 
 /** What AppWindow asks of a BaseWindow: on screen, 1280 × 820 unless a test resizes it. */
 class FakeWindow extends EventEmitter {
+  static focused: FakeWindow | null = null;
+  static getFocusedWindow = () => FakeWindow.focused;
+  constructor() {
+    super();
+    FakeWindow.focused = this;
+  }
   content = { x: 0, y: 0, width: 1280, height: 820 };
   readonly contentView = {
     children: [] as unknown[],
@@ -562,7 +568,7 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     s.w.showFloating(floating);
     expect(s.above(popup, card)).toBe(true);
     expect(s.w.cardWaits(s.tab.page as never)).toBe(true);
-    s.w.pressedUnder();
+    s.w.cardPressed(s.tab.page as never, card.page as never);
     expect(floating.close).toHaveBeenCalled();
     expect(s.w.cardWaits(s.tab.page as never)).toBe(false);
     expect(s.above(card, s.tab, s.own.popover, s.own.preview)).toBe(true);
