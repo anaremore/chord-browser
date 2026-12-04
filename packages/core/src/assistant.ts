@@ -346,6 +346,9 @@ export function splitCitations(text: string): AssistantSegment[] {
   return segments;
 }
 
+/** Nothing but space, citations and the mark for Codex's button. */
+const NO_WORDS = /^(?:\s|\[\[(?:t\d{1,4}:"[^"\]\n]{1,300}"|make-image)\]\])*$/;
+
 /** Verbs a quote follows ("Brownlee called it …"), with an optional "it as" or "that". */
 const REPORTING =
   /\b(?:said|says|say|saying|called|calls|calling|call|wrote|writes|writing|described|describes|describing|noted|notes|noting|put|puts|added|adds|argued|argues|concluded|concludes|told|tells|warned|warns|explained|explains|deemed|labelled|labeled|dubbed)(?:\s+(?:it|them|this|that|him|her))?(?:\s+(?:as|that))?$/i;
@@ -355,11 +358,17 @@ const REPORTING =
  * show and not just its number. That's right after a comma, a colon or an
  * opening quotation mark ("for most people, [[…]]."), or after a verb a quote
  * follows ("Gruber called it [[…]] rather than…"). A citation after a claim
- * ("prices rose 5% [[…]] and wages fell") is just its number.
+ * ("prices rose 5% [[…]] and wages fell") is just its number. In a quotation
+ * (`inQuotation`), one with no words before it is the words quoted.
  */
-export function citationIsQuoted(before: string): boolean {
-  const text = before.replace(/[ \t]+$/, '');
-  return /[,:“"‘']$/.test(text) || REPORTING.test(text);
+export function citationIsQuoted(before: string, inQuotation = false): boolean {
+  if (inQuotation && NO_WORDS.test(before)) return true;
+  // By hand: an expression for spaces at the end goes over a long run of them elsewhere again and again.
+  let end = before.length;
+  while (end > 0 && (before[end - 1] === ' ' || before[end - 1] === '\t')) end--;
+  const text = before.slice(0, end);
+  // The verb is at the very end: asked of the end alone, however long the sentence, and however many citations in it.
+  return /[,:“"‘']$/.test(text) || REPORTING.test(text.slice(-100));
 }
 
 /** A reply's words alone: no citations, and no mark for Codex's button (MAKE_IMAGE_MARK). */

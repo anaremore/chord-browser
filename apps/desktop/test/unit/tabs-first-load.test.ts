@@ -4,7 +4,7 @@
  * an agent's tool call that a load is on its way (agents/pickers.ts' firstLoadPending, which pageLoaded waits on).
  */
 import { EventEmitter } from 'node:events';
-import { nodesFrom, type Command, type NodeId, type SidebarNode, type State } from '@chord/core';
+import { nodeOf, nodesFrom, type Command, type NodeId, type SidebarNode, type State } from '@chord/core';
 import type { Session, WebContents, WebContentsView } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeView, type FakeContents } from './fake-view';
@@ -472,21 +472,6 @@ describe('a page’s load waiting for its session (#189)', () => {
     expect(t.loaded()).toEqual([]);
   });
 
-  it('a load waiting, then Back to safety (it drops the load and leaves), then the session ready (Opus’s N2): no stale load', async () => {
-    const rules = held();
-    const t = setup([rules]);
-    t.page.loadURL.mockClear();
-    const goBack = vi.fn();
-    Object.assign(t.page.navigationHistory, { canGoBack: () => true, goBack });
-    // Safe Browsing's own guard, its stopWaiting the tab manager's (as browser.ts wires it).
-    const guard = new SafeBrowsingGuard({ state: () => ({ live: {} }), dispatch: vi.fn(), enabled: () => true, check: vi.fn(), isTab: () => true, contentsOf: () => undefined, handOver: vi.fn(), closeTab: vi.fn(), stopWaiting: (c: WebContents) => void t.manager.stopWaiting(c) } as never);
-    (guard as unknown as { leave(c: unknown, w: object): void }).leave(t.page, { own: false });
-    rules.resolve();
-    await tick();
-    expect(goBack).toHaveBeenCalledOnce();
-    expect(t.loaded()).toEqual([]);
-  });
-
   it('a restored history that fails while the session changes (Neon’s NN2 on #323): its address loads once the session is ready', async () => {
     const waits: Array<ReturnType<typeof held>> = [];
     const t = setup(waits);
@@ -633,7 +618,7 @@ describe('a page’s load waiting for its session (#189)', () => {
     const stop = vi.fn();
     Object.assign(t.page, { stop, session: { isPersistent: () => true } });
     let answer!: (v: unknown) => void;
-    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: (c: Command) => void t.commands.push(c), enabled: () => true, check: () => new Promise((r) => (answer = r)), isTab: () => true, contentsOf: () => t.page, handOver: vi.fn(), closeTab: vi.fn(), stopWaiting: (c: WebContents) => void t.manager.stopWaiting(c), navigate: (n: NodeId, u: string) => t.manager.navigate(n, u) } as never);
+    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: (c: Command) => void t.commands.push(c), enabled: () => true, check: () => new Promise((r) => (answer = r)), isTab: () => true, warn: vi.fn(), madeBy: () => undefined, handOver: vi.fn(), closeTab: vi.fn() } as never);
     (t.manager as unknown as { deps: { navigationQueued: unknown } }).deps.navigationQueued = (c: WebContents) => guard.navigationQueued(c);
     guard.attach(t.page as never, NODE);
     // The page heads to an address whose check is still out.
@@ -656,12 +641,51 @@ describe('a page’s load waiting for its session (#189)', () => {
     expect(t.loaded()).toEqual([SECOND]);
   });
 
+  it('a tab with a warning (Safe Browsing) is made no page, till it’s gone; then the pages before it come back', async () => {
+    const t = setup([]);
+    const nav = { entries: [{ url: FIRST, title: '' }], index: 0 };
+    const live = t.manager['deps'].state().live as Record<string, unknown>;
+    live[NODE] = { threat: { url: SECOND } };
+    t.manager.warned(NODE, nav as never);
+    expect([t.manager.get(NODE), t.manager.ensure(NODE), t.manager.history(NODE)]).toEqual([undefined, undefined, nav]);
+    t.manager.sleep(NODE);
+    expect(t.manager.history(NODE)).toEqual(nav);
+    live[NODE] = { threat: null };
+    expect(t.manager.ensure(NODE)).toBeDefined();
+  });
+
+  it('an address opened over a warning never has the title of the page before it', async () => {
+    const t = setup([]);
+    const node = nodeOf(t.manager['deps'].state(), NODE) as { title: string; url: string };
+    node.title = 'Your bank';
+    t.manager.warned(NODE, { entries: [{ url: FIRST, title: 'Your bank' }], index: 0 } as never);
+    node.url = SECOND;
+    t.manager.openOver(NODE, SECOND);
+    const page = (t.manager.get(NODE) as unknown as FakeView).page as FakeContents;
+    Object.assign(page, { getTitle: () => '', getURL: () => SECOND });
+    t.commands.length = 0;
+    page.emit('did-navigate', {}, SECOND, 200);
+    expect(JSON.stringify(t.commands)).not.toContain('Your bank');
+  });
+
+  it('an address opened over a warning comes after the pages before it; a file, or with none, by itself', () => {
+    const nav = { entries: [FIRST, 'https://later.test/'].map((url) => ({ url, title: '' })), index: 0 };
+    for (const [url, kept, after] of [[SECOND, nav, [FIRST, SECOND]], ['file:///a.html', nav, null], [SECOND, null, null]] as const) {
+      const t = setup([]);
+      t.manager.warned(NODE, kept as never);
+      let given: unknown = 'none';
+      vi.spyOn(t.manager, 'ensure').mockImplementation((id) => void (given = t.manager.history(id)));
+      t.manager.openOver(NODE, url);
+      expect(given).toEqual(after ? { entries: after.map((u) => ({ url: u, title: '' })), index: 1 } : null);
+    }
+  });
+
   it('your navigation waiting when the page before has arrived (nothing in flight): nothing stopped', async () => {
     const waits: Array<ReturnType<typeof held>> = [];
     const t = setup(waits);
     const stop = vi.fn();
     Object.assign(t.page, { stop, session: { isPersistent: () => true } });
-    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: vi.fn(), enabled: () => true, check: async () => ({ verdict: 'safe' }), isTab: () => true, contentsOf: () => t.page, handOver: vi.fn(), closeTab: vi.fn(), navigate: vi.fn() } as never);
+    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: vi.fn(), enabled: () => true, check: async () => ({ verdict: 'safe' }), isTab: () => true, warn: vi.fn(), madeBy: () => undefined, handOver: vi.fn(), closeTab: vi.fn() } as never);
     (t.manager as unknown as { deps: { navigationQueued: unknown } }).deps.navigationQueued = (c: WebContents) => guard.navigationQueued(c);
     guard.attach(t.page as never, NODE);
     t.page.emit('did-start-navigation', { url: FIRST, isMainFrame: true, isSameDocument: false });

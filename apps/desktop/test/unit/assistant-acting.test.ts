@@ -2562,6 +2562,8 @@ describe('What the print note says (#338)', () => {
 describe('What the frame note says (#620; #627 r2, Fable’s N; Opus’s gate G25)', () => {
   it('a frame that went away or moved on (a 204 leaves it there): never only “went away”', async () => {
     const { USER_TAB_NOTES } = await import('../../src/main/assistant/service');
+    expect(USER_TAB_NOTES.memberLoading('')).toBe('A frame in a window of this page tried to send something while that window was still going to a page; Chord stopped it');
+    expect(USER_TAB_NOTES.memberFrame('')).toBe('A frame in a window of this page went away or moved on while what it was sending was held, so it wasn’t sent');
     expect(USER_TAB_NOTES.frameGone('')).toBe('A frame of the page went away or moved on while what it was sending was held, so it wasn’t sent');
   });
 });

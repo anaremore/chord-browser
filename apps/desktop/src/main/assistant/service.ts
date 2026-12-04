@@ -378,6 +378,8 @@ export class AssistantService {
     this.images = new AssistantImages(join(this.root, 'images'));
     browser.store.subscribe((change) => {
       if (change.patches.some((p) => p.path[0] === 'windows' || p.path[0] === 'settings' || p.path[0] === 'nodes' || p.path[0] === 'chords')) this.schedulePush();
+      // A page that couldn't be loaded, or is there again: what the box says it reads (#818).
+      if (change.patches.some((p) => p.path[0] === 'live' && (p.path.length < 3 || p.path[2] === 'error' || p.path[2] === 'crashed' || p.path[2] === 'sandboxBlocked' || p.path[2] === 'threat'))) this.schedulePush();
       if (change.patches.some((p) => p.path[0] === 'chords' || p.path[0] === 'syncUndo')) this.dropChordless();
       // Codex starts with its image tool on or off: idle Codex sessions start again with the new choice.
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant' && p.path[2] === 'codexImages')) {
@@ -565,12 +567,10 @@ export class AssistantService {
   }
 
   private chats = 0;
-  /** What each chat's draft is kept by, by its running name (`chatIn`), also once it isn't in memory any more. */
-  private readonly keyOf = new Map<string, string>();
 
   private blank(chordId: string, thread: AssistantThread | null): ThreadState {
     const name = String(++this.chats);
-    this.keyOf.set(name, thread?.id ?? `fresh:${chordId}`);
+    this.drafts.called(name, thread?.id ?? `fresh:${chordId}`);
     const state: ThreadState = {
       name,
       chordId,
@@ -1026,6 +1026,15 @@ export class AssistantService {
     return !this.isPrivateChord(node.chordId) && !this.settings.offChords.includes(node.chordId) && !isNeverReadable(node.url, this.settings.neverSites);
   }
 
+  /**
+   * Readable, and there's a page: not Chord's own saying it couldn't be loaded, crashed, can't be opened with its sandbox, or may be dangerous (#818). Only for what a message
+   * takes along; a tab like that is still one to act in (go somewhere else).
+   */
+  private attachableTab(node: TabNode): boolean {
+    const live = this.browser.store.state.live[node.id];
+    return this.readable(node) && !live?.error && !live?.crashed && !live?.sandboxBlocked && !live?.threat;
+  }
+
   /** What the window's panel shows: its chord's chat's scope, or a new chat's. */
   private scopeFor(windowId: WindowId): AssistantScope {
     const chordId = this.chordOf(windowId);
@@ -1043,11 +1052,11 @@ export class AssistantService {
     const panel = this.panel(windowId);
     const out: TabNode[] = [];
     const current = this.activeTab(windowId);
-    if (current && attachesTabOnScreen(this.scopeFor(windowId)) && panel.removedCurrent !== current.id && this.readable(current)) out.push(current);
+    if (current && attachesTabOnScreen(this.scopeFor(windowId)) && panel.removedCurrent !== current.id && this.attachableTab(current)) out.push(current);
     const chordId = this.chordOf(windowId);
     for (const id of (chordId ? this.shown(chordId)?.box.get(windowId)?.tabs : undefined) ?? []) {
       const node = nodeOf(this.browser.store.state, id);
-      if (node?.kind === 'tab' && !out.includes(node) && this.readable(node)) out.push(node);
+      if (node?.kind === 'tab' && !out.includes(node) && this.attachableTab(node)) out.push(node);
     }
     return out;
   }
@@ -1078,13 +1087,13 @@ export class AssistantService {
       ? []
       : children(this.browser.store.state, chordId, 'pinned', null)
       .concat(children(this.browser.store.state, chordId, 'today', null))
-      .filter((n): n is TabNode => n.kind === 'tab' && this.readable(n))
+      .filter((n): n is TabNode => n.kind === 'tab' && this.attachableTab(n))
       .map((n) => ({ nodeId: n.id, title: n.title || n.url, url: n.url }))
       // Agents' tabs (S18 M2e-1): attaching one is how you point the assistant at it, named with its agent.
       .concat(
         agentChords(store).flatMap((c) =>
           nodesOfChord(store, c.id)
-            .filter((n): n is TabNode => n.kind === 'tab' && this.readable(n))
+            .filter((n): n is TabNode => n.kind === 'tab' && this.attachableTab(n))
             .map((n) => ({ nodeId: n.id, title: `${c.agent?.name ?? 'Agent'} · ${n.title || n.url}`, url: n.url })),
         ),
       );
@@ -1604,7 +1613,7 @@ export class AssistantService {
    * False: there was no room for all of them.
    */
   dictated(chat: string, words: LateWords): boolean {
-    const key = this.keyOf.get(chat);
+    const key = this.drafts.keyOf(chat);
     if (!key || this.gone.has(key)) return true;
     const all = this.drafts.dictated(key, words);
     void this.savePanel();
@@ -1689,6 +1698,8 @@ export class AssistantService {
   /** Saves the message and shows its reply as under way, then delivers it. */
   private async begin(windowId: WindowId, state: ThreadState, provider: AssistantProvider, trimmed: string, pending: readonly PendingImage[], reuse?: AssistantAttachment[], reuseImages?: readonly AssistantImage[], tab?: DuetChat['actTab']): Promise<void> {
     const now = Date.now();
+    // What the box showed as you sent it, whatever becomes of those pages while the chat is saved.
+    const shown = reuse ? [] : this.attachments(windowId);
     if (!state.thread) {
       const thread: AssistantThread = {
         id: uuidv7(),
@@ -1711,7 +1722,6 @@ export class AssistantService {
       const name = this.newName(state.chordId);
       this.became.set(name, thread.id);
       this.was.set(thread.id, name);
-      this.keyOf.set(state.name, thread.id);
       this.named.set(state.chordId, (this.named.get(state.chordId) ?? 0) + 1);
       // Text that wasn't the message (a suggestion was pressed, say) is still this chat's.
       if (this.drafts.moved(`fresh:${state.chordId}`, thread.id)) void this.savePanel();
@@ -1730,7 +1740,7 @@ export class AssistantService {
     this.acted.delete(state);
 
     const nothing = this.settings.readsNothing;
-    const attachments: AssistantAttachment[] = nothing ? [] : (reuse ?? this.attachments(windowId).map((node) => ({ ref: state.refs.refFor(node.id), url: node.url, title: node.title || node.url })));
+    const attachments: AssistantAttachment[] = nothing ? [] : (reuse ?? shown.map((node) => ({ ref: state.refs.refFor(node.id), url: node.url, title: node.title || node.url })));
     // What this message points at: an agent's tab is read only while a message of yours points at it (S18 M2e-1).
     state.pointed = new Set();
     for (const a of attachments) {
@@ -2655,7 +2665,6 @@ export class AssistantService {
     }
     for (const id of [...this.live.keys()]) this.end(id);
     // What's still being written down is nobody's any more.
-    this.keyOf.clear();
     this.showing.clear();
     const removed = (await this.persistence.assistant({ op: 'deleteAll' }).catch(() => ({ removed: [] }))).removed ?? [];
     this.leaveChats(removed);
@@ -3112,6 +3121,10 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   close: () => 'The page tried to close itself while the assistant acted; Chord kept it open, and what it sent as it went waits on your answer',
   // #635 (S4): a window of the page's group, named only as the private rule allows (its address: the note's `from`).
   memberClose: () => 'A window of this page tried to close itself while the assistant acted; Chord kept it open',
+  // As frameGone, for a frame of such a window: named by the same rule.
+  memberFrame: () => 'A frame in a window of this page went away or moved on while what it was sending was held, so it wasn’t sent',
+  // Nothing went away there: a page was on its way as Chord began to watch that window, so its frames can't be followed yet.
+  memberLoading: () => 'A frame in a window of this page tried to send something while that window was still going to a page; Chord stopped it',
   external: (detail) => `The page tried to open ${detail} in another program; it wasn’t opened`,
   // #605 r2 (SF2): this page's own move, kept from happening while a tab related to it (its opener, or one it opened) was
   // under the assistant's click too.

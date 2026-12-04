@@ -4,10 +4,10 @@
  */
 
 /**
- * Whether dictation ships in release builds. Off until slices 1 to 4 are in. While it's off, a packaged build has no dictation
+ * Whether dictation ships in release builds. While it's off, a packaged build has no dictation
  * session at all (`Dictation.make`, main/dictation/session.ts), so nothing can open the microphone, start the engine or download.
  */
-export const DICTATION_RELEASED = false as boolean;
+export const DICTATION_RELEASED = true as boolean;
 
 /** Whether this build has dictation (DICTATION_RELEASED, or any build that isn't packaged). */
 export const dictationBuilt = (build: { packaged: boolean }, released = DICTATION_RELEASED): boolean => !build.packaged || released;
@@ -161,7 +161,7 @@ export interface LateWords {
   text: string;
 }
 
-/** A chat's unsent text with them. A word that came in part is made whole if the text still ends in it. What you may be typing at that end stays a word of its own. */
+/** A chat's unsent text with them. A word that came in part is made whole if the text still ends in it. What you may be typing at that end stays a word of its own: after a space that's there already too, so you go on before them. */
 export function withLate(text: string, { was, text: words }: LateWords): string {
   const before = text.slice(0, text.length - was.length);
   if (was && text.endsWith(was) && !/[\p{L}\p{N}_]['’-]?$/u.test(before.slice(-3))) return before + words;

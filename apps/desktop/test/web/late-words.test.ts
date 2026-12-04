@@ -7,6 +7,7 @@ import type { DictationSign } from '@chord/core';
 import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import type { createRoot as CreateRoot, Root } from 'react-dom/client';
+import { PresenceContext } from 'motion/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Drafts } from '../../src/main/assistant/drafts';
 
@@ -19,6 +20,8 @@ type Words = { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boo
 interface Shell {
   signs: Set<(sign: DictationSign) => void>;
   words: Set<(words: Words) => void>;
+  /** What it said it has saved of the words that came, and what main had in the chat's text by then. */
+  has: [number, string][];
 }
 
 let createRoot: typeof CreateRoot;
@@ -62,6 +65,7 @@ beforeAll(async () => {
     },
     dictation: {
       act: async () => undefined,
+      has: async (times: number) => void shell.has.push([times, drafts.texts['c1'] ?? '']),
       onSign: (on: (sign: DictationSign) => void) => (shell.signs.add(on), () => undefined),
       onWords: (on: (words: Words) => void) => (shell.words.add(on), () => undefined),
       models: { onChange: () => () => undefined, get: async () => null },
@@ -118,14 +122,16 @@ function put(area: Area, text: string, at: number) {
 const open: Root[] = [];
 /** A window with the panel open. */
 function panel(chat = 'c1') {
-  const mine: Shell = { signs: new Set(), words: new Set() };
+  const mine: Shell = { signs: new Set(), words: new Set(), has: [] };
   const at = doc.body.appendChild(doc.createElement('div'));
   const root = createRoot(at);
   open.push(root);
+  let isPresent = true;
   const hears = (view: Partial<AssistantView> = {}) => {
     if (view.chat) chat = view.chat;
     shell = mine;
-    act(() => root.render(createElement(Panel as never, { ...PROPS, view: { ...VIEW, chat, draft: drafts.texts[chat] ?? '', late: drafts.lateIn(chat), ...view } } as never)));
+    const drawn = createElement(Panel as never, { ...PROPS, view: { ...VIEW, chat, draft: drafts.texts[chat] ?? '', late: drafts.lateIn(chat), ...view } } as never);
+    act(() => root.render(createElement(PresenceContext.Provider, { value: { id: 'panel', isPresent, register: () => () => undefined } }, drawn)));
   };
   hears();
   const area = at.querySelector('textarea') as unknown as Area;
@@ -150,6 +156,11 @@ function panel(chat = 'c1') {
       }),
     sign: (sign: object) => act(() => mine.signs.forEach((on) => on(sign as DictationSign))),
     words: (text: string, how: Words['how'] = 'more') => act(() => mine.words.forEach((on) => on({ text, how, period: false }))),
+    /** It slides away, and is still drawn. */
+    leaves: () => {
+      isPresent = false;
+      hears();
+    },
     closes: () => act(() => root.unmount()),
   };
 }
@@ -251,6 +262,57 @@ describe('what you said before you left the chat, in its box', () => {
     expect(box.area.value).toBe('second');
     time(1000);
     expect([box.area.value, drafts.texts['c1']]).toEqual(['second first', 'second first']);
+  });
+
+  it('each time words come it says that it has them, once they’re saved; and begins again with the next dictation', () => {
+    const box = panel();
+    const has = shell.has;
+    for (const words of ['one', 'two']) {
+      box.sign({ is: 'asking' });
+      box.sign(LISTENS);
+      box.words(words);
+      box.words(' more');
+      box.sign({ is: 'off' });
+      time(1000);
+    }
+    expect(has).toEqual([[1, 'one'], [2, 'one more'], [1, 'one more two'], [2, 'one more two more']]);
+  });
+
+  it('the panel starts to close: what you’ve just typed is saved then, and not once it has gone', () => {
+    const box = panel();
+    box.type('Typed');
+    expect(drafts.texts['c1']).toBeUndefined();
+    box.leaves();
+    expect(drafts.texts['c1']).toBe('Typed');
+  });
+
+  it('a second window on the same chat that hasn’t heard of them yet: once they’re sent from the first, they don’t come back (Opus’s S1)', () => {
+    for (const how of ['dictating', 'composing'] as const) {
+      [drafts, sent] = [new Drafts(), []];
+      const second = panel();
+      if (how === 'dictating') {
+        second.sign({ is: 'asking' });
+        second.sign(LISTENS);
+      } else {
+        second.on('compositionstart');
+        second.type('x');
+      }
+      drafts.dictated('c1', { was: '', text: 'said' });
+      second.hears();
+      const first = panel();
+      expect(first.area.value, how).toBe('said');
+      first.enter();
+      first.hears();
+      second.hears();
+      expect([sent, drafts.texts['c1']], how).toEqual([['said'], undefined]);
+      if (how === 'dictating') {
+        second.words('second', 'all');
+        second.sign({ is: 'off' });
+      } else second.on('compositionend');
+      time(5000);
+      const left = how === 'dictating' ? 'second' : 'x';
+      expect([second.area.value, drafts.texts['c1']], how).toEqual([left, left]);
+    }
   });
 
   it('cancelled just before they come: what main had of it by then isn’t shown', () => {

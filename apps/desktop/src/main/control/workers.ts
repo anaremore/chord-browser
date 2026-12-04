@@ -28,7 +28,10 @@
  *   its dedicated workers attached as they come), so a message the acted page posts it (`kid.postMessage`) that a
  *   listener there sends on is held too, and said as that window's; its sites' workers are taken as the tab's are (S6).
  *   A member going (its close, or Chord's) fails what's held from it, best effort: a closing page can send as it goes
- *   before that lands (#624).
+ *   before that lands (#624). Its frames in other processes are followed as the tab's are (frame-sends.ts), in a record
+ *   of the member's own: what's held from one that goes away or moves on fails first, and it's said. A member
+ *   with a navigation under way as it's taken on has every frame going until none is (fail closed). One that never
+ *   commits (replaced by another, a download, its frame removed, or an error page) counts till the window stops loading.
  * - **Two leases** (two tabs of one site): each holds its own session on the worker. Chromium pauses a request in each
  *   session in turn, and any one block blocks, so each lease's own action and tail decide, never the other's. What the
  *   leases on one tab's debugger share (discovery, ServiceWorker) is counted, so one lease's end never turns the next's
@@ -42,7 +45,8 @@
  * it: #624); WebSocket, WebRTC, WebTransport.
  */
 import type { WebContents } from 'electron';
-import { reachAddress, reachSiteOf } from './reach';
+import { FrameSessions } from './frame-sends';
+import { navigationUnderWay, reachAddress, reachSiteOf } from './reach';
 import { CLOSE_HOLD_WORLD, closeBinding, closeHold, closeUntil } from '../agents/agent-scripts';
 
 /** What the chat hears from here. */
@@ -55,6 +59,8 @@ export interface WorkerHoldDeps {
   /** The tab: what every lease on its debugger shares is counted by it. */
   key: object;
   send: WorkerSend;
+  /** Whether a command failed only because its answer didn't come in time (user-watch.ts' COMMAND_MS). */
+  late(error: unknown): boolean;
   /** The sites the tab and its group have now (their frames' and where they're going), or null if they can't be read. */
   sites(): Set<string> | null;
   /** The tab's own sites (its frames'), whose stopped service workers are started; null if they can't be read. */
@@ -68,8 +74,8 @@ export interface WorkerHoldDeps {
   /** Whether the lease is over (nothing more turned on). */
   ended(): boolean;
   note(what: WorkerNote): void;
-  /** What's held from these sessions fails now (a member going: its detach would send it). */
-  failFrom(sessions: ReadonlySet<string>): void;
+  /** What's held from these sessions fails now (a member going, or a frame of one: its detach would send it). `said`: in the chat. */
+  failFrom(sessions: ReadonlySet<string>, said: boolean): void;
   /**
    * #635: each member's own close held as the tab's is (#624's script, in its own world, by its own token: never the
    * tab's), this lease's entry among its deadlines (`closeKey`: S2), as far as `closeFar()` while the lease acts.
@@ -86,7 +92,15 @@ export interface WorkerHoldDeps {
 /** #635: a window of the group, held (its session, its close hold's token and last deadline script). */
 interface MemberEntry {
   session: string;
+  /** Its frames in other processes, in this lease's sessions (never the record it has as a tab acted in itself). */
+  frames: FrameSessions;
   onClose: () => void;
+  /** It stopped loading: no navigation is under way in it. */
+  onStopped: () => void;
+  /** A page or frame of it came: a window taken on with one under way may have none now. */
+  onCame: () => void;
+  /** Said in this action: a frame's send stopped because the window wasn't there yet. */
+  loadingSaid: boolean;
   token: string;
   until: string | null;
   /** Its deadline at 0 (let go: your input there, or the lease's end). */
@@ -104,6 +118,8 @@ const MEMBER_ROUNDS = 4;
 /** #652 (S2): a window just made may not be listed yet: looked for this many times, this far apart. */
 const FIND_TRIES = 3;
 const FIND_WAIT_MS = 100;
+/** How long a refusal of `Page` is waited for: Chromium says it at once. */
+const FOLLOW_MS = 250;
 
 /** #664 r1 (B): how often a running action renews its members' close deadlines (AFTER_MS / 2: never let lapse). */
 const CLOSE_RENEW_MS = 3000;
@@ -197,6 +213,14 @@ function forgetLists(c: Shared): void {
   c.hasRegistrations = c.hasVersions = false;
 }
 
+/** A member's listeners off: let go of, or gone. */
+function unlisten(page: WebContents, { onClose, onStopped, onCame }: MemberEntry): void {
+  const events = page as unknown as Partial<NodeJS.EventEmitter>;
+  events.off?.('close', onClose);
+  events.off?.('did-stop-loading', onStopped);
+  events.off?.('did-frame-navigate', onCame);
+}
+
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms).unref?.());
 const isTarget = (t: unknown): t is TargetInfo => typeof (t as TargetInfo | null)?.targetId === 'string' && typeof (t as TargetInfo).type === 'string';
 /** A worker's script as a web address (a blob: by the address inside it), or null for anything else (an extension's). */
@@ -254,6 +278,45 @@ export class WorkerHold {
     if (sessionId === undefined) return undefined;
     if (this.held.has(sessionId)) return 'worker';
     return this.members.has(sessionId) ? 'window' : undefined;
+  }
+
+  /** The window of the group a session is of (its page's, or its frame's), with its record of frames; none for another's. */
+  memberOf(sessionId: string | undefined): { page: WebContents; frames: FrameSessions } | undefined {
+    const root = sessionId === undefined ? undefined : this.members.get(sessionId);
+    if (root === undefined) return undefined;
+    for (const [page, { session, frames }] of this.memberPages) if (session === root) return { page, frames };
+    return undefined;
+  }
+
+  /** Whether to say now that a frame of this window was stopped because the window was loading: once an action. */
+  sayLoading(page: WebContents): boolean {
+    const entry = this.memberPages.get(page);
+    if (!entry || entry.loadingSaid) return false;
+    return (entry.loadingSaid = true);
+  }
+
+  /**
+   * A session's moves said, and the frames under it attached as they come. In one go, and in this order: Chromium turns
+   * Page on as it's asked, but answers once the page does, which a page that's loading does late. So only a refusal
+   * fails, and that's said at once: a late answer isn't waited for, and the frames inside are held meanwhile.
+   */
+  private async followed(session: string, sent: () => void): Promise<void> {
+    let refused: unknown;
+    let waited = true;
+    const page = this.deps.send('Page.enable', {}, session).catch((error: unknown) => {
+      if (this.deps.late(error)) return;
+      refused = error;
+      // Said to whoever waits; with nobody left to, the next action is refused.
+      if (!waited && !this.deps.ended() && this.members.has(session)) this.childFailed = true;
+    });
+    sent();
+    try {
+      await this.deps.send('Target.setAutoAttach', MEMBER_AUTO_ATTACH, session);
+      await Promise.race([page, sleep(FOLLOW_MS)]);
+    } finally {
+      waited = false;
+    }
+    if (refused) throw refused;
   }
 
   /** Turned on early in the lease's set-up, so the service workers' lists are in by the begin. */
@@ -325,6 +388,7 @@ export class WorkerHold {
   async actionOn(): Promise<boolean> {
     await this.settled();
     this.joinRefused = false;
+    for (const entry of this.memberPages.values()) entry.loadingSaid = false;
     // #652 (the backstop, S5's order): the group read again, any window not held yet held now, before the far move.
     try {
       await this.holdMembers();
@@ -362,7 +426,23 @@ export class WorkerHold {
     const member = this.memberPages.get(page);
     if (!member) return;
     const sessions = new Set([...this.members].filter(([, root]) => root === member.session).map(([id]) => id));
-    this.deps.failFrom(sessions);
+    this.deps.failFrom(sessions, false);
+  }
+
+  /**
+   * A member's frames, followed as the tab's are (user-watch.ts' onMessage): what's held from one that goes away or moves
+   * on fails before its session detaches. The record takes the page's own messages as the top's, with no session.
+   */
+  private follow(method: string, params: unknown, sessionId: string): void {
+    const member = this.memberOf(sessionId);
+    if (!member) return;
+    const { frames } = member;
+    const from = this.members.get(sessionId) === sessionId ? undefined : sessionId;
+    const p = params as { sessionId?: string; targetInfo?: unknown };
+    if (method === 'Target.attachedToTarget' && p.sessionId && isTarget(p.targetInfo) && p.targetInfo.type !== 'worker') frames.attached(p.sessionId, p.targetInfo.targetId, from);
+    if (method === 'Target.detachedFromTarget' && p.sessionId) frames.detached(p.sessionId);
+    const going = method === 'Page.frameDetached' || method === 'Page.frameStartedNavigating' ? frames.going(method, params, from) : method === 'Page.frameNavigated' ? frames.committed(params, from) : null;
+    if (going?.size) this.deps.failFrom(going, true);
   }
 
   /**
@@ -400,6 +480,7 @@ export class WorkerHold {
       if (this.hasRegistrations) this.listed?.();
       return true;
     }
+    if (sessionId !== undefined) this.follow(method, params, sessionId);
     // A member's frame or dedicated worker, announced by its auto-attach (S6): held as it starts.
     if (method === 'Target.attachedToTarget' && sessionId !== undefined && this.members.has(sessionId) && p.sessionId) {
       this.track(this.holdMemberChild(p.sessionId, this.members.get(sessionId)!, isTarget(p.targetInfo) ? p.targetInfo.type : '', Boolean(p.waitingForDebugger)));
@@ -462,7 +543,7 @@ export class WorkerHold {
     this.members.clear();
     this.memberPages.clear();
     this.targets.clear();
-    for (const [page, { onClose }] of pages) (page as unknown as Partial<NodeJS.EventEmitter>).off?.('close', onClose);
+    for (const [page, entry] of pages) unlisten(page, entry);
     const c = counts(this.deps.key);
     // The page's own session's: never waited for (a hung page costs the lease's end nothing more: #370).
     if (this.discoverCounted && --c.discover === 0) void this.deps.send('Target.setDiscoverTargets', { discover: false }).catch(() => undefined);
@@ -504,7 +585,7 @@ export class WorkerHold {
   forget(): void {
     this.discovering = false;
     this.closeStop();
-    for (const [page, { onClose }] of this.memberPages) (page as unknown as Partial<NodeJS.EventEmitter>).off?.('close', onClose);
+    for (const [page, entry] of this.memberPages) unlisten(page, entry);
     this.held.clear();
     this.members.clear();
     this.memberPages.clear();
@@ -586,19 +667,35 @@ export class WorkerHold {
         this.memberGoing(member);
         this.dropMember(member, false);
       };
-      this.memberPages.set(member, { session, onClose, token: '', until: null, zero: false, chain: Promise.resolve(), ready: false, targetId: target.targetId });
+      const frames = new FrameSessions();
+      frames.setTop(target.targetId);
+      const onStopped = () => {
+        if (!member.isDestroyed?.() && !member.isLoading?.()) frames.stopped();
+      };
+      const onCame = () => {
+        if (!member.isDestroyed?.() && frames.takenLoading && !navigationUnderWay(member)) frames.stopped();
+      };
+      this.memberPages.set(member, { session, frames, onClose, onStopped, onCame, loadingSaid: false, token: '', until: null, zero: false, chain: Promise.resolve(), ready: false, targetId: target.targetId });
       (member as unknown as Partial<NodeJS.EventEmitter>).on?.('close', onClose);
+      (member as unknown as Partial<NodeJS.EventEmitter>).on?.('did-stop-loading', onStopped);
+      (member as unknown as Partial<NodeJS.EventEmitter>).on?.('did-frame-navigate', onCame);
       // Each step, then: the lease over or the window gone meanwhile, let go of as the end would (#665 r1, S4).
       const gone = () => this.deps.ended() || Boolean(member.isDestroyed?.());
       try {
         await this.deps.send('Fetch.enable', { patterns: PATTERNS }, session);
         if (gone()) return this.dropMember(member, true);
-        await this.deps.send('Target.setAutoAttach', MEMBER_AUTO_ATTACH, session);
+        // Its frames' going is said from here on, before any of them is attached. A navigation under way has started
+        // unseen: every frame is going until none is.
+        await this.followed(session, () => {
+          if (navigationUnderWay(member)) frames.loadingAtBegin();
+        });
         if (gone()) return this.dropMember(member, true);
         await this.holdClose(member, session);
         if (gone()) return this.dropMember(member, true);
       } catch (error) {
-        // Half held: undone, so a retry starts clean and no session is left with Fetch on (#665 r1, S1).
+        // Half held: undone, so a retry starts clean and no session is left with Fetch on (#665 r1, S1). What's held from
+        // it fails first: letting go of it would send that.
+        this.memberGoing(member);
         this.dropMember(member, true);
         if (member.isDestroyed?.() || this.deps.ended()) return;
         throw error;
@@ -620,7 +717,7 @@ export class WorkerHold {
     const entry = this.memberPages.get(member);
     if (!entry) return;
     this.memberPages.delete(member);
-    (member as unknown as Partial<NodeJS.EventEmitter>).off?.('close', entry.onClose);
+    unlisten(member, entry);
     for (const [id, root] of [...this.members]) if (root === entry.session) this.members.delete(id);
     if (entry.targetId) this.targets.delete(entry.targetId);
     if (!teardown) return;
@@ -675,7 +772,7 @@ export class WorkerHold {
   /**
    * #635: a member's own close held as the tab's (#624), on Chord's session to it: Runtime on, its binding in the hold's
    * world, the same script as the tab's (so #634's top-frame check, `emptied` reset and isTrusted checks with it), then
-   * this lease's deadline. No Page.enable (scripts are added without it: row 2). One that fails: thrown, so the member
+   * this lease's deadline. One that fails: thrown, so the member
    * isn't held and the action is refused (fail closed, as a member that can't be held is).
    */
   private async holdClose(member: WebContents, session: string): Promise<void> {
@@ -769,7 +866,11 @@ export class WorkerHold {
     try {
       if (type !== 'worker') {
         await this.deps.send('Fetch.enable', { patterns: PATTERNS }, sessionId);
-        await this.deps.send('Target.setAutoAttach', MEMBER_AUTO_ATTACH, sessionId);
+        // Its own moves are said on its own session: on before it runs. One that runs already may be on its way, unseen.
+        await this.followed(sessionId, () => {
+          const member = this.memberOf(root);
+          if (!waiting && member && navigationUnderWay(member.page)) this.deps.failFrom(member.frames.loadingAtBegin(), true);
+        });
       }
     } catch {
       // One action refused (#665 r1, N): a window's frame, never sticky.

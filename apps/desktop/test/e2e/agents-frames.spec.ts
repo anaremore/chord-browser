@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import { ACT_REFUSALS, ELEMENT_REFUSALS } from '@chord/core';
 import { failOnMainErrors } from './main-errors';
-import { isPopover, pageWhere } from './a11y-kit';
+import { GONE, isPopover, pageWhere } from './a11y-kit';
 import { CODEX, agents, launch, reached, relay, startAgentSite } from './agents-shared';
 
 failOnMainErrors();
@@ -671,7 +671,7 @@ test('#627 r2: a frame of another site starting to go to the page’s own site, 
           else {
             await popover.waitForTimeout(600);
             const label = (await card.getByRole('button', { name: 'Allow for now', exact: true }).count()) ? 'Allow for now' : 'Allow once';
-            await card.getByRole('button', { name: label, exact: true }).click().catch(() => undefined);
+            await card.getByRole('button', { name: label, exact: true }).click(GONE).catch(() => undefined);
           }
         }
         await popover.waitForTimeout(250);
@@ -703,7 +703,7 @@ test('#627 r3 (Opus’s B): a frame made by an old document’s frame after the 
         else {
           await popover.waitForTimeout(600);
           const label = (await card.getByRole('button', { name: 'Allow for now', exact: true }).count()) ? 'Allow for now' : 'Allow once';
-          await card.getByRole('button', { name: label, exact: true }).click().catch(() => undefined);
+          await card.getByRole('button', { name: label, exact: true }).click(GONE).catch(() => undefined);
         }
       }
       await popover.waitForTimeout(250);
