@@ -59,6 +59,7 @@ import styles from './Assistant.module.css';
 import { BoxEdge, useBoxShare } from './BoxEdge';
 import { DictateButton, DictationLive, DictationLine, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
+import { readingName } from '../shared/site';
 import { replyBlocks, type Block } from './reply-blocks';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
@@ -178,18 +179,24 @@ function Blocks({ blocks, onLink, marks }: { blocks: readonly Block[]; onLink(ur
             </div>
           );
         if (block.is === 'list') {
-          const items = block.items.map((item, m) => (
-            <li key={m}>
-              {inline(item.text)}
-              {item.within.length > 0 && <Blocks blocks={item.within} onLink={onLink} marks={marks} />}
-            </li>
-          ));
-          return block.ordered ? (
-            <ol key={n} start={block.start}>
-              {items}
+          const points = block.items.map(({ mark, blocks: own }, m) => {
+            const [first] = own;
+            const said = first?.is === 'text' ? first.text : null;
+            return (
+              // A number shows as it was written, whatever came before it.
+              <li key={m} {...(mark === null ? {} : { value: Number.parseInt(mark, 10), style: { listStyleType: `"${mark} "` } })}>
+                {said !== null && inline(said)}
+                <Blocks blocks={said === null ? own : own.slice(1)} onLink={onLink} marks={marks} />
+              </li>
+            );
+          });
+          const longest = block.items.reduce((most, { mark }) => Math.max(most, mark?.length ?? 0), 0);
+          if (longest === 0) return <ul key={n}>{points}</ul>;
+          return (
+            // Room for the longest, or the first digit of a year is outside the panel.
+            <ol key={n} style={{ paddingInlineStart: `max(var(--space-5), calc(${longest}ch + var(--space-2)))` }}>
+              {points}
             </ol>
-          ) : (
-            <ul key={n}>{items}</ul>
           );
         }
         return (
@@ -216,7 +223,7 @@ function Reply({ message, onLink, names, offerCodex, text: part, images: withIma
     return map;
   }, [whole]);
   if (message.body.role !== 'assistant') return null;
-  // One update of a long turn (`part`), or the whole reply.
+  // One update of a long turn (`part`), or the whole reply. Only its last update is still being written, which has the images.
   const shown = part ?? message.body.text;
   const citations = message.body.citations;
   const cite: Marks['cite'] = (ref, quote, quoted) => {
@@ -266,7 +273,7 @@ function Reply({ message, onLink, names, offerCodex, text: part, images: withIma
   return (
     <div className={styles.reply}>
       {/* Once there's no offer, its mark goes with the line it took. */}
-      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} writing={message.body.status === 'streaming'} onLink={onLink} marks={{ cite, tab, makeImage }} />
+      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} writing={withImages && message.body.status === 'streaming'} onLink={onLink} marks={{ cite, tab, makeImage }} />
       {(images.length > 0 || making > 0) && (
         <div className={styles.madeImages}>
           {images.map((image) => (
@@ -1001,7 +1008,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
         ))}
         {view.attachments.map((a) => (
           <span key={a.nodeId} className={styles.chip} title={chipNote}>
-            <span className={styles.ellipsis}>{a.current ? `Reading ${host(a.url)}` : a.title}</span>
+            <span className={styles.ellipsis}>{a.current ? `Reading ${readingName(a)}` : a.title}</span>
             <button type="button" className={styles.chipX} aria-label={`Don't attach ${a.title}`} onClick={() => act({ do: 'detach', nodeId: a.nodeId })}>
               <X size={11} strokeWidth={2.25} />
             </button>
