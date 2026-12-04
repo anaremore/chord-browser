@@ -12,7 +12,9 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
-vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { getActionState = () => ({ actions: [] }); loadAgain = async (_id: string, load: () => Promise<unknown>) => ({ loaded: await load(), bringBack: async () => [] }); permissionsChanged() {} dispatchRuntimeInstalled = async () => true; } }));
+/** Its open pages: what happens as they come back, and what they're told. */
+const pages = vi.hoisted(() => ({ back: async (): Promise<void> => undefined, told: [] as string[] }));
+vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { getActionState = () => ({ actions: [] }); loadAgain = async (_id: string, load: () => Promise<unknown>) => ({ loaded: await load(), bringBack: async () => (await pages.back(), []) }); permissionsChanged = (_id: string, how: string, what: object) => void pages.told.push(`${how} ${JSON.stringify(what)}`); dispatchRuntimeInstalled = async () => true; } }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
 const proxy = vi.hoisted(() => ({ taking: null as Promise<void> | null }));
@@ -32,6 +34,7 @@ const KEY = `default:${ID}`;
 const OWN = { manifest_version: 3, name: 'Page Helper', version: '1.0', permissions: ['storage'], host_permissions: ['https://have.example/*'], optional_permissions: ['tabs', 'cookies'], optional_host_permissions: ['https://*/*'] };
 const A: Given = { sites: ['https://a.example/*'], permissions: [] };
 const AB: Given = { sites: ['https://a.example/*'], permissions: ['tabs'] };
+const WINDOW = { id: 'w1', isPrivate: false, window: { isFocused: () => false } };
 const ALL: Given = { sites: ['https://a.example/*', 'https://b.example/*'], permissions: ['tabs'] };
 
 const root = mkdtempSync(join(tmpdir(), 'chord-given-'));
@@ -40,6 +43,7 @@ let n = 0;
 let said: { mockRestore(): void; mock: { calls: unknown[][] } };
 beforeEach(() => {
   proxy.taking = null;
+  Object.assign(pages, { back: async () => undefined, told: [] });
   said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 afterEach(() => said.mockRestore());
@@ -63,6 +67,8 @@ async function chord({ given, file = OWN, launch = true }: { given?: Given; file
     /** As the record is written down. */
     saving: (): void => undefined,
     next: null as Manifest | null,
+    /** What a download waits for. */
+    network: Promise.resolve() as Promise<void>,
     /** As it was removed, for Undo. */
     forgot: undefined as InstalledExtension | undefined,
     state: {
@@ -98,8 +104,9 @@ async function chord({ given, file = OWN, launch = true }: { given?: Given; file
     loadExtension: async (from: string) => {
       const manifest = t.file(from);
       await new Promise((resolve) => setTimeout(resolve, 2));
-      t.log.push(`load ${(manifest['version'] as string)}${t.wontLoad(manifest) ? ' fails' : ''}`);
-      if (t.wontLoad(manifest)) throw new Error('It won’t load.');
+      const fails = t.wontLoad(manifest);
+      t.log.push(`load ${(manifest['version'] as string)}${fails ? ' fails' : ''}`);
+      if (fails) throw new Error('It won’t load.');
       const ext = { id: ID, path: from, name: 'Page Helper', version: manifest['version'], manifest };
       loaded.set(ID, ext);
       t.electron.emit('extension-loaded', {}, ext);
@@ -123,10 +130,10 @@ async function chord({ given, file = OWN, launch = true }: { given?: Given; file
     root: dir,
     webStore: {
       check: async (asked: { id: string }[]) => asked.map(({ id }) => (t.next ? { id, status: 'ok', version: t.next['version'], codebase: 'x', sha256: null } : { id, status: 'noupdate' })),
-      download: async () => t.next,
+      download: async () => (await t.network, t.next),
     },
-    windows: () => [], windowById: () => undefined, lastWindow: () => undefined, liveTabs: () => [],
-    toast: () => true, cardsChanged: () => undefined, changed: () => void t.looks++,
+    windows: () => [], windowById: () => WINDOW, lastWindow: () => WINDOW, liveTabs: () => [],
+    toast: () => true, cardsChanged: () => undefined, showCard: () => undefined, changed: () => void t.looks++,
     saved: async () => {
       await new Promise((resolve) => setTimeout(resolve, 2));
       t.log.push(t.saves ? 'on the disk' : 'not on the disk');
@@ -295,6 +302,71 @@ describe('giving', () => {
     expect(t.record()!.access!.given).toBeUndefined();
   });
 
+  it('…and it was loading itself again by then, and comes in with it as that’s written down: it’s loaded once more, without (Opus’s S1)', async () => {
+    const t = await chord();
+    t.saving = () => {
+      t.saving = () => undefined;
+      const back = t.reloads();
+      t.extensions.remove('default', ID);
+      t.state.extensions = { [KEY]: t.forgot! };
+      t.extensions.reconcile();
+      back();
+    };
+    expect(await t.extensions.give('default', ID, A)).toBe(false);
+    expect(t.has()).toEqual(OWN_HAS);
+    await settled();
+    expect([t.has(), t.record()!.access!.given]).toEqual([OWN_HAS, undefined]);
+  });
+
+  it.each<[string, boolean, string[] | undefined]>([
+    ['as Chord’s load of it fails: out, as Settings says', true, undefined],
+    ['after Chord’s load of it failed: loaded once more', false, OWN_HAS],
+  ])('it can’t be written down, and a reload of its own comes in with it %s', async (_what, during, has) => {
+    const t = await chord();
+    t.saves = false;
+    let back = () => undefined as void;
+    t.saving = () => void (back = t.reloads());
+    t.wontLoad = (m) => {
+      if (JSON.stringify(m).includes('a.example')) return false;
+      t.wontLoad = () => false;
+      if (during) back();
+      return true;
+    };
+    expect(await t.extensions.give('default', ID, A)).toBe(false);
+    if (!during) back();
+    await settled();
+    expect([t.has(), t.extensions.infos()[0]!.loaded]).toEqual([has, has !== undefined]);
+  });
+
+  it('…all of it as its pages come back: the same', async () => {
+    const t = await chord();
+    pages.back = async () => {
+      pages.back = async () => undefined;
+      const back = t.reloads();
+      t.extensions.remove('default', ID);
+      t.state.extensions = { [KEY]: t.forgot! };
+      t.extensions.reconcile();
+      back();
+    };
+    expect([await t.extensions.give('default', ID, A), t.has(), t.record()!.access!.given, pages.told]).toEqual([false, OWN_HAS, undefined, []]);
+  });
+
+  it('the disk was full as it was loaded, so it runs with less than its record: asked for again, it’s a yes once it has it (Opus’s S2)', async () => {
+    const t = await chord({ given: AB, launch: false });
+    mkdirSync(join(t.path, 'manifest.json.chord-next', 'x'), { recursive: true });
+    await t.extensions.start();
+    t.extensions.stop();
+    // Still full: no, and it runs on.
+    expect([await t.extensions.give('default', ID, A), t.has(), t.record()!.access!.given]).toEqual([false, OWN_HAS, AB]);
+    rmSync(join(t.path, 'manifest.json.chord-next'), { recursive: true });
+    expect([await t.extensions.give('default', ID, A), t.has(), t.record()!.access!.given]).toEqual([true, ['storage', 'tabs', 'https://have.example/*', 'https://a.example/*'], AB]);
+    // Its pages are told of what's new to them, though its record had it.
+    expect(pages.told).toEqual([`onAdded ${JSON.stringify({ origins: A.sites, permissions: [] })}`]);
+    // It has it now: not taken out for that.
+    t.log.length = 0;
+    expect([await t.extensions.give('default', ID, AB), t.log]).toEqual([true, []]);
+  });
+
   it('removed as its new manifest is put in place: it isn’t loaded any more (Neon’s S4)', async () => {
     const t = await chord();
     const { extensions } = t;
@@ -345,13 +417,19 @@ describe('taking it back', () => {
     expect(t.log).toEqual(['not on the disk', 'on the disk']);
   });
 
-  it('from one that’s removed, and Undo brings it back as that’s asked: it has it, so it’s not yes', async () => {
-    const t = await chord({ given: A });
-    const was = t.record()!;
+  it('it’s removed before its turn comes, and back with Undo after: it has it, so it’s not yes (Opus’s S3)', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, A);
+    let over = () => undefined as void;
+    void (t.extensions as unknown as { turns: { run(key: string, turn: () => Promise<void>): Promise<void> } }).turns.run(KEY, () => new Promise((resolve) => (over = resolve)));
+    const taken = t.extensions.takeBack('default', ID, A);
     t.extensions.remove('default', ID);
-    t.saving = () => void (t.state.extensions = { [KEY]: was });
-    expect(await t.extensions.takeBack('default', ID, A)).toBe(false);
-    expect(t.record()!.access!.given).toEqual(A);
+    over();
+    expect(await taken).toBe(false);
+    t.state.extensions = { [KEY]: t.forgot! };
+    t.extensions.reconcile();
+    await settled();
+    expect(t.has()).toEqual([...OWN_HAS, 'https://a.example/*']);
   });
 
   it('a reload of its own that took longer than Chord waits ends after Chord’s: what it had then isn’t what it has (Opus)', async () => {
@@ -384,6 +462,17 @@ describe('taking it back', () => {
     back();
     expect(t.has()).toContain('tabs');
     await vi.waitFor(() => expect(t.has()).toEqual(OWN_HAS), 5_000);
+  });
+
+  it('…and given again in that very moment, as it still runs with it: it’s written down as any other', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    const back = t.reloads();
+    await t.extensions.takeBack('default', ID, AB);
+    back();
+    expect([await t.extensions.give('default', ID, AB), t.record()!.access!.given]).toEqual([true, AB]);
+    await settled();
+    expect(t.has()).toContain('tabs');
   });
 
   it('the new manifest can’t be written: it isn’t loaded with what it had, and Settings says it didn’t load', async () => {
@@ -469,6 +558,50 @@ describe('an update', () => {
     t.next = null;
     await t.extensions.checkForUpdates();
     expect(t.record()!.access).toEqual({ ...agreedTo(requiredAccess(OWN)), given: A });
+  });
+
+  describe('that requires what you gave it, and one thing more, so its card lists that alone', () => {
+    const C = { ...V2, host_permissions: ['https://have.example/*', 'https://a.example/*', 'https://c.example/*'] };
+    async function shown() {
+      const t = await chord();
+      await t.extensions.give('default', ID, A);
+      t.next = C;
+      await t.extensions.checkForUpdates();
+      const { held } = t.extensions;
+      held.review('default', ID);
+      const card = () => held.cardFor('w1');
+      const lines = () => card()?.lines.map((l) => l.text);
+      expect(lines()).toEqual(['Read and change c.example']);
+      return { t, held, card, lines };
+    }
+
+    it('*Update*, and it keeps what you gave it: that goes in', async () => {
+      const { t, held, card } = await shown();
+      await held.answer('w1', card()!.id, true);
+      expect([t.record()!.version, t.record()!.access, t.has()]).toEqual(['2.0', agreedTo(requiredAccess(C)), ['storage', ...C.host_permissions]]);
+    });
+
+    it('*Update*, and what you gave it is taken back as that’s on its way: it waits for you again, with both (Opus’s B1, F13)', async () => {
+      const { t, held, card, lines } = await shown();
+      let arrives = () => undefined as void;
+      t.network = new Promise((resolve) => (arrives = resolve));
+      const updated = held.answer('w1', card()!.id, true);
+      await settled();
+      expect(await t.extensions.takeBack('default', ID, A)).toBe(true);
+      arrives();
+      await updated;
+      expect([t.record()!.version, t.has(), lines()]).toEqual(['1.0', OWN_HAS, ['Read and change a.example and c.example']]);
+      await held.answer('w1', card()!.id, true);
+      expect([t.record()!.version, t.has()]).toEqual(['2.0', ['storage', ...C.host_permissions]]);
+    });
+
+    it('it’s taken back with the card open: another card, and an answer to the first does nothing (Opus’s B1, F12)', async () => {
+      const { t, held, card, lines } = await shown();
+      const { id } = card()!;
+      await t.extensions.takeBack('default', ID, A);
+      await held.answer('w1', id, true);
+      expect([t.record()!.version, t.has(), card()!.id === id, lines()]).toEqual(['1.0', OWN_HAS, false, ['Read and change a.example and c.example']]);
+    });
   });
 
   it.each([false, true])('that won’t load: the old one is back, with what you gave it (its folder changed meanwhile: %s)', async (changed) => {

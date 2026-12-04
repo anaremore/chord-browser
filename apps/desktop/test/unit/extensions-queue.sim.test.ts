@@ -142,7 +142,7 @@ const UNITS = [
 const PROFILES = ['default', 'work'] as const;
 const unitOf = (profileId: string, id: string) => UNITS.find((u) => u.profileId === profileId && u.id === id)!;
 /** What a version can ask for: in no order, so each can be less, more, or the same in other words. */
-const ASKS = [{}, { host_permissions: ['https://a.example/*'] }, { host_permissions: ['https://a.example/x', 'https://b.example/*'] }, { permissions: ['cookies'] }, { host_permissions: ['<all_urls>'], permissions: ['tabs'] }] as const;
+const ASKS = [{}, { host_permissions: ['https://a.example/*'] }, { host_permissions: ['https://a.example/x', 'https://b.example/*'] }, { permissions: ['cookies'] }, { host_permissions: ['https://a.example/*', 'https://b.example/*'] }, { host_permissions: ['<all_urls>'], permissions: ['tabs'] }] as const;
 /** What a version can ask for while it's used, and what it then does ask for. */
 const OPTIONAL = [{}, { optional_permissions: ['tabs', 'alarms'] }, { optional_permissions: ['alarms', 'tabs'], optional_host_permissions: ['https://*/*'] }, { optional_permissions: ['alarms', 'tabs'], optional_host_permissions: ['*://*/*'] }] as const;
 /** The last is wide: it covers the others' sites, and what some versions require. */
@@ -434,6 +434,9 @@ function world(sim: Sim) {
       const isOwn = (text: string) => requires(own).includes(text) || (text.includes('://') && isNothing(moreThan(requiredAccess(own), accessOf({ patterns: [text], permissions: [] }))));
       // From one that's removed, and Undo brings it as it was: that's a no. Any other no is of the disk alone.
       const went = back && (done || !one.undone);
+      // From one that's removed by now, too: Undo brings back what's there.
+      const left = textsOf(state.removedExtensions.find((e) => e.id === u.id && e.profileId === u.profileId)?.access?.given);
+      if (last && back && done && !t.record(u)) t.engines.get(u.profileId)!.never(!one.texts.some((text) => left.includes(text)), `taken back, and Undo has it: ${u.name}`);
       if (last && t.record(u) && (done || went)) t.engines.get(u.profileId)!.never(one.texts.every((text) => given.includes(text) !== back || (!back && isOwn(text))), `${back ? 'taken back, and still' : 'a yes that isn’t'} in its record: ${u.name}`);
       const refused = t.refused.get(u.key) ?? new Set();
       t.refused.set(u.key, refused);
@@ -449,12 +452,26 @@ function world(sim: Sim) {
         else if (done && !back) yesTo.add(text);
       }
       if (last && back && done && t.record(u)) t.gone.set(u.key, one.texts);
+      // A yes is for what it runs with, whatever its record says. Out, or loading itself again: it's put right as it comes in.
+      const runs = t.loaded(u);
+      if (last && !back && done && runs?.itself === false) t.engines.get(u.profileId)!.never(one.texts.every((text) => isNothing(moreThan(requiredAccess(runs.manifest), accessOf({ patterns: text.includes('://') ? [text] : [], permissions: [] }))) && (text.includes('://') || requires(runs.manifest).includes(text))), `a yes, and it runs without it: ${u.name}`);
       if (last && !back && done && t.record(u)) t.sure.set(u.key, { path: t.record(u)!.path, texts: given });
       t.looked();
       // It couldn't be written down: tried again.
       if (back && !done && sim.rng.chance(0.5)) t.running.push(t.change(u, what, true));
     },
-    card: () => (t.extensions.held as unknown as { cards: Map<string, { id: number; key: string; asks: ExtensionAccess }> }).cards.get(WINDOW.id),
+    card: () => (t.extensions.held as unknown as { cards: Map<string, { id: number; key: string }> }).cards.get(WINDOW.id),
+    /** The held update's card as it was last drawn, and what it listed then: a yes is for that alone, whatever's on it by the time you press. */
+    drawn: null as { id: number; key: string; lists: ExtensionAccess } | null,
+    draw() {
+      const shown = t.extensions.held.cardFor(WINDOW.id);
+      const key = t.card()?.key;
+      const access = key === undefined ? undefined : state.extensions[key]?.access;
+      if (!shown || key === undefined || !access?.held) return void (t.drawn = null);
+      const more = moreThan(access.agreed, access.held.asks);
+      const given = textsOf(access.given);
+      t.drawn = { id: shown.id, key, lists: { ...more, sites: more.sites.filter((s) => !given.includes(s)), permissions: more.permissions.filter((p) => !given.includes(p)) } };
+    },
     going: (u: Unit) => (t.extensions.held as unknown as { going: Set<string> }).going.has(u.key),
     undo(u: Unit) {
       const removed = state.removedExtensions.find((e) => e.id === u.id && e.profileId === u.profileId);
@@ -555,6 +572,8 @@ function world(sim: Sim) {
           const given = sim.rng.chance(0.05) && UNITS.find((u) => t.record(u) && t.changing(u.key, false).length > 0);
           if (given) {
             sim.log(`  removed and back: ${given.name}`);
+            // Now and then as it's loading itself again, and can come in before this ends.
+            if (sim.rng.chance(0.5)) t.engines.get(given.profileId)!.reload(given.id);
             extensions.remove(given.profileId, given.id);
             t.undo(given);
             await wait();
@@ -597,6 +616,7 @@ function world(sim: Sim) {
       for (const [key, texts] of t.gone) invariant(!textsOf(state.extensions[key]?.access?.given).some((text) => texts.includes(text)), `taken back, and there again as Chord was killed: ${key}`);
       t.gone.clear();
       t.leaving.clear();
+      t.drawn = null;
       t.launch();
     },
   };
@@ -653,15 +673,31 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
           else if (op === 'reload') engine.reload(u.id);
           else if (op === 'add' || op === 'no thanks') t.answerAdd(op === 'add');
           else if (op === 'give' || op === 'take back') t.running.push(t.change(u, sim.rng.pick(GIVES), op === 'take back'));
-          else if (op === 'review') t.extensions.held.review(u.profileId, u.id);
+          else if (op === 'review') {
+            t.extensions.held.review(u.profileId, u.id);
+            t.draw();
+          }
           else if (op === 'yes' || op === 'no') {
             if (!t.card()) t.extensions.held.review(u.profileId, u.id);
-            // As it's drawn before it's answered.
-            const shown = t.extensions.held.cardFor(WINDOW.id);
-            const card = t.card();
-            if (shown && card) {
-              if (op === 'yes') t.yes.set(card.key, together(t.yes.get(card.key)!, card.asks));
-              t.running.push(t.extensions.held.answer(WINDOW.id, shown.id, op === 'yes'));
+            // Pressed as it was drawn, which can be a while ago: what's on it has changed since, and hasn't been drawn yet.
+            if (t.drawn?.key !== t.card()?.key || sim.rng.chance(0.5)) t.draw();
+            const { drawn } = t;
+            if (drawn) {
+              // What you gave it isn't on the card, though the update requires it: taken back as the card is up, or as the update is on its way.
+              const of = UNITS.find((i) => i.key === drawn.key)!;
+              const asks = t.record(of)?.access?.held?.asks.sites ?? [];
+              const listed = GIVES.find((g) => g.sites.some((s) => asks.includes(s) && textsOf(t.record(of)?.access?.given).includes(s)));
+              const back = async () => {
+                await new Promise((done) => setTimeout(done, sim.rng.latency(600)));
+                await t.change(of, listed!, true);
+              };
+              if (listed && sim.rng.chance(0.3)) {
+                t.running.push(t.change(of, listed, true));
+                await sim.advance(sim.rng.int(1_000));
+              } else if (listed && sim.rng.chance(0.7)) t.running.push(back());
+              const counts = t.extensions.held.cardFor(WINDOW.id)?.id === drawn.id;
+              t.running.push(t.extensions.held.answer(WINDOW.id, drawn.id, op === 'yes'));
+              if (op === 'yes' && counts) t.yes.set(drawn.key, together(t.yes.get(drawn.key)!, drawn.lists));
             }
           }
           else if (op === 'pin' && t.record(u)) t.state.extensions = { ...t.state.extensions, [u.key]: { ...t.record(u)!, pinned: !t.record(u)!.pinned } };

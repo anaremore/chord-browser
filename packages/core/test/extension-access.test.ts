@@ -318,7 +318,7 @@ describe('an update that asks for more (F)', () => {
   ])('%s', (_what, was, has, asks, already, fresh) => {
     const lines = heldLines({ ...agreedTo(was), held: held(asks) }, has);
     expect([lines.already, lines.fresh].map((list) => list.flatMap((l) => [l.theirs ?? l.text, ...(/every site$/.test(l.text) && has.sites.includes('https://*/*') ? [l.detail] : [])]))).toEqual([already, fresh]);
-    expect(heldLines(agreedTo(was), has)).toEqual({ already: [], fresh: [] });
+    expect(heldLines(agreedTo(was), has)).toEqual({ already: [], fresh: [], shown: NONE });
   });
   it('together: all of both, once', () => {
     expect(together(accessOf({ patterns: ['https://a.example/*', 'https://a@b/*'], permissions: ['tabs'] }), accessOf({ patterns: ['https://b.example/*', 'https://a.example/*'], permissions: ['cookies'], devtools: true }))).toEqual({ sites: ['https://a.example/*', 'https://b.example/*'], unread: ['https://a@b/*'], permissions: ['cookies', 'tabs'], devtools: true });
