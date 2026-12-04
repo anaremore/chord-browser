@@ -1338,12 +1338,15 @@ export class AppWindow {
 
   /**
    * Whether a card over this page may take the keyboard (#240): this window is in front, the page is the one you're on,
-   * and you aren't typing anywhere else in it (the sidebar, the command bar, another pane, a card of Chord's).
+   * and you aren't typing anywhere else in it (the sidebar, the command bar, another pane, a card of Chord's, an extension's popup).
    */
   givesKeysTo(contents: WebContents): boolean {
     if (this.window.isDestroyed() || BaseWindow.getFocusedWindow?.() !== this.window) return false;
     if (contents !== (this.peekOnScreen ? this.peekContents : this.activeTabContents) || (this.overlayVisible && !this.peekOnScreen)) return false;
     const now = webContents.getFocusedWebContents();
+    // You're in an extension's popup, or in the card over it: it goes if the keyboard does (#750).
+    const popup = pageOf(this.floating?.view);
+    if (now && popup && (now === popup || now === pageOf(this.cardOver?.(popup)))) return false;
     return !now || now === contents || !(this.shownHere(now) || (now === pageOf(this.popover) && this.popover.getVisible()));
   }
 

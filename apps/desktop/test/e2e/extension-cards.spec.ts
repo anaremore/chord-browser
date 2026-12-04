@@ -24,7 +24,7 @@ test.afterAll(() => site.server.close());
 
 const FILES: Record<string, string> = {
   'manifest.json': JSON.stringify({ manifest_version: 3, name: 'Asker', version: '1.0', permissions: ['storage'], action: { default_popup: 'popup.html', default_title: 'Asker' } }),
-  'popup.html': '<!doctype html><title>Popup</title><body style="width:180px;margin:12px;font:14px sans-serif"><h3 style="margin:0 0 8px">Asker</h3><input id=i style="width:150px"><script src="page.js"></script>',
+  'popup.html': '<!doctype html><title>Popup</title><body style="width:180px;margin:12px;font:14px sans-serif"><h3 style="margin:0 0 8px">Asker</h3><input id=i style="width:150px"> <a id=again href="popup.html?clicked">again</a><script src="page.js"></script>',
   'own.html': '<!doctype html><title>Own window</title><body style="font:14px sans-serif"><h3>Own window</h3><input id=i><script src="page.js"></script>',
   // Unsaved changes, once you've typed. And one that asks as it loads, when it's told to.
   'page.js': `i.oninput = () => { window.unsaved = true; };
@@ -105,6 +105,12 @@ async function cardSaying(app: ElectronApplication, words: string, yes = 'OK'): 
   const { card } = (await cards(app))[0]!;
   await expect(card.getByRole('button', { name: yes })).toBeEnabled();
   return card;
+}
+/** The same, with another card up too. */
+async function cardAmong(app: ElectronApplication, words: string): Promise<Page> {
+  const found = async () => (await cards(app)).find((c) => c.said.includes(words))?.card;
+  await expect.poll(async () => Boolean(await found()), { timeout: 10_000, message: `a card that says ${words}` }).toBe(true);
+  return (await found())!;
 }
 const noCard = (app: ElectronApplication) => expect.poll(async () => (await cards(app)).length).toBe(0);
 
@@ -240,6 +246,101 @@ test('its popup, as you look away while it asks, as its extension goes, as it go
   }
 });
 
+test('the tab behind its popup asks too: the keyboard stays in the popup, and in the card over it, and the tab’s card has it once the popup goes', async () => {
+  const { app, shell } = await open();
+  try {
+    const tab = app.windows().find((p) => p.url() === `${site.origin}/`)!;
+    /** What's said where the keyboard is, from main: to Playwright every page has focus. */
+    const typingIn = () =>
+      app.evaluate(({ webContents }) => {
+        const now = webContents.getFocusedWebContents();
+        // (A page that waits in its own question answers no script.)
+        if (!now || !now.getURL().includes('dialog')) return now?.getURL() ?? 'nowhere';
+        return now.mainFrame.executeJavaScript('document.querySelector("[role=alertdialog]")?.textContent ?? "an empty card"') as Promise<string>;
+      });
+    const press = (keyCode: string) => app.evaluate(({ webContents }, k) => { for (const type of ['rawKeyDown', ...(k === 'Return' ? (['char'] as const) : []), 'keyUp'] as const) webContents.getFocusedWebContents()?.sendInputEvent({ type, keyCode: k }); }, keyCode);
+    /** Long enough for a card that looks every 80 ms. */
+    const aMoment = () => shell.waitForTimeout(600);
+    const keys = (text: string) =>
+      app.evaluate(({ webContents }, t) => {
+        for (const keyCode of t) for (const type of ['keyDown', 'char', 'keyUp'] as const) webContents.getFocusedWebContents()!.sendInputEvent({ type, keyCode });
+      }, text);
+    for (const first of ['the tab', 'the popup'] as const) {
+      const page = await popup(app, shell);
+      await page.evaluate(() => document.getElementById('i')!.focus());
+      let ofPopup: ReturnType<typeof ask> | undefined;
+      let ofTab: ReturnType<typeof ask>;
+      if (first === 'the tab') {
+        // It asks while the popup is open…
+        ofTab = ask(tab, 'confirm', 'From the tab');
+        await cardAmong(app, 'From the tab');
+        await aMoment();
+        expect(await focused(app)).toBe(page.url());
+        await keys('mine');
+        await expect(page.locator('#i')).toHaveValue('mine');
+        ofPopup = ask(page, 'confirm', 'From the popup');
+        await cardAmong(app, 'From the popup');
+      } else {
+        // …and while the popup's own card is up.
+        ofPopup = ask(page, 'confirm', 'From the popup');
+        await cardAmong(app, 'From the popup');
+        ofTab = ask(tab, 'confirm', 'From the tab');
+        await cardAmong(app, 'From the tab');
+      }
+      await aMoment();
+      const card = await cardAmong(app, 'From the popup');
+      expect(await typingIn()).toContain('From the popup');
+      await expect(card.getByRole('button', { name: 'OK' })).toBeEnabled();
+      await press('Return');
+      expect(await ofPopup.heard).toBe(true);
+      await aMoment();
+      expect(await focused(app)).toBe(page.url());
+      // The popup goes: the tab's card is next.
+      await press('Escape');
+      await gone(app, '/popup.html');
+      await cardSaying(app, 'From the tab');
+      await expect.poll(typingIn).toContain('From the tab');
+      await press('Return');
+      expect(await ofTab.heard).toBe(true);
+      await noCard(app);
+    }
+  } finally {
+    await end(app);
+  }
+});
+
+test('its popup that keeps asking: stopped, it’s answered unseen, until a click of yours there loads it again', async () => {
+  const { app, shell } = await open();
+  try {
+    let page = await popup(app, shell);
+    const first = ask(page, 'confirm', 'One');
+    await (await cardSaying(app, 'One')).getByRole('button', { name: 'OK' }).click();
+    expect(await first.heard).toBe(true);
+    await noCard(app);
+    const second = ask(page, 'confirm', 'Two');
+    const card = await cardSaying(app, 'Two');
+    await card.getByRole('checkbox').check();
+    await card.getByRole('button', { name: 'OK' }).click();
+    expect(await second.heard).toBe(true);
+    await noCard(app);
+    expect(await ask(page, 'confirm', 'Three').heard).toBe(false);
+    // By itself it's still stopped.
+    await page.waitForTimeout(1200);
+    await page.evaluate(() => void setTimeout(() => (location.href = 'popup.html?itself'), 0));
+    await expect.poll(() => at(app, '?itself')?.title().catch(() => '')).toBe('Popup');
+    page = at(app, '?itself')!;
+    expect(await ask(page, 'confirm', 'Four').heard).toBe(false);
+    await page.click('#again');
+    await expect.poll(() => at(app, '?clicked')?.title().catch(() => '')).toBe('Popup');
+    page = at(app, '?clicked')!;
+    const fifth = ask(page, 'confirm', 'Five');
+    await (await cardSaying(app, 'Five')).getByRole('button', { name: 'OK' }).click();
+    expect(await fifth.heard).toBe(true);
+  } finally {
+    await end(app);
+  }
+});
+
 /** Take the extension out, as Settings does. */
 async function remove(app: ElectronApplication, shell: Page): Promise<void> {
   await runAction(shell, 'app.settings');
@@ -276,7 +377,7 @@ test('its own window: each question is Chord’s card; with changes, closing it,
       expect(await page.evaluate(() => (document.getElementById('i') as HTMLInputElement).value)).toBe('more');
     };
     await close();
-    await leaveCard();
+    expect(await (await leaveCard()).getByRole('alertdialog').textContent()).toContain('What you changed in the extension Asker may not be saved.');
     await shot(app, 'extension-window-leave.png');
     await kept();
     // (After *Stay* it can't ask by itself again till you use it.)

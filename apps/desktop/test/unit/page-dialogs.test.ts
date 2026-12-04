@@ -305,7 +305,7 @@ describe('the card', () => {
 });
 
 describe('Chord’s own question, whether to leave (#144)', () => {
-  const one = { pages: 1, names: ['a.example'], more: 0 };
+  const one = { pages: 1, names: [{ site: 'a.example' }], more: 0 };
   const now = (t: ReturnType<typeof page>) => t.dialogs.current(t.contents);
   const say = (t: ReturnType<typeof page>, ok: boolean) => t.dialogs.respond(t.contents, now(t)!.id, { ok, text: '', stop: false });
 
