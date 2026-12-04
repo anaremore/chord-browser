@@ -96,6 +96,11 @@ test('an extension’s window with unsaved changes, developer tools in a window,
   await ownWindow(app, shell);
   const over = ending(app);
   await app.evaluate(({ app: a }) => void setTimeout(() => a.quit(), 0)).catch(() => undefined);
+  // The extension's window asks, as any page does (#842).
+  const leave = () => app.windows().map((p) => p.getByRole('alertdialog', { name: 'Leave this page?' }).getByRole('button', { name: 'Leave' }));
+  const there = async () => (await Promise.all(leave().map((button) => button.isEnabled({ timeout: 100 }).catch(() => false)))).indexOf(true);
+  await expect.poll(there, { timeout: 15_000 }).toBeGreaterThanOrEqual(0);
+  await leave()[await there()]!.click();
   expect(await within(over)).toEqual({ code: 0, byLimit: false });
 });
 
