@@ -317,6 +317,11 @@ export abstract class WindowKeyboard {
     return Boolean(this.floating && this.floating.view.getBounds().x + this.floating.view.getBounds().width > 0);
   }
 
+  /** Whether a popup still loading off the window is giving the keyboard to a box that asks in sight (popup.ts). */
+  popupGivesWay(): boolean {
+    return Boolean(this.floating) && !this.popupKeeps();
+  }
+
   /** Whether the popup may hold the keyboard: loading off the window too, but for a box that asks in sight. */
   protected popupKeeps(): boolean {
     return Boolean(this.floating) && (this.popupOnScreen() || !(this.popoverOver && this.popover.getVisible()));

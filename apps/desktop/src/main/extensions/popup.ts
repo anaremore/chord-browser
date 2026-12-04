@@ -81,8 +81,9 @@ export class ExtensionPopup implements FloatingView {
       this.showTimer = setTimeout(() => this.show(), 600);
     });
     contents.on('blur', () => {
-      // One still loading off the window wasn't left by you: it takes the keyboard as it shows.
-      if (!this.shown) return;
+      // Still loading off the window, with a box that asks in sight: the box took the keyboard back, you didn't leave. It
+      // shows after, and has it then.
+      if (!this.shown && this.host.popupGivesWay()) return;
       // Focus moved within Chord (a click on the sidebar or the page): close. Focus left
       // Chord (another app): stay, so a code can be copied in. Open devtools also keep it.
       // Decided a turn later: a closing window (Chord quitting) blurs its views while it takes

@@ -1072,6 +1072,8 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     view.page.focus();
     const lost = vi.fn();
     view.page.on('blur', lost);
+    // With no box that asks, one that loses the keyboard while it loads was left by you: it closes, as ever.
+    expect(s.w.popupGivesWay()).toBe(false);
     s.cardsOfSize();
     s.window.emit('focus');
     settled();
@@ -1149,9 +1151,11 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     view.page.focus();
     settled();
     expect(keys.now).toBe(s.own.popover.page);
-    expect(floating.close).not.toHaveBeenCalled();
+    // What popup.ts asks, so that losing the keyboard to the box doesn't close it.
+    expect(s.w.popupGivesWay()).toBe(true);
     // Shown, it's yours again: you opened it.
     view.setBounds({ x: 700, y: 60, width: 400, height: 500 });
+    expect(s.w.popupGivesWay()).toBe(false);
     view.page.focus();
     settled();
     expect(keys.now).toBe(view.page);
