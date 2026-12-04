@@ -1,0 +1,86 @@
+/**
+ * An extension's popup that comes late (#413): it takes the keyboard as it's shown, and only if you're still waiting for it. It can
+ * take seconds (a slow computer, a stuck extension got going), and what you type or click meanwhile is meant for something else.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeContents, FakeView } from './fake-view';
+
+const focused = vi.hoisted(() => ({ now: null as unknown }));
+vi.mock('electron', async () => ({ WebContentsView: (await import('./fake-view')).FakeView, webContents: { getFocusedWebContents: () => focused.now } }));
+
+const agents = vi.hoisted(() => ({ input: false }));
+vi.mock('../../src/main/control/input', () => ({ isAgentInput: () => agents.input }));
+
+const { ExtensionPopup } = await import('../../src/main/extensions/popup');
+
+let shell: FakeView;
+let page: FakeContents;
+beforeEach(() => {
+  agents.input = false;
+  shell = new FakeView();
+  page = new FakeContents();
+});
+
+/** A popup whose button was pressed in the sidebar, or by a shortcut in the page. */
+function open(from: 'sidebar' | 'page' = 'sidebar', { windowFocused = true } = {}) {
+  focused.now = from === 'sidebar' ? shell.page : page;
+  const onClosed = vi.fn();
+  const host = { shell, showFloating: vi.fn(), releaseFloating: vi.fn(), window: { isDestroyed: () => false, isFocused: () => windowFocused }, frameBounds: { x: 0, y: 0, width: 800, height: 600, frameTop: 40 } };
+  const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), onClosed, freeIfStuck: async () => false, wasEnded: () => false, stillStuck: vi.fn() });
+  const contents = (popup.view as unknown as FakeView).page;
+  /** Its page says its size, and it's shown. */
+  const comes = () => (popup as unknown as { show(): void }).show();
+  return { popup, contents, comes, onClosed };
+}
+const press = (c: FakeContents) => c.emit('before-mouse-event', {}, { type: 'mouseDown' });
+
+describe('a popup that comes late', () => {
+  it.each(['sidebar', 'page'] as const)('opened from the %s and waited for: it has the keyboard once it’s shown, and not before', (from) => {
+    const t = open(from);
+    expect((t.popup.view as unknown as FakeView).options?.webPreferences?.['focusOnNavigation']).toBe(false);
+    expect(t.contents.focus).not.toHaveBeenCalled();
+    t.comes();
+    expect(t.contents.focus).toHaveBeenCalledOnce();
+    expect(t.popup.isClosed).toBe(false);
+  });
+
+  it('the page was given the keyboard meanwhile: it never shows', () => {
+    const t = open();
+    focused.now = page;
+    t.comes();
+    expect(t.contents.focus).not.toHaveBeenCalled();
+    expect(t.onClosed).toHaveBeenCalledWith('blur');
+  });
+
+  it.each([
+    ['the sidebar', 'sidebar', () => shell.page],
+    ['the page that had the keyboard all along', 'page', () => page],
+  ] as const)('a press in %s meanwhile: closed at once', (_where, from, at) => {
+    const t = open(from);
+    press(at());
+    expect(t.onClosed).toHaveBeenCalledWith('blur');
+  });
+
+  it('the assistant acting in that page isn’t you', () => {
+    const t = open('page');
+    agents.input = true;
+    press(page);
+    expect(t.popup.isClosed).toBe(false);
+  });
+
+  it('Chord isn’t the active app: it stays, as a shown one does', () => {
+    const t = open('sidebar', { windowFocused: false });
+    focused.now = page;
+    t.comes();
+    expect(t.popup.isClosed).toBe(false);
+  });
+
+  it('hears no press once it’s shown or closed: its own losing the keyboard says it then', () => {
+    const t = open();
+    t.comes();
+    expect(shell.page.listenerCount('before-mouse-event')).toBe(0);
+    const other = open();
+    other.popup.close();
+    expect(shell.page.listenerCount('before-mouse-event')).toBe(0);
+  });
+});

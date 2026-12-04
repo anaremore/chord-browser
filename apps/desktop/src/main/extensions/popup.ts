@@ -9,13 +9,14 @@
  */
 import type { Rect } from '@chord/ipc';
 import { radius } from '@chord/tokens';
-import { WebContentsView, type Session, type WebContents } from 'electron';
+import { webContents, WebContentsView, type Event, type MouseInputEvent, type Session, type WebContents } from 'electron';
 import { toWindowRect, type AppWindow, type FloatingView } from '../window';
 import { POPUP_MAX, popupPosition, popupSize } from './geometry';
 import { openableFrom } from './links';
 import { parseSizeMessage, SIZER_SCRIPT, SIZER_WORLD } from './sizer';
 import { whileRunning } from './stuck';
 import { onlyOwnLoads } from '../own-loads';
+import { isAgentInput } from '../control/input';
 import { pageOf } from '../view-page';
 
 export interface ExtensionPopupOptions {
@@ -51,6 +52,10 @@ export class ExtensionPopup implements FloatingView {
   private closed = false;
   private shown = false;
   private size = { ...POPUP_MAX };
+  /** What had the keyboard as its button was pressed. */
+  private readonly from: WebContents | null;
+  /** Stops hearing presses meant for something else while it's still coming. */
+  private readonly unheard: (() => void)[] = [];
   private showTimer: ReturnType<typeof setTimeout> | undefined;
   /** Its page is asked for a second time. */
   private again = false;
@@ -67,6 +72,8 @@ export class ExtensionPopup implements FloatingView {
         contextIsolation: true,
         nodeIntegration: false,
         webviewTag: false,
+        // It takes the keyboard as it's shown, and not before: it may not be wanted any more by then.
+        focusOnNavigation: false,
       },
     });
     this.view.setBorderRadius(radius.md);
@@ -78,6 +85,20 @@ export class ExtensionPopup implements FloatingView {
     host.showFloating(this);
 
     const contents = this.view.webContents;
+    // Until it's shown, a press anywhere else in the window says what it says once it is: you've moved on (#413). One in a page that
+    // hadn't the keyboard moves it there, which `show` sees.
+    this.from = webContents.getFocusedWebContents();
+    for (const at of new Set([pageOf(host.shell), this.from])) {
+      if (!at) continue;
+      // Never the assistant's or an agent's, acting in your page.
+      const pressed = (_event: Event, mouse: MouseInputEvent): void => {
+        if (mouse.type === 'mouseDown' && !isAgentInput(at)) this.close('blur');
+      };
+      at.on('before-mouse-event', pressed);
+      this.unheard.push(() => {
+        if (!at.isDestroyed()) at.off('before-mouse-event', pressed);
+      });
+    }
     // No other extension sends it anywhere (own-loads.ts).
     onlyOwnLoads(contents, { on: () => !contents.isDevToolsOpened() });
     // The page's size, from the sizer in Chord's own isolated world (see sizer.ts for why).
@@ -207,19 +228,28 @@ export class ExtensionPopup implements FloatingView {
     this.view.setBounds({ x, y, ...this.size });
   }
 
+  /** Whether the keyboard went to something else in this window since its button was pressed. */
+  private movedOn(): boolean {
+    const now = webContents.getFocusedWebContents();
+    return Boolean(now && now !== this.from && now !== pageOf(this.view) && now !== pageOf(this.host.shell) && this.host.window.isFocused());
+  }
+
   /** Move into place at the measured size (again whenever the page's size changes). */
   private show(): void {
     if (this.closed) return;
     clearTimeout(this.showTimer);
+    if (!this.shown && this.movedOn()) return this.close('blur');
     this.place();
     if (this.shown) return;
     this.shown = true;
+    for (const stop of this.unheard.splice(0)) stop();
     pageOf(this.view)?.focus();
   }
 
   close(reason: 'blur' | 'other' = 'other'): void {
     if (this.closed) return;
     this.closed = true;
+    for (const stop of this.unheard.splice(0)) stop();
     clearTimeout(this.showTimer);
     this.host.releaseFloating(this);
     const contents = pageOf(this.view);

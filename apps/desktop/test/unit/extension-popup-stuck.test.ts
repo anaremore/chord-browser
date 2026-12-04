@@ -7,6 +7,7 @@ const loads = vi.hoisted(() => [] as { refuse(): void }[]);
 vi.mock('electron', async () => {
   const { FakeView: View } = await import('./fake-view');
   return {
+    webContents: { getFocusedWebContents: () => null },
     WebContentsView: class extends View {
       constructor(options?: ConstructorParameters<typeof View>[0]) {
         super(options);
@@ -23,7 +24,7 @@ function open({ proxyReady }: { proxyReady?: () => Promise<void> | null } = {}) 
   let came: () => boolean = () => false;
   let ended = false;
   const stillStuck = vi.fn();
-  const host = { showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
+  const host = { shell: undefined, showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
   const popup = new ExtensionPopup(host as never, {
     extensionId: 'x',
     session: {} as never,
