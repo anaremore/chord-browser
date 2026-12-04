@@ -1455,6 +1455,8 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('stop') }),
   z.object({ do: z.literal('retry') }),
   z.object({ do: z.literal('unqueue'), index: z.number().int().min(0).max(100) }),
+  /** Send, with nothing typed, while messages wait after a reply that failed (#786): the first of them goes. */
+  z.object({ do: z.literal('sendWaiting'), threadId: z.string().max(100) }),
   z.object({ do: z.literal('approve'), messageId: id, decision: z.enum(['once', 'thread', 'always', 'denied']) }),
   // An acting card's Show me (S18 M2e): the element outlined in its page, the card still up.
   z.object({ do: z.literal('showStep'), messageId: id }),
