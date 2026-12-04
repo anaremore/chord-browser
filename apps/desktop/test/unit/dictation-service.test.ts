@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_KINDS, DICTATION_MODEL_IDS, type DictationKind } from '@chord/core';
+import { DICTATION_KINDS, DICTATION_MODEL_IDS, DICTATION_RELEASED, type DictationKind } from '@chord/core';
 import type { SpeechModel } from '@chord/core/speech-models';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Dictation, type Heard } from '../../src/main/dictation/session';
@@ -136,9 +136,9 @@ describe('it may not start', () => {
     expect(made.microphones).toHaveLength(1);
   });
 
-  it('in a packaged build that has no dictation, there’s none at all', () => {
+  it('in a packaged build there’s one if dictation is released, and none at all if not', () => {
     made.packaged = true;
-    expect(DictationService.make({} as never)).toBeNull();
+    expect(DictationService.make({ models: '/nowhere' } as never) !== null).toBe(DICTATION_RELEASED);
   });
 });
 

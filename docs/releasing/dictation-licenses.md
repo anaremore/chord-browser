@@ -1,8 +1,8 @@
 # Dictation: notices and licenses
 
-What has to be true before dictation is turned on (`DICTATION_RELEASED`). The texts and pages below were read on 2026-12-03. This isn't legal advice.
+What has to be true for dictation in release builds (`DICTATION_RELEASED`). The texts and pages below were read on 2026-12-03. This isn't legal advice.
 
-Chord **ships** an engine and a speech detector. It ships **no speech model**: the person downloads one from where it's published (#803).
+Chord **ships** an engine and a speech detector. It ships **no speech model**: the person downloads one from where it's published.
 
 ## What Chord ships
 
@@ -60,31 +60,21 @@ Chord doesn't share the model: the person fetches it. Chord credits it all the s
 
 ## What the card, Settings and the notices have to say
 
-Decided in the plan and the approved mocks; the card and Settings' links come with #803.
+Decided in the plan and the approved mocks, and read in the code on 2026-12-03.
 
 | Where | Parakeet | Nemotron |
 |---|---|---|
 | The first-use card, before *Download* | The size, the memory, that it comes from Hugging Face. | The same, and *The model is made by NVIDIA. By downloading it you accept NVIDIA’s license.* with the agreement's link |
 | Settings → Assistant → Dictation, the row | | Before its first download, *By downloading it you accept NVIDIA’s license.*; afterwards the link *NVIDIA’s license* |
-| The card and Settings, the credit | *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0.* | *Nemotron Speech Streaming 0.6b by NVIDIA. Licensed by NVIDIA Corporation under the NVIDIA Open Model License.* In Settings, then *Chord uses converted copies.* |
-| `THIRD-PARTY-NOTICES.md` | The text below | The text below |
+| Settings, the credit | *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0.* | *Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License.* Then *Chord uses converted copies.* |
+| `LICENSES/THIRD-PARTY-NOTICES.md` | *Speech models, from Hugging Face* | The same |
 
-**One wording for NVIDIA's (decided 2026-12-03):** *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*, the agreement's own sentence, in Settings and on the card. The line built into Settings still says *by NVIDIA, NVIDIA Open Model License*; the code changes.
+**One wording for NVIDIA's (decided 2026-12-03):** *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*, the agreement's own sentence, in Settings. **The card doesn't have it:** it was decided for both, and the card as built has the acceptance and the link alone.
 
 One thing still open:
 
 - **Parakeet's line has no link.** A link to its page and to CC BY 4.0 would meet Section 3(a) whoever is held to be sharing it.
 
-## To add to `LICENSES/THIRD-PARTY-NOTICES.md`, with #803
+## In the notices
 
-Under *Services*, once a download exists:
-
-```markdown
-### Speech models, from Hugging Face
-
-Dictation writes down what you say on your computer, with a speech model you download once, when you say so. Chord ships none. Each comes from a converted copy on [Hugging Face](https://huggingface.co/), at one exact version, and every file is checked against its SHA-256 before it's used.
-
-- **Parakeet TDT 0.6b v3** by NVIDIA ([the model](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Chord uses a converted copy: exported to ONNX and int8 by the sherpa-onnx project ([the copy](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8)), and on your computer the encoder's weights are moved to a file of their own, none of them changed. NVIDIA doesn't endorse the copy or Chord.
-- **Nemotron Speech Streaming 0.6b** by NVIDIA ([the model](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)). Licensed by NVIDIA Corporation under the [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/). Chord uses a converted copy ([the copy](https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25)), with the encoder's weights moved to a file of their own on your computer, none of them changed. By downloading it you accept NVIDIA's license.
-- What Chord sends: the request for each file, from a session of its own with no cookies. Hugging Face sees your IP address and when you ask. Nothing you say is ever sent.
-```
+`LICENSES/THIRD-PARTY-NOTICES.md`, *Services*: *Speech models, from Hugging Face*.

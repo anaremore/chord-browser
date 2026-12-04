@@ -666,7 +666,7 @@ As built in Phase 2. The assistant chats and reads. It fills a form only when yo
   - **It grows with its text,** wrapped lines included, however the text got there, and shrinks again. From 40% of the panel's height on it scrolls (#719). The chat above stays at its end if it was there, and otherwise doesn't move.
   - **You can make it taller:** drag the line above it. Split view's pill shows on that line while the pointer or the keyboard is there. It's 60% of the panel at most, and less where there's no room: a quarter of the panel stays the chat's, up to 112 px, so a waiting card's answers show, and Send and Stop are always whole (what's queued scrolls first). It's kept as a share of the panel's height for that window until it closes. Double-click puts it back to growing by itself, and so does dragging it down to one line. With the keyboard it's a separator after the chat: ↑ and ↓ (with Shift, further), and Enter for growing by itself.
   - Enter sends; Shift+Enter adds a line; ↑ in an empty composer recalls your last message; Esc stops a reply.
-  - **A microphone** beside Send writes down what you say into the box (§7.19; off in release builds).
+  - **A microphone** beside Send writes down what you say into the box (§7.19).
   - Messages sent while the assistant is answering are **queued** as chips (removable) and go in order.
   - Send turns into **Stop** while a reply streams. Each chat keeps its own draft.
 - **States:** *Off* (not shown at all) · *Off in this chord* (a note and **Turn on in this chord**) · *Intro* · *Setup* · *Ready, empty* (three suggestion chips, and *Continue “title”* after 12 hours idle) · *Streaming* · *Needs approval* · *Provider error* (plain cause plus fix, e.g. "Claude Code isn't signed in. Run `claude auth login` in a terminal, then try again.").
@@ -910,9 +910,9 @@ A page's own `alert`, `confirm` and `prompt` (#240; the owner, 2026-12-03). The 
 
 ### 7.19 Dictation: the message box's microphone
 
-S21 (#695; the owner's yes to [the mock](docs/decisions/S21-dictation/mock.html) on 2026-12-02, and to [words as you talk and the two ways](docs/decisions/S21-dictation/live-words.html) on 2026-12-03). What you say goes into the assistant's message box, written down on this computer. Nothing is sent until you send it. **Off in release builds** (`DICTATION_RELEASED`). What's marked *(#803)* is approved and not built yet: the first-use card, the download, and Settings' switch and buttons. A server of your own and a cloud service are later slices, and nothing on screen offers them before they're built.
+S21 (#695; the owner's yes to [the mock](docs/decisions/S21-dictation/mock.html) on 2026-12-02, and to [words as you talk and the two ways](docs/decisions/S21-dictation/live-words.html) on 2026-12-03). What you say goes into the assistant's message box, written down on this computer. Nothing is sent until you send it. In every build from 0.19.0 on (`DICTATION_RELEASED`). A server of your own and a cloud service are later slices, and nothing on screen offers them before they're built.
 
-**The button.** A microphone beside Send (or Stop), whether the box is empty or not. Tooltip *Dictate (hold Ctrl+Shift+D)* (⌃⇧D on macOS), accessible name *Dictate*. It's there in a build with dictation once a speech model is on this computer; *(#803)* from the start, and the first press opens the first-use card. Private windows have no assistant, so no microphone.
+**The button.** A microphone beside Send (or Stop), whether the box is empty or not. Tooltip *Dictate (hold Ctrl+Shift+D)* (⌃⇧D on macOS), accessible name *Dictate*. It's there from the start, unless Settings' **Dictate messages** is off. With no speech model yet, a press opens the first-use card. Private windows have no assistant, so no microphone.
 
 **Held or tapped.** With the keyboard in the message box, hold Ctrl+Shift+D (⌃⇧D) and talk: letting go is done. A tap (under 0.3 s) leaves it listening, and another tap is done. The keys go by their place on the keyboard (the D key). Letting go of any one of them is letting go, and so is the box or the window losing the keyboard while they're held. A press of the button starts it as it goes down. Main takes a start only within a second of a press of yours in that window, which it hears itself; if it didn't hear one (a screen reader's press can send none), the line under the box says so and names the shortcut.
 
@@ -964,9 +964,9 @@ S21 (#695; the owner's yes to [the mock](docs/decisions/S21-dictation/mock.html)
 
 *Try again* writes down the sound that was kept, which is up to two minutes' worth, for two minutes; with none kept it starts over.
 
-**The first time** *(#803)*. The first press opens a card in the panel, *Talk instead of typing*, for the model that suits this computer:
+**The first time.** The first press opens a card in the panel, *Talk instead of typing*, for the model that suits this computer:
 
-- Words as you talk: *Your words show as you talk, in English. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 660 MB download from Hugging Face, once. While you dictate it takes about 1 GB of memory.* · *The model is made by NVIDIA. By downloading it you accept NVIDIA’s license.* (the last two words a link) · the license's own credit, *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*
+- Words as you talk: *Your words show as you talk, in English. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 660 MB download from Hugging Face, once. While you dictate it takes about 1 GB of memory.* · *The model is made by NVIDIA. By downloading it you accept NVIDIA’s license.* (the last two words a link)
 - Writes when you stop: *Your words are written down when you stop talking, in English and 24 other European languages. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 670 MB download from Hugging Face, once. While you dictate it takes about 1.2 GB of memory.*
 - **Other choices** (opens Settings) · **Not now** · **Download**. Nothing downloads before *Download*.
 
@@ -975,13 +975,15 @@ Then, in the same place:
 | State | The card |
 |---|---|
 | Downloading | *Getting the speech model*, *240 of 670 MB. You can keep browsing.*, **Cancel** |
-| Stopped | *The download stopped*, *Chord has 240 of 670 MB and picks up from there.*, **Remove it** · **Continue** |
+| Stopped | *The download stopped*, why if Chord knows (*Check your internet connection.*), *Chord has 240 of 670 MB and picks up from there.*, **Remove it** · **Continue** (**Try again** with less than about a megabyte) |
 | Checking and preparing it, after the last byte (it can take more than ten seconds) | *Getting the speech model ready*, a progress bar, **Cancel** |
 | The model was changed or damaged on disk | *The speech model was damaged, so Chord removed it.*, **Download again** |
+| Too little room on the disk | *There isn’t room for the speech model. It needs 2.0 GB.*, with how much it needs then, **Not now** (or **Remove it**) · **Try again** |
 
-What it says with too little room on the disk or too little memory comes with #803.
+- **With too little free memory** the first card says so too, *This computer doesn’t have enough free memory to dictate right now. It needs 1.5 GB.*, with how much it needs then. *Download* still works, as that can pass.
+- **The keyboard stays in the message box** as the card opens; Tab, or the microphone once more, goes to it. No press in its first moment counts, nor a key held down. Esc closes it, and the download goes on; the microphone opens it again.
 
-**Which model suits a computer.** Words as you talk with four processors or more and 8 GB of memory or more; on a Mac, with 16 GB or more, until an 8 GB one has been measured, and not with an Intel processor. The other one elsewhere. It's what Chord suggests, not a limit. You never choose a model by its name, and one you chose is never swapped for the other: while it isn't here, there's none *(#803: the microphone then asks, as the first time)*. *(Decided 2026-12-03, not built yet: the Mac's 16 GB, which the code still has at 8, and the next paragraph.)*
+**Which model suits a computer.** Words as you talk with four processors or more and 8 GB of memory or more; on a Mac, with 16 GB or more, until an 8 GB one has been measured, and not with an Intel processor. The other one elsewhere. It's what Chord suggests, not a limit. You never choose a model by its name, and one you chose is never swapped for the other: while it isn't here, there's none, and the microphone asks, as the first time.
 
 **A computer that falls behind** with words as you talk is told *This computer is too slow to show words as you talk.*, with **Write when I stop instead**.
 
@@ -990,9 +992,9 @@ What it says with too little room on the disk or too little memory comes with #8
 | Row | Says |
 |---|---|
 | **Shows words as you talk** | *English. Better where it’s noisy.* · *660 MB. Takes 1 GB of memory while you dictate.* |
-| **Writes when you stop** | *English and 24 other European languages.* · *670 MB. Takes 1.2 GB of memory while you dictate.* |
+| **Writes when you stop** | *English and 24 other European languages. Better for long texts.* · *670 MB. Takes 1.2 GB of memory while you dictate.* |
 
-Under them: *Nemotron Speech Streaming 0.6b by NVIDIA. Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.* (NVIDIA's is the license's own sentence, here and on the card; the line built so far says *by NVIDIA, NVIDIA Open Model License*.) As built, the group is there once a model is on this computer, and a row whose model isn't is off. *(#803)* Above them a switch, **Dictate messages**, *A microphone in the message box. Hold ⌃⇧D to talk. Nothing is sent until you send it.* Each row has **Download** or **Remove**, and a download its progress and **Cancel**; before the first model's download its row adds *By downloading it you accept NVIDIA’s license.*, and afterwards it keeps a link, *NVIDIA’s license*. While you dictate, in any window, **Remove** is off, with *You're dictating.* beside it. While the other model downloads, the one you have goes on working; once it's here it's the one used. Which one you chose stays on this computer: it isn't synced or exported.
+Under them: *Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.* (NVIDIA's is the license's own sentence.) Above them a switch, **Dictate messages**, *A microphone in the message box. Hold ⌃⇧D to talk. Nothing is sent until you send it.* Each row has **Download** or **Remove**, and a download its progress and **Cancel**; before the first model's download its row adds *By downloading it you accept NVIDIA’s license.*, and afterwards it keeps a link, *NVIDIA’s license*. While you dictate, in any window, **Remove** is off, with *You're dictating.* beside it. While the other model downloads, the one you have goes on working; once it's here it's the one used. Which one you chose stays on this computer: it isn't synced or exported.
 
 Between the two rows and that line, in a card of its own, a switch, on by default: **Tidy up what I say**, *In English: leaves out “um” and “uh”, and writes prices, percentages and web addresses as you’d type them.* It's read as a dictation starts. It's synced and exported with your other settings, as it isn't about the computer.
 
