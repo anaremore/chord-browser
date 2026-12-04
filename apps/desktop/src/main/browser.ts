@@ -128,7 +128,7 @@ import { spellcheckLanguages } from './spellcheck';
 import { platform, setUiScale, systemInfo } from './platform';
 import { SettingsWindow } from './settings-window';
 import { Store, type Change } from './store';
-import { madeBy, openedBy, TabManager, type AgentHeld } from './tabs';
+import { madeBy, TabManager, type AgentHeld } from './tabs';
 import { pageOf } from './view-page';
 import { AppWindow, createUiView, hwndOf } from './window';
 
@@ -3095,7 +3095,8 @@ export class Browser {
       warn: (nodeId, threat, nav) => this.warnOf(nodeId, threat, nav),
       wake: (nodeId) => this.wakeFromWarning(nodeId),
       before: (nodeId) => this.tabs.history(nodeId),
-      openerOf: (contents) => openedBy.get(contents),
+      madeBy,
+      pageOf: (frame) => webContents.fromFrame(frame),
       sessionOf: (nodeId) => {
         const node = nodeOf(this.store.state, nodeId);
         return node ? this.options.profileSession(this.store.state.chords[node.chordId]?.profileId ?? 'default') : null;

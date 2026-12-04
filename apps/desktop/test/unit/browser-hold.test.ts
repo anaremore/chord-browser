@@ -6,9 +6,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const fromWebContents = vi.hoisted(() => vi.fn());
+const fromFrame = vi.hoisted(() => vi.fn());
 vi.mock('electron', () => {
   const any: object = new Proxy(function () {}, { get: (_t, k) => (k === 'then' ? undefined : any), apply: () => any, construct: () => any });
-  return new Proxy({} as Record<string | symbol, unknown>, { get: (_t, k) => (k === 'then' ? undefined : k === 'BrowserWindow' ? { fromWebContents } : any), has: () => true });
+  return new Proxy({} as Record<string | symbol, unknown>, { get: (_t, k) => (k === 'then' ? undefined : k === 'BrowserWindow' ? { fromWebContents } : k === 'webContents' ? { fromFrame } : any), has: () => true });
 });
 
 const { Browser } = await import('../../src/main/browser');
@@ -420,7 +421,7 @@ describe('what the warnings ask of Chord', () => {
     options: { profileSession: (id: string) => `session of ${id}` },
     tabs: { get: (id: string) => (id === 'n1' ? { webContents: 'its page' } : undefined) },
   });
-  const ask = () => (Browser.prototype as unknown as { warnings(): { sessionOf(id: string): unknown; openerOf(c: object): unknown; isTab(c: unknown, id: string): boolean } }).warnings.call(self);
+  const ask = () => (Browser.prototype as unknown as { warnings(): { sessionOf(id: string): unknown; madeBy: unknown; pageOf(f: unknown): unknown; isTab(c: unknown, id: string): boolean } }).warnings.call(self);
 
   it('a tab’s session is its chord’s: a private window’s Visit anyway stays there', async () => {
     const { setNode } = await import('@chord/core');
@@ -429,12 +430,14 @@ describe('what the warnings ask of Chord', () => {
     expect(['n1', 'n2', 'n3'].map((id) => ask().sessionOf(id))).toEqual(['session of default', 'session of private-1', null]);
   });
 
-  it('the page that can write in one is its opener, not just any that made it; a tab’s page is the one it has', async () => {
-    const { openedBy } = await import('../../src/main/tabs');
-    const [opener, opened, noopener] = [{}, {}, {}];
-    openedBy.set(opened as never, opener as never);
-    expect([ask().openerOf(opened), ask().openerOf(noopener)]).toEqual([opener, undefined]);
+  it('a tab’s page is the one it has', () => {
     expect([ask().isTab('its page', 'n1'), ask().isTab('another', 'n1'), ask().isTab('its page', 'n2')]).toEqual([true, false, false]);
+  });
+
+  it('whose page made one, and whose frame sent it somewhere', async () => {
+    const { madeBy } = await import('../../src/main/tabs');
+    fromFrame.mockImplementation((frame) => `page of ${frame}`);
+    expect([ask().madeBy, ask().pageOf('a frame')]).toEqual([madeBy, 'page of a frame']);
   });
 
   it('Peek’s page, grown into a tab: a warning that came meanwhile is heard of', () => {

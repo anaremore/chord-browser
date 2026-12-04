@@ -47,7 +47,7 @@ function setup({ session = normal, tab = true, enabled = true, handed = true } =
     }),
     wake: vi.fn(),
     before: () => kept.nav,
-    openerOf: () => undefined,
+    madeBy: () => undefined,
     sessionOf: () => session,
     closeTab: vi.fn(),
   };

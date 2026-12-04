@@ -17,7 +17,7 @@
  */
 import { hostOf, type Command, type NodeId, type PageThreat, type State } from '@chord/core';
 import type { NavState } from '@chord/data';
-import type { Session, WebContents } from 'electron';
+import type { Session, WebContents, WebFrameMain } from 'electron';
 import { trimNavState } from '../nav';
 import { unaskedLoad } from '../own-loads';
 import type { Verdict } from './database';
@@ -38,8 +38,10 @@ export interface GuardDeps {
   wake(nodeId: NodeId): void;
   /** The pages before the one that was flagged, if there are any. */
   before(nodeId: NodeId): NavState | null;
-  /** The page that opened this one and can still write in it. */
-  openerOf(contents: WebContents): WebContents | undefined;
+  /** The page that opened this one. */
+  madeBy(contents: WebContents): WebContents | undefined;
+  /** The page a frame is in. */
+  pageOf(frame: WebFrameMain): WebContents | undefined;
   /** The session a tab's page loads in. */
   sessionOf(nodeId: NodeId): Session | null;
   /** "Back to safety" with nothing to go back to. */
@@ -57,7 +59,7 @@ interface Ask {
 
 /** What's asked about one page. The page that has arrived is asked about as it arrives, so it doesn't matter which load it came by. */
 interface Watch {
-  /** The page that's there: its address, and those it may have come by. None for a blank one. */
+  /** The page that's there: itself, as it arrived, and the addresses it may have come by. What a page wrote or opened has its answers too. */
   here: Ask[];
   /** Where it begins in the history: what comes after is its own. */
   from: number;
@@ -69,8 +71,8 @@ interface Watch {
   by: Ask[];
   /** Those that turned out unsafe here. */
   bad: Ask[];
-  /** The blank page that was last set out for is a page's own, to write in. */
-  blank: boolean;
+  /** Whose content comes with a blank page, or a written one, that was set out for: the one that sent it there. Null, nobody's. */
+  sent: Map<string, Ask[] | null>;
   /** It was unsafe, and is closing: what it opens or writes meanwhile is unsafe too. */
   over: boolean;
 }
@@ -129,7 +131,7 @@ export class SafeBrowsingGuard {
   }
 
   private watch(contents: WebContents, onThreat: (watch: Watch, threat: PageThreat, arrived: boolean) => void): void {
-    const watch: Watch = { here: [], from: 0, out: [], next: [], by: [], bad: [], blank: false, over: false };
+    const watch: Watch = { here: [], from: 0, out: [], next: [], by: [], bad: [], sent: new Map(), over: false };
     this.watches.set(contents, watch);
     const flagged = (threat: PageThreat, arrived: boolean) => {
       // Once: the page is gone with it.
@@ -141,21 +143,14 @@ export class SafeBrowsingGuard {
       const threat = watch.here.find((ask) => ask.threat)?.threat;
       if (threat) flagged(threat, true);
     };
-    const nowHere = (asks: Ask[]) => {
-      watch.here = asks;
-      for (const ask of asks) ask.here.add(unsafeHere);
+    const nowHere = (url: string, asks: readonly Ask[]) => {
+      watch.here = [{ url, threat: null, here: new Set() }, ...asks];
+      for (const ask of watch.here) ask.here.add(unsafeHere);
     };
-    /** What's blank, or written by a page, can be the opener's: its answer counts too. (The same list: it's the same page for its frames.) */
-    const openersToo = () => {
-      const opener = this.deps.openerOf(contents);
-      for (const ask of (opener && this.watches.get(opener)?.here) ?? []) {
-        if (!watch.here.includes(ask)) watch.here.push(ask);
-        ask.here.add(unsafeHere);
-      }
-    };
-    openersToo();
-    // Once it's made, if it's unsafe already.
-    if (watch.here.length > 0) setImmediate(unsafeHere);
+    const hereIn = (page: WebContents | undefined) => (page && this.watches.get(page)?.here) ?? null;
+    // What a page opens is its own till something is fetched there; unsafe already, it goes once it's made.
+    nowHere('', hereIn(this.deps.madeBy(contents)) ?? []);
+    setImmediate(unsafeHere);
 
     /** `then`: what an unsafe answer does. */
     const inspect = (url: string, then: (kind: PageThreat['kind']) => void) => {
@@ -180,19 +175,19 @@ export class SafeBrowsingGuard {
       inspect(url, (kind) => {
         if (watch.here !== here) return;
         const threat = { kind, url: page, frameUrl: url };
-        const pages = new Set(here.flatMap((asked) => [...asked.here]));
-        for (const asked of here) asked.threat = threat;
-        watch.bad.push({ url: page, threat, here: new Set() });
-        for (const unsafe of pages) unsafe();
-        // A blank page, with none.
-        flagged(threat, true);
+        const [self] = here;
+        self!.threat = threat;
+        watch.bad.push(self!);
+        for (const unsafe of [...self!.here]) unsafe();
       });
     };
     contents.on('did-start-navigation', (details) => {
       // Refused before it goes anywhere (own-loads.ts): the page that stays is still the one being checked.
       if (details.isSameDocument || (details.isMainFrame && unaskedLoad(contents))) return;
       if (!details.isMainFrame) return askFrame(details.url);
-      if (BLANK.test(details.url)) watch.blank = Boolean(details.initiator);
+      if (BLANK.test(details.url) || OWN.test(details.url)) {
+        watch.sent.set(details.url, hereIn(details.initiator ? this.deps.pageOf(details.initiator) : undefined));
+      }
       const asked = ask(details.url);
       watch.out.push(asked);
       watch.next = [asked];
@@ -204,31 +199,32 @@ export class SafeBrowsingGuard {
       watch.out.push(asked);
       watch.next.push(asked);
     });
-    const calledOff = (url: string) => {
-      watch.out = watch.out.filter((asked) => !same(asked.url, url));
+    /** One load to `url` is over; there can be more. */
+    const ended = (url: string, came: boolean) => {
+      const at = watch.out.findIndex((asked) => same(asked.url, url));
+      if (at >= 0) watch.out.splice(at, 1);
       // With all that was on the way to it.
-      if (same(watch.next.at(-1)?.url ?? '', url)) watch.next = [];
+      if (same(watch.next.at(-1)?.url ?? '', url) && (came || !watch.out.some((asked) => same(asked.url, url)))) watch.next = [];
     };
     const arrived = (url: string) => {
+      ended(url, true);
+      const written = OWN.test(url);
+      const sent = watch.sent.get(url);
       // What the page wrote itself is still that page, and it begins where that does.
-      calledOff(url);
-      if (OWN.test(url) || (BLANK.test(url) && watch.blank)) {
-        openersToo();
-        return unsafeHere();
-      }
+      if ((written || BLANK.test(url)) && (sent === watch.here || sent === undefined || (written && !sent))) return;
       watch.from = contents.navigationHistory.getActiveIndex();
-      nowHere([ask(url), ...watch.by]);
+      nowHere(url, sent ?? [ask(url), ...watch.by]);
       unsafeHere();
     };
     contents.on('did-navigate', (_event, url) => arrived(url));
     // An error page is a page too. Called off (-3), the one before stays.
     contents.on('did-fail-provisional-load', (_event, code, _description, url, mainFrame) => {
-      if (mainFrame && code === -3) calledOff(url);
+      if (mainFrame && code === -3) ended(url, false);
       else if (mainFrame) arrived(url);
     });
     // Everything has come, or won't.
     contents.on('did-stop-loading', () => {
-      if (!contents.isDestroyed() && !contents.isLoading()) Object.assign(watch, { out: [], next: [], by: [] });
+      if (!contents.isDestroyed() && !contents.isLoading()) Object.assign(watch, { out: [], next: [], by: [], sent: new Map() });
     });
     // An entry that Chord takes off the list moves what comes after it (an agent's tab's first blank one).
     const history = contents.navigationHistory;
@@ -248,7 +244,7 @@ export class SafeBrowsingGuard {
     const history = contents.navigationHistory;
     const all = history.getAllEntries();
     let entries = all.slice(0, arrived ? watch.from : history.getActiveIndex() + 1);
-    const own = originOf(contents.getURL());
+    const own = originOf(watch.here[0]!.url);
     // So many that the first ones went: where it begins isn't known any more, so none of its site's.
     if (arrived && all.length >= MOST_ENTRIES) entries = all.slice(0, history.getActiveIndex()).filter((entry) => originOf(entry.url) !== own);
     // Nor what was on the way to it.
