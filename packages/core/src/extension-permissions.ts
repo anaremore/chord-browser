@@ -23,6 +23,11 @@ const ADDRESSES: PermissionLine = { icon: 'tab', text: 'See every page you open'
 
 const each = (names: string, meaning: Meaning): Record<string, Meaning> => Object.fromEntries(names.split(' ').map((name) => [name, meaning]));
 
+/** Those Chromium never takes as optional (`kFlagCannotBeOptional`, Chromium 156), of the ones it has in Chord. */
+export const NEVER_OPTIONAL: ReadonlySet<string> = new Set(
+  'debugger declarativeNetRequest devtools experimental fontSettings geolocation proxy transientBackground tts ttsEngine unlimitedStorage vpnProvider webAuthenticationProxy'.split(' '),
+);
+
 export const NAMES: Readonly<Record<string, Meaning>> = {
   cookies: { icon: 'sign-in', text: 'Use your sign-ins', detail: 'The cookies that keep you signed in to sites', lot: true },
   nativeMessaging: { icon: 'app', text: 'Work with apps on this computer', lot: true },
