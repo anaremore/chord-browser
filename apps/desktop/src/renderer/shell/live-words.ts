@@ -25,5 +25,16 @@ export const said = (live: LiveWords, text: string): LiveWords => ({ ...live, wo
 /** What goes in the box: the words, and a space where one is missing before what's after them. */
 export const inserted = ({ words, after }: LiveWords): string => words && wordsAt('', words, after);
 
+/** Where they are in it, without the space before them. */
+export interface SaidAt {
+  from: number;
+  words: string;
+}
+
+export const saidAt = ({ before, words }: LiveWords): SaidAt | undefined => {
+  const said = words.trimStart();
+  return said ? { from: before.length + words.length - said.length, words: said } : undefined;
+};
+
 /** The box's text with them in it. */
 export const withWords = (live: LiveWords): string => (live.words === '' ? live.before + live.was : live.before + inserted(live)) + live.after;
