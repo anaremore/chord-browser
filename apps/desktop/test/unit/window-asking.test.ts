@@ -1077,6 +1077,14 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     expect(keys.now).toBe(view.page);
   });
 
+  it('Chord’s views that load out of sight never take the keyboard with them (#848); the shell, first on screen, may', () => {
+    const s = world();
+    s.w.ensureMenuView();
+    const takes = (view: SimView) => view.options?.webPreferences?.['focusOnNavigation'];
+    expect([s.own.popover, s.own.preview, s.own.overlay, s.own.menuView!].map(takes)).toEqual([false, false, false, false]);
+    expect(takes(s.own.shell)).toBe(true);
+  });
+
   it('the shell taking the focus without a press or a command isn’t you either', () => {
     const s = world();
     s.tab.page.focus();

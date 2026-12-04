@@ -221,6 +221,8 @@ export function createUiView(uiSession: Session, surface: UiSurface, hash?: stri
       nodeIntegration: false,
       spellcheck: false,
       zoomFactor: uiScale(),
+      // A view that loads out of sight never takes the keyboard with it (#848): the window gives it (settleKeys).
+      focusOnNavigation: surface !== 'popover' && surface !== 'preview' && surface !== 'overlay',
     },
   });
   view.setBackgroundColor('#00000000');
