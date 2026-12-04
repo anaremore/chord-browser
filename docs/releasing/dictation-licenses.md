@@ -64,12 +64,12 @@ Decided in the plan and the approved mocks, and read in the code on 2026-12-03.
 
 | Where | Parakeet | Nemotron |
 |---|---|---|
-| The first-use card, before *Download* | The size, the memory, that it comes from Hugging Face. | The same, and *The model is made by NVIDIA. By downloading it you accept NVIDIA’s license.* with the agreement's link |
+| The first-use card, before *Download* | The size, the memory, that it comes from Hugging Face. | The same, and *By downloading it you accept NVIDIA’s license.* with the agreement's link, and *Licensed by NVIDIA Corporation under the NVIDIA Open Model License* |
 | Settings → Assistant → Dictation, the row | | Before its first download, *By downloading it you accept NVIDIA’s license.*; afterwards the link *NVIDIA’s license* |
-| Settings, the credit | *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0.* | *Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License.* Then *Chord uses converted copies.* |
+| Settings → About, the credit | *Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0.* | *Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License.* Then *Chord uses converted copies.* |
 | `LICENSES/THIRD-PARTY-NOTICES.md` | *Speech models, from Hugging Face* | The same |
 
-**One wording for NVIDIA's (decided 2026-12-03):** *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*, the agreement's own sentence, in Settings. **The card doesn't have it:** it was decided for both, and the card as built has the acceptance and the link alone.
+**One wording for NVIDIA's (decided 2026-12-03):** *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*, the agreement's own sentence, on the card and in Settings → About.
 
 One thing still open:
 

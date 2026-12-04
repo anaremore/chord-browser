@@ -912,7 +912,7 @@ A page's own `alert`, `confirm` and `prompt` (#240; the owner, 2026-12-03). The 
 
 S21 (#695; the owner's yes to the mock on 2026-12-02, and to words as you talk and the two ways on 2026-12-03). What you say goes into the assistant's message box, written down on this computer. Nothing is sent until you send it. In every build from 0.19.0 on (`DICTATION_RELEASED`). A server of your own and a cloud service are later slices, and nothing on screen offers them before they're built.
 
-**The button.** A microphone beside Send (or Stop), whether the box is empty or not. Tooltip *Dictate (hold Ctrl+Shift+D)* (⌃⇧D on macOS), accessible name *Dictate*. It's there from the start, unless Settings' **Dictate messages** is off. With no speech model yet, a press opens the first-use card. Private windows have no assistant, so no microphone.
+**The button.** A microphone beside Send (or Stop), whether the box is empty or not. Tooltip *Dictate. Click, or hold Ctrl+Shift+D.* (⌃⇧D on macOS), accessible name *Dictate*. Settings' *Keyboard shortcuts* lists the keys under **Message box**, where they can't be changed. It's there from the start, unless Settings' **Dictate messages** is off. With no speech model yet, a press opens the first-use card. Where the panel has just changed, a press counts after half a second only (`renderer/shared/still.ts`), so nothing is pressed that has just come under your hand. The microphone's counts at once if it was in sight in the same place before the change: you may have waited for it. Private windows have no assistant, so no microphone.
 
 **Held or tapped.** With the keyboard in the message box, hold Ctrl+Shift+D (⌃⇧D) and talk: letting go is done. A tap (under 0.3 s) leaves it listening, and another tap is done. The keys go by their place on the keyboard (the D key). Letting go of any one of them is letting go, and so is the box or the window losing the keyboard while they're held. A press of the button starts it as it goes down. Main takes a start only within a second of a press of yours in that window, which it hears itself; if it didn't hear one (a screen reader's press can send none), the line under the box says so and names the shortcut.
 
@@ -921,11 +921,13 @@ S21 (#695; the owner's yes to the mock on 2026-12-02, and to words as you talk a
 | State | The row |
 |---|---|
 | Asking the system | a spinner, *Opening the microphone…*, ✕ |
-| Listening | a dot in `danger`, *Listening*, 17 bars in `accent` that move with your voice, the time (*0:07*), ✕ and ✓ |
+| Listening | a dot in `danger`, *Listening*, 17 bars in `accent` that move with your voice, the time (*0:07*; *1:36 of 2:00* in the last half minute), ✕ and ✓ |
 | Writing it down | a spinner, *Writing it down…*, ✕ |
 
 - ✕ is *Cancel dictation* (tooltip *Cancel (Esc)*). ✓, the accent circle where Send sits, is *Done dictating* (*Done (Enter, or let go of the keys)*).
 - It stops by itself after two minutes, and says *Stops by itself in 10 seconds.* under the box before it does.
+- With words as you talk, *Words come in a moment.* is under the box until the model is loaded: the first seconds, and again after a minute without dictating.
+- Once writing it down has taken eight seconds: *This takes longer than usual. What you said is still here.*
 - Where there's little room, what's typed gives way: ✕ and ✓ are always whole. In a box you made taller, it stays as tall.
 - The spinner stands still with reduced motion. The bars have no motion of their own: they change as the loudness does, ten times a second. In forced colors the dot and bars are `CanvasText`.
 
@@ -943,7 +945,8 @@ S21 (#695; the owner's yes to the mock on 2026-12-02, and to words as you talk a
 | Ctrl+. / ⌘. | Done: the microphone closes at once, and what was heard is written down |
 | Another chat, a new one, the panel or its window closed | The same, and the words are that chat's unsent text (below) |
 | Chord quits, or dictation or the assistant is turned off | Over. Words already in the box stay, and nothing more is written down |
-| The window loses the keyboard, the computer locks or sleeps, the microphone is unplugged or muted | The microphone closes, and what was heard is written down |
+| The window loses the keyboard | The microphone closes, and what was heard is written down. Then *Stopped when you left this window.* is under the box, till you type, press Esc or dictate again |
+| The computer locks or sleeps, the microphone is unplugged or muted | The microphone closes, and what was heard is written down |
 | Two minutes | Done |
 
 - While it's on, Enter and Esc are dictation's first, whatever else is waiting: they never answer a card in the chat or stop a reply. Held down, they count once.
@@ -952,7 +955,7 @@ S21 (#695; the owner's yes to the mock on 2026-12-02, and to words as you talk a
 
 **When its box goes first** (#861). What you said is thrown away only if you say so, with ✕ or Esc. If you close the panel or its window, or open another chat, what's still to come goes at the end of that chat's unsent text, after anything you've typed since, whether you're back by then or not. You can dictate in another chat meanwhile. If it can't be written down it's tried once more by itself, and then a toast says so: *Chord couldn’t write down all you said.* or *There wasn’t enough free memory to write down all you said.* If another model is the one you use by then, it writes only what the box didn't have; a word right at that moment can be missing. If the window itself goes (it crashes, or is closed) with words on their way to its box, they're written too: the box says what it has saved. Not in the instant after Done, Esc or New chat: then the last words can go with the window, or what you cancelled can stay. The first toast also comes if the chat's text has no room for all of it, by what's saved by then: what you typed in the last 0.4 seconds isn't in that, and if it makes the text too long its end is cut with no toast.
 
-**Words offered after.** The engine writes a word or two for some noise with nobody talking. A small speech detector listens too, and words with no speech behind them stay out of the box. One line under it, with a microphone icon: *Left out: “No.”*, or *Maybe heard: “Yeah.”* when that's all there was, and **Put it in**. At most 60 characters show, then …. They're kept two minutes, and go with Esc, typing, sending, a new dictation, another chat, the window, sleep and quitting. A screen reader hears the line and *Put it in?* when it's quiet.
+**Words offered after.** The engine writes a word or two for some noise with nobody talking. A small speech detector listens too, and words with no speech behind them stay out of the box. One line under it, with a microphone icon: *Not sure you said: “No.”*, or *Maybe heard: “Yeah.”* when that's all there was, and **Put it in**. At most 60 characters show, then …. They're kept two minutes, and go with Esc, typing, sending, a new dictation, another chat, the window, sleep and quitting. A screen reader hears the line and *Put it in?* when it's quiet.
 
 **When it can't.** One line under the box with a warning sign, announced at once, and the way out. What you'd typed stays. The first Esc closes it; typing or sending does too.
 
@@ -961,8 +964,8 @@ S21 (#695; the owner's yes to the mock on 2026-12-02, and to words as you talk a
 | The system refuses the microphone | *Chord can’t use your microphone.* and *macOS is set not to let it.* or *Windows is set not to let it.* | **Open Settings** (the system's own); on Linux, **Try again** |
 | No microphone | *No microphone found.* | **Try again** |
 | Nothing heard | *Nothing heard. Is the right microphone on?* | **Try again** |
-| It couldn't be written down | *Chord couldn’t write that down.* | **Try again** |
-| Too little free memory | *There isn’t enough free memory to write that down. Close something, then try again.* | **Try again** |
+| It couldn't be written down | *Chord couldn’t write that down. What you said is still here.* | **Try again** |
+| Too little free memory | *There isn’t enough free memory to write that down. What you said is still here: close something, then try again.* | **Try again** |
 | Another window is dictating | *You’re already dictating in another window.* | |
 | Main didn't hear the press | *That didn’t start it. Hold Ctrl+Shift+D in the message box instead.* | |
 
@@ -974,8 +977,8 @@ S21 (#695; the owner's yes to the mock on 2026-12-02, and to words as you talk a
 
 **The first time.** The first press opens a card in the panel, *Talk instead of typing*, for the model that suits this computer:
 
-- Words as you talk: *Your words show as you talk, in English. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 660 MB download from Hugging Face, once. While you dictate it takes about 1 GB of memory.* · *The model is made by NVIDIA. By downloading it you accept NVIDIA’s license.* (the last two words a link)
-- Writes when you stop: *Your words are written down when you stop talking, in English and 24 other European languages. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 670 MB download from Hugging Face, once. While you dictate it takes about 1.2 GB of memory.*
+- Words as you talk: *Your words show as you talk, in English. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 660 MB download from Hugging Face, once. While you dictate it takes about 1 GB of memory, and 1.6 GB for a moment as it starts.* · *By downloading it you accept NVIDIA’s license.* (the last two words a link), and under it, small, the license's own sentence: *Licensed by NVIDIA Corporation under the NVIDIA Open Model License*
+- Writes when you stop: *Your words are written down when you stop talking, in English, German, French, Spanish and 21 more European languages. It all happens on this computer: your voice never leaves it, and nothing is kept.* · *It needs a speech model first: a 670 MB download from Hugging Face, once. While you dictate it takes about 1.2 GB of memory, and 1.6 GB for a moment as it starts.*
 - **The system's first language** is one that neither model writes: *Neither of Chord’s speech models writes Japanese.*
 - **Other choices** (opens Settings at Dictation, with the keyboard on the chosen way) · **Not now** · **Download**. Nothing downloads before *Download*.
 
@@ -989,6 +992,8 @@ Then, in the same place:
 | The model was changed or damaged on disk | *The speech model was damaged, so Chord removed it.*, **Download again** |
 | Too little room on the disk | *There isn’t room for the speech model. It needs 2.0 GB.*, with how much it needs then, **Not now** (or **Remove it**) · **Try again** |
 
+**It has come:** the card goes, and in its place, over the box, is *You can talk now: click the microphone, or hold Ctrl+Shift+D.*, also if you'd closed the card. With the other model here already: *Chord uses the model you downloaded now.* The line goes as you type, with Esc, and as you dictate. It's over the box and not under it, so that the microphone stays where it is as you're about to press it. With no message box open in any window it's a toast: *You can talk to the assistant now: there’s a microphone in its message box.* or *Dictation uses the model you downloaded now.*
+
 - **With too little free memory** the first card says so too, *This computer doesn’t have enough free memory to dictate right now. It needs 1.6 GB.* *Download* still works, as that can pass.
 - **The keyboard stays in the message box** as the card opens; Tab, or the microphone once more, goes to it. No press in its first moment counts, nor a key held down. Esc closes it, and the download goes on; the microphone opens it again.
 
@@ -1000,14 +1005,14 @@ Then, in the same place:
 
 | Row | Says |
 |---|---|
-| **Shows words as you talk** | *English. Better where it’s noisy.* · *660 MB. Takes 1 GB of memory while you dictate.* |
-| **Writes when you stop** | *English and 24 other European languages. Better for long texts.* · *670 MB. Takes 1.2 GB of memory while you dictate.* |
+| **Shows words as you talk** | *English. Better where it’s noisy.* · *660 MB. Takes 1 GB of memory while you dictate, and 1.6 GB for a moment as it starts.* |
+| **Writes when you stop** | *English, German, French, Spanish and 21 more European languages. Better for long texts.* · *670 MB. Takes 1.2 GB of memory while you dictate, and 1.6 GB for a moment as it starts.* |
 
-Under them: *Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.* (NVIDIA's is the license's own sentence.) Above them a switch, **Dictate messages**, *A microphone in the message box. Hold ⌃⇧D to talk. Nothing is sent until you send it.* Each row has **Download** or **Remove**, and a download its progress and **Cancel**; before the first model's download its row adds *By downloading it you accept NVIDIA’s license.*, and afterwards it keeps a link, *NVIDIA’s license*. While you dictate, in any window, **Remove** is off, with *You're dictating.* beside it. **Remove** asks in its row, with the keyboard on **Keep it**: *Remove it? Getting it back is a 660 MB download.*, **Keep it** · **Remove it**. Once it's gone, the other way is chosen, if its model is here. While the other model downloads, or you've chosen it and it isn't here, the one you have goes on working, and the other's row says *Used once it’s downloaded. Until then the other one is.*; once it's here it's the one used. Which one you chose stays on this computer: it isn't synced or exported.
+In *About*, a row: *Nemotron Speech Streaming 0.6b: Licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet TDT 0.6b v3 by NVIDIA, CC BY 4.0. Chord uses converted copies.* (NVIDIA's is the license's own sentence.) Above them a switch, **Dictate messages**, *A microphone in the message box, for up to two minutes at a time. Click it, or use ⌃⇧D: hold it to talk, or tap it to start and stop. Nothing is sent until you send it.* Each row has **Download** or **Remove**, and a download its progress and **Cancel**; before the first model's download its row adds *By downloading it you accept NVIDIA’s license.*, and afterwards it keeps a link, *NVIDIA’s license*. While you dictate, in any window, **Remove** is off, with *You're dictating.* beside it. **Remove** asks in its row, with the keyboard on **Keep it**: *Remove it? Getting it back is a 660 MB download.*, **Keep it** · **Remove it**. Once it's gone, the other way is chosen, if its model is here. While the other model downloads, or you've chosen it and it isn't here, the one you have goes on working, and the other's row says *Used once it’s downloaded. Until then the other one is.*; once it's here it's the one used. Which one you chose stays on this computer: it isn't synced or exported.
 
-Between the two rows and that line, in a card of its own, a switch, on by default: **Tidy up what I say**, *In English: leaves out “um” and “uh”, and writes prices, percentages and web addresses as you’d type them.* It's read as a dictation starts. It's synced and exported with your other settings, as it isn't about the computer.
+Under the two rows, in a card of its own, a switch, on by default: **Tidy up what I say**, *In English: leaves out “um” and “uh”, and writes prices, percentages and web addresses as you’d type them.* It's read as a dictation starts. It's synced and exported with your other settings, as it isn't about the computer.
 
-**Accessibility.** Screen readers hear *Listening*, *Writing it down*, *Done* and *Stops by itself in 10 seconds.* through the shell's live region. Problem lines are alerts. The box keeps the keyboard throughout. Not tried yet with VoiceOver or Narrator ([docs/testing/dictation.md](docs/testing/dictation.md)).
+**Accessibility.** Screen readers hear *Listening* (with *Words come in a moment.* when they do), *Writing it down*, that it takes longer than usual, *Done*, *Stops by itself in 10 seconds.* and *You can talk now.* through the shell's live region. Problem lines are alerts. The box keeps the keyboard throughout. Not tried yet with VoiceOver or Narrator ([docs/testing/dictation.md](docs/testing/dictation.md)).
 
 ## 8. Key flows
 
