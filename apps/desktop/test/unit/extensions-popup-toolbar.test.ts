@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FakeContents, FakeView } from './fake-view';
 
-vi.mock('electron', async () => ({ WebContentsView: (await import('./fake-view')).FakeView, webContents: { getFocusedWebContents: () => null } }));
+vi.mock('electron', async () => ({ WebContentsView: (await import('./fake-view')).FakeView, webContents: { getFocusedWebContents: () => null }, BaseWindow: { getFocusedWindow: () => null } }));
 
 const { ExtensionPopup } = await import('../../src/main/extensions/popup');
 

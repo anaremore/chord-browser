@@ -7,6 +7,7 @@ const loads = vi.hoisted(() => [] as { refuse(): void }[]);
 vi.mock('electron', async () => {
   const { FakeView: View } = await import('./fake-view');
   return {
+    BaseWindow: { getFocusedWindow: () => null },
     webContents: { getFocusedWebContents: () => null },
     WebContentsView: class extends View {
       constructor(options?: ConstructorParameters<typeof View>[0]) {
@@ -244,5 +245,21 @@ describe('one whose process was ended before', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(next.popup.isClosed).toBe(true);
     expect(next.stillStuck).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['refused first', true],
+    ['said not to be free first', false],
+  ])('ended at this press, nothing after, and its page refused (%s): closed with the note either way', async (_order, refusedFirst) => {
+    const t = open();
+    t.end();
+    if (refusedFirst) loads[0]!.refuse();
+    else t.free(false);
+    await tick();
+    if (refusedFirst) t.free(false);
+    else loads[0]!.refuse();
+    await tick();
+    expect(t.popup.isClosed).toBe(true);
+    expect(t.stillStuck).toHaveBeenCalledOnce();
   });
 });

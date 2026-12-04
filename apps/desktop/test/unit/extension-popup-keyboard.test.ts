@@ -5,8 +5,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeContents, FakeView } from './fake-view';
 
-const focused = vi.hoisted(() => ({ now: null as unknown }));
-vi.mock('electron', async () => ({ WebContentsView: (await import('./fake-view')).FakeView, webContents: { getFocusedWebContents: () => focused.now } }));
+const focused = vi.hoisted(() => ({ now: null as unknown, window: null as unknown }));
+vi.mock('electron', async () => ({ WebContentsView: (await import('./fake-view')).FakeView, webContents: { getFocusedWebContents: () => focused.now }, BaseWindow: { getFocusedWindow: () => focused.window } }));
 
 const agents = vi.hoisted(() => ({ input: false }));
 vi.mock('../../src/main/control/input', () => ({ isAgentInput: () => agents.input }));
@@ -24,8 +24,10 @@ beforeEach(() => {
 /** A popup whose button was pressed in the sidebar, or by a shortcut in the page. */
 function open(from: 'sidebar' | 'page' = 'sidebar', { windowFocused = true } = {}) {
   focused.now = from === 'sidebar' ? shell.page : page;
+  const own = { isDestroyed: () => false, isFocused: () => focused.window === own };
+  focused.window = windowFocused ? own : null;
   const onClosed = vi.fn();
-  const host = { shell, showFloating: vi.fn(), releaseFloating: vi.fn(), window: { isDestroyed: () => false, isFocused: () => windowFocused }, frameBounds: { x: 0, y: 0, width: 800, height: 600, frameTop: 40 } };
+  const host = { shell, showFloating: vi.fn(), releaseFloating: vi.fn(), window: own, frameBounds: { x: 0, y: 0, width: 800, height: 600, frameTop: 40 } };
   const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), onClosed, freeIfStuck: async () => false, wasEnded: () => false, stillStuck: vi.fn() });
   const contents = (popup.view as unknown as FakeView).page;
   /** Its page says its size, and it's shown. */
@@ -68,11 +70,30 @@ describe('a popup that comes late', () => {
     expect(t.popup.isClosed).toBe(false);
   });
 
-  it('Chord isn’t the active app: it stays, as a shown one does', () => {
-    const t = open('sidebar', { windowFocused: false });
-    focused.now = page;
+  it('another app came in front meanwhile: shown, as a shown one stays, and the keyboard isn’t taken from it', () => {
+    const t = open();
+    focused.window = null;
+    focused.now = null;
     t.comes();
     expect(t.popup.isClosed).toBe(false);
+    expect(t.contents.focus).not.toHaveBeenCalled();
+  });
+
+  it('another of Chord’s windows came in front meanwhile: it never shows, and takes nothing', () => {
+    const t = open();
+    focused.window = { isFocused: () => true };
+    focused.now = new FakeContents();
+    t.comes();
+    expect(t.onClosed).toHaveBeenCalledWith('blur');
+    expect(t.contents.focus).not.toHaveBeenCalled();
+  });
+
+  it('asked for by a shortcut in the page, and the sidebar given the keyboard meanwhile (F6): it never shows', () => {
+    const t = open('page');
+    focused.now = shell.page;
+    t.comes();
+    expect(t.onClosed).toHaveBeenCalledWith('blur');
+    expect(t.contents.focus).not.toHaveBeenCalled();
   });
 
   it('hears no press once it’s shown or closed: its own losing the keyboard says it then', () => {
