@@ -13,9 +13,12 @@ export const PRESS_MS = 1000;
 
 export class Presses {
   private readonly last = new WeakMap<WebContents, number>();
+  private readonly watched = new WeakSet<WebContents>();
 
-  /** A shell's keys and clicks, from now on. */
+  /** A shell's keys and clicks, from now on; Settings' too, where a speech model is fetched. */
   watch(shell: WebContents): void {
+    if (this.watched.has(shell)) return;
+    this.watched.add(shell);
     shell.on('before-input-event', (_event, input) => {
       // Held down, it repeats: that's still the first press.
       if (input.type === 'keyDown' && !input.isAutoRepeat && !isAgentInput(shell)) this.last.set(shell, Date.now());

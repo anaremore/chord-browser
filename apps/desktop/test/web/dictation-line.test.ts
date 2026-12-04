@@ -7,9 +7,10 @@ const failed = (why: Extract<Shown, { is: 'failed' }>['why'], kept = false, left
 it.each<[Shown, Platform, string | null, string | null]>([
   [{ is: 'off' }, 'win32', null, null],
   [{ is: 'asking' }, 'win32', null, null],
-  [{ is: 'working' }, 'win32', null, null],
-  [{ is: 'listening', soon: false }, 'win32', null, null],
-  [{ is: 'listening', soon: true }, 'win32', 'Stops by itself in 10 seconds.', null],
+  [{ is: 'working', slow: false }, 'win32', null, null],
+  [{ is: 'listening', soon: false, slow: false }, 'win32', null, null],
+  [{ is: 'listening', soon: true, slow: true }, 'win32', 'Stops by itself in 10 seconds.', null],
+  ...[{ is: 'listening', soon: false, slow: true }, { is: 'working', slow: true }, { is: 'slow' }].map((shown): [Shown, Platform, string, string] => [shown as Shown, 'linux', 'This computer is too slow to show words as you talk.', 'Write when I stop instead: after']),
   [{ is: 'busy' }, 'win32', 'You’re already dictating in another window.', null],
   [{ is: 'unheard' }, 'win32', 'That didn’t start it. Hold Ctrl+Shift+D in the message box instead.', null],
   [failed('refused'), 'win32', 'Chord can’t use your microphone. Windows is set not to let it.', 'Open Settings: settings'],
@@ -27,5 +28,5 @@ it.each<[Shown, Platform, string | null, string | null]>([
 ])('%j on %s: %s', (shown, platform, text, button) => {
   const line = lineFor(shown, platform);
   expect([line?.text ?? null, line?.button ? `${line.button.label}: ${line.button.says}` : null]).toEqual([text, button]);
-  if (line) expect(line.kind).toBe(shown.is === 'listening' ? 'soon' : shown.is === 'failed' && shown.left ? 'maybe' : 'problem');
+  if (line) expect(line.kind).toBe(shown.is === 'listening' && shown.soon ? 'soon' : shown.is === 'failed' && shown.left ? 'maybe' : 'problem');
 });

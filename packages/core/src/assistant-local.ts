@@ -83,6 +83,10 @@ export function localInstructions({ readsPages, tools }: { readsPages: boolean; 
   ].join('\n');
 }
 
+/** Where to get Ollama, and a model for it. */
+export const OLLAMA_DOWNLOAD = 'https://ollama.com/download';
+export const OLLAMA_MODELS = 'https://ollama.com/library';
+
 /**
  * What can go wrong with a local model, wherever one is turned on or first used: Settings, Setup's list and the notice
  * over a chat. Said each time in the same words; never that a page with no note over the answer is a safe one.
@@ -140,8 +144,22 @@ const TABS =
 /** Whether the user's own words ask about their tabs: what lets a local model list them after it has read a page. */
 export const asksAboutTabs = (text: string): boolean => TABS.test(ownWords(text));
 
-/** The tabs a message says are attached, from the label Chord put at its end (userTurnText). */
-export function attachedRefs(text: string): string[] {
-  const label = /\n\nAttached: ([^\n]+)$/.exec(text)?.[1];
-  return label ? [...label.matchAll(/(?:^|, )tab (t\d{1,4}) · /g)].map((m) => m[1]!) : [];
+/** The tabs a message says are attached, from the label Chord put at its end (userTurnText): *tab t1 · example.com*. */
+function attachedLabels(text: string): { ref: string; label: string; site: string }[] {
+  return (/\n\nAttached: ([^\n]+)$/.exec(text)?.[1] ?? '').split(', ').flatMap((label) => {
+    const [, ref, site] = /^tab (t\d{1,4}) · (.+)$/.exec(label) ?? [];
+    return ref && site ? [{ ref, label, site }] : [];
+  });
+}
+
+export const attachedRefs = (text: string): string[] => attachedLabels(text).map((a) => a.ref);
+
+/**
+ * The attached tab a model means by an id that isn't quite one: a part of its label, or all of it (*tab t1*, *t1 · page*).
+ * Some write that now and then, and when it's refused they say that they can't read the page. Null for anything else, so
+ * only a tab that's attached to this message can come of it, and only by what Chord itself called it.
+ */
+export function attachedRef(id: string, message: string): string | null {
+  const said = id.replace(/^[\s"'`[(]+|[\s"'`\])]+$/g, '').replace(/\s+/g, ' ').toLowerCase();
+  return attachedLabels(message).find(({ ref, label, site }) => [ref, `tab ${ref}`, `${ref} · ${site}`, label].some((name) => name.toLowerCase() === said))?.ref ?? null;
 }

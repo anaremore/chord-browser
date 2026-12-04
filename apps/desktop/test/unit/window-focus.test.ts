@@ -688,6 +688,17 @@ describe('the last push (#245, Opus’s round 3)', () => {
   });
 });
 
+describe('a view of Chord’s that loads out of sight (#848)', () => {
+  it('never takes the keyboard with it: the command bar, the popover, the menu under a field, the preview; the shell, first on screen, may', () => {
+    const { w, popover, shell } = newWindow();
+    const takes = (view: unknown) => (view as FakeView).options?.webPreferences?.['focusOnNavigation'];
+    w.ensureMenuView();
+    const menu = (w as unknown as { menuView: FakeView }).menuView;
+    expect([popover, w.overlay, w.preview, menu].map(takes)).toEqual([false, false, false, false]);
+    expect(takes(shell)).toBe(true);
+  });
+});
+
 describe('a split with a pane that has no page (#609 r1, B2: a sandboxed popup’s tab, Chord’s frame in its place)', () => {
   it('each page keeps its own place; the empty one is left for the shell, for 2 and 3 panes', () => {
     for (const count of [2, 3]) {

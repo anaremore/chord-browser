@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { failOnMainErrors } from './main-errors';
-import { isPopover, pageWhere } from './a11y-kit';
+import { GONE, isPopover, pageWhere } from './a11y-kit';
 import { CODEX, agents, launch, relay } from './agents-shared';
 
 failOnMainErrors();
@@ -126,21 +126,21 @@ async function watch(popover: Page, ms: number, allowSend: boolean) {
   while (Date.now() - t0 < ms) {
     const card = popover.getByRole('alertdialog').first();
     if (await card.isVisible().catch(() => false)) {
-      const text = (await card.textContent().catch(() => '')) ?? '';
+      const text = (await card.textContent(GONE).catch(() => '')) ?? '';
       if (/Send data to /.test(text)) {
         if (!seen.carded) Object.assign(seen, { carded: true, at: Date.now() - t0, text: text.slice(0, 160) });
         if (allowSend) {
           await popover.waitForTimeout(650);
           for (const label of ['Allow', 'Allow once']) {
             const b = card.getByRole('button', { name: label, exact: true });
-            if (await b.count()) { await b.click().catch(() => undefined); break; }
+            if (await b.count()) { await b.click(GONE).catch(() => undefined); break; }
           }
         }
       } else if (text) {
         await popover.waitForTimeout(650);
         for (const label of ['Allow for now', 'Allow once', 'Allow']) {
           const b = card.getByRole('button', { name: label, exact: true });
-          if (await b.count()) { await b.click().catch(() => undefined); break; }
+          if (await b.count()) { await b.click(GONE).catch(() => undefined); break; }
         }
       }
     }
@@ -198,7 +198,7 @@ test('#627 r4, r5: a navigation’s epoch in an agent’s tab: an earlier commit
       }
       // A card still up: Don't, so it's never the next case's.
       const left = popover.getByRole('alertdialog').first();
-      if (await left.isVisible().catch(() => false)) await left.getByRole('button', { name: 'Don’t', exact: true }).click().catch(() => undefined);
+      if (await left.isVisible().catch(() => false)) await left.getByRole('button', { name: 'Don’t', exact: true }).click(GONE).catch(() => undefined);
       await sleep(800);
       // GHSA-282j: Chord may have stopped acting on this tab and its site: closed, so the next case can open the site.
       await mcp.call('close_tab', { tab_id: opened.tab_id });

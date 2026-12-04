@@ -29,6 +29,12 @@ export const isShell = (url: string) => url.startsWith('chord://shell') || url.i
 export const isOverlay = (url: string) => url.startsWith('chord://overlay') || url.includes('/overlay/index.html');
 export const isPopover = (url: string) => url.startsWith('chord://popover') || url.includes('/popover/index.html');
 export const isPreview = (url: string) => url.startsWith('chord://preview') || url.includes('/preview/index.html');
+/**
+ * For something that may be gone as it's pressed or read, a card that was answered or went with its page: how long it's waited for. Without this it's 30 s
+ * each time before a `.catch` goes on, in an Electron window, which was more than half of one spec (#831).
+ */
+export const GONE = { timeout: 2000 } as const;
+
 export const isSettings = (url: string) => url.startsWith('chord://settings') || url.includes('/settings/index.html');
 export const isArchive = (url: string) => url.startsWith('chord://archive') || url.includes('/archive/index.html');
 export const isMini = (url: string) => url.startsWith('chord://mini') || url.includes('/mini/index.html');
@@ -146,6 +152,15 @@ export async function turnOnSidebarPeek(app: ElectronApplication, shell: Page): 
     .poll(() => shell.evaluate(async () => ((await (window as unknown as ChordGlobal).chord.state.snapshot()).state as { settings?: { sidebarPeek?: boolean } }).settings?.sidebarPeek))
     .toBe(true);
   await closeSettings(app);
+}
+
+/**
+ * Headless Weston (CI's Wayland) never says that a window has the keyboard (#340), though the page in it does. For what looks at both: once the
+ * shell is there, its windows say so. (Earlier there may be no window yet.)
+ */
+export async function windowsHaveKeys(app: ElectronApplication): Promise<void> {
+  if (process.env['XDG_SESSION_TYPE'] !== 'wayland') return;
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().forEach((w) => void (w.isFocused = () => true)));
 }
 
 /** Close the Settings window, so the browser window is the only one again. */

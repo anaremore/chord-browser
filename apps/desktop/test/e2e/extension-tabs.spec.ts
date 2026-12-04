@@ -212,6 +212,9 @@ test('extensions: an icon, a load that fails and a page that crashes', async () 
     await page.goto(at('other.test', '/clicked'));
     const dead = at('www.have.test', '/dead');
     await page.goto(dead).catch(() => undefined);
+    // `goto` is back as the address fails, and its error page comes after: until then the tab is the last site's, and that page closes a popup.
+    await expect.poll(() => page.url()).toBe('chrome-error://chromewebdata/');
+    await expect.poll(() => app.evaluate(({ webContents }, url) => webContents.getAllWebContents().some((c) => c.getURL() === url && !c.isLoading()), dead)).toBe(true);
     await ask('One Site', async (popup) => {
       const tab = await active(popup);
       expect(tab.url).toBe(dead);

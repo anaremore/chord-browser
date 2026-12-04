@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type Page } from '@playwright/test';
-import { dispatch, tabIdByTitle, where } from './a11y-kit';
+import { GONE, dispatch, tabIdByTitle, where } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -117,7 +117,7 @@ test('a frame of another site removed while its POST is held: nothing sent, a ke
       let carded = false;
       for (let t = 0; t < 120 && !carded && (then !== null || turns() <= before); t++) {
         const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
-        if (await site.isVisible().catch(() => false)) { await shell.waitForTimeout(700); await site.click().catch(() => undefined); }
+        if (await site.isVisible().catch(() => false)) { await shell.waitForTimeout(700); await site.click(GONE).catch(() => undefined); }
         if (await panel.getByRole('group', { name: /^Send data to / }).last().isVisible().catch(() => false)) carded = true;
         await shell.waitForTimeout(250);
       }
@@ -129,7 +129,9 @@ test('a frame of another site removed while its POST is held: nothing sent, a ke
         expect(carded, what).toBe(true);
         expect(reached, what).toEqual([]);
       }
-      await panel.getByRole('group', { name: /^Send data to / }).last().getByRole('button', { name: 'Don’t', exact: true }).click().catch(() => undefined);
+      // (In most of these it went with the frame.)
+      const left = panel.getByRole('group', { name: /^Send data to / }).last().getByRole('button', { name: 'Don’t', exact: true });
+      if (await left.isVisible()) await left.click({ timeout: 10_000 }).catch(() => undefined);
       await expect.poll(turns, { timeout: 30000 }).toBeGreaterThan(before);
       await shell.waitForTimeout(7500);
     }
@@ -147,7 +149,7 @@ test('a frame of another site removed while its POST is held: nothing sent, a ke
       let carded = false;
       for (let t = 0; t < 60; t++) {
         const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
-        if (await site.isVisible().catch(() => false)) { await shell.waitForTimeout(700); await site.click().catch(() => undefined); }
+        if (await site.isVisible().catch(() => false)) { await shell.waitForTimeout(700); await site.click(GONE).catch(() => undefined); }
         if (await panel.getByRole('group', { name: /^Send data to / }).last().isVisible().catch(() => false)) carded = true;
         await shell.waitForTimeout(250);
       }

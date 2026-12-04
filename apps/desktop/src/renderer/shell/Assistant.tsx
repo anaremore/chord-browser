@@ -23,6 +23,8 @@ import {
   ASSISTANT_SCOPE_SHORT,
   ASSISTANT_SCOPES,
   LOCAL_WARNING,
+  OLLAMA_DOWNLOAD,
+  OLLAMA_MODELS,
   modelSize,
   runsHere,
   fieldCount,
@@ -47,7 +49,7 @@ import {
 import type { AssistantAction, AssistantProviderInfo, AssistantView, SystemInfo } from '@chord/ipc';
 import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, ChevronRight, Copy, Download, Ellipsis, Pencil, RotateCcw, Square, TriangleAlert, X } from 'lucide-react';
 import { motion, useIsPresent, type Transition } from 'motion/react';
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { durations } from '@chord/tokens';
 import { useMenu } from '../shared/a11y';
 import { AssistantIcon } from '../shared/icons';
@@ -55,8 +57,11 @@ import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
 import { BoxEdge, useBoxShare } from './BoxEdge';
-import { DictateButton, DictationLive, DictationLine, useDictation } from './Dictate';
+import { DictationCard } from './DictationCard';
+import { DictateButton, DictationLive, DictationLine, LiveText, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
+import { readingName } from '../shared/site';
+import { INLINE, replyBlocks, type Block } from './reply-blocks';
 
 const act = (action: AssistantAction) => void api.assistant.act(action);
 const ICON = { size: 15, strokeWidth: 1.75 } as const;
@@ -104,14 +109,24 @@ interface Marks {
   makeImage(): ReactNode;
 }
 
-function Inline({ text, onLink, marks }: { text: string; onLink(url: string): void; marks: Marks }) {
+/** `quoting`: the words are in a quotation. */
+function Inline({ text, onLink, marks, quoting }: { text: string; onLink(url: string): void; marks: Marks; quoting: boolean }) {
   const parts: ReactNode[] = [];
-  const pattern = /\[\[(t\d{1,4}):"([^"\]\n]{1,300})"\]\]|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|!?\[([^\]\n]{0,200})\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|(?<![\w./-])((?:[Tt]ab )?(t\d{1,3}))(?![\w-]|\.\w)|(\[\[make-image\]\])/g;
   let last = 0;
-  for (const m of text.matchAll(pattern)) {
+  for (const m of text.matchAll(INLINE)) {
     if (m.index > last) parts.push(text.slice(last, m.index));
     const key = `${m.index}`;
-    if (m[1]) parts.push(<Fragment key={key}>{marks.cite(m[1], m[2]!, citationIsQuoted(text.slice(0, m.index)))}</Fragment>);
+    if (m[1]) parts.push(<Fragment key={key}>{marks.cite(m[1], m[2]!, citationIsQuoted(text.slice(0, m.index), quoting))}</Fragment>);
+    else if (m[12])
+      parts.push(
+        m[14] === '***' ? (
+          <strong key={key}>
+            <em>{m[13]}</em>
+          </strong>
+        ) : (
+          m[12]
+        ),
+      );
     else if (m[10]) parts.push(<Fragment key={key}>{marks.tab(m[10], m[9]!)}</Fragment>);
     else if (m[11]) parts.push(<Fragment key={key}>{marks.makeImage()}</Fragment>);
     else if (m[3]) parts.push(<code key={key}>{m[3].slice(1, -1)}</code>);
@@ -133,63 +148,106 @@ function Inline({ text, onLink, marks }: { text: string; onLink(url: string): vo
   return <>{parts}</>;
 }
 
-function Markdown({ text, onLink, marks }: { text: string; onLink(url: string): void; marks: Marks }) {
-  const blocks: ReactNode[] = [];
-  const lines = text.split('\n');
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    if (line.startsWith('```')) {
-      const code: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i]!.startsWith('```')) code.push(lines[i++]!);
-      i++;
-      blocks.push(<pre key={i}>{code.join('\n')}</pre>);
-      continue;
-    }
-    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
-    if (heading) {
-      blocks.push(
-        <p key={i} className={styles.heading}>
-          <Inline text={heading[2]!} onLink={onLink} marks={marks} />
-        </p>,
-      );
-      i++;
-      continue;
-    }
-    if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
-      const ordered = /^\s*\d+\./.test(line);
-      const items: string[] = [];
-      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i]!)) items.push(lines[i++]!.replace(/^\s*([-*]|\d+\.)\s+/, ''));
-      const List = ordered ? 'ol' : 'ul';
-      blocks.push(
-        <List key={i}>
-          {items.map((item, n) => (
-            <li key={n}>
-              <Inline text={item} onLink={onLink} marks={marks} />
-            </li>
-          ))}
-        </List>,
-      );
-      continue;
-    }
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
-    const para: string[] = [];
-    while (i < lines.length && lines[i]!.trim() && !lines[i]!.startsWith('```') && !/^(#{1,4})\s/.test(lines[i]!) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i]!)) para.push(lines[i++]!);
-    blocks.push(
-      <p key={i}>
-        <Inline text={para.join('\n')} onLink={onLink} marks={marks} />
-      </p>,
-    );
-  }
-  return <>{blocks}</>;
+/** A table in an answer. One wider than the panel scrolls sideways by itself, takes the keyboard, and is named for it. */
+function AnswerTable({ columns, children }: { columns: number; children: ReactNode }) {
+  const own = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const el = own.current;
+    if (!el) return;
+    const look = () => setScrolls(el.scrollWidth > el.clientWidth);
+    look();
+    // The panel's width changes, and the table's own as it's written. (A page with nothing to watch with looks once.)
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(look);
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    return () => observer.disconnect();
+  }, []);
+  const named = { tabIndex: 0, role: 'group', 'aria-label': `Table, ${columns} ${columns === 1 ? 'column' : 'columns'}, scrolls sideways` };
+  return (
+    <div ref={own} className={styles.table} {...(scrolls ? named : {})}>
+      <table>{children}</table>
+    </div>
+  );
+}
+
+/** A reply's blocks (reply-blocks.ts), each in Chord's own elements. */
+function Blocks({ blocks, onLink, marks, quoting = false }: { blocks: readonly Block[]; onLink(url: string): void; marks: Marks; quoting?: boolean }) {
+  const inline = (text: string) => <Inline text={text} onLink={onLink} marks={marks} quoting={quoting} />;
+  return (
+    <>
+      {blocks.map((block, n) => {
+        if (block.is === 'code') return <pre key={n}>{block.text}</pre>;
+        if (block.is === 'divider') return <hr key={n} />;
+        if (block.is === 'quote')
+          return (
+            <blockquote key={n}>
+              <Blocks blocks={block.blocks} onLink={onLink} marks={marks} quoting />
+            </blockquote>
+          );
+        if (block.is === 'table')
+          return (
+            <AnswerTable key={n} columns={block.head.length}>
+              <thead>
+                <tr>
+                  {block.head.map((cell, c) => (
+                    <th key={c} scope="col" data-align={block.align[c]}>
+                      {inline(cell)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, r) => (
+                  <tr key={r}>
+                    {row.map((cell, c) => (
+                      <td key={c} data-align={block.align[c]}>
+                        {inline(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </AnswerTable>
+          );
+        if (block.is === 'list') {
+          const points = block.items.map(({ mark, blocks: own }, m) => {
+            const [first] = own;
+            const said = first?.is === 'text' ? first.text : null;
+            return (
+              // A number shows as it was written, whatever came before it.
+              <li key={m} {...(mark === null ? {} : { value: Number.parseInt(mark, 10), style: { listStyleType: `"${mark} "` } })}>
+                {said !== null && inline(said)}
+                <Blocks blocks={said === null ? own : own.slice(1)} onLink={onLink} marks={marks} quoting={quoting} />
+              </li>
+            );
+          });
+          const longest = block.items.reduce((most, { mark }) => Math.max(most, mark?.length ?? 0), 0);
+          if (longest === 0) return <ul key={n}>{points}</ul>;
+          return (
+            // Room for the longest, or the first digit of a year is outside the panel.
+            <ol key={n} style={{ paddingInlineStart: `max(var(--space-5), calc(${longest}ch + var(--space-2)))` }}>
+              {points}
+            </ol>
+          );
+        }
+        return (
+          <p key={n} className={block.is === 'heading' ? styles.heading : undefined}>
+            {inline(block.text)}
+          </p>
+        );
+      })}
+    </>
+  );
+}
+
+function Markdown({ text, writing, onLink, marks }: { text: string; writing: boolean; onLink(url: string): void; marks: Marks }) {
+  return <Blocks blocks={useMemo(() => replyBlocks(text, writing), [text, writing])} onLink={onLink} marks={marks} />;
 }
 
 /** A reply: Markdown with numbered citation pills, in the sentence where the assistant quoted a tab. */
-function Reply({ message, onLink, names, offerCodex, text: part, images: withImages = true }: { message: AssistantMessage; onLink(url: string): void; names: AssistantView['tabNames']; offerCodex: boolean; text?: string; images?: boolean }) {
+export function Reply({ message, onLink, names, offerCodex, text: part, images: withImages = true }: { message: AssistantMessage; onLink(url: string): void; names: AssistantView['tabNames']; offerCodex: boolean; text?: string; images?: boolean }) {
   const whole = message.body.role === 'assistant' ? message.body.text : '';
   // Citations are numbered from the whole reply, once, whichever update of it this shows (Claude's review of #190).
   const numbers = useMemo(() => {
@@ -198,7 +256,7 @@ function Reply({ message, onLink, names, offerCodex, text: part, images: withIma
     return map;
   }, [whole]);
   if (message.body.role !== 'assistant') return null;
-  // One update of a long turn (`part`), or the whole reply.
+  // One update of a long turn (`part`), or the whole reply. Only its last update is still being written, which has the images.
   const shown = part ?? message.body.text;
   const citations = message.body.citations;
   const cite: Marks['cite'] = (ref, quote, quoted) => {
@@ -248,7 +306,7 @@ function Reply({ message, onLink, names, offerCodex, text: part, images: withIma
   return (
     <div className={styles.reply}>
       {/* Once there's no offer, its mark goes with the line it took. */}
-      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} onLink={onLink} marks={{ cite, tab, makeImage }} />
+      <Markdown text={offerCodex ? shown : shown.replace(/\s*\[\[make-image\]\]/g, '')} writing={withImages && message.body.status === 'streaming'} onLink={onLink} marks={{ cite, tab, makeImage }} />
       {(images.length > 0 || making > 0) && (
         <div className={styles.madeImages}>
           {images.map((image) => (
@@ -864,7 +922,7 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
 
 /* ---------- Composer ---------- */
 
-function Composer({ view, provider, model, draftSeed, platform }: { view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number; thread: string }; platform: Platform }) {
+function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLink(url: string): void; view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number; thread: string }; platform: Platform }) {
   const [text, setText] = useState(view.draft);
   const [picking, setPicking] = useState(false);
   const picker = useMenu(picking, () => setPicking(false));
@@ -893,12 +951,6 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
   useEffect(() => {
     if (!present) save();
   }, [present]);
-  useEffect(() => {
-    // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
-    if (draftSeed.n === 0 || draftSeed.thread !== chat) return;
-    setText(draftSeed.text);
-    input.current?.focus();
-  }, [draftSeed]);
   const update = (value: string) => {
     setText(value);
     clearTimeout(draftTimer.current);
@@ -910,7 +962,20 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
     update(value);
     save();
   };
-  const dictating = useDictation(view.dictation, input, dictated);
+  // What's said is shown over the box and kept as it comes. What you'd typed just before is in it.
+  const keep = (value: string, threadId: string) => {
+    unsaved.current = { text: value, threadId };
+    save();
+  };
+  const dictating = useDictation({ has: view.dictation, input, chat, was: view.was, put: dictated, keep });
+  const leaveDictation = useEffectEvent(() => dictating.leave());
+  useEffect(() => {
+    // Another chat's text to edit (it was asked for before this one was shown) isn't this one's.
+    if (draftSeed.n === 0 || draftSeed.thread !== chat) return;
+    leaveDictation();
+    setText(draftSeed.text);
+    input.current?.focus();
+  }, [draftSeed]);
   const hasImages = view.pendingImages.length > 0;
   const send = () => {
     // An image alone is a question too.
@@ -966,6 +1031,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
           ))}
         </ul>
       )}
+      {dictating.asksForModel && <DictationCard go={dictating.toCard} close={dictating.closeCard} onLink={onLink} />}
       <div className={styles.chips}>
         {view.pendingImages.map((p, i) => (
           <span key={p.id} className={styles.imageChip}>
@@ -983,7 +1049,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
         ))}
         {view.attachments.map((a) => (
           <span key={a.nodeId} className={styles.chip} title={chipNote}>
-            <span className={styles.ellipsis}>{a.current ? `Reading ${host(a.url)}` : a.title}</span>
+            <span className={styles.ellipsis}>{a.current ? `Reading ${readingName(a)}` : a.title}</span>
             <button type="button" className={styles.chipX} aria-label={`Don't attach ${a.title}`} onClick={() => act({ do: 'detach', nodeId: a.nodeId })}>
               <X size={11} strokeWidth={2.25} />
             </button>
@@ -1009,7 +1075,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
           {view.attachable.filter((t) => !view.attachments.some((a) => a.nodeId === t.nodeId)).length === 0 && (
             <li role="none">
               <span role="menuitem" aria-disabled="true" tabIndex={-1} className={styles.muted}>
-                Every tab here is attached.
+                No other tabs to attach.
               </span>
             </li>
           )}
@@ -1035,6 +1101,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
         </ul>
       )}
       <div className={styles.inputRow} data-dictating={dictating.on || undefined}>
+        {dictating.live && <LiveText live={dictating.live} share={share} input={input} />}
         <textarea
           ref={input}
           className={styles.input}
@@ -1045,6 +1112,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
           aria-label="Message"
           readOnly={dictating.on}
           data-empty={!text || undefined}
+          data-behind={dictating.live !== null || undefined}
           onChange={(e) => {
             dictating.moveOn();
             update(e.target.value);
@@ -1109,20 +1177,19 @@ function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId
   const using = view.provider === 'ollama';
   const open = (url: string) => void api.state.dispatch({ t: 'tab.open', windowId, url });
   return (
-    <li className={styles.provider}>
+    <li className={styles.provider} data-note>
       <div className={styles.providerText}>
         <span className={styles.providerName}>{ASSISTANT_PROVIDER_NAMES.ollama}</span>
         <span className={styles.muted}>
           {!models ? 'Not running' : models.length === 0 ? 'Running, but it has no models yet' : `Running · ${models.length} model${models.length === 1 ? '' : 's'} on this computer`}
         </span>
-        <p className={styles.providerNote}>{LOCAL_WARNING}</p>
       </div>
       {!models ? (
-        <button type="button" className={styles.quiet} onClick={() => open('https://ollama.com/download')}>
+        <button type="button" className={styles.quiet} onClick={() => open(OLLAMA_DOWNLOAD)}>
           How to install
         </button>
       ) : models.length === 0 ? (
-        <button type="button" className={styles.quiet} onClick={() => open('https://ollama.com/library')}>
+        <button type="button" className={styles.quiet} onClick={() => open(OLLAMA_MODELS)}>
           Find a model
         </button>
       ) : (
@@ -1130,6 +1197,7 @@ function OllamaSetup({ view, windowId, models }: { view: AssistantView; windowId
           {using ? 'Using this' : 'Use this'}
         </button>
       )}
+      <p className={styles.providerNote}>{LOCAL_WARNING}</p>
     </li>
   );
 }
@@ -1335,6 +1403,7 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
       className={styles.panel}
       aria-label="Assistant"
       data-region="assistant"
+      data-still
       inert={!present}
       initial={OFF_RIGHT}
       animate={{ x: 0, transition: slide.enter }}
@@ -1620,7 +1689,7 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
               }}
             />
           )}
-          <Composer view={view} provider={provider} model={model} draftSeed={seed} platform={info.platform} />
+          <Composer onLink={openLink} view={view} provider={provider} model={model} draftSeed={seed} platform={info.platform} />
         </>
       )}
     </motion.aside>

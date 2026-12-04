@@ -2,6 +2,64 @@
 
 Newest first. Entries are only ever added, never rewritten. Each release's GitHub page links here.
 
+## 0.18.0 · preview · 2026-12-04
+
+- **Security.** Chord is now on Electron 45.6.1, with Chromium 156.0.8078.129, which fixes security issues in Chromium. Update soon.
+  - **Dangerous pages:** a page Safe Browsing says is dangerous is closed at once, with what it wrote or opened, and the warning stands with no page behind it. Before, one could stay behind the warning or get round it.
+  - **Agents' tabs:** an installed extension can't send an agent's tab to another page. Before, one could, with no permissions.
+  - **The assistant's tab:** while the assistant acts in your tab, what a window that tab can reach sends is held for your answer as the tab's own is. Before, a part of such a window could get round that.
+- **A page's messages are Chord's own.** When a page shows a message, asks you to confirm something or asks for a word of text, it's a card in your chord's colors, over that page alone. Before, it was the system's box over all of Chord, and pages that asked for text got an error.
+  - **It says who asks:** *example.com asks*, with the site's whole address. A part of the page from another site is named by its own site.
+  - **The rest of Chord goes on.** In a split only that pane is dimmed. A tab behind waits, with a dot on its row, until you look.
+  - **A page that keeps asking** can be told to stop: *Don’t let this page show more until it reloads*.
+  - **What the card can't tell you:** whether the site is honest. The first line is Chord's, and the words below it are the page's. A page can also draw a card of its own that looks like Chord's, inside the page, so a site's name alone is no proof.
+  - An extension's own popup or window still gets the system's box.
+- **Links that open an app work.** A link to Zoom, Slack or your mail app did nothing in Chord. Now Chord asks, *Open Zoom?*, says which site wants to, and opens it when you say so. With no app for it, Chord says that too.
+  - **Links that open a new tab,** as many mail links do, work the same way, and leave no empty tab. So does such an address you type yourself.
+  - **A page can't wear you down:** it gets one ask to start with, and one for each click or key of yours. After *Not now*, that app stays quiet on that page.
+  - **Mail links** can fill in who it's to, the subject and the text, and nothing else.
+  - **Not yet:** an *Always* choice, and links in Peek, in mini windows and in another site's part of a page. Links for remote access (`ssh`), phone calls, Office files and the system's own tools are never opened.
+- **Cards wait a moment before a click counts.** Every card over a page (permissions, sign-ins, sharing, the app links above) takes no clicks for half a second after one comes, goes or moves. A page could otherwise bring up *Allow* just as you click something else. Keys work as before.
+- **The assistant can use a model on your own computer.** If you have [Ollama](https://ollama.com), its chat models are there beside Claude Code and Codex. It reads the page you're on and drafts what you'll post, and what you ask stays on your computer. It's off until you turn it on, in Settings → Assistant or in the panel's setup.
+  - **It makes more mistakes** than Claude Code or Codex, and a page can get it to say something false. Check what it says before you rely on it or post it, even when Chord shows no warning.
+  - **Local means here.** Ollama can also pass a model on to its cloud or to another computer. Chord doesn't list those, and refuses them in a chat that has one.
+  - **A chat that stayed here stays here.** Pick Claude Code or Codex in it, and Chord starts a new chat, with nothing of the old one.
+  - **What it does:** it reads and writes back. It doesn't click, type, fill in forms or make Effects, and it doesn't link to where it found an answer.
+  - **Very long pages:** it can miss what's near the end of one, and say the page doesn't have it.
+  - **Going back to an older Chord:** if you go back to 0.17.1 or before after using a local model, Chord's window may stay blank. Update again to get it back. Your chats aren't lost.
+- **Chord fits at larger interface sizes.** At 125% and 150% (Settings → Appearance), and in small windows at any size:
+  - **Settings** opens at a size that fits, and its text and controls are no longer squeezed or cut off.
+  - **Cards, Peek, the command bar and the extensions list** stay inside the window. The command bar's results scroll, with the chosen one in view.
+  - **The smallest window is taller** at 125% and 150%, so the sidebar keeps room for your tabs. On a screen 1080 tall, a window snapped to a quarter of it is shorter than that.
+  - **A mini window's bar** keeps the site's name when its chord's name is long.
+- **The message box grows with what you write.** Wrapped lines count too, up to 40% of the panel. To make it taller, drag the line above it, or use ↑ and ↓ on that line. Double-click it to go back.
+- **Sites on your Never read list stay out of pictures.** When the assistant or an agent asks for a picture of a page that has a part from a listed site in it, there's no picture, and the chat says why. Before, that part was in it.
+  - A listed site that many pages embed means no pictures of those pages at all.
+  - Images and videos that the page itself shows from a listed site can still be in a picture.
+- **Never read sites sync one by one.** A site you put on the assistant's list on one computer is no longer dropped by a change on another.
+  - Update Chord on every computer before you turn sync on, or change its passphrase: an older one that joins with a Never read list of its own can lose it. Until every computer has 0.18, take sites off the list on one that has, and keep it under 500 sites: an older Chord reads no more. An older Chord can add sites, but not take them off for the others, and can bring one back that you took off while it hadn't synced.
+  - An address with a user name in it, and one written `*.example.com`, are now kept as the site they mean. Before, they matched nothing, or another name.
+- **Extensions:**
+  - **What they see of your tabs:** a tab's address, title and icon are only for an extension with the permission for tabs, or with access to that site, as in Chrome. Click the button of one that asks only for the tab you use it on, and it sees that tab's. Some extensions may show less than before.
+  - **Blocking rules work from the start and after updates.** An extension that only has blocking rules never blocked anything, and one whose rules changed in an update could stop blocking. The lists you've turned on or off yourself are kept.
+  - **Tabs that come back after a relaunch** have their extensions at once. Before, an extension's part in a page could be missing there until you reloaded it.
+  - **A link opened in the background stays there** with an extension installed. Before, it came to the front, and adding your first extension could take you to another tab.
+- **Dragging tabs:**
+  - **A tab goes where the pointer is.** Let go in the sidebar, it no longer lands in a split or in another chord because part of its row was over there.
+  - **With the sidebar hidden and peeking,** it stays while you drag a tab, and a tab you let go on it never ends up in a split with the page under it.
+  - **In a long list on a slow computer,** the list no longer slips a row after you let go.
+- **The assistant's answers show as they were meant.** Quotations, tables and dividing lines are drawn. Before, you saw the marks they're written with. Numbered lists keep their numbers.
+- **The assistant's chats:**
+  - **A chat's copy goes when you switch apps.** Claude Code and Codex keep a copy of each chat of theirs. Switching a chat from one to the other left the first one's behind for good, even after you deleted the chat. Now it's deleted at the switch. Copies left behind before this stay.
+  - **A chat you delete as it's answering** is gone for good.
+  - **After an import or its Undo,** the next message in an open chat is answered. Before, it could stay at *Working…*.
+  - **A message waiting its turn** keeps its own images.
+  - **What you type belongs to its chat,** also when you close the panel or open another chat right away.
+- **Fixes:**
+  - **Quitting** no longer hangs when a part of Chord is stuck. It takes a few seconds at most.
+  - **Answering a page's message** could close Chord, if the part of the page that asked was gone and the assistant or developer tools were in the tab.
+  - **A card that was done** could stay on screen when another card was up.
+
 ## 0.17.1 · security · 2026-12-03
 
 - **Security.** Extensions are held to the permissions they ask for, much as in Chrome. If you use extensions, update to 0.17.1. Details will follow in a security advisory.

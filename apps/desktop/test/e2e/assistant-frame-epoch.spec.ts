@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type Page } from '@playwright/test';
-import { dispatch, tabIdByTitle, where } from './a11y-kit';
+import { GONE, dispatch, tabIdByTitle, where } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -143,14 +143,15 @@ test('#627 r5: a form from a frame going because its parent frame, or the page, 
       // The site card answered; a Send data card never is: the form must never reach the third site either way.
       while (Date.now() - t0 < 9000) {
         const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
-        if (await site.isVisible().catch(() => false)) { await shell.waitForTimeout(700); await site.click().catch(() => undefined); }
+        if (await site.isVisible().catch(() => false)) { await shell.waitForTimeout(700); await site.click(GONE).catch(() => undefined); }
         await shell.waitForTimeout(150);
       }
       await shell.waitForTimeout(1000);
       const mine = arrived.filter((r) => r.what.startsWith('POST') && r.what.includes(`/move?${tag}`)).map((r) => r.what);
       console.log(`[#627 r5 assistant] ${tag}: reached ${JSON.stringify(mine)}`);
       expect(mine, tag).toEqual([]);
-      await sendCard().getByRole('button', { name: 'Don’t', exact: true }).click().catch(() => undefined);
+      const left = sendCard().getByRole('button', { name: 'Don’t', exact: true });
+      if (await left.isVisible()) await left.click({ timeout: 10_000 }).catch(() => undefined);
       await expect.poll(turns, { timeout: 120_000 }).toBeGreaterThan(start);
       await shell.waitForTimeout(8000);
     }
