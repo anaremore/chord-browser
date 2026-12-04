@@ -247,6 +247,7 @@ test('its popup, as you look away while it asks, as its extension goes, as it go
 });
 
 test('the tab behind its popup asks too: the keyboard stays in the popup, and in the card over it, and the tab’s card has it once the popup goes', async () => {
+  test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'a card has the keyboard only in the window in front; headless Weston has none');
   const { app, shell } = await open();
   try {
     const tab = app.windows().find((p) => p.url() === `${site.origin}/`)!;

@@ -109,6 +109,7 @@ async function two(env: Record<string, string> = {}) {
 }
 
 test('in Settings, Close tab closes Settings; nothing pressed there touches the tab behind', async () => {
+  test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'menu accelerators need an active window; headless Weston has none');
   const { app, shell } = await two();
   try {
     const settings = async () => {
@@ -172,6 +173,7 @@ test('in Settings, Close tab closes Settings; nothing pressed there touches the 
 });
 
 test('in a mini window, its keys act on its page and never on the tab behind', async () => {
+  test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'menu accelerators need an active window; headless Weston has none');
   const { app, shell } = await two();
   try {
     await app.evaluate(({ app: electronApp }, url) => void electronApp.emit('second-instance', { preventDefault() {} }, ['chord', '--single-argument', url], process.cwd(), {}), `${site.other}/other`);
@@ -198,6 +200,7 @@ test('in a mini window, its keys act on its page and never on the tab behind', a
 });
 
 test('in an extension’s own window, Close tab closes that window', async () => {
+  test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'menu accelerators need an active window; headless Weston has none');
   const { app, shell } = await two({ CHORD_LOAD_EXTENSION: fixtureExtension });
   try {
     await shell.getByRole('button', { name: 'Extensions' }).first().click();
