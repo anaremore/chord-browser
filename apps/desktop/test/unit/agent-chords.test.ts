@@ -1089,18 +1089,19 @@ describe('open_tab and a Never site (security review)', () => {
   });
 
   it('Safe Browsing’s warning as it loads: it’s said, and the tab stays with it; a site the user keeps private is never named', async () => {
-    for (const [bad, said] of [['https://bad.test/', CONTROL_REFUSALS.warnedAfter], ['https://www.bank.test/statements', 'That site is one the user keeps private, so it can’t be opened for you.']] as const)
+    const hidden = 'That site is one the user keeps private, so it can’t be opened for you.';
+    for (const [bad, frameUrl, said] of [['https://bad.test/', null, CONTROL_REFUSALS.warnedAfter], ['https://www.bank.test/statements', null, hidden], ['https://bad.test/', 'https://www.bank.test/f', hidden]] as const)
       for (const snapshot of [false, true]) {
         const t = setup(['bank.test']);
         const a = connected(t);
         const replied = a.reply(1, 'open_tab', { url: 'https://agent.test/go', ...(snapshot ? { snapshot } : {}) });
         await vi.waitFor(() => expect(a.events.listenerCount('destroyed')).toBeGreaterThan(0));
         const [tab] = a.tabs();
-        t.store.dispatch({ t: 'tab.live', nodeId: tab!.id, live: { threat: { kind: 'phishing', url: bad, frameUrl: null } } });
+        t.store.dispatch({ t: 'tab.live', nodeId: tab!.id, live: { threat: { kind: 'phishing', url: bad, frameUrl } } });
         Object.assign(a.events, { isDestroyed: () => true });
         a.events.emit('destroyed');
         expect(await replied).toMatchObject({ isError: true, content: [{ text: said }] });
-        expect(a.tabs()).toHaveLength(bad.includes('bank') ? 0 : 1);
+        expect(a.tabs()).toHaveLength(said === hidden ? 0 : 1);
       }
   });
 

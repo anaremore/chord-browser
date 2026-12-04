@@ -17,7 +17,7 @@ import { byDeadline, HandedOver, laterContent, OpenCards, takeLater } from '../.
 import { INPUT_REDRAWN, actRefusal } from '../../src/main/control/act-steps';
 import { focusToGiveBack, shownFor } from '../../src/main/control/page';
 import { imageTokens } from '../../src/main/control/extract';
-import { cleanTitle, refuse, warnedMeanwhile, type Call } from '../../src/main/control/tool-call';
+import { cleanTitle, NEVER, refuse, warnedMeanwhile, type Call } from '../../src/main/control/tool-call';
 import { endUntil, holdSends, sendHoldDeps, failHeld, type SendAnswer, type SendWatch } from '../../src/main/control/sends';
 import { framesHold, othersFor } from '../../src/main/control/tools-outline';
 import { NOT_SHARED } from '../../src/main/agents/scope';
@@ -3515,12 +3515,12 @@ describe('acting through the gate (S18 M2c)', () => {
     });
 
     /** Safe Browsing's warning comes up in the tab (n1) and its page is closed, as tabs.ts does it: right after its `at`th use from now, or at once. */
-    const warning = (t: Awaited<ReturnType<typeof acting>>, at = 0) => {
+    const warning = (t: Awaited<ReturnType<typeof acting>>, at = 0, of: { url: string; frameUrl: string | null } = { url: 'https://bad.test/', frameUrl: null }) => {
       const { contents, events } = t.pages.get('n1')!;
       const { active } = t.at;
       const state = t.browser.store.state;
       const now = { up: false, went: false, answered: false };
-      Object.defineProperty(t.browser.store, 'state', { configurable: true, get: () => ({ ...state, live: { n1: { threat: now.up && !now.answered ? { url: 'https://bad.test/' } : null } } }) });
+      Object.defineProperty(t.browser.store, 'state', { configurable: true, get: () => ({ ...state, live: { n1: { threat: now.up && !now.answered ? of : null } } }) });
       const { get, ensure } = t.browser.tabs;
       Object.assign(t.browser.tabs, { get: (id: NodeId) => (now.up && !now.answered ? undefined : get(id)), ensure: (id: NodeId) => (now.up && !now.answered ? undefined : ensure(id)) });
       const comes = () => {
@@ -3639,6 +3639,29 @@ describe('acting through the gate (S18 M2c)', () => {
           expect(out.isError, tool).toBe(true);
           expect(out.text, tool).not.toContain('warning the user');
         }
+    });
+
+    it.each([
+      ['on a site the user keeps private', { url: 'https://private.test/', frameUrl: null }, NEVER],
+      ['for a frame of such a site', { url: 'https://news.test/a', frameUrl: 'https://private.test/f' }, NEVER],
+      ['in a shared tab, on another site than it’s shared on', { url: 'https://bad.test/', frameUrl: null }, NOT_SHARED],
+    ] as const)('Safe Browsing’s warning %s: an agent hears what it would of any such page, whenever it comes', async (where, threat, said) => {
+      for (const [tool, args] of WARNED_TOOLS) {
+        let refused = 0;
+        for (const at of [0, 1, 5, 10, 20, 30]) {
+          const t = await acting({ act: { siteAllowed: () => true } });
+          t.at.history = [{ url: 'https://news.test/' }, { url: 'https://news.test/a' }];
+          t.at.active = 1;
+          if (where.includes('shared')) Object.assign(t.scope, { siteOk: (_n: TabNode, url: string) => siteOfUrl(url) === 'news.test', whyNot: () => NOT_SHARED });
+          // (The tab's own address is still the page's before it.)
+          const w = warning(t, at, threat);
+          const out = await t.call(tool, { tab_id: t.tab, ...args });
+          if (!w.now.up || !out.isError) continue;
+          refused++;
+          expect(refusal(out).refused, `${tool} at ${at}`).toBe(said);
+        }
+        expect(refused, tool).toBeGreaterThanOrEqual(2);
+      }
     });
 
     it('Safe Browsing’s warning in the tab you have on screen: read_selection names no tab, and asks nothing', async () => {
