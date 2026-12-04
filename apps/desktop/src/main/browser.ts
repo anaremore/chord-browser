@@ -3118,9 +3118,10 @@ export class Browser {
     const peeking = this.peeks.windowOf(nodeId);
     // Only a popup has a window of its own: what Electron says is any other page's window can be Chord's.
     if (this.popupOpener.has(contents)) {
+      // One from a mini window has none of its own to go to: the normal one used last, there before it closes (Chord could quit with it).
+      const windowId = this.windowShowing(nodeId) ?? peeking ?? (this.minis.has(nodeId) ? this.normalWindowForLinks()?.id : undefined);
       // Closed whatever its page says.
       BrowserWindow.fromWebContents(contents)?.destroy();
-      const windowId = this.windowShowing(nodeId) ?? peeking;
       if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url });
       return true;
     }

@@ -146,6 +146,7 @@ export class SafeBrowsingGuard {
       if (threat) flagged(threat, true);
     };
     const nowHere = (url: string, asks: readonly Ask[]) => {
+      for (const ask of watch.here) ask.here.delete(unsafeHere);
       watch.here = [{ url, threat: null, here: new Set() }, ...asks];
       for (const ask of watch.here) ask.here.add(unsafeHere);
     };
@@ -175,7 +176,6 @@ export class SafeBrowsingGuard {
       const { here } = watch;
       const page = contents.getURL() || url;
       inspect(url, (kind) => {
-        if (watch.here !== here) return;
         const threat = { kind, url: page, frameUrl: url };
         const [self] = here;
         self!.threat = threat;
@@ -202,6 +202,13 @@ export class SafeBrowsingGuard {
       watch.out.push(asked);
       watch.next.push(asked);
     });
+    /** Who sent it there is gone by now, or wasn't heard: the page that made this one, if it can be. Null, not known. */
+    const gone = (url: string): Ask[] | null => {
+      const maker = hereIn(this.deps.madeBy(contents));
+      // Nothing was fetched here yet: it's its maker's as it was.
+      if (BLANK.test(url)) return watch.here[0]!.url === '' ? watch.here : null;
+      return maker?.some((ask) => originOf(ask.url) === originOf(url)) ? maker : null;
+    };
     /** One load to `url` is over; there can be more. */
     const ended = (url: string, came: boolean) => {
       const at = watch.out.findIndex((asked) => same(asked.url, url));
@@ -214,10 +221,10 @@ export class SafeBrowsingGuard {
       const ways = watch.out.filter((asked) => same(asked.url, url));
       const by = ways.length > 0 && !ways.some((asked) => asked.led) ? [] : watch.by;
       ended(url, true);
-      const written = OWN.test(url);
-      const sent = watch.sent.get(url);
+      const written = OWN.test(url) || BLANK.test(url);
+      const sent = written ? (watch.sent.get(url) ?? gone(url)) : null;
       // What the page wrote itself is still that page, and it begins where that does.
-      if ((written || BLANK.test(url)) && (sent === watch.here || sent === undefined || (written && !sent))) return;
+      if (written && (sent === watch.here || (OWN.test(url) && !sent))) return;
       watch.from = contents.navigationHistory.getActiveIndex();
       nowHere(url, sent ?? [ask(url), ...by]);
       unsafeHere();
@@ -231,6 +238,9 @@ export class SafeBrowsingGuard {
     // Everything has come, or won't.
     contents.on('did-stop-loading', () => {
       if (!contents.isDestroyed() && !contents.isLoading()) Object.assign(watch, { out: [], next: [], by: [], sent: new Map() });
+    });
+    contents.once('destroyed', () => {
+      for (const ask of watch.here) ask.here.delete(unsafeHere);
     });
     // An entry that Chord takes off the list moves what comes after it (an agent's tab's first blank one).
     const history = contents.navigationHistory;
