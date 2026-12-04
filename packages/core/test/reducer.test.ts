@@ -644,6 +644,16 @@ describe('archive and sleep', () => {
     expect((nodeOf(later, 'id-002') as TabNode).lastActiveAt).toBe(3_599_999);
   });
 
+  it('Tidy up what I say: on until you turn it off, and the rest of the assistant’s settings stay', () => {
+    const t = setup();
+    const before = t.state.settings.assistant;
+    expect(before.tidyDictation).toBe(true);
+    for (const tidyDictation of [false, true]) {
+      t.run({ t: 'settings.set', settings: { assistant: { tidyDictation } } });
+      expect(t.state.settings.assistant).toEqual({ ...before, tidyDictation });
+    }
+  });
+
   it('changes the archive and sleep settings', () => {
     const t = setup();
     t.run({ t: 'settings.set', settings: { archiveAfter: '7d', sleepTabs: false } });

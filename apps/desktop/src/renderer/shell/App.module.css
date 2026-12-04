@@ -1109,11 +1109,41 @@ kbd {
   border-block-start: var(--size-hairline) solid var(--color-divider);
 }
 
-/* In the sidebar a longer message wraps rather than lose its end; the minimal bar's stays one line. */
+/* Its buttons, together wherever they go. */
+.toastActions {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+/*
+ * In the sidebar a message that doesn't fit beside its buttons has the toast's whole width, and they go under it, at the
+ * end side (#827); the minimal bar's stays one line. A word is broken only where it's longer than the toast.
+ */
+.toasts .toast:not(.toastTwoLines),
+.toasts .toastLine {
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-block: var(--space-1);
+}
+
 .toasts .toastMessage {
-  padding-block: var(--space-2);
+  flex-basis: auto;
+  padding-block: var(--space-1);
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+.toasts .toastActions {
+  flex-wrap: wrap;
+  justify-content: end;
+  max-inline-size: 100%;
+
+  /* Into the toast's own padding, so one on a single line stays a row's height. */
+  margin-block: calc(var(--space-1) / -2);
+  margin-inline-start: auto;
 }
 
 .toastAction {

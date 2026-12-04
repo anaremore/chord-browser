@@ -166,8 +166,9 @@ describe('the engine’s threads', () => {
 
 describe('the release switch', () => {
   it('off in packaged builds until it’s on; development builds have it', () => {
-    expect(DICTATION_RELEASED).toBe(false);
-    expect(dictationBuilt({ packaged: true })).toBe(false);
+    expect(DICTATION_RELEASED).toBe(true);
+    expect(dictationBuilt({ packaged: true })).toBe(true);
+    expect(dictationBuilt({ packaged: true }, false)).toBe(false);
     expect(dictationBuilt({ packaged: false })).toBe(true);
     expect(dictationBuilt({ packaged: true }, true)).toBe(true);
   });

@@ -5,6 +5,7 @@
 import type { SettingsApi } from '@chord/ipc';
 import { contextBridge } from 'electron';
 import { invoke, subscribe, systemApi } from './bridge';
+import { pressedByYou } from './pressed';
 
 const api: SettingsApi = {
   system: systemApi,
@@ -29,6 +30,7 @@ const api: SettingsApi = {
     agents: (request) => invoke('settings:agents', request),
     antigravity: (request) => invoke('settings:antigravity', request),
     onAgentsChange: (listener) => subscribe('settings:agentsChanged', () => listener()),
+    speechModels: { view: () => invoke('dictation:models', undefined), act: (kind, action) => invoke('dictation:model', { kind, action, yours: pressedByYou() }), onChanged: (listener) => subscribe('dictation:changed', listener) },
     makeDefaultBrowser: () => invoke('settings:makeDefaultBrowser'),
     updateStatus: () => invoke('settings:updateStatus'),
     checkForUpdates: () => invoke('settings:checkForUpdates'),

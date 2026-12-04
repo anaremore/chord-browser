@@ -34,6 +34,8 @@ export class StorageAPI {
       this.openToContent.delete(extension.id)
       const sessionArea = this.sessionAreas.get(extension.id)
       if (sessionArea) {
+        // Chord: what it changed last isn't said to its next load.
+        sessionArea.removeAllListeners()
         sessionArea.resetCache()
         this.sessionAreas.delete(extension.id)
       }

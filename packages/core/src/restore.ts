@@ -40,6 +40,7 @@ import {
 } from './model';
 import { cleanOffSites } from './ad-blocking';
 import { cleanOverrides } from './bindings';
+import { DICTATION_KINDS } from './dictation';
 import { cleanDevtoolsSettings } from './devtools';
 import { ARCHIVE_AFTER_MS } from './idle';
 import { SEARCH_ENGINES } from './input';
@@ -280,6 +281,9 @@ export function restoreSettings(saved: Record<string, unknown>, platform?: Platf
     if (typeof assistant['codexImages'] === 'boolean') settings.assistant.codexImages = assistant['codexImages'];
     if (typeof assistant['acting'] === 'boolean') settings.assistant.acting = assistant['acting'];
     settings.assistant.actSites = cleanActSites(strings(assistant['actSites']));
+    if (typeof assistant['dictate'] === 'boolean') settings.assistant.dictate = assistant['dictate'];
+    settings.assistant.dictation = DICTATION_KINDS.find((kind) => kind === assistant['dictation']) ?? null;
+    if (typeof assistant['tidyDictation'] === 'boolean') settings.assistant.tidyDictation = assistant['tidyDictation'];
   }
   settings.reader = cleanReaderSettings(settings.reader, saved['reader']);
   const effects = saved['effects'] as Record<string, unknown> | undefined;
