@@ -10,7 +10,7 @@
 import { DICTATION_RATE, type DictationSign } from '@chord/core';
 import { describe, it, vi } from 'vitest';
 import { EngineError, type EnginePiece, type Written } from '../../src/main/dictation/engine';
-import { Dictation, KEPT_MS, LAST_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
+import { Dictation, KEPT_MS, LAST_MS, LATE_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
 import { LEAD, STEP, stepEnd, TAIL } from '../../src/main/dictation/steps';
 import { forSeeds, invariant, type Sim } from './sim-kit';
 
@@ -201,9 +201,9 @@ async function run(sim: Sim): Promise<void> {
   log('left alone');
   for (let i = 0; i < 4; i++) {
     for (const answer of answers.splice(0)) answer.says();
-    await sim.advance(LAST_MS);
+    await sim.advance(LAST_MS + LATE_MS);
     for (const w of windows) dictation.done(w);
-    await sim.advance(LAST_MS);
+    await sim.advance(LAST_MS + LATE_MS);
   }
   invariant(wrong === null, wrong ?? '');
   // Over by itself, or with something left to offer: every word that counts is there.

@@ -87,10 +87,16 @@ export const ASK_MS = 120_000;
  * A view that sends nothing for this long has stopped, whatever it says: samples come ten times a second. It goes on sending zeros for a
  * microphone that has stopped, so that is the view's to see, and say (capture.ts).
  */
-export const STALL_MS = 2000;
+export const STALL_MS = 5000;
 
-/** The longest the last samples are waited for, once you're done. In the spike they came within 13 ms. */
-export const LAST_MS = 250;
+/**
+ * The longest the last samples are waited for, once you're done. They come 150 ms after it (worklet.ts' TAIL), and a busy computer is late
+ * with them: they're the end of what you said.
+ */
+export const LAST_MS = 2000;
+
+/** Once one of those two is up there's this much more: a Chord that was busy all that time has what came meanwhile still to look at. */
+export const LATE_MS = 250;
 /** How long the audio is kept for *Try again*, and a failure is shown. */
 export const KEPT_MS = 120_000;
 /**
@@ -109,6 +115,8 @@ const HEARD_STEPS = 9;
 /** A step that takes longer than it lasts, so many times running, or one that takes so many times as long: this computer doesn't keep up. */
 const SLOW_STEPS = 3;
 const STEP_MS = (STEP / DICTATION_RATE) * 1000;
+/** Or its words are this far behind, in seconds, whatever the reason: it's still loading, never answers, or is gone. */
+export const LAG_SECONDS = 10;
 
 /** A dictation's words as they go in the box: the one place they all pass, piece by piece or as you talked. The engine leaves out the space before a price: `less than$600` (seen). */
 export const tidy = (pieces: readonly string[]): string =>
@@ -156,7 +164,7 @@ interface Session {
   focused: boolean;
   /** It opened in a window without it, and is over unless that comes back. */
   alone: ReturnType<typeof setTimeout> | null;
-  /** Nothing has come from the microphone since: STALL_MS after the last of it. */
+  /** Nothing has come from the microphone since: STALL_MS after the last of it, and LATE_MS. */
   stall: ReturnType<typeof setTimeout> | null;
   timer: ReturnType<typeof setTimeout> | null;
 }
@@ -375,6 +383,7 @@ export class Dictation {
     // Not a microphone's: the view is broken, or someone else's.
     if (kept === 'bad') return this.lost(session);
     if (session.writer.takes !== 'all') this.cut(session, false);
+    if (session.writer.takes === 'steps' && !session.chosen && session.audio.length - session.seen * STEP >= LAG_SECONDS * DICTATION_RATE) session.slow = true;
     if (session.is === 'listening' && !this.show(session, { is: 'listening', level: peak(message as Int16Array), seconds: session.audio.length / DICTATION_RATE, ...slow(session) })) return;
     // Two minutes of it: there's no more to wait for.
     if (kept === 'full') this.lost(session);
@@ -383,7 +392,9 @@ export class Dictation {
   /** Something came from the microphone, or it has just opened. Once nothing has for a while, it's gone: what was heard is written down. */
   private heard(session: Session): void {
     if (session.stall) clearTimeout(session.stall);
-    session.stall = setTimeout(() => this.lost(session), STALL_MS);
+    session.stall = setTimeout(() => {
+      session.stall = setTimeout(() => this.lost(session), LATE_MS);
+    }, STALL_MS);
   }
 
   /** The capture can't go on. */
@@ -398,8 +409,10 @@ export class Dictation {
     if (session.alone) return this.drop(session);
     session.is = 'working';
     this.clear(session);
-    session.timer = setTimeout(() => this.drained(session), LAST_MS);
-    // If that throws, the quarter of a second runs out.
+    session.timer = setTimeout(() => {
+      session.timer = setTimeout(() => this.drained(session), LATE_MS);
+    }, LAST_MS);
+    // If that throws, the time runs out.
     quietly(() => session.capture?.finish());
     // It may have said that was all as it was asked, and then there may be more to show already.
     if (this.session === session && session.is === 'working') this.show(session, { is: 'working', ...slow(session) });

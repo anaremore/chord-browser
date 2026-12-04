@@ -11,7 +11,7 @@ import { DICTATION_MAX_SECONDS, DICTATION_RATE, type DictationSign } from '@chor
 import { describe, it, vi } from 'vitest';
 import { HeldAudio } from '../../src/main/dictation/audio';
 import { EngineError, type EnginePiece, type Written } from '../../src/main/dictation/engine';
-import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAST_MS, STALL_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
+import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAST_MS, LATE_MS, STALL_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
 import { forSeeds, invariant, type Sim } from './sim-kit';
 
 interface Microphone {
@@ -259,9 +259,9 @@ async function run(sim: Sim): Promise<void> {
     invariant(open().length <= 1, 'one microphone at a time');
     for (const microphone of open()) {
       invariant(microphone.place.window === at, 'a microphone is open only where it’s shown');
-      invariant(is === 'asking' || is === 'listening' || (is === 'working' && Date.now() - signs.get(at!)!.since < LAST_MS), `a microphone is open while it’s ${is}`);
+      invariant(is === 'asking' || is === 'listening' || (is === 'working' && Date.now() - signs.get(at!)!.since < LAST_MS + LATE_MS), `a microphone is open while it’s ${is}`);
     }
-    if (is === 'listening') invariant(Date.now() - soundAt < STALL_MS, 'it listens to a microphone that has stopped');
+    if (is === 'listening') invariant(Date.now() - soundAt < STALL_MS + LATE_MS, 'it listens to a microphone that has stopped');
     if (is === 'asking') invariant(Date.now() - signs.get(at!)!.since < ASK_MS, 'it asks for longer than it may');
     if (is === 'listening') invariant(!blurred.has(at!) || Date.now() - Math.max(blurred.get(at!)!, openedAt) < FOCUS_MS, 'it listens in a window you’ve left');
     if (is === 'listening' || (is === 'asking' && throws === 0)) invariant(open().length === 1, `shown as ${is}, with no microphone`);
@@ -285,7 +285,7 @@ async function run(sim: Sim): Promise<void> {
     }
     log('left alone: what’s written down now is, and then nothing more comes');
     for (const answer of answers.splice(0)) answer.says();
-    await sim.advance(DICTATION_MAX_SECONDS * 1000 + LAST_MS);
+    await sim.advance(DICTATION_MAX_SECONDS * 1000 + LAST_MS + LATE_MS);
     holds();
     for (const answer of answers.splice(0)) answer.says();
     await sim.advance(KEPT_MS);
