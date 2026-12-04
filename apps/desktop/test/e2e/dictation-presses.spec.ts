@@ -430,6 +430,37 @@ test('it stops by itself: said, and why; a press that didn’t count is said, an
   await expect(way.getByRole('status')).toHaveText('Press it once more.');
 });
 
+test('how far it is, with its card closed: a ring round the microphone, which stays where it is', async () => {
+  const ring = microphone().locator('circle');
+  await open(view(LIVE.fetching));
+  await expect(ring).toHaveCount(0);
+  const at = await microphone().boundingBox();
+  await shell.keyboard.press('Escape');
+  await expect(card()).toHaveCount(0);
+  await expect(ring).toHaveCount(2);
+  await expect(microphone()).toHaveAttribute('title', /^Dictate\. .+\nGetting the speech model: 36%\.$/);
+  const left = () => ring.last().evaluate((c) => Math.round((100 * parseFloat(c.getAttribute('stroke-dashoffset')!)) / parseFloat(c.getAttribute('stroke-dasharray')!)));
+  expect(await left()).toBe(64);
+  await tell(view({ ...LIVE.fetching, have: 330e6 }));
+  await expect.poll(left).toBe(50);
+  expect(await microphone().boundingBox()).toEqual(at);
+  // It's the ring of the one that's there too, and all of it while the model is being got ready.
+  await tell(view({ is: 'making', done: 0.1 }));
+  await expect.poll(left).toBe(0);
+  await expect(microphone()).toHaveAttribute('title', /Getting the speech model ready\.$/);
+  await tell(view(LIVE.ready));
+  await expect(ring).toHaveCount(0);
+  await expect(microphone()).toHaveAttribute('title', /^Dictate\. [^\n]+$/);
+  // The panel is opened while one comes: it has it at once.
+  await tell(view(LIVE.fetching));
+  for (const open of [false, true]) {
+    await runAction(shell, 'assistant.toggle');
+    await expect(panel).toHaveCount(open ? 1 : 0);
+  }
+  await expect(ring).toHaveCount(2);
+  await tell(view(LIVE.none));
+});
+
 test('it stops with the card closed: a line in the card’s place says so, stays as you type, and Continue goes on', async () => {
   const line = panel.getByText('The speech model’s download stopped. Check your internet connection.', { exact: true });
   const stops = async () => {

@@ -2,7 +2,7 @@
 import { DICTATION_KINDS, languagesOf, type SpeechModelsView, type SpeechModelState } from '@chord/core';
 import { speechDownload, speechModelFor, speechRoom } from '@chord/core/speech-models';
 import { describe, expect, it } from 'vitest';
-import { arrived, comes, fetching, gigabytes, hasRest, languages, percent, picksUp, progress, ROOM, shortOfMemory, stopped, unwritten, WAYS, wrongWith } from '../../src/renderer/shared/speech-models';
+import { arrived, comes, coming, fetching, gigabytes, hasRest, languages, percent, picksUp, progress, ROOM, shortOfMemory, stopped, unwritten, WAYS, wrongWith } from '../../src/renderer/shared/speech-models';
 
 const MB = 1_000_000;
 const stoppedAt = (have: number, why: 'you' | 'broke' | 'proxy' | 'no' | 'wrong' = 'you'): Extract<SpeechModelState, { is: 'stopped' }> => ({ is: 'stopped', why, have, total: 660 * MB });
@@ -15,6 +15,13 @@ it('megabytes are never more than there are, and gigabytes never less than it ne
   expect(DICTATION_KINDS.map((kind) => gigabytes(speechRoom(speechModelFor(kind))))).toEqual([ROOM, ROOM]);
   expect([gigabytes(1.5e9), gigabytes(1.51e9), gigabytes(0.5e9)]).toEqual(['1.5 GB', '1.6 GB', '0.5 GB']);
   expect(shortOfMemory(1.6e9)).toBe('This computer doesn’t have enough free memory to dictate right now. It needs 1.6 GB.');
+  const both = (live: SpeechModelState, after: SpeechModelState) => coming({ states: { live, after }, wants: 'live', used: null, unwritten: null, writing: null, short: null });
+  expect([
+    coming(null),
+    both({ is: 'none' }, { is: 'ready' }),
+    both({ is: 'fetching', have: 237.6e6, total: 660e6 }, { is: 'ready' }),
+    both({ is: 'ready' }, { is: 'making', done: 0.3 }),
+  ]).toEqual([null, null, { percent: 36, says: 'Getting the speech model: 36%.' }, { percent: 100, says: 'Getting the speech model ready.' }]);
   expect([percent(0.404), percent(0.406)]).toEqual([40, 41]);
 });
 

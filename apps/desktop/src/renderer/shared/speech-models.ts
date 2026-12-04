@@ -86,5 +86,15 @@ export const progress = (state: SpeechModelState): number | null => (state.is ==
 
 export const percent = (done: number): number => Math.round(done * 100);
 
+/** For the microphone, with the card closed: how much of its download is done, in percent, and in words. All of it while it's being got ready. */
+export function coming(view: SpeechModelsView | null): { percent: number; says: string } | null {
+  const kind = view && fetching(view);
+  if (!kind) return null;
+  const state = view.states[kind];
+  if (state.is !== 'fetching') return { percent: 100, says: 'Getting the speech model ready.' };
+  const done = percent(state.have / state.total);
+  return { percent: done, says: `Getting the speech model: ${done}%.` };
+}
+
 /** The model that's being got now, if one is: another has to wait for it. */
 export const fetching = ({ states }: SpeechModelsView): DictationKind | null => (['live', 'after'] as const).find((kind) => progress(states[kind]) !== null) ?? null;

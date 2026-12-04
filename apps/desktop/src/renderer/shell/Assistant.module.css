@@ -1323,6 +1323,11 @@
 
 /* ---------- Dictation (S21) ---------- */
 
+/* What its ring goes round. */
+.dictate {
+  position: relative;
+}
+
 /* While it listens the box is the sign: what's typed above, and what it's doing below. Where there's little room what's typed gives way. */
 .inputRow[data-dictating] {
   position: relative;

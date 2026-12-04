@@ -5,11 +5,12 @@
 import { DICTATION_KINDS, DICTATION_MAX_SECONDS, ended, heldKey, wordsAt, type DictationAction, type HeldKey, type Platform, type SpeechModelsView } from '@chord/core';
 import { Check, Mic, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
-import { fell as fellBy } from '../shared/speech-models';
+import { coming, fell as fellBy } from '../shared/speech-models';
 import { over, still } from '../shared/still';
 import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
+import { Ring } from './Downloads';
 import { lineFor, LONG_LINE, LONG_MS, SOON, SOON_LINE, toStart, WAITS_LINE, type Shown } from './dictation-line';
 import { inserted, listening, said, withWords, type LiveWords } from './live-words';
 
@@ -396,15 +397,42 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
 /** The box keeps the keyboard as a button is clicked: losing it is letting go of the shortcut. */
 const keep = (e: MouseEvent) => e.preventDefault();
 
+/** Told of every bit that comes, and drawn again once for each percent: only the button, and not the box with it. */
+function useComing(): ReturnType<typeof coming> {
+  const [now, setNow] = useState<ReturnType<typeof coming>>(null);
+  useEffect(() => {
+    let later = false;
+    const sees = (view: SpeechModelsView | null) => {
+      const next = coming(view);
+      setNow((was) => (was?.says === next?.says ? was : next));
+    };
+    const off = api.dictation.models.onChanged((view) => {
+      later = true;
+      sees(view);
+    });
+    void api.dictation.models.now().then((view) => {
+      if (!later) sees(view);
+    });
+    return () => {
+      later = true;
+      off();
+    };
+  }, []);
+  return now;
+}
+
 export function DictateButton({ dictating, platform }: { dictating: Dictating; platform: Platform }) {
+  const on = useComing();
+  // With its card open, that says it.
+  const comes = dictating.asksForModel ? null : on;
   // As it's pressed, not as it's let go of: main takes a start only within a second of the press (press.ts).
   return (
     <button
       type="button"
-      className={styles.iconButton}
+      className={`${styles.iconButton} ${styles.dictate}`}
       data-steady
       aria-label="Dictate"
-      title={`Dictate. ${toStart(platform)}`}
+      title={[`Dictate. ${toStart(platform)}`, comes?.says].filter(Boolean).join('\n')}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         still(e.currentTarget);
@@ -419,6 +447,7 @@ export function DictateButton({ dictating, platform }: { dictating: Dictating; p
         dictating.say('start', e.currentTarget);
       }}
     >
+      {comes && <Ring progress={comes.percent / 100} />}
       <Mic size={16} strokeWidth={1.75} />
     </button>
   );
