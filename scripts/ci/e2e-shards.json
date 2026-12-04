@@ -64,6 +64,7 @@
     "leave-page.spec.ts": 120,
     "links.spec.ts": 17,
     "media.spec.ts": 39.4,
+    "own-loads.spec.ts": 95,
     "page-dialogs.spec.ts": 124.6,
     "page-worlds.spec.ts": 1.5,
     "passkeys.spec.ts": 3.1,
