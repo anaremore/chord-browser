@@ -15,7 +15,7 @@ const dom = parseHTML('<!doctype html><html><body></body></html>');
 const globals = globalThis as unknown as Record<string, unknown>;
 const doc = dom.document as unknown as Document;
 type Area = HTMLTextAreaElement & { at?: [number, number] };
-type Words = { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean };
+type Words = { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean; n: number };
 /** A window's shell: what main says to its box. */
 interface Shell {
   signs: Set<(sign: DictationSign) => void>;
@@ -65,7 +65,7 @@ beforeAll(async () => {
     },
     dictation: {
       act: async () => undefined,
-      has: async (times: number) => void shell.has.push([times, drafts.texts['c1'] ?? '']),
+      has: async (n: number) => void shell.has.push([n, drafts.texts['c1'] ?? '']),
       onSign: (on: (sign: DictationSign) => void) => (shell.signs.add(on), () => undefined),
       onWords: (on: (words: Words) => void) => (shell.words.add(on), () => undefined),
       models: { onChange: () => () => undefined, get: async () => null },
@@ -155,7 +155,7 @@ function panel(chat = 'c1') {
         area.dispatchEvent(event);
       }),
     sign: (sign: object) => act(() => mine.signs.forEach((on) => on(sign as DictationSign))),
-    words: (text: string, how: Words['how'] = 'more') => act(() => mine.words.forEach((on) => on({ text, how, period: false }))),
+    words: (text: string, how: Words['how'] = 'more', n = 0) => act(() => mine.words.forEach((on) => on({ text, how, period: false, n }))),
     /** It slides away, and is still drawn. */
     leaves: () => {
       isPresent = false;
@@ -264,18 +264,18 @@ describe('what you said before you left the chat, in its box', () => {
     expect([box.area.value, drafts.texts['c1']]).toEqual(['second first', 'second first']);
   });
 
-  it('each time words come it says that it has them, once they’re saved; and begins again with the next dictation', () => {
+  it('each time words come it says that it has them, once they’re saved, by their number', () => {
     const box = panel();
     const has = shell.has;
-    for (const words of ['one', 'two']) {
+    for (const [words, n] of [['one', 1], ['two', 5]] as const) {
       box.sign({ is: 'asking' });
       box.sign(LISTENS);
-      box.words(words);
-      box.words(' more');
+      box.words(words, 'more', n);
+      box.words(' more', 'more', n + 1);
       box.sign({ is: 'off' });
       time(1000);
     }
-    expect(has).toEqual([[1, 'one'], [2, 'one more'], [1, 'one more two'], [2, 'one more two more']]);
+    expect(has).toEqual([[1, 'one'], [2, 'one more'], [5, 'one more two'], [6, 'one more two more']]);
   });
 
   it('the panel starts to close: what you’ve just typed is saved then, and not once it has gone', () => {

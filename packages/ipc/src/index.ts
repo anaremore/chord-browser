@@ -1942,9 +1942,9 @@ export const invokeChannels = {
   'importFile:undo': { roles: ['internal'], request: z.strictObject({ importId: id }), response: z.void() },
   'assistant:view': { roles: ['shell'], request: z.void(), response: z.custom<AssistantView>() },
   'assistant:do': { roles: ['shell'], request: AssistantAction, response: z.void() },
-  /** The message box's microphone (S21, main/dictation). Starting one takes a press of yours that main heard itself. */
-  /** The box has saved its text with the first so many words that came as you talk. */
+  /** The box has saved its text with the words that came as you talk, as far as that number. */
   'dictation:has': { roles: ['shell'], request: z.number().int().nonnegative(), response: z.void() },
+  /** The message box's microphone (S21, main/dictation). Starting one takes a press of yours that main heard itself. */
   'dictation:do': { roles: ['shell'], request: z.enum(DICTATION_ACTIONS), response: z.enum(['started', 'busy', 'no', 'model']).nullable() },
   /** The speech models, for the box's card and Settings. Null in a build without dictation. */
   'dictation:models': { roles: ['shell', 'internal'], request: z.void(), response: z.custom<SpeechModelsView | null>() },
@@ -2333,8 +2333,8 @@ interface EventPayloads {
   'dictation:sign': DictationSign;
   /** Something about the speech models changed (while one is fetched, once for each megabyte). */
   'dictation:changed': SpeechModelsView;
-  /** Words for the box: all of them at the cursor, more after the last ones as you talk, the whole of those as it ends, or those taken out again (you cancelled). `period`: one belongs at their end, if nothing comes after them in the box. */
-  'dictation:words': { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean };
+  /** Words for the box: all of them at the cursor, more after the last ones as you talk, the whole of those as it ends, or those taken out again (you cancelled). `period`: one belongs at their end, if nothing comes after them in the box. `n`: their number, for those that come as you talk; 0 for the others. */
+  'dictation:words': { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean; n: number };
   /** The frame changes size by its snapshot (ARCHITECTURE.md §5): pictures of the pages to show, move, then drop. */
   'frame:snapshot': FrameSnapshotEvent;
   /** An import from another browser, to the view that started it. */
@@ -2482,10 +2482,10 @@ export interface ShellApi {
   dictation: {
     /** `model`: there's none here yet. */
     act(action: DictationAction): Promise<'started' | 'busy' | 'no' | 'model' | null>;
-    /** It has saved the first `times` words that came as you talk. After the save itself: it goes the same way. */
-    has(times: number): Promise<void>;
+    /** It has saved the words that came as you talk, as far as number `n`. After the save itself: it goes the same way. */
+    has(n: number): Promise<void>;
     onSign(listener: (sign: DictationSign) => void): () => void;
-    onWords(listener: (words: { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean }) => void): () => void;
+    onWords(listener: (words: { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean; n: number }) => void): () => void;
     models: SpeechModelsApi;
   };
   /** Stop a tab's share (its sidebar row shows it's sharing), or the shares of a tab that's being shared. */

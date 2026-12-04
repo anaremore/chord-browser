@@ -1561,7 +1561,7 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
     // One that's deleted has none; nor has one nobody knows.
     await app.act({ do: 'delete', threadId: id });
     says(a, 'nobody’s');
-    says('no chat', 'nobody’s');
+    expect(app.service.dictated('no chat', { was: '', text: 'nobody’s' }), 'so it’s said').toBe(false);
     const kept = (app.service as unknown as { drafts: { texts: object; late: Map<string, object> } }).drafts;
     expect(JSON.stringify([kept.texts, ...kept.late.values()])).not.toMatch(/nobody|one two/);
     await app.service.clearAll();
@@ -1674,6 +1674,20 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
       expect([b.comes('said before'), await b.draft()]).toEqual([true, '']);
       expect(JSON.stringify((b.app.service as unknown as { drafts: { texts: object } }).drafts.texts)).toBe('{}');
     }
+  });
+
+  it('a new chat that shows while *Clear all* is still deleting is yours to dictate in, also once it has its id', async () => {
+    const b = await box();
+    await b.send('One', 0);
+    await b.t.answer('ollama', 'Yes.');
+    const cleared = b.app.service.clearAll();
+    await b.app.view();
+    await cleared;
+    const name = b.app.service.chatIn('w1' as never)!;
+    const says = (text: string) => b.app.service.dictated(name, { was: '', text });
+    expect([says('said after'), await b.draft()]).toEqual([true, 'said after']);
+    await b.send('said after', await b.seen());
+    expect([says('and more'), await b.draft()]).toEqual([true, 'and more']);
   });
 
   it('there’s no room for all of them: as much as there is, and it’s said', async () => {

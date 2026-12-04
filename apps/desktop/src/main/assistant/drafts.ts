@@ -12,15 +12,15 @@ export class Drafts {
   texts: Record<string, string> = {};
   private readonly late = new Map<string, (LateWords & { n: number })[]>();
   private n = 0;
-  /** What each chat's text is kept by, by its running name, also once it isn't in memory any more: words that were said there find it. */
-  private readonly keys = new Map<string, string>();
+  /** What each chat's text is kept by, by its running name, also once it isn't in memory any more: words that were said there find it. Null: it was deleted with all of them. */
+  private readonly keys = new Map<string, string | null>();
 
   /** A chat is shown by this name from now on. A chord's new one has another each time, and one text till it gets its id. */
   called(name: string, key: string): void {
     this.keys.set(name, key);
   }
 
-  keyOf(name: string): string | undefined {
+  keyOf(name: string): string | null | undefined {
     return this.keys.get(name);
   }
 
@@ -78,6 +78,6 @@ export class Drafts {
   clear(): void {
     this.texts = {};
     this.late.clear();
-    this.keys.clear();
+    for (const name of this.keys.keys()) this.keys.set(name, null);
   }
 }

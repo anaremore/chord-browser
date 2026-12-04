@@ -481,6 +481,18 @@ test.describe('words as you talk', () => {
     await expect(box).toHaveValue(/^Closed with the/);
   });
 
+  test('its window’s shell loads again while you talk: what the box had saved and the rest are there, once', async () => {
+    await open(true, { live: true });
+    await box.fill('Before');
+    await start();
+    await expect(live()).toHaveText(/^Before with the other/);
+    await shell.reload();
+    await expect.poll(microphones).toBe(0);
+    await expect(box).toBeVisible();
+    await expect(box).toHaveValue(/^Before with the other( one)?\.?$/);
+    await expect.poll(() => shell.evaluate(() => (window as unknown as { chord: { assistant: { view(): Promise<{ draft: string }> } } }).chord.assistant.view().then((view) => view.draft))).toMatch(/^Before with the other( one)?\.?$/);
+  });
+
   test('done at once, the last words come after it; then typing goes on after them', async () => {
     await open(true, { live: true });
     await box.focus();
