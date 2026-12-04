@@ -1,6 +1,6 @@
 /** #836, a probe, never merged: how often an extension is stuck at an ordinary launch (a profile that has it already) and at its first, in turn on one busy machine, nothing attached. */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { cpus, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -25,14 +25,21 @@ app.whenReady().then(async () => {
   for (let i = 0; i < 600 && !ext; i++) {
     await wait(100);
     home = webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.getURL() === process.env.CHORD_HOME_URL);
-    ext = home && home.session.extensions.getAllExtensions().find((e) => e.name === 'Chord Test Extension');
+    ext = home && home.session.extensions.getAllExtensions().find((e) => e.name === 'C0');
   }
   if (!ext) return done({ ok: null });
+  const x = home.session.extensions;
+  if (process.env.PROBE_WAY === 'update') for (let i = 0; i < 200 && !(ext = x.getAllExtensions().find((e) => e.name === 'Chord Test Extension')); i++) await wait(100);
+  await wait(3000);
+  if (process.env.PROBE_WAY === 'update') x.removeExtension(ext.id);
+  if (process.env.PROBE_WAY !== 'none') ext = await x.loadExtension(process.env.PROBE_NEXT);
+  at(process.env.PROBE_WAY + ' ' + ext.version);
+  if (process.env.PROBE_WAY !== 'none') home.session.serviceWorkers.startWorkerForScope('chrome-extension://' + ext.id + '/').then(() => at('started'), (e) => at(String(e).slice(0, 60)));
   await wait(1500);
   const w = new BrowserWindow({ show: false, webPreferences: { session: home.session, sandbox: true } });
   at('load');
   const t = Date.now();
-  const loading = w.loadURL('chrome-extension://' + ext.id + '/page.html').then(() => true, (e) => String(e));
+  const loading = w.loadURL('chrome-extension://' + ext.id + '/popup.html').then(() => true, (e) => String(e));
   const ok = await Promise.race([loading, wait(15000).then(() => false)]);
   at('loaded ' + ok);
   if (ok !== false) return done({ ok, ms: Date.now() - t });
@@ -50,7 +57,7 @@ function done(r) {
 const MINUTES = 45;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-test('kept and new, with others', async () => {
+test('updated and added', async () => {
   test.setTimeout(110 * 60_000);
   const exe = createRequire(join(appDir, 'package.json'))('electron') as unknown as string;
   const root = mkdtempSync(join(tmpdir(), 'chord-many-'));
@@ -60,11 +67,14 @@ test('kept and new, with others', async () => {
     for (const [f, text] of Object.entries(files)) writeFileSync(join(d, f), text);
     return d;
   };
-  // 30 large ones and a slow drawer (stuck every time in Electron alone), and 8 ordinary ones with one that draws at once.
-  const a = (name: string, waits: number) => folder(name, { 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'Chord Test Extension', version: '1.0', background: { service_worker: 'sw.js' } }), 'page.html': '<title>A</title>', 'sw.js': `const end = Date.now() + ${waits}; while (Date.now() < end);\nconst g = new OffscreenCanvas(16, 16).getContext('2d'); g.fillRect(0, 0, 16, 16);\nchrome.runtime.onInstalled.addListener(() => undefined);` });
   const others = (n: number, sites: number) => Array.from({ length: n }, (_, i) => folder(`c${n}-${i}`, { 'c.js': '', 'sw.js': 'chrome.runtime.onInstalled.addListener(() => undefined);', 'manifest.json': JSON.stringify({ manifest_version: 3, name: `C${i}`, version: '1.0', background: { service_worker: 'sw.js' }, content_scripts: [{ matches: Array.from({ length: sites }, (_, k) => `https://site${k}-${i}.example/*`), js: ['c.js'] }] }) }));
-  const sets = { many: [...others(30, 1500), a('slow', 300)], few: [...others(8, 100), a('quick', 0)] };
-  const ARMS = (['many', 'few'] as const).flatMap((set) => [{ name: `kept ${set}`, set, kept: true }, { name: `new ${set}`, set, kept: false }]);
+  const fixture = join(appDir, 'test/fixtures/extension');
+  const next = join(root, 'next');
+  cpSync(fixture, next, { recursive: true });
+  writeFileSync(join(next, 'manifest.json'), readFileSync(join(fixture, 'manifest.json'), 'utf8').replace(/"version": "[^"]+"/, '"version": "9.0"'));
+  const few = others(8, 100);
+  const sets = { update: [...few, fixture], add: few };
+  const ARMS = [{ name: 'update', set: 'update' as const, kept: true }, { name: 'add', set: 'add' as const, kept: true }];
   const site = await startAgentSite();
   const dir = mkdtempSync(join(tmpdir(), 'chord-probe-'));
   const probe = join(dir, 'probe.cjs');
@@ -76,9 +86,9 @@ test('kept and new, with others', async () => {
   const base = { ...(process.env as Record<string, string>), CHORD_HOME_URL: `${site.origin}/notes`, CHORD_AGENTS: '1' };
   delete (base as Record<string, string | undefined>)['ELECTRON_RUN_AS_NODE'];
   const keptOf: Record<string, string> = {};
-  for (const set of ['many', 'few'] as const) {
+  for (const set of ['update', 'add'] as const) {
     keptOf[set] = mkdtempSync(join(tmpdir(), 'chord-kept-'));
-    const first = spawn(exe, ['-r', probe, appDir], { env: { ...base, CHORD_USER_DATA: keptOf[set], CHORD_LOAD_EXTENSION: sets[set].join(delimiter), PROBE_OUT: join(dir, `first-${set}.json`), PROBE_STAY: '25000' }, cwd: appDir, stdio: 'ignore' });
+    const first = spawn(exe, ['-r', probe, appDir], { env: { ...base, CHORD_USER_DATA: keptOf[set], CHORD_LOAD_EXTENSION: sets[set].join(delimiter), PROBE_OUT: join(dir, `first-${set}.json`), PROBE_STAY: '25000', PROBE_WAY: 'none' }, cwd: appDir, stdio: 'ignore' });
     await Promise.race([new Promise((r) => first.once('exit', r)), sleep(120_000)]);
     first.kill('SIGKILL');
     console.log(`the kept profile, ${set}: ${readFileSync(join(dir, `first-${set}.json`), 'utf8').slice(0, 300)}`);
@@ -90,10 +100,12 @@ test('kept and new, with others', async () => {
       for (let k = 0; k < ARMS.length; k++) {
         const arm = ARMS[(i + k) % ARMS.length]!;
         load();
-        const profile = arm.kept ? keptOf[arm.set]! : mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+        // Its own copy each time: what's updated or added there isn't there the next.
+        const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+        cpSync(keptOf[arm.set]!, profile, { recursive: true });
         const out = join(dir, `${arm.name.replace(' ', '-')}-${i}.json`);
         // An ordinary launch loads it itself, as installed; a new profile is given it.
-        const env: Record<string, string> = { ...base, CHORD_USER_DATA: profile, PROBE_OUT: out, ...(!arm.kept ? { CHORD_LOAD_EXTENSION: sets[arm.set].join(delimiter) } : {}) };
+        const env: Record<string, string> = { ...base, CHORD_USER_DATA: profile, PROBE_OUT: out, PROBE_WAY: arm.name, PROBE_NEXT: next, ...(!arm.kept ? { CHORD_LOAD_EXTENSION: sets[arm.set].join(delimiter) } : {}) };
         const child = spawn(exe, ['-r', probe, appDir], { env, cwd: appDir, stdio: 'ignore' });
         let gone = false;
         child.once('exit', () => (gone = true));
@@ -113,7 +125,7 @@ test('kept and new, with others', async () => {
           if (got.back !== true) t.forGood++;
         } else t.other++;
         if (got.ok !== true || i === 0) console.log(`${arm.name} ${i}: ${JSON.stringify(got).slice(0, 900)}`);
-        if (!arm.kept) rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+        rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       }
   } finally {
     rest();
