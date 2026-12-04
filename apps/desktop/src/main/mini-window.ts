@@ -11,15 +11,18 @@
 import { hostOf, uuidv7, type ChordId, type NodeId, type State } from '@chord/core';
 import type { MiniState, Rect } from '@chord/ipc';
 import { size } from '@chord/tokens';
-import { BaseWindow, clipboard, Menu, nativeTheme, screen, type Session, type WebContents, type WebContentsView } from 'electron';
+import { type BaseWindow, clipboard, Menu, nativeTheme, screen, type Session, type WebContents, type WebContentsView } from 'electron';
 import { send } from './ipc';
 import { atLeastWide, miniMinSize } from './bounds';
+import { ownWindow } from './own-window';
 import { miniWindowChromeOptions, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale } from './platform';
 import type { TabManager } from './tabs';
 import { pageOf } from './view-page';
 import { createUiView, putCardOn, takeCardOff } from './window';
 
 export interface MiniDeps {
+  /** Chord quits: no window opens any more (quit.ts). */
+  quitting?(): boolean;
   state(): State;
   tabs: TabManager;
   uiSession: Session;
@@ -73,7 +76,7 @@ class MiniWindow {
     const min = miniMinSize(uiScale(), screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea);
     const width = Math.max(remembered?.width ?? size.miniWidth, min.width);
     const height = remembered?.height ?? size.miniHeight;
-    this.window = new BaseWindow({
+    this.window = ownWindow({
       width,
       height,
       ...this.position(width, height, index),
@@ -238,6 +241,7 @@ export class MiniWindows {
 
   /** Open a link from another app in a mini window of its own. */
   show(url: string): void {
+    if (this.deps.quitting?.()) return;
     this.make(url);
   }
 
@@ -248,7 +252,7 @@ export class MiniWindows {
    */
   showGuest(fromNodeId: NodeId, url: string, guest: WebContents): boolean {
     const from = this.open.get(fromNodeId);
-    if (!from || from.promoted || from.page.webContents?.session !== guest.session) return false;
+    if (this.deps.quitting?.() || !from || from.promoted || from.page.webContents?.session !== guest.session) return false;
     const mini = this.make(url, { guest, target: from.target });
     // Its page closes itself (window.close), or Chromium closes it: the window goes with it (as Peek's, #606 SF8).
     const gone = () => {

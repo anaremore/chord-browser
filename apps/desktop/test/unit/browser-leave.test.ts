@@ -226,7 +226,7 @@ describe('each way out asks before it does anything', () => {
     ['Settings', part(index, "handle('settings:set'", '  handle('), 'browser!.yours(', ''],
     ['an import’s Undo', part(index, "command.t === 'import.undo'", '    }'), 'browser!.mayDo(', ''],
     ['Restart to update', part(index, "handle('update:restart'", '  });'), 'browser!.mayQuit(', 'updates.restart('],
-    ['quitting', part(index, "app.on('before-quit'", '  });'), 'browser.mayQuit(', 'browser?.prepareToQuit('],
+    ['quitting', part(index, 'const quitting: Quitting = new Quitting({', '  });'), 'browser.mayQuit(', 'browser?.prepareToQuit('],
     ['a mini window’s close', part(read('mini-window.ts'), "this.window.on('close'", '    });'), 'deps.mayClose(', ''],
     ['a mini window’s Open in', part(read('mini-window.ts'), '  promote(contents', '  }'), 'this.deps.mayClose(', 'mini.promoted = true'],
   ])('%s', (_what, source, asks, does) => {

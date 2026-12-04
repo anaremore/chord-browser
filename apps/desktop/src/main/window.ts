@@ -21,6 +21,7 @@ import { FrameSnapshots, offscreen } from './frame-snapshot';
 import { registerCaller, send } from './ipc';
 import { epochNow, markLaunch } from './perf';
 import { atLeastTall, browserMinSize, keptInside } from './bounds';
+import { ownWindow } from './own-window';
 import { applyMaterial, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale, windowChromeOptions } from './platform';
 import { lockToOrigins } from './security';
 import { originOf } from './urls';
@@ -358,7 +359,7 @@ export class AppWindow {
     const min = browserMinSize(uiScale(), area);
     // A size saved at a smaller interface size grows to this one's smallest.
     const saved = bounds && atLeastTall(bounds, min.height, area);
-    this.window = new BaseWindow({
+    this.window = ownWindow({
       ...(saved ? { x: saved.x, y: saved.y, width: saved.width, height: saved.height } : { width: 1280, height: 820 }),
       minWidth: min.width,
       minHeight: min.height,

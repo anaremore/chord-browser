@@ -22,6 +22,21 @@ vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 
 const { DevTools } = await import('../../src/main/devtools');
 
+const tools = (page: FakeContents, { changed = vi.fn(), window = false, quitting = (): boolean => false } = {}) =>
+  new DevTools({
+    page: () => page as unknown as WebContents,
+    sessionFor: () => ({}) as Session,
+    uiSession: {} as Session,
+    settings: () => ({ side: 'right', width: 440, height: 320, window }),
+    remember: vi.fn(),
+    changed,
+    nearBounds: () => undefined,
+    wire: vi.fn(),
+    openUrl: vi.fn(),
+    reveal: vi.fn(),
+    quitting,
+  });
+
 describe('DevTools close with their page', () => {
   it.each([
     ['their own page is destroyed (quitting)', 'tools'],
@@ -29,21 +44,10 @@ describe('DevTools close with their page', () => {
   ] as const)('%s, while docked: closed without an error, and nothing left open', (_, which) => {
     const page = new FakeContents();
     const changed = vi.fn();
-    const devtools = new DevTools({
-      page: () => page as unknown as WebContents,
-      sessionFor: () => ({}) as Session,
-      uiSession: {} as Session,
-      settings: () => ({ side: 'right', width: 440, height: 320, window: false }),
-      remember: vi.fn(),
-      changed,
-      nearBounds: () => undefined,
-      wire: vi.fn(),
-      openUrl: vi.fn(),
-      reveal: vi.fn(),
-    });
+    const devtools = tools(page, { changed });
     expect(devtools.show('n1')).toBe(true);
-    const tools = devtools.dockedView('n1') as unknown as FakeView;
-    const toolsPage = tools.webContents!;
+    const view = devtools.dockedView('n1') as unknown as FakeView;
+    const toolsPage = view.webContents!;
     expect(devtools.nodeOf(toolsPage as unknown as WebContents)).toBe('n1');
 
     expect(() => (which === 'tools' ? toolsPage.destroy() : page.destroy())).not.toThrow();
@@ -54,4 +58,18 @@ describe('DevTools close with their page', () => {
     else expect(toolsPage.close).toHaveBeenCalledOnce();
     expect(page.closeDevTools).toHaveBeenCalledTimes(which === 'tools' ? 1 : 0);
   });
+});
+
+it('quitting: none open in a window of their own, as that would be all that’s left of Chord (#826)', () => {
+  const page = new FakeContents();
+  const devtools = tools(page, { window: true, quitting: () => true });
+  expect(devtools.show('n1')).toBe(false);
+  expect([devtools.placeOf('n1'), page.openDevTools.mock.calls]).toEqual([null, []]);
+  // Nor do docked ones go into one, or are said to have: the next Chord would open them so.
+  let quitting = false;
+  const docked = tools(page, { quitting: () => quitting });
+  docked.show('n1');
+  quitting = true;
+  docked.popOut('n1');
+  expect(docked.placeOf('n1')).toBe('docked');
 });
