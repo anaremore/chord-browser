@@ -123,7 +123,6 @@ test('the speech model is downloaded from where it’s published, and what’s s
     console.log(`[S21] ${process.platform}: the model (${kind}) came and was made ready in ${Math.round((Date.now() - began) / 1000)} s`);
     expect(readdirSync(models)).toEqual([DICTATION_MODEL_IDS[kind]]);
     await say(`${kind}, as it came`);
-    for (let i = 0; i < 25; i++) await say(`${kind}, again ${i}`);
     await app.close();
 
     // No name is found any more: nothing is asked for again.
@@ -135,4 +134,28 @@ test('the speech model is downloaded from where it’s published, and what’s s
     await app.close().catch(() => undefined);
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+test('[sweep] a label that shows for one second, at 80 moments: how often toBeVisible misses it', async () => {
+  test.setTimeout(20 * 60_000);
+  const root = mkdtempSync(join(tmpdir(), 'chord-sweep-'));
+  const app = await launch({ CHORD_HOME_URL: 'data:text/html,<title>Home</title>' }, { profile: join(root, 'profile') });
+  const shell = await pageWhere(app, isShell);
+  const missed: number[] = [];
+  for (let i = 0; i < 80; i++) {
+    const from = 3700 + i * 13;
+    await shell.evaluate((at) => {
+      document.getElementById('sweep')?.remove();
+      const label = document.createElement('div');
+      label.id = 'sweep';
+      document.body.append(label);
+      setTimeout(() => (label.textContent = 'SWEEP'), at);
+      setTimeout(() => (label.textContent = ''), at + 1000);
+    }, from);
+    const seen = await expect(shell.getByText('SWEEP')).toBeVisible({ timeout: 6500 }).then(() => true, () => false);
+    if (!seen) missed.push(from);
+  }
+  console.log(`[M] sweep: missed ${missed.length} of 80: ${missed.join(' ')}`);
+  await app.close();
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });

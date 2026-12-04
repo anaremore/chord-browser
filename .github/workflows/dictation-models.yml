@@ -54,7 +54,7 @@ jobs:
           cd apps/desktop
           # One real download in the app too (about 660 MB).
           export CHORD_E2E_DOWNLOAD=1
-          run="npx playwright test dictation-download.spec.ts --repeat-each 4 --retries 0 --reporter list"
+          run="npx playwright test dictation-download.spec.ts --repeat-each 8 --grep-invert sweep --retries 0 --reporter list ; npx playwright test dictation-download.spec.ts -g sweep --repeat-each 2 --retries 0 --reporter list"
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -q >/dev/null
             sudo apt-get install -y -q xvfb openbox >/dev/null
@@ -62,5 +62,5 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 kernel.core_pattern=core
             xvfb-run -a sh -c "openbox & sleep 3; $run"
           else
-            $run
+            eval "$run"
           fi
