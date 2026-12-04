@@ -1597,5 +1597,8 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
     // None at all: it's never what you've typed that goes.
     await b.save(`${'a'.repeat(19_996)} thr`, await b.seen());
     expect([b.comes('three', 'thr'), await b.draft()]).toEqual([false, `${'a'.repeat(19_996)} thr`]);
+    expect([b.comes('four'), await b.draft()]).toEqual([false, `${'a'.repeat(19_996)} thr`]);
+    const { late } = await b.app.view();
+    expect([b.comes('five'), (await b.app.view()).late]).toEqual([false, late]);
   });
 });

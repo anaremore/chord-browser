@@ -648,6 +648,7 @@ describe('its box goes before it’s written down (#861)', () => {
     ['the rest, tidied', [' I think it costs', ' um five dollars now'], true, { was: '', text: '$5 now.' }],
     ['as it’s said', [' I think it costs', ' um five dollars now'], false, { was: '', text: 'um five dollars now' }],
     ['not if what it depends on had come', [' It costs a hundred and', ' five dollars now'], true, { was: '', text: 'five dollars now.' }],
+    ['nor if that changes', [' I think um it costs', ' five dollars now'], true, { was: '', text: 'five dollars now.' }],
     ['nor with a web address', [' Go to example', ' dot com now'], true, { was: '', text: 'dot com now' }],
     ['with its last period', [' I think it costs', ' five dollars for the other'], true, { was: '', text: '$5 for the other.' }],
     ['nothing but a hesitation', [' I think that was it', ' um um um um.'], true, null],
