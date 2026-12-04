@@ -141,6 +141,10 @@ const TITLES = set('mr mrs ms dr prof madam st');
 const OF_IT = set('mean means meant is was are has instead');
 /** A sentence goes on after these, with no comma: *I think, um, we should go*. After others one stays: *red, um, blue and green*. */
 const GOES_ON = set('i we you he she they it think know mean guess is are was were am be to the a an of and but if that can could will would should have had');
+/** One of these begins a clause whose end has a comma of its own: *if you can, um, send it*, *as you know, um, we're late*. */
+const CLAUSES = set('if when whenever as since because once unless until while where wherever what whatever whether though although before after');
+/** No clause ends with these, so the comma was for the hesitation all the same: *if the, um, deck is done*. */
+const NEVER_LAST = set('a an the of and but if i we he she they');
 
 /** A sentence begins so, after one. */
 const BEGINS = set("we the it so can could let's");
@@ -187,6 +191,8 @@ function withoutHesitations(words: readonly Word[], ours: number): Word[] {
   let before: Word | undefined;
   let gap: string | null = null;
   let raise = false;
+  /** A clause has begun since the last mark. */
+  let clause = false;
   for (const [at, word] of words.entries()) {
     const last = out.at(-1);
     // (A mark the word before it has would go: *he said "hello" um.*)
@@ -197,11 +203,12 @@ function withoutHesitations(words: readonly Word[], ours: number): Word[] {
       raise ||= capital(word) && ends(last);
       // The end of a sentence is the word's before it.
       if (last && word.close === '.') [last.close, before] = ['.', last];
-      else if (last?.close === ',' && word.close === ',' && GOES_ON.has(low(last)) && low(words[next[at]!]) !== 'please') last.close = '';
+      else if (last?.close === ',' && word.close === ',' && GOES_ON.has(low(last)) && low(words[next[at]!]) !== 'please' && (!clause || NEVER_LAST.has(low(last)))) last.close = '';
       continue;
     }
     const core = raise && /^[a-z]+(?:['’][a-z]+)?$/u.test(word.core) ? word.core[0]!.toUpperCase() + word.core.slice(1) : word.core;
     out.push({ ...word, gap: gap ?? word.gap, core });
+    clause = (clause && open(last)) || CLAUSES.has(low(word));
     gap = null;
     raise = false;
   }
@@ -215,6 +222,8 @@ function withoutHesitations(words: readonly Word[], ours: number): Word[] {
 const ENDINGS = set('com org edu gov io ai app dev co uk');
 /** Those that are only ever a site's. *System dot IO* and *Settings dot app* are something else. */
 const SITES = set('com org edu gov uk');
+/** Those are, in what people go to, whatever is before them: *go to settings dot app* is no site. */
+const GONE_TO = new Set([...SITES, 'dev']);
 /** Never a site's name here: *is it dot com*, *go to buy dot com names*. */
 const COMMON = set(
   "a an the this that these those it its he she him her his they them their theirs we us our ours you your yours i me my mine one ones some any all both each every no none not who whose what which when where why how if then than is isn't are was were be been am do does did have has had can could will would shall should may might must to of in on at by for from with as or and but so just only also too very even still yet now here there maybe perhaps probably definitely actually really usually mostly always never already either neither ending called spelled using under over buy buys bought sell sells sold own owns get gets got pick choose prefer register registered take try use used want need make makes keep put see go went going come say said type like site website page domain address link url web internet company business name names work home cheap free sale tv top time new old early whole other another same good bad best better big more most less first last next right wrong regular normal standard classic different cheaper shorter longer whether getting buying making selling ai source table sea street engine plain pure noon bed fire purpose track hold credit life heart door mic bar house office secrets library party history mate hard harder again dot slash www http https um uh er erm",
@@ -232,12 +241,13 @@ const GOES = set('log logged login switch switched link links linked point point
 const TAKES = set('take takes took send sends sent bring brings link links point redirect direct');
 
 /** The words before it set it off from what's before them: *go to*, *bought it on*, *my site is*. */
-function setOff(words: readonly Word[], at: number, site: boolean): boolean {
+function setOff(words: readonly Word[], at: number, ending: string): boolean {
   const before = words[at - 1];
+  const site = SITES.has(ending);
   if (!before || !open(before) || DAYS.has(low(words[at]))) return false;
   const back = (i: number) => (open(words[at - i]) ? low(words[at - i]) : '');
   const [by, earlier] = [low(before), back(2)];
-  if (by === 'to' && /^(?:go|went)$/u.test(earlier === 'back' ? back(3) : earlier)) return true;
+  if (by === 'to' && /^(?:go|went)$/u.test(earlier === 'back' ? back(3) : earlier)) return GONE_TO.has(ending);
   if (by === 'visit' || (by === 'is' && /^(?:site|website|address|domain|url|link)$/u.test(earlier))) return true;
   if (!site) return false;
   if (by === 'to') return GOES.has(earlier) || (/^(?:me|us|it|this|them)$/u.test(earlier) && TAKES.has(back(3)));
@@ -271,7 +281,7 @@ function addressAt(words: readonly Word[], at: number): { count: number; text: s
   if (open(words[next - 1]) && !over && !AFTER.has(low(words[next]))) return null;
   // Nothing else is said: *amazon dot com*.
   const alone = over && ends(words[at - 1]) && SITES.has(ending);
-  if (low(words[at]) !== 'www' && !alone && !setOff(words, at, SITES.has(ending))) return null;
+  if (low(words[at]) !== 'www' && !alone && !setOff(words, at, ending)) return null;
   return { count: next - at, text, close: words[next - 1]!.close };
 }
 
@@ -326,7 +336,8 @@ function amountAt(words: readonly Word[], at: number, ours: number): { from: num
   if (digits.some((digit) => digit < 0 || digit > 9)) return null;
   const n = numberOf(digits.length > 0 ? said.slice(0, point) : said);
   const number = DIGITS.test(said[0]!) && said.length === 1 ? said[0]! : n === null ? null : n < 1000 ? String(n) : `${Math.floor(n / 1000)},${String(n % 1000).padStart(3, '0')}`;
-  if (!number || (sign !== '%' && !MONEY.test(number))) return null;
+  // (*05 dollars* is somebody's way to say something.)
+  if (!number || /^0\d/u.test(number) || (sign !== '%' && !MONEY.test(number))) return null;
   let to = at;
   let rest = digits.length > 0 ? `.${digits.join('')}` : '';
   if (sign !== '%' && open(words[at]) && words[at + 1]?.core === 'and' && open(words[at + 1]) && !number.includes('.')) {

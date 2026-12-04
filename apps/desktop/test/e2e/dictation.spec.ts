@@ -375,11 +375,12 @@ test.describe('words as you talk', () => {
     await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(8, 16));
     await start();
     // In place of what was selected, with what's after it left as it is.
-    await expect(live()).toHaveText('Compare with, please.');
+    // (Each word comes on top of the last, and a busy computer may be some on before it's looked at.)
+    await expect(live()).toHaveText(/^Compare with( the( other( one\.?)?)?)?, please\.$/);
     await expect(panel.getByText('Listening')).toBeVisible();
     await expect(box).not.toBeEditable();
     await panel.screenshot({ path: join(capturesDir, 'dictation-live.png') });
-    await expect(live()).toHaveText('Compare with the other, please.');
+    await expect(live()).toHaveText(/^Compare with the other( one\.?)?, please\.$/);
     // Kept as they come: a panel that closes loses none.
     await expect.poll(() => shell.evaluate(() => (window as unknown as { chord: { assistant: { view(): Promise<{ draft: string }> } } }).chord.assistant.view().then(({ draft }) => draft))).toContain('with the other');
     await expect(live()).toHaveText('Compare with the other one., please.');
@@ -403,7 +404,7 @@ test.describe('words as you talk', () => {
       await expect(box).toHaveValue('Keep this');
     }
     await start();
-    await expect(live()).toHaveText('Keep this with the');
+    await expect(live()).toHaveText(/^Keep this with the/);
     await runAction(shell, 'agents.stopAll');
     await expect(box).toBeEditable();
     expect(await box.inputValue()).toMatch(/^Keep this with the/);

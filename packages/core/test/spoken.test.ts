@@ -33,6 +33,15 @@ const CHANGES: Record<string, [string, string][]> = {
     I think we should go there and uh. Um, we can see → I think we should go there and. We can see
     If you can, um, please send that over to them → If you can, please send that over to them
     I can, um, help them with that → I can help them with that
+    If you can, um, send the deck → If you can, send the deck
+    So if you can, um, send the deck → So if you can, send the deck
+    If it is, um, let me know → If it is, let me know
+    If you want it, um, let me know → If you want it, let me know
+    As you know, um, the launch went well → As you know, the launch went well
+    When you think, um, that would be great → When you think, that would be great
+    If the, um, deck is done we can go → If the deck is done we can go
+    If they, um, want that we can go → If they want that we can go
+    If they left, I can, um, help them with that → If they left, I can help them with that
     They said "I know what you want" and, um, left → They said "I know what you want" and left
     It costs 10, um, or it did last week → It costs 10, or it did last week
     They said it was ten uh or maybe more → They said it was ten or maybe more
@@ -76,6 +85,7 @@ const CHANGES: Record<string, [string, string][]> = {
     visit www dot example dot com → visit www.example.com
     my site is example dot co dot uk → my site is example.co.uk
     the domain is example dot dev → the domain is example.dev
+    go to example dot dev → go to example.dev
     I found it on amazon dot com and it was cheap → I found it on amazon.com and it was cheap
     I got this from example dot com and it broke → I got this from example.com and it broke
     I went to harvard dot edu and it was slow → I went to harvard.edu and it was slow
@@ -324,6 +334,8 @@ const STAYS: Record<string, string[]> = {
     They said it was twenty-five um thick
   `),
   'amounts in two ways': rows(`
+    I think they paid 05 dollars for that
+    I think that was about 05 percent of them
     I think they paid 5.5 dollars for that
     I think they paid 5.500 euros for that
     I think they paid 1,200.5 dollars for that
@@ -334,6 +346,12 @@ const STAYS: Record<string, string[]> = {
     It cost them fifty dollars and then they wanted 5.5 dollars more
   `),
   'what’s at a place': rows(`
+    go to settings dot app
+    go to system dot io
+    go to system dot io and look there
+    then we went to settings dot app
+    go to notes dot ai
+    go to acme dot co
     Write work at example dot com
     Please write work at example dot com
     Sign me up at example dot com
