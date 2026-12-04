@@ -826,7 +826,8 @@ export class Extensions {
           if (!(await this.deps.saved())) throw new Error('It couldn’t be written down.');
           await staged?.keep();
           const now = this.deps.state().extensions[key];
-          if (!now) return false;
+          // Removed meanwhile, or that and Undo, which hasn't got this.
+          if (!now || this.unsaved.get(key) !== added) return false;
           // An install step its unload cut short is this load's to do (#571).
           void this.finishInstall(now);
           return true;
@@ -844,8 +845,8 @@ export class Extensions {
       try {
         // Its open pages are brought back either way: they were cut off as it was taken out.
         const loaded = await host.inOneGo(id, load, () => this.readyAgain(host, id));
-        // Removed meanwhile: nobody's left to have it.
-        const done = loaded && this.deps.state().extensions[key] !== undefined;
+        // The same as its pages came back.
+        const done = loaded && this.unsaved.get(key) === added;
         if (done) host.permissionsChanged(id, 'onAdded', added);
         return done;
       } finally {
@@ -861,14 +862,20 @@ export class Extensions {
   takeBack(profileId: string, id: string, less: Given): Promise<boolean> {
     const key = extensionKey(profileId, id);
     return this.givenTurn(key, async () => {
-      const was = this.deps.state().extensions[key]?.access?.given ?? NOT_GIVEN;
-      if (isNotGiven(givenBut(was, givenWithout(was, less)))) return true;
+      /** What it has of it now. */
+      const left = () => {
+        const now = this.deps.state().extensions[key]?.access?.given ?? NOT_GIVEN;
+        return givenBut(now, givenWithout(now, less));
+      };
+      const goes = left();
+      // Not in its record by now, and maybe on the disk still: taken back before, when that couldn't be written down. And Undo can bring it back meanwhile.
+      if (isNotGiven(goes)) return (await this.deps.saved()) && isNotGiven(left());
       this.recordGiven(key, (now) => givenWithout(now, less));
       const saved = await this.deps.saved();
       const host = this.host(profileId, false);
       if (host) {
         await host.inOneGo(id, () => this.loadAgain(host, key), () => this.readyAgain(host, id));
-        host.permissionsChanged(id, 'onRemoved', givenBut(was, givenWithout(was, less)));
+        host.permissionsChanged(id, 'onRemoved', goes);
       }
       return saved;
     });

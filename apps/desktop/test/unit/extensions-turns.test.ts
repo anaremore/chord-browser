@@ -392,6 +392,17 @@ describe('an extension that loads itself again', () => {
     expect(t.loads).toHaveLength(2);
   });
 
+  it('the same for two that say they go in one turn of the event loop', async () => {
+    const t = chord('one', 'two');
+    await t.launched();
+    for (const id of ['one', 'two']) t.electron.goes(id);
+    await t.pass(4_000);
+    for (const id of ['one', 'two']) t.electron.goes(id);
+    for (const id of ['one', 'two']) t.electron.put(`/x/${id}`);
+    await t.pass(300);
+    expect([t.running(), [...t.loads].sort()]).toEqual([['one', 'two'], ['/x/one', '/x/one', '/x/two', '/x/two']]);
+  });
+
   it('the installed one won’t load, and an older one’s own reload ends after that: it doesn’t run, as Settings says', async () => {
     const t = chord('one');
     await t.launched();
