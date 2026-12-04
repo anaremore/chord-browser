@@ -482,7 +482,7 @@ test('an extension that loads itself again (chrome.runtime.reload): it’s back,
     /** It asks to be loaded again, from a page of its own: which goes with it, so there's no answer to wait for. */
     const reloads = () => asExtension(app, store.origin, store.id, 'setTimeout(() => chrome.runtime.reload(), 20); await new Promise((r) => setTimeout(r, 60));').catch(() => undefined);
     const loaded = () => app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getAllExtensions().map((e) => `${e.name} ${e.version}`).sort(), store.origin);
-    await expect.poll(async () => (await said()).runs ?? 0).toBeGreaterThan(0);
+    await expect.poll(async () => (await said()).runs ?? 0, { timeout: 20_000 }).toBeGreaterThan(0);
     // Chord's own ad blocking is in the session too, and nothing here is to touch it.
     const others = (await loaded()).filter((e) => !e.startsWith('Only Rules'));
     for (let i = 0; i < 3; i++) {

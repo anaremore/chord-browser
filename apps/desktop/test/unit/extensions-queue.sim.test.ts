@@ -200,9 +200,9 @@ class Engine extends EventEmitter {
     this.take(id);
     const refused = this.sim.rng.chance(0.15);
     this.read(ext.path, 'reload').then(
-      ({ at, folder }) => {
+      ({ at, folder, since }) => {
         this.sim.log(`  engine: ${refused ? 'could not be read again' : 'reloaded'} ${at}`);
-        if (!refused) this.put(at, folder, Date.now(), true);
+        if (!refused) this.put(at, folder, since, true);
       },
       () => undefined,
     );
@@ -240,7 +240,7 @@ function world(sim: Sim) {
     extensions: undefined as unknown as InstanceType<typeof Extensions>,
     /** What's been asked of the Chord that runs now. */
     running: [] as Promise<unknown>[],
-    /** When its session's route last changed. */
+    /** When its session's route last began to change, or had changed. */
     routed: 0,
     record: (id: string) => state.extensions[keyOf(id)],
     publish: () => ++served,
@@ -344,7 +344,9 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
           } else if (op === 'undo') t.undo(id);
           else if (op === 'proxy') {
             const taking = new Promise<void>((done) => setTimeout(done, sim.rng.latency(1_500))).then(() => {
-              if (proxy.taking === taking) proxy.taking = null;
+              if (proxy.taking !== taking) return;
+              proxy.taking = null;
+              t.routed = Date.now();
             });
             proxy.taking = taking;
             t.routed = Date.now();
