@@ -1,12 +1,11 @@
 /**
  * A chat's unsent text, which its box and main both have, in random orders (sim-kit.ts): you type, delete, talk, leave, come back and send, words are written
- * down after you left, and what either side says is on its way for a while. Main's own (assistant/drafts.ts) and the box's own (late-words.ts, live-words.ts)
+ * down after you left, and what either side says is on its way for a while. Main's own (assistant/drafts.ts) and the box's own (live-words.ts)
  * play their parts. Every word that's typed or said is there once, in the order it was said, unless you deleted it; nothing deleted or sent comes back.
  */
 import { expect, it, vi } from 'vitest';
 import { Drafts } from '../../src/main/assistant/drafts';
-import { takeIn } from '../../src/renderer/shell/late-words';
-import { listening, said, saidAt, withWords, type LiveWords } from '../../src/renderer/shell/live-words';
+import { listening, said, saidAt, withLate, withWords, type BoxText, type LiveWords } from '../../src/renderer/shell/live-words';
 import { forSeeds, invariant, type Sim } from './sim-kit';
 
 interface Talk {
@@ -33,8 +32,8 @@ async function run(sim: Sim): Promise<void> {
   const away: { talk: Talk; was: string; at: ReturnType<Drafts['saidIn']> }[] = [];
 
   /** The message box, while the panel is open. */
-  let box: { area: HTMLTextAreaElement; seen: number; dirty: boolean; live: LiveWords | null; talk: Talk | null } | null = null;
-  const area = (value: string) => ({ value, selectionStart: value.length, selectionEnd: value.length, scrollTop: 0, setSelectionRange(from: number, to: number) { Object.assign(this, { selectionStart: from, selectionEnd: to }); } }) as unknown as HTMLTextAreaElement;
+  let box: { area: BoxText; seen: number; dirty: boolean; live: LiveWords | null; talk: Talk | null } | null = null;
+  const area = (value: string): BoxText => ({ value, from: value.length, to: value.length });
   const save = () => {
     if (box?.dirty) drafts.keep(key, box.area.value, box.seen);
     if (box) box.dirty = false;
@@ -54,7 +53,7 @@ async function run(sim: Sim): Promise<void> {
       const now = word('t');
       typed.add(now);
       box.area.value = at === 0 ? `${now}${value && ' '}${value}` : `${value.slice(0, at)} ${now}${value.slice(at)}`;
-      box.area.setSelectionRange(at, at);
+      box.area.from = box.area.to = at;
       box.dirty = true;
       touch(box.area.value);
       sim.log(`type: ${box.area.value}`);
@@ -127,7 +126,7 @@ async function run(sim: Sim): Promise<void> {
       const { seen } = box;
       const news = drafts.lateIn(key).filter(({ n }) => n > seen);
       if (news.length === 0) return;
-      takeIn(box.area, news);
+      box.area = withLate(box.area, news) ?? box.area;
       box.seen = news.at(-1)!.n;
       box.dirty = true;
       save();

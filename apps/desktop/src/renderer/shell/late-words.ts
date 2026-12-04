@@ -1,37 +1,19 @@
 /** What you said in a chat before you left it, written down since (#861): main has put it in the chat's text, and the box that shows the chat by now takes it in, too. */
-import { lateEdit, withEdit, type LateWords } from '@chord/core';
+import type { LateWords } from '@chord/core';
 import { useEffect, useEffectEvent, type RefObject } from 'react';
+import { withLate } from './live-words';
 
 type Late = readonly (LateWords & { n: number })[];
 
-/**
- * In the box, with what you've typed since, and the cursor where it was: at its end if it was there. Whether any of them belong in it.
- * By the box's own `value`, as React knows of nothing else: after `setRangeText`, deleting them again would be no change to it.
- */
-export function takeIn(box: HTMLTextAreaElement, late: Late): boolean {
-  const before = box.value;
-  const top = box.scrollTop;
-  let [value, from, to] = [before, box.selectionStart, box.selectionEnd];
-  const atEnd = from === value.length;
-  let any = false;
-  for (const words of late) {
-    const edit = lateEdit(value, words);
-    if (!edit) continue;
-    any = true;
-    const end = edit.from + edit.text.length;
-    const moved = (at: number) => (at <= edit.from ? at : at >= edit.to ? at + end - edit.to : Math.min(at, end));
-    value = withEdit(value, edit);
-    [from, to] = [moved(from), moved(to)];
-  }
-  if (value !== before) {
-    box.value = value;
-    if (atEnd) box.setSelectionRange(value.length, value.length);
-    else {
-      box.setSelectionRange(from, to);
-      box.scrollTop = top;
-    }
-  }
-  return any;
+/** Puts them in the box. By its own `value`, which React hears of: after `setRangeText`, deleting them again would be no change to it. Whether any of them belong there. */
+function takeIn(box: HTMLTextAreaElement, late: Late): boolean {
+  const { value, selectionStart: from, selectionEnd: to, scrollTop } = box;
+  const next = withLate({ value, from, to }, late);
+  if (!next) return false;
+  box.value = next.value;
+  box.setSelectionRange(next.from, next.to);
+  if (from < value.length) box.scrollTop = scrollTop;
+  return true;
 }
 
 /** `seenRef`: the number of the last that's in the box. `waits`: words show over the box as you talk, and these come after. `put`: the box's text is this now, with all up to number `n` seen to; `any`: some of them are in it. */
