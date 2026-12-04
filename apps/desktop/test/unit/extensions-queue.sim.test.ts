@@ -2,11 +2,11 @@
  * Two extensions', and one of them in a second profile, loads, unloads and folders (main/extensions/index.ts, host.ts) through hundreds of random orders of what can
  * happen to them: added, updated, removed, Undo, their session's proxy changed, one loaded again by itself
  * (`chrome.runtime.reload()`, which Electron does without Chord, and which can fail), a proxy that's slow to take, downloads and
- * loads that are slow or fail, versions that ask for more (#591), a yes or a no to them and to adding one, and Chord quit in the middle of any
- * of it and launched again. The real Extensions and ExtensionHost, over a stand-in Electron and a disk in memory. The template: sim-kit.ts.
+ * loads that are slow or fail, versions that ask for more (#591), a yes or a no to them and to adding one, more given while it's used and taken back (#732), a disk that's full for a moment,
+ * and Chord quit in the middle of any of it and launched again. The real Extensions and ExtensionHost, over a stand-in Electron and a disk in memory. The template: sim-kit.ts.
  */
 import type { Command, InstalledExtension, State } from '@chord/core';
-import { agreedTo, isNothing, moreThan, NONE, requiredAccess, together, type ExtensionAccess } from '@chord/core/extension-access';
+import { accessOf, agreedTo, isNothing, moreThan, NONE, requiredAccess, together, type ExtensionAccess, type Given } from '@chord/core/extension-access';
 import { EventEmitter } from 'node:events';
 import { describe, it, vi } from 'vitest';
 import { forSeeds, invariant, type Sim } from './sim-kit';
@@ -18,7 +18,15 @@ const SEEDS = Number(process.env['SIM_SEEDS']) || 600;
 const disk = vi.hoisted(() => {
   const folders = new Map<string, { manifest: Record<string, unknown>; going: boolean }>();
   const norm = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '');
-  return { folders, norm, slow: async (): Promise<void> => undefined, log: (_line: string): void => undefined, unpacking: (_dest: string, _asks: object): void => undefined };
+  /** What the extension in each folder brought itself, whatever has been written there since. */
+  const own = new Map<string, Record<string, unknown>>();
+  /** Files beside a manifest, on their way to take its place. */
+  const next = new Map<string, string>();
+  const fill = (path: string, manifest: Record<string, unknown>) => {
+    folders.set(path, { manifest, going: false });
+    own.set(path, manifest);
+  };
+  return { folders, own, next, fill, full: (): boolean => false, norm, slow: async (): Promise<void> => undefined, log: (_line: string): void => undefined, unpacking: (_dest: string, _asks: object): void => undefined };
 });
 vi.mock('node:fs', async (original) => ({
   ...(await original<object>()),
@@ -40,18 +48,41 @@ vi.mock('node:fs/promises', async (original) => ({
   cp: async () => undefined,
   // Gone a file at a time: what's being deleted can't be loaded whole.
   rm: async (path: string) => {
+    if (disk.next.delete(disk.norm(path)) || path.endsWith('.chord-next')) return;
     const folder = disk.folders.get(disk.norm(path));
     if (folder) folder.going = true;
     disk.log(`  disk: deleting ${disk.norm(path)}`);
     await disk.slow();
     disk.folders.delete(disk.norm(path));
   },
+  // What Chord writes: a file beside the manifest, and then that in its place, whole.
+  open: async (path: string, flags: string) => {
+    const at = disk.norm(path);
+    const step = async () => {
+      await disk.slow();
+      if (disk.full()) throw new Error('ENOSPC');
+    };
+    await step();
+    if (flags !== 'wx' || disk.next.has(at)) throw new Error(`EEXIST ${at}`);
+    disk.next.set(at, '');
+    return { writeFile: async (text: string) => (await step(), void disk.next.set(at, text)), sync: step, close: async () => undefined };
+  },
+  rename: async (from: string, to: string) => {
+    await disk.slow();
+    if (disk.full()) throw new Error('ENOSPC');
+    const folder = disk.folders.get(disk.norm(to).replace(/\/manifest\.json$/, ''));
+    const text = disk.next.get(disk.norm(from));
+    if (!folder || text === undefined) throw new Error(`ENOENT ${to}`);
+    disk.next.delete(disk.norm(from));
+    disk.log(`  disk: wrote ${disk.norm(to)}`);
+    folder.manifest = JSON.parse(text) as Record<string, unknown>;
+  },
 }));
 vi.mock('../../src/main/extensions/unpack', () => ({
   unpackInWorker: async (_worker: string, { id, dest, version, crx }: { id: string; dest: string; version: string; crx: { rules: boolean; asks: object } }) => {
     disk.unpacking(dest, crx.asks);
     await disk.slow();
-    disk.folders.set(disk.norm(dest), { manifest: manifest(id, version, crx.rules, crx.asks), going: false });
+    disk.fill(disk.norm(dest), manifest(id, version, crx.rules, crx.asks));
   },
 }));
 vi.mock('../../src/main/extensions/rules-only', () => ({
@@ -59,7 +90,7 @@ vi.mock('../../src/main/extensions/rules-only', () => ({
     await disk.slow();
     const own = disk.folders.get(disk.norm(from));
     if (!own?.manifest['declarative_net_request']) return false;
-    disk.folders.set(disk.norm(to), { manifest: { ...own.manifest, name: 'Rules', background: undefined }, going: false });
+    disk.fill(disk.norm(to), { ...own.manifest, name: 'Rules', background: undefined });
     return true;
   },
 }));
@@ -112,6 +143,11 @@ const PROFILES = ['default', 'work'] as const;
 const unitOf = (profileId: string, id: string) => UNITS.find((u) => u.profileId === profileId && u.id === id)!;
 /** What a version can ask for: in no order, so each can be less, more, or the same in other words. */
 const ASKS = [{}, { host_permissions: ['https://a.example/*'] }, { host_permissions: ['https://a.example/x', 'https://b.example/*'] }, { permissions: ['cookies'] }, { host_permissions: ['<all_urls>'], permissions: ['tabs'] }] as const;
+/** What a version can ask for while it's used, and what it then does ask for. */
+const OPTIONAL = [{}, { optional_permissions: ['tabs', 'alarms'] }, { optional_permissions: ['alarms', 'tabs'], optional_host_permissions: ['https://*/*'] }, { optional_permissions: ['alarms', 'tabs'], optional_host_permissions: ['https://*/*'] }] as const;
+const GIVES: readonly Given[] = [{ sites: ['https://c.example/*'], permissions: [] }, { sites: [], permissions: ['alarms', 'tabs'] }, { sites: ['https://a.example/*', 'https://c.example/*'], permissions: ['alarms'] }];
+const textsOf = (given: Given | undefined) => [...(given?.sites ?? []), ...(given?.permissions ?? [])];
+const requires = (m: Record<string, unknown>) => [...((m['host_permissions'] as string[] | undefined) ?? []), ...((m['permissions'] as string[] | undefined) ?? [])];
 function manifest(id: string, version: string, rules: boolean, asks: object): Record<string, unknown> {
   return { ...asks, id, manifest_version: 3, name: 'Fixture', version, background: { service_worker: 'sw.js' }, ...(rules ? { declarative_net_request: { rule_resources: [{ id: 'ads', enabled: true, path: 'r.json' }] } } : {}) };
 }
@@ -168,10 +204,10 @@ class Engine extends EventEmitter {
   getExtension = (id: string) => (id === this.ads.id ? (this.adsIn ? this.ads : null) : (this.loaded.get(id) ?? this.out.get(id) ?? null));
   getAllExtensions = () => [...this.loaded.values(), ...this.out.values()];
   /** What you've said yes to, by the test's own count: nothing else of an extension's is ever loaded. */
-  mayLoad: (id: string, asks: ExtensionAccess) => boolean = () => true;
+  mayLoad: (id: string, path: string, requires: readonly string[]) => boolean = () => true;
   private put(path: string, { manifest }: { manifest: Record<string, unknown> }, since = Date.now(), itself = false) {
     // An old one that loads itself again, as what's agreed to has shrunk: not Chord's doing, and it's put right.
-    if (!itself) this.never(this.mayLoad(String(manifest['id']), requiredAccess(manifest)), `something runs that asks for what you haven't said yes to: ${path}`);
+    if (!itself) this.never(this.mayLoad(String(manifest['id']), path, requires(manifest)), `something runs that asks for what you haven't said yes to: ${path}`);
     const ext: Loaded = { id: String(manifest['id']), path, name: String(manifest['name']), version: String(manifest['version']), manifest, at: since, itself, worker: false };
     this.take(ext.id);
     this.out.delete(ext.id);
@@ -198,8 +234,9 @@ class Engine extends EventEmitter {
       throw new Error(`Extension directory not found: ${at}`);
     }
     const since = Date.now();
+    const { manifest } = folder;
     await new Promise((done) => setTimeout(done, ms - read));
-    return { at, folder, since };
+    return { at, folder: { manifest }, since };
   }
   loadExtension = async (path: string) => {
     const id = IDS.find((i) => path.includes(i))!;
@@ -265,6 +302,14 @@ const WINDOW = { id: 'w1', isPrivate: false, window: { isFocused: () => WINDOW.f
 function world(sim: Sim) {
   WINDOW.focused = () => sim.rng.chance(0.7);
   disk.folders.clear();
+  disk.own.clear();
+  disk.next.clear();
+  disk.full = () => {
+    const full = !t.calm && sim.rng.chance(0.03);
+    if (full) sim.log('  disk: full');
+    t.wasFull ||= full;
+    return full;
+  };
   proxy.taking = null;
   const wait = (max?: number) => new Promise<void>((done) => setTimeout(done, sim.rng.latency(max)));
   disk.slow = () => new Promise<void>((done) => setTimeout(done, sim.rng.int(150)));
@@ -294,6 +339,19 @@ function world(sim: Sim) {
     loaded: (u: Unit) => t.engines.get(u.profileId)!.loaded.get(u.id),
     /** What went wrong, in any session. */
     wrong: () => [...t.engines.values()].flatMap((e) => [...e.wrong, ...e.overlaps.map((l) => `Chord loaded it while it was loading it, or over one it loaded: ${l}`)]).join('; '),
+    /** What it can have that it was given while it's used, for each: from as you say yes, till it's taken back and that's done. */
+    gave: new Map<string, string[]>(),
+    /** Both: a new version that requires what it was given asks for nothing new. */
+    allYours: (key: string) => {
+      const gave = t.hasGave(key);
+      return together(t.mayHave(key), accessOf({ patterns: gave.filter((x) => x.includes('://')), permissions: gave.filter((x) => !x.includes('://')) }));
+    },
+    hasGave: (key: string) => [...(t.gave.get(key) ?? []), ...(t.leaving.has(key) ? t.removedGave.get(key)! : [])],
+    removedGave: new Map<string, string[]>(),
+    /** Being given something, or having it taken back. */
+    giving: new Set<string>(),
+    /** The disk was full for a moment: something may have less than its record says. */
+    wasFull: false,
     /** Nothing fails any more: the network, the store and the loads all work. */
     calm: false,
     /** What's on the disk of what's installed, with what you'd said yes to by then: Chord killed starts with that. */
@@ -324,6 +382,25 @@ function world(sim: Sim) {
     },
     /** What each package that was unpacked as one was being added asks for, by its own manifest: an update's can be among them (Undo). */
     unpacked: new Map<string, string[]>(),
+    /** Given something, or some of it taken back: one such at a time for each, with the rest of what can happen to it. */
+    async give(u: Unit, more: Given, back: boolean) {
+      const { extensions } = t;
+      const before = t.gave.get(u.key) ?? [];
+      t.giving.add(u.key);
+      if (!back) t.gave.set(u.key, [...new Set([...before, ...textsOf(more)])]);
+      const done = back ? await extensions.takeBack(u.profileId, u.id, more).then(() => true) : await extensions.give(u.profileId, u.id, more);
+      // Chord was killed meanwhile.
+      if (t.extensions !== extensions) return;
+      sim.log(`  ${back ? 'taken back' : done ? 'given' : 'not given'}: ${u.name} ${textsOf(more).join(' ')}`);
+      const given = textsOf(t.record(u)?.access?.given);
+      const own = t.record(u) && disk.own.get(disk.norm(t.record(u)!.path));
+      if (!back && done) t.engines.get(u.profileId)!.never(textsOf(more).every((text) => given.includes(text)), `a yes that isn’t in its record: ${u.name}`);
+      if (back && t.record(u)) t.engines.get(u.profileId)!.never(!textsOf(more).some((text) => given.includes(text)), `taken back, and still in its record: ${u.name}`);
+      if (back && !t.wasFull) t.engines.get(u.profileId)!.never(!textsOf(more).some((text) => requires(t.loaded(u)?.manifest ?? {}).includes(text) && !requires(own ?? {}).includes(text)), `taken back, and it still has it: ${u.name}`);
+      if (t.record(u)) t.gave.set(u.key, given);
+      else t.gave.delete(u.key);
+      t.giving.delete(u.key);
+    },
     card: () => (t.extensions.held as unknown as { cards: Map<string, { id: number; key: string; asks: ExtensionAccess }> }).cards.get(WINDOW.id),
     going: (u: Unit) => (t.extensions.held as unknown as { going: Set<string> }).going.has(u.key),
     undo(u: Unit) {
@@ -331,13 +408,19 @@ function world(sim: Sim) {
       if (!removed || t.record(u)) return;
       state.extensions = { ...state.extensions, [u.key]: removed };
       t.yes.set(u.key, together(t.yes.get(u.key) ?? NONE, t.removed.get(u.key)!));
+      // With what it's just being given, too.
+      t.gave.set(u.key, [...(t.gave.get(u.key) ?? []), ...t.removedGave.get(u.key)!]);
       state.removedExtensions = state.removedExtensions.filter((e) => e !== removed);
       t.extensions.reconcile();
     },
     launch() {
       for (const profileId of PROFILES) {
         const engine = new Engine(sim, () => t.calm);
-        engine.mayLoad = (id, asks) => isNothing(moreThan(t.mayHave(unitOf(profileId, id).key), asks));
+        engine.mayLoad = (id, path, has) => {
+          const { key } = unitOf(profileId, id);
+          const own = disk.own.get(path)!;
+          return isNothing(moreThan(t.allYours(key), requiredAccess(own))) && has.every((text) => requires(own).includes(text) || t.hasGave(key).includes(text));
+        };
         t.engines.set(profileId, engine);
         t.sessions.set(profileId, { extensions: engine, serviceWorkers: { startWorkerForScope: engine.startWorker }, isPersistent: () => true } as never);
       }
@@ -350,16 +433,21 @@ function world(sim: Sim) {
             const u = unitOf(profileId, id);
             // What's agreed to is what the version that's in asks for: less than before, too.
             if (t.record(u)?.version !== version || t.record(u)?.path !== path) {
-              const asks = requiredAccess(disk.folders.get(disk.norm(path))!.manifest);
-              t.engines.get(profileId)!.never(isNothing(moreThan(t.yes.get(u.key) ?? NONE, asks)), `put in without a yes: ${u.name} ${version}`);
+              const asks = requiredAccess(disk.own.get(disk.norm(path))!);
+              t.engines.get(profileId)!.never(isNothing(moreThan(t.allYours(u.key), asks)), `put in without a yes: ${u.name} ${version}`);
               t.yes.set(u.key, asks);
+              // What a new version doesn't list any more is gone for good.
+              if (!t.giving.has(u.key)) t.gave.set(u.key, textsOf(command.extension.access?.given));
             }
+            t.engines.get(profileId)!.never(textsOf(command.extension.access?.given).every((text) => (t.gave.get(u.key) ?? []).includes(text)), `its record says it was given what it wasn’t: ${u.name}`);
           }
           if (command.t === 'extension.record') state.extensions = { ...state.extensions, [unitOf(command.extension.profileId, command.extension.id).key]: command.extension };
           else if (command.t === 'extension.forget') {
             const { key } = unitOf(command.profileId, command.id);
             t.removed.set(key, t.yes.get(key) ?? NONE);
             t.yes.delete(key);
+            t.removedGave.set(key, t.gave.get(key) ?? []);
+            t.gave.delete(key);
             const turn = (extensions as unknown as { turns: { last: Map<string, Promise<unknown>> } }).turns.last.get(key);
             if (turn) {
               t.leaving.add(key);
@@ -392,7 +480,7 @@ function world(sim: Sim) {
             const waits = (u: Unit) => t.record(u)?.access?.held?.version === version && !t.adding(u) && !t.going(u);
             t.engines.get('default')!.never(UNITS.some((u) => u.id === id && !waits(u) && (t.adding(u) || t.record(u))), `downloaded again as it waits for you: ${version}`);
             const name = `${id}@${version}`;
-            const has = t.packages.get(name) ?? { rules: sim.rng.chance(0.4), asks: sim.rng.pick(ASKS) };
+            const has = t.packages.get(name) ?? { rules: sim.rng.chance(0.4), asks: { ...sim.rng.pick(ASKS), ...sim.rng.pick(OPTIONAL) } };
             t.packages.set(name, has);
             await wait(sim.rng.chance(0.1) ? 5_000 : 600);
             if (!t.calm && sim.rng.chance(0.1)) throw new Error('no network');
@@ -435,6 +523,9 @@ function world(sim: Sim) {
       else sim.log('  killed');
       state.extensions = t.written.extensions;
       t.yes = new Map(t.written.yes);
+      // What isn't in the record wasn't given, whatever its folder says.
+      t.gave = new Map(Object.entries(state.extensions).map(([key, e]) => [key, textsOf(e.access?.given)]));
+      t.giving.clear();
       t.leaving.clear();
       t.launch();
     },
@@ -443,8 +534,8 @@ function world(sim: Sim) {
   for (const { profileId, id, key } of UNITS) {
     if (sim.rng.chance(0.5)) continue;
     const path = `/ext/${profileId}/${id}/1.0_0`;
-    disk.folders.set(path, { manifest: manifest(id, '1.0', sim.rng.chance(0.4), sim.rng.pick(ASKS)), going: false });
-    t.yes.set(key, requiredAccess(disk.folders.get(path)!.manifest));
+    disk.fill(path, manifest(id, '1.0', sim.rng.chance(0.4), { ...sim.rng.pick(ASKS), ...sim.rng.pick(OPTIONAL) }));
+    t.yes.set(key, requiredAccess(disk.own.get(path)!));
     state.extensions[key] = { id, profileId, name: 'Fixture', version: '1.0', source: 'store', path, notifiedVersion: '1.0', access: { ...agreedTo(NONE), before: true }, pinned: true, installedAt: 1, updatedAt: 1 };
   }
   t.write();
@@ -452,7 +543,7 @@ function world(sim: Sim) {
   return t;
 }
 
-const OPS = ['install', 'check', 'remove', 'undo', 'proxy', 'reload', 'advance', 'pin', 'ads', 'quit', 'review', 'yes', 'yes', 'no', 'add', 'add', 'no thanks'] as const;
+const OPS = ['install', 'check', 'remove', 'undo', 'proxy', 'reload', 'advance', 'pin', 'ads', 'quit', 'review', 'yes', 'yes', 'no', 'add', 'add', 'no thanks', 'give', 'give', 'give', 'take back'] as const;
 
 describe('extensions’ loads, unloads and folders, in any order', () => {
   it('one at a time, and what’s loaded in the end is what’s installed, from a folder that’s whole', { timeout: 600_000 }, async () => {
@@ -491,6 +582,7 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
           } else if (op === 'ads') engine.turnAds(!engine.adsIn);
           else if (op === 'reload') engine.reload(u.id);
           else if (op === 'add' || op === 'no thanks') t.answerAdd(op === 'add');
+          else if ((op === 'give' || op === 'take back') && !t.giving.has(u.key)) t.running.push(t.give(u, sim.rng.pick(GIVES), op === 'take back'));
           else if (op === 'review') t.extensions.held.review(u.profileId, u.id);
           else if (op === 'yes' || op === 'no') {
             if (!t.card()) t.extensions.held.review(u.profileId, u.id);
@@ -546,8 +638,14 @@ describe('extensions’ loads, unloads and folders, in any order', () => {
           invariant(loaded.worker, 'its worker was started, however it came in');
           const held = now.access?.held;
           invariant(now.version === t.newest() || held?.version === t.newest(), `at the newest, or it waits for you: ${u.name} at ${now.version}, waiting ${held?.version ?? 'none'}, the store has ${t.newest()}`);
-          invariant(!isNothing(now.access!.agreed) || isNothing(requiredAccess(loaded.manifest)), 'what it has is what was agreed to');
-          invariant(isNothing(moreThan(now.access!.agreed, requiredAccess(loaded.manifest))), 'nothing it has wasn’t agreed to');
+          const own = disk.own.get(loaded.path)!;
+          invariant(isNothing(moreThan(now.access!.agreed, requiredAccess(own))), 'nothing it has wasn’t agreed to');
+          const should = [...new Set([...requires(own), ...textsOf(now.access!.given)])].sort();
+          const has = [...new Set(requires(loaded.manifest))].sort();
+          invariant(has.every((text) => should.includes(text)), `it has no more than it requires and was given: ${has.join(' ')}, not ${should.join(' ')}`);
+          // By meaning: a site that it requires with others isn't put there once more.
+          const missing = accessOf({ patterns: should.filter((text) => text.includes('://') && !has.includes(text)), permissions: [] });
+          invariant(t.wasFull || (isNothing(moreThan(requiredAccess(loaded.manifest), missing)) && should.every((text) => text.includes('://') || has.includes(text))), `it has all it was given: ${has.join(' ')}, not ${should.join(' ')}`);
           if (held) invariant(!isNothing(moreThan(now.access!.agreed, held.asks)) && Number(held.version) > Number(now.version), `what waits is newer, and asks for more: ${held.version}`);
           invariant(now.notifiedVersion === now.version, `it heard that it was installed or updated: ${now.notifiedVersion}, not ${now.version}`);
         }

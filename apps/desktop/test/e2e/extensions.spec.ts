@@ -3,7 +3,7 @@
  * unpacked test extension (test/fixtures/extension), and a stand-in Chrome
  * Web Store that serves packages signed with keys made on the spot.
  */
-import { existsSync, mkdtempSync, readdirSync, renameSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -736,6 +736,68 @@ test('the record of what you allowed an extension is lost: it runs on, and its n
     await expect(card).toContainText(/It can already:Show notifications.*It would also be able to:Use your sign-ins/);
     await card.getByRole('button', { name: 'Update' }).click();
     await expect((await pageWhere(app, isShell)).getByRole('group', { name: 'Updated Only Rules' })).toBeVisible({ timeout: 20_000 });
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test('what’s given to an extension while it’s used is what Chromium gives it, through a relaunch and an update, until it’s taken back; what isn’t in its record never is (#732)', async () => {
+  test.setTimeout(150_000);
+  const asks = { permissions: ['storage', 'scripting'], optional_permissions: ['alarms', 'power'], optional_host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'], background: { service_worker: 'sw.js' } };
+  const files = { 'sw.js': "chrome.runtime.onInstalled.addListener(async ({ reason }) => { const { told = [] } = await chrome.storage.local.get('told'); await chrome.storage.local.set({ told: [...told, reason] }); });" };
+  const store = await storeWith(asks, files);
+  const other = store.origin.replace('127.0.0.1', 'localhost');
+  const site = { sites: ['http://127.0.0.1/*'], permissions: [] as string[] };
+  const both = { ...site, permissions: ['alarms'] };
+  let app = await store.start();
+  const hook = (name: 'extensionGive' | 'extensionTakeBack', what: typeof site) =>
+    app.evaluate((_electron, [of, id, given]) => (globalThis as unknown as { chordTestHooks: Record<string, (id: string, given: unknown) => Promise<unknown>> }).chordTestHooks[of]!(id, given), [name, store.id, what] as const);
+  /** What it can do, as the extension: read a page with your cookies, run a script in the tab, use an API. */
+  const can = async () => {
+    await (await pageWhere(app, (url) => url === `${store.origin}/`)).waitForLoadState('load');
+    const tab = await app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.id, store.origin);
+    return asExtension(
+      app,
+      store.origin,
+      store.id,
+      `const reads = (url) => fetch(url, { credentials: 'include', cache: 'no-store' }).then((r) => r.ok, () => false);
+       const runs = await chrome.scripting.executeScript({ target: { tabId: ${tab} }, func: () => document.title }).then(([r]) => r.result, () => null);
+       return { reads: await reads('${store.origin}/page'), others: await reads('${other}/page'), runs, alarms: !!chrome.alarms, power: !!chrome.power, told: (await chrome.storage.local.get('told')).told };`,
+    );
+  };
+  const NOTHING = { reads: false, others: false, runs: null, alarms: false, power: false, told: ['install'] };
+  const BOTH = { ...NOTHING, reads: true, runs: 'First page', alarms: true };
+  const file = (version = '1.0') => join(store.profile, 'Extensions', 'default', store.id, `${version}_0`, 'manifest.json');
+  try {
+    await store.add(app);
+    await expect.poll(can, { timeout: 20_000 }).toEqual(NOTHING);
+    expect(await hook('extensionGive', { sites: ['http://127.0.0.1/*', 'https://a.example/*'], permissions: [] })).toBe(false);
+    const started = Date.now();
+    expect(await hook('extensionGive', both)).toBe(true);
+    console.log(`[#732] given in ${Date.now() - started} ms`);
+    expect(await can()).toEqual(BOTH);
+    await app.close();
+
+    // As Chord killed right after its load would leave it: the file has more than was written down.
+    const was = readFileSync(file(), 'utf8');
+    const more = JSON.parse(was) as { permissions: string[]; host_permissions: string[]; chord_given: { permissions: string[]; host_permissions: string[] } };
+    for (const lists of [more, more.chord_given]) {
+      lists.permissions.push('power');
+      lists.host_permissions.push('http://localhost/*');
+    }
+    writeFileSync(file(), JSON.stringify(more));
+    app = await store.start();
+    await expect.poll(can, { timeout: 20_000 }).toEqual(BOTH);
+    expect(JSON.parse(readFileSync(file(), 'utf8'))).toEqual(JSON.parse(was));
+
+    await store.update(app, '2.0', asks, files);
+    await expect.poll(can, { timeout: 20_000 }).toEqual({ ...BOTH, told: ['install', 'update'] });
+    await hook('extensionTakeBack', site);
+    expect(await can()).toEqual({ ...NOTHING, alarms: true, told: ['install', 'update'] });
+    await hook('extensionTakeBack', both);
+    expect(await can()).toEqual({ ...NOTHING, told: ['install', 'update'] });
+    expect(JSON.parse(readFileSync(file('2.0'), 'utf8'))).not.toHaveProperty('chord_given');
   } finally {
     await app.close();
     store.close();

@@ -1,0 +1,360 @@
+/**
+ * Giving an extension what it asks for while it's used, and taking it back (#732; S24's D, E and F): the real Extensions and ExtensionHost, with folders on
+ * the disk, over a stand-in for Electron's extensions, which reads them as Electron does. In any order with the rest, and killed at any step:
+ * extensions-queue.sim.test.ts.
+ */
+import type { InstalledExtension } from '@chord/core';
+import { agreedTo, NONE, requiredAccess, type Given } from '@chord/core/extension-access';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
+vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { getActionState = () => ({ actions: [] }); dispatchRuntimeInstalled = async () => true; } }));
+vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
+vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
+const proxy = vi.hoisted(() => ({ taking: null as Promise<void> | null }));
+vi.mock('../../src/main/proxy', () => ({ proxies: { takenOrHeld: () => proxy.taking } }));
+vi.mock('../../src/main/extensions/unpack', () => ({
+  unpackInWorker: async (_worker: string, { dest, crx }: { dest: string; crx: object }) => {
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, 'manifest.json'), JSON.stringify(crx));
+  },
+}));
+
+const { Extensions } = await import('../../src/main/extensions/index');
+
+type Manifest = Record<string, unknown>;
+const ID = 'a'.repeat(32);
+const KEY = `default:${ID}`;
+const OWN = { manifest_version: 3, name: 'Page Helper', version: '1.0', permissions: ['storage'], host_permissions: ['https://have.example/*'], optional_permissions: ['tabs', 'cookies'], optional_host_permissions: ['https://*/*'] };
+const A: Given = { sites: ['https://a.example/*'], permissions: [] };
+const AB: Given = { sites: ['https://a.example/*'], permissions: ['tabs'] };
+const ALL: Given = { sites: ['https://a.example/*', 'https://b.example/*'], permissions: ['tabs'] };
+
+const root = mkdtempSync(join(tmpdir(), 'chord-given-'));
+afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+let n = 0;
+let said: { mockRestore(): void; mock: { calls: unknown[][] } };
+beforeEach(() => {
+  proxy.taking = null;
+  said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+afterEach(() => said.mockRestore());
+
+/** One extension, installed and loaded unless `given` and `file` say it was left otherwise. */
+async function chord({ given, file = OWN, launch = true }: { given?: Given; file?: Manifest; launch?: boolean } = {}) {
+  const dir = join(root, String(++n));
+  const path = join(dir, 'default', ID, '1.0_0');
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(path, 'manifest.json'), JSON.stringify(file));
+  const loaded = new Map<string, { id: string; path: string; manifest: Manifest }>();
+  const t = {
+    path,
+    /** What happens, in order. */
+    log: [] as string[],
+    /** A load that fails, with what's in its manifest then. */
+    wontLoad: (_manifest: Manifest): boolean => false,
+    saves: true,
+    /** As the record is written down. */
+    saving: (): void => undefined,
+    next: null as Manifest | null,
+    state: {
+      extensions: { [KEY]: { id: ID, profileId: 'default', name: 'Page Helper', version: '1.0', source: 'store', path, notifiedVersion: '1.0', pinned: true, installedAt: 1, updatedAt: 1, access: { ...agreedTo(requiredAccess(OWN)), ...(given ? { given } : {}) } } } as Record<string, InstalledExtension>,
+      settings: {}, windows: {}, chords: {}, nodes: {},
+    },
+    record: () => t.state.extensions[KEY],
+    file: (at = t.record()?.path ?? path) => JSON.parse(readFileSync(join(at, 'manifest.json'), 'utf8')) as Manifest,
+    /** What Chromium gives it. */
+    has: () => {
+      const m = loaded.get(ID)?.manifest;
+      return m && [...(m['permissions'] as string[]), ...(m['host_permissions'] as string[])];
+    },
+    electron: undefined as unknown as EventEmitter,
+    /** `chrome.runtime.reload()`, its first half; its answer is the second, with the files as they were when it went. */
+    reloads: () => {
+      const was = loaded.get(ID)!;
+      loaded.delete(ID);
+      t.electron.emit('extension-unloaded', {}, was);
+      const manifest = t.file(was.path);
+      return () => {
+        loaded.set(ID, { ...was, manifest });
+        t.electron.emit('extension-loaded', {}, loaded.get(ID));
+      };
+    },
+    extensions: undefined as unknown as InstanceType<typeof Extensions>,
+  };
+  t.electron = Object.assign(new EventEmitter(), {
+    getExtension: (id: string) => loaded.get(id) ?? null,
+    getAllExtensions: () => [...loaded.values()],
+    loadExtension: async (from: string) => {
+      const manifest = t.file(from);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      t.log.push(`load ${(manifest['version'] as string)}${t.wontLoad(manifest) ? ' fails' : ''}`);
+      if (t.wontLoad(manifest)) throw new Error('It won’t load.');
+      const ext = { id: ID, path: from, name: 'Page Helper', version: manifest['version'], manifest };
+      loaded.set(ID, ext);
+      t.electron.emit('extension-loaded', {}, ext);
+      return ext;
+    },
+    removeExtension: (id: string) => {
+      const was = loaded.get(id);
+      t.log.push('out');
+      if (loaded.delete(id)) t.electron.emit('extension-unloaded', {}, was);
+    },
+  });
+  const session = { extensions: t.electron, serviceWorkers: { startWorkerForScope: async () => undefined }, isPersistent: () => true };
+  t.extensions = new Extensions({
+    state: () => t.state,
+    dispatch: (command: { t: string; extension: InstalledExtension }) => {
+      t.log.push(command.t === 'extension.forget' ? 'forgotten' : `record ${JSON.stringify(command.extension.access?.given ?? null)}`);
+      t.state.extensions = command.t === 'extension.forget' ? {} : { [KEY]: command.extension };
+    },
+    profileSession: () => session,
+    root: dir,
+    webStore: {
+      check: async (asked: { id: string }[]) => asked.map(({ id }) => (t.next ? { id, status: 'ok', version: t.next['version'], codebase: 'x', sha256: null } : { id, status: 'noupdate' })),
+      download: async () => t.next,
+    },
+    windows: () => [], windowById: () => undefined, lastWindow: () => undefined, liveTabs: () => [],
+    toast: () => true, cardsChanged: () => undefined, changed: () => undefined,
+    saved: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      t.log.push(t.saves ? 'on the disk' : 'not on the disk');
+      t.saving();
+      return t.saves;
+    },
+  } as never);
+  if (launch) {
+    await t.extensions.start();
+    t.extensions.stop();
+    t.log.length = 0;
+  }
+  return t;
+}
+const OWN_HAS = ['storage', 'https://have.example/*'];
+const settled = () => new Promise((resolve) => setTimeout(resolve, 40));
+
+describe('giving', () => {
+  it('it has exactly that: out first, then loaded, then written down, and only then is it yes (D2, D3)', async () => {
+    const t = await chord();
+    expect(await t.extensions.give('default', ID, AB)).toBe(true);
+    expect(t.has()).toEqual(['storage', 'tabs', 'https://have.example/*', 'https://a.example/*']);
+    expect(t.log).toEqual(['out', 'load 1.0', `record ${JSON.stringify(AB)}`, 'on the disk']);
+    // More of it later: both. And what it agreed to as it was added is as it was.
+    expect(await t.extensions.give('default', ID, ALL)).toBe(true);
+    expect([t.record()!.access, readdirSync(t.path)]).toEqual([{ ...agreedTo(requiredAccess(OWN)), given: ALL }, ['manifest.json']]);
+  });
+
+  it.each<[string, Given]>([
+    ['what it doesn’t list (D1)', { sites: [], permissions: ['history'] }],
+    ['a site it doesn’t list', { sites: ['http://a.example/*'], permissions: [] }],
+    ['some of it listed', { sites: ['https://a.example/*'], permissions: ['nativeMessaging'] }],
+  ])('%s: no, and it’s never taken out', async (_what, more) => {
+    const t = await chord();
+    expect([await t.extensions.give('default', ID, more), t.log]).toEqual([false, []]);
+  });
+
+  it('optional is what its own manifest says, not what Chord has written there', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    writeFileSync(join(t.path, 'manifest.json'), JSON.stringify({ ...t.file(), optional_permissions: [] }));
+    expect(await t.extensions.give('default', ID, { sites: [], permissions: ['cookies'] })).toBe(false);
+  });
+
+  it.each<[string, (t: Awaited<ReturnType<typeof chord>>) => void]>([
+    ['it isn’t the store’s (development)', (t) => void (t.state.extensions = { [KEY]: { ...t.record()!, source: 'unpacked' } })],
+    ['another profile’s uses its folder too (D4)', (t) => void (t.state.extensions = { ...t.state.extensions, [`Default:${ID}`]: { ...t.record()!, profileId: 'Default' } })],
+    ['its manifest can’t be read', (t) => writeFileSync(join(t.path, 'manifest.json'), '{ // not JSON')],
+    ['the new manifest can’t be written: before it’s taken out (D3c)', (t) => mkdirSync(join(t.path, 'manifest.json.chord-next', 'x'), { recursive: true })],
+    ['it’s loading itself again', (t) => void t.reloads()],
+    ['it was removed', (t) => t.extensions.remove('default', ID)],
+  ])('%s: no, and nothing’s changed', async (_what, happens) => {
+    const t = await chord();
+    happens(t);
+    t.log.length = 0;
+    expect([await t.extensions.give('default', ID, A), t.log]).toEqual([false, []]);
+  });
+
+  it('it won’t load with that: it’s back as it was, and nothing was given (D7)', async () => {
+    const t = await chord({ given: A, file: { ...OWN, host_permissions: [...OWN.host_permissions, ...A.sites], chord_given: { host_permissions: A.sites } } });
+    t.wontLoad = (m) => (m['permissions'] as string[]).includes('tabs');
+    expect(await t.extensions.give('default', ID, AB)).toBe(false);
+    expect([t.has(), t.record()!.access!.given]).toEqual([[...OWN_HAS, 'https://a.example/*'], A]);
+    expect(t.log).toEqual(['out', 'load 1.0 fails', `record ${JSON.stringify(A)}`, 'load 1.0']);
+  });
+
+  it('it can’t be written down: no, and it’s loaded again without it', async () => {
+    const t = await chord();
+    t.saves = false;
+    expect(await t.extensions.give('default', ID, AB)).toBe(false);
+    expect([t.has(), t.record()!.access, t.file()]).toEqual([OWN_HAS, agreedTo(requiredAccess(OWN)), { ...OWN, permissions: ['storage'] }]);
+  });
+
+  it.each<[string, (t: Awaited<ReturnType<typeof chord>>, gone: () => void) => void]>([
+    ['the session’s proxy is waited for', (_t, gone) => void (proxy.taking = new Promise<void>((resolve) => setTimeout(resolve, 5)).then(gone))],
+    ['it loads', (t, gone) => void (t.wontLoad = () => (gone(), false))],
+    ['it’s written down', (t, gone) => void (t.saving = gone)],
+  ])('removed as %s: it stays out, and it’s no', async (_what, as) => {
+    const t = await chord();
+    as(t, () => t.extensions.remove('default', ID));
+    expect(await t.extensions.give('default', ID, AB)).toBe(false);
+    await settled();
+    expect([t.has(), t.record()]).toEqual([undefined, undefined]);
+  });
+
+  it('removed as it loads, with another turn waiting: out as that load ends, and nothing’s written down', async () => {
+    const t = await chord();
+    t.wontLoad = () => (t.extensions.remove('default', ID), false);
+    const given = t.extensions.give('default', ID, AB);
+    let over = () => undefined as void;
+    void (t.extensions as unknown as { turns: { run(key: string, turn: () => Promise<void>): Promise<void> } }).turns.run(KEY, () => new Promise((resolve) => (over = resolve)));
+    expect(await given).toBe(false);
+    expect([t.has(), t.log.filter((l) => /record|disk/.test(l))]).toEqual([undefined, []]);
+    over();
+  });
+
+  it('it loads itself again as the proxy is waited for: no, and it isn’t loaded over that', async () => {
+    const t = await chord();
+    let back = () => undefined as void;
+    proxy.taking = new Promise<void>((resolve) => setTimeout(resolve, 5)).then(() => void (back = t.reloads()));
+    expect(await t.extensions.give('default', ID, AB)).toBe(false);
+    back();
+    await settled();
+    expect([t.has(), t.log]).toEqual([OWN_HAS, []]);
+  });
+});
+
+describe('taking it back', () => {
+  it('the record first, on the disk, and then its load (D3a, E1)', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, ALL);
+    t.log.length = 0;
+    await t.extensions.takeBack('default', ID, { sites: ['https://a.example/*'], permissions: [] });
+    expect(t.log).toEqual([`record ${JSON.stringify({ sites: ['https://b.example/*'], permissions: ['tabs'] })}`, 'on the disk', 'out', 'load 1.0']);
+    expect(t.has()).toEqual(['storage', 'tabs', 'https://have.example/*', 'https://b.example/*']);
+    await t.extensions.takeBack('default', ID, ALL);
+    expect([t.has(), t.record()!.access, t.file()]).toEqual([OWN_HAS, agreedTo(requiredAccess(OWN)), OWN]);
+  });
+
+  it('what it requires, or was never given: nothing happens (E5, E6)', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, A);
+    t.log.length = 0;
+    await t.extensions.takeBack('default', ID, { sites: ['https://have.example/*'], permissions: ['storage', 'tabs'] });
+    expect([t.log, t.has()]).toEqual([[], [...OWN_HAS, 'https://a.example/*']]);
+  });
+
+  it('as it loads itself again, with its files read before: it’s loaded once more as it comes in, without it', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    const back = t.reloads();
+    await t.extensions.takeBack('default', ID, AB);
+    expect(t.has()).toBeUndefined();
+    back();
+    expect(t.has()).toContain('tabs');
+    await vi.waitFor(() => expect(t.has()).toEqual(OWN_HAS), 5_000);
+  });
+
+  it('the new manifest can’t be written: it isn’t loaded with what it had, and Settings says it didn’t load', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    mkdirSync(join(t.path, 'manifest.json.chord-next', 'x'), { recursive: true });
+    await t.extensions.takeBack('default', ID, AB);
+    expect([t.has(), t.extensions.infos()[0]!.loaded, t.record()!.access!.given]).toEqual([undefined, false, undefined]);
+  });
+});
+
+describe('as Chord starts, its folder is as its record says', () => {
+  const left = (given: Given): Manifest => ({ ...OWN, permissions: [...OWN.permissions, ...given.permissions], host_permissions: [...OWN.host_permissions, ...given.sites], chord_given: { host_permissions: given.sites, permissions: given.permissions } });
+  it.each<[string, Given | undefined, Manifest, string[], number]>([
+    ['killed as it was given more: the file had it, the record hadn’t (D3)', undefined, left(AB), OWN_HAS, 1],
+    ['killed as some was taken back (D3a)', A, left(AB), [...OWN_HAS, 'https://a.example/*'], 1],
+    ['an older Chord put another version in, with a manifest of its own (D6a)', AB, OWN, ['storage', 'tabs', 'https://have.example/*', 'https://a.example/*'], 1],
+    ['…and that one doesn’t list all of it any more', AB, { ...OWN, optional_permissions: ['cookies'] }, [...OWN_HAS, 'https://a.example/*'], 1],
+    ['as it was left', AB, left(AB), ['storage', 'tabs', 'https://have.example/*', 'https://a.example/*'], 0],
+    ['never given anything', undefined, OWN, OWN_HAS, 0],
+  ])('%s', async (_what, given, file, has, writes) => {
+    const t = await chord({ ...(given ? { given } : {}), file, launch: false });
+    const before = readFileSync(join(t.path, 'manifest.json'), 'utf8');
+    await t.extensions.start();
+    t.extensions.stop();
+    expect([t.has(), readFileSync(join(t.path, 'manifest.json'), 'utf8') === before ? 0 : 1]).toEqual([has, writes]);
+  });
+
+  it('it can’t be written: one that has less than you gave it runs, and one that has more isn’t loaded', async () => {
+    for (const [given, file, has] of [[AB, OWN, OWN_HAS], [undefined, left(AB), undefined], [A, left(AB), undefined]] as const) {
+      const t = await chord({ ...(given ? { given } : {}), file, launch: false });
+      mkdirSync(join(t.path, 'manifest.json.chord-next', 'x'), { recursive: true });
+      await t.extensions.start();
+      t.extensions.stop();
+      expect(t.has()).toEqual(has);
+    }
+  });
+
+  it('what an extension from before is agreed to with is its own, never what its file says was given', async () => {
+    const t = await chord({ file: left(AB), launch: false });
+    t.state.extensions = { [KEY]: { ...t.record()!, access: { ...agreedTo(NONE), before: true } } };
+    await t.extensions.start();
+    t.extensions.stop();
+    expect([t.record()!.access, t.has()]).toEqual([agreedTo(requiredAccess(OWN)), OWN_HAS]);
+  });
+
+  it('in a folder another profile’s uses too: neither has it', async () => {
+    const t = await chord({ given: AB, file: left(AB), launch: false });
+    t.state.extensions = { ...t.state.extensions, [`Default:${ID}`]: { ...t.record()!, profileId: 'Default' } };
+    const [first] = Object.keys(t.state.extensions);
+    expect(first).toBe(KEY);
+    Object.assign(t.extensions, { splitShared: async () => undefined });
+    await t.extensions.start();
+    t.extensions.stop();
+    expect(t.has()).toEqual(OWN_HAS);
+  });
+});
+
+describe('an update', () => {
+  const V2 = { ...OWN, version: '2.0' };
+  it.each<[string, Manifest, Given | undefined, string[]]>([
+    ['lists it as before: it has it from the first', V2, AB, ['storage', 'tabs', 'https://have.example/*', 'https://a.example/*']],
+    ['lists less of it', { ...V2, optional_permissions: [] }, A, [...OWN_HAS, 'https://a.example/*']],
+    ['lists none of it', { ...V2, optional_permissions: [], optional_host_permissions: [] }, undefined, OWN_HAS],
+    ['requires it now: it’s what you agreed to, and nobody’s asked', { ...V2, permissions: ['storage', 'tabs'], host_permissions: ['https://have.example/*', 'https://a.example/*'] }, undefined, ['storage', 'tabs', 'https://have.example/*', 'https://a.example/*']],
+  ])('that %s', async (_what, next, given, has) => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    t.next = next;
+    expect(await t.extensions.checkForUpdates()).toBe(1);
+    expect([t.record()!.version, t.record()!.access, t.has()]).toEqual(['2.0', { ...agreedTo(requiredAccess(next)), ...(given ? { given } : {}) }, has]);
+    expect(existsSync(t.path)).toBe(false);
+  });
+
+  it('that requires what you gave it and one thing more: held, with what you gave it as it was (F2)', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, A);
+    t.next = { ...V2, host_permissions: ['https://have.example/*', 'https://a.example/*', 'https://c.example/*'] };
+    expect(await t.extensions.checkForUpdates()).toBe(0);
+    expect([t.record()!.version, t.record()!.access!.given, t.has()]).toEqual(['1.0', A, [...OWN_HAS, 'https://a.example/*']]);
+    // Once nothing waits any more, too.
+    t.next = null;
+    await t.extensions.checkForUpdates();
+    expect(t.record()!.access).toEqual({ ...agreedTo(requiredAccess(OWN)), given: A });
+  });
+
+  it('that won’t load: the old one is back, with what you gave it', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    t.next = V2;
+    t.wontLoad = (m) => m['version'] === '2.0';
+    await t.extensions.checkForUpdates();
+    expect([t.record()!.version, t.has()]).toEqual(['1.0', ['storage', 'tabs', 'https://have.example/*', 'https://a.example/*']]);
+  });
+});
+
+it('one at a time with everything else: an update that’s asked for as it’s being given something has it', async () => {
+  const t = await chord();
+  t.next = { ...OWN, version: '2.0' };
+  const [given, updated] = await Promise.all([t.extensions.give('default', ID, AB), t.extensions.checkForUpdates()]);
+  expect([given, updated, t.record()!.version, t.record()!.access!.given, t.has()]).toEqual([true, 1, '2.0', AB, ['storage', 'tabs', 'https://have.example/*', 'https://a.example/*']]);
+});
