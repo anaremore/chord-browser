@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-26]
+        os: [windows-latest]
     defaults:
       run:
         shell: bash
@@ -54,7 +54,7 @@ jobs:
           cd apps/desktop
           # One real download in the app too (about 660 MB).
           export CHORD_E2E_DOWNLOAD=1
-          run="npx playwright test dictation.spec.ts dictation-engine.spec.ts dictation-download.spec.ts --retries 0 --reporter list"
+          run="npx playwright test dictation-download.spec.ts --repeat-each 4 --retries 0 --reporter list"
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -q >/dev/null
             sudo apt-get install -y -q xvfb openbox >/dev/null

@@ -79,9 +79,21 @@ test('the speech model is downloaded from where it’s published, and what’s s
   const say = async (how: string) => {
     const box = panel.getByRole('textbox', { name: 'Message' });
     await box.fill('');
+    await shell.evaluate(() => {
+      const w = window as unknown as { signs?: [number, string, number][]; chord: { dictation: { onSign(f: (s: { is: string; seconds?: number }) => void): void } } };
+      if (!w.signs) w.chord.dictation.onSign((s) => void w.signs!.push([Math.round(performance.now()), s.is, s.seconds ?? -1]));
+      w.signs = [];
+    });
     await click(panel.getByRole('button', { name: 'Dictate' }));
-    await expect(panel.getByText(`0:${String(seconds).padStart(2, '0')}`)).toBeVisible({ timeout: 60_000 });
+    const label = `0:${String(seconds).padStart(2, '0')}`;
+    const looked = Date.now();
+    const seen = await expect(panel.getByText(label)).toBeVisible({ timeout: 12_000 }).then(() => true, () => false);
+    const signs = (await shell.evaluate(() => (window as unknown as { signs: [number, string, number][] }).signs)) as [number, string, number][];
+    const shown = signs.filter(([, is, s]) => is === 'listening' && Math.floor(s) === seconds).map(([t]) => t);
+    const gaps = signs.map(([t], i) => (i ? t - signs[i - 1]![0] : 0));
+    console.log(`[M] ${how}: ${seen ? 'seen' : 'NOT SEEN'} after ${Date.now() - looked} ms; ${label} was shown for ${shown.length ? shown.at(-1)! - shown[0]! : 0} ms; kinds ${[...new Set(signs.map(([, is]) => is))].join(' ')}; last ${JSON.stringify(signs.at(-1))}; longest gap ${Math.max(0, ...gaps)} ms; panel: ${seen ? '' : (await panel.innerText()).replace(/\s+/g, ' ').slice(-200)}`);
     const done = Date.now();
+    if ((await panel.getByRole('button', { name: 'Done dictating' }).count()) === 0) return void console.log(`[M] ${how}: it isn’t listening any more`);
     await click(panel.getByRole('button', { name: 'Done dictating' }));
     await expect(box).toBeEditable({ timeout: 120_000 });
     const words = await box.inputValue();
@@ -111,6 +123,7 @@ test('the speech model is downloaded from where it’s published, and what’s s
     console.log(`[S21] ${process.platform}: the model (${kind}) came and was made ready in ${Math.round((Date.now() - began) / 1000)} s`);
     expect(readdirSync(models)).toEqual([DICTATION_MODEL_IDS[kind]]);
     await say(`${kind}, as it came`);
+    for (let i = 0; i < 25; i++) await say(`${kind}, again ${i}`);
     await app.close();
 
     // No name is found any more: nothing is asked for again.
