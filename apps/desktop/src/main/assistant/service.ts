@@ -1717,6 +1717,9 @@ export class AssistantService {
       this.became.set(name, thread.id);
       this.was.set(thread.id, name);
       this.keyOf.set(state.name, thread.id);
+      const late = this.late.get(`fresh:${state.chordId}`);
+      if (late) this.late.set(thread.id, late);
+      this.late.delete(`fresh:${state.chordId}`);
       this.named.set(state.chordId, (this.named.get(state.chordId) ?? 0) + 1);
       // Text that wasn't the message (a suggestion was pressed, say) is still this chat's.
       const left = this.drafts[`fresh:${state.chordId}`];
@@ -2603,6 +2606,7 @@ export class AssistantService {
   /** A chat is going: whatever it has under way ends here, also a message whose app is still starting, and what waits behind it. */
   private end(threadId: string): void {
     this.gone.add(threadId);
+    this.late.delete(threadId);
     const state = this.threads.get(threadId);
     if (!state) return this.drop(threadId);
     state.queue = [];
@@ -2661,6 +2665,7 @@ export class AssistantService {
       this.threads.delete(key);
     }
     for (const id of [...this.live.keys()]) this.end(id);
+    this.late.clear();
     this.showing.clear();
     const removed = (await this.persistence.assistant({ op: 'deleteAll' }).catch(() => ({ removed: [] }))).removed ?? [];
     this.leaveChats(removed);

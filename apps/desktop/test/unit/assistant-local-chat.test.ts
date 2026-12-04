@@ -1497,11 +1497,15 @@ describe('the chat a window’s box writes to, for dictation (S21: `chatIn`)', (
     await app.act({ do: 'send', text: 'Two', threadId: (await app.view()).chat });
     await settle();
     says(c, 'five');
-    expect(await app.view()).toMatchObject({ thread: { id: expect.any(String) as string }, draft: 'five' });
+    // (What came just before that is still the box's to hear.)
+    expect(await app.view()).toMatchObject({ thread: { id: expect.any(String) as string }, draft: 'five', late: [{ text: 'four' }, { text: 'five' }] });
     // One that's deleted has none; nor has one nobody knows.
     await app.act({ do: 'delete', threadId: id });
     says(a, 'nobody’s');
     says('no chat', 'nobody’s');
-    expect(JSON.stringify((app.service as unknown as { drafts: object }).drafts)).not.toContain('nobody');
+    const kept = app.service as unknown as { drafts: object; late: Map<string, object> };
+    expect(JSON.stringify([kept.drafts, ...kept.late.values()])).not.toMatch(/nobody|one two/);
+    await app.service.clearAll();
+    expect(kept.late.size).toBe(0);
   });
 });
