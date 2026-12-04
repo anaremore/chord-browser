@@ -12,7 +12,7 @@
  * Ollama itself refuses for any other (`:local`).
  */
 import { request as httpRequest, type IncomingMessage } from 'node:http';
-import { afterPage, afterTabs, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRef, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, namesCloud, plantedText, plantedWith, withoutLinks, type AssistantToolSpec } from '@chord/core';
+import { afterPage, afterTabs, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRef, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, namesCloud, plantedText, plantedWith, restOfPage, withoutLinks, type AssistantToolSpec } from '@chord/core';
 import type { AssistantSession, ProviderError, SessionEvents, SessionImage, ToolOutput } from './adapter';
 
 /** Where Ollama listens unless it's told otherwise. */
@@ -36,6 +36,8 @@ export function ollamaUrl(host: string | undefined): string {
 export const LOCAL_CONTEXT = 32_768;
 /** The longest reply, in tokens, what it thinks first included. */
 const REPLY_TOKENS = 3072;
+/** How often a request that's too long is tried with less. */
+const FIT_TRIES = 8;
 /** Less of a page than this isn't worth answering from: the message itself is too long. */
 const SHORTEST_PAGE = 6_000;
 /** Steps (a read, a search) in one reply before it has to end. */
@@ -82,6 +84,8 @@ export class OllamaError extends Error {
   constructor(
     readonly kind: 'not-running' | 'model-missing' | 'cloud' | 'sent' | 'memory' | 'too-long' | 'no-chat' | 'other',
     readonly detail = '',
+    /** Too long: how many tokens that was, by Ollama's own count. 0: it didn't say. */
+    readonly tokens = 0,
   ) {
     super(detail || kind);
   }
@@ -104,7 +108,8 @@ export function ollamaErrorCopy(error: OllamaError, model: string): ProviderErro
 
 /** Ollama's answer to a failed request → what went wrong. Its errors are a sentence in `error`, with no code. */
 export function ollamaError(status: number, text: string): OllamaError {
-  if (/exceed.*context|context (length|window|size)|prompt is too long|input.*too long/i.test(text)) return new OllamaError('too-long', text);
+  // "request (45046 tokens) exceeds the available context size (32768 tokens)": the larger one is the request's. Other versions say it otherwise, or without numbers.
+  if (/exceed.*context|context (length|window|size)|prompt is too long|input.*too long/i.test(text)) return new OllamaError('too-long', text, Math.max(0, ...[...text.matchAll(/\b\d{4,9}\b/g)].map(Number)));
   if (/more system memory|out of memory|insufficient memory|unable to allocate|cudaMalloc|failed to allocate|memory layout|runner process has terminated/i.test(text)) return new OllamaError('memory', text);
   if (/does not support (chat|generate)/i.test(text)) return new OllamaError('no-chat', text);
   if (status === 404 || /model .*not found/i.test(text)) return new OllamaError('model-missing', text);
@@ -344,6 +349,7 @@ export function localArgs(name: string, args: Record<string, unknown>, asked: st
 
 interface PagePart {
   url?: string;
+  tab_id?: string;
   page_id?: string;
   range: { start: number; end: number; total: number };
   content: string;
@@ -372,7 +378,7 @@ function tabTitles(text: string): string[] {
 }
 
 /** A page as the model gets it: the read's own JSON, its addresses taken out, then Chord's words. */
-const pageMessage = (page: PagePart, asked: string): string => [JSON.stringify({ ...page, content: withoutLinks(page.content) }), afterPage(asked)].join('\n\n');
+const pageMessage = (page: PagePart, asked: string, rest = ''): string => [JSON.stringify({ ...page, content: withoutLinks(page.content) }), afterPage(asked), rest].filter(Boolean).join('\n\n');
 
 /* ---------- Fitting the context ---------- */
 
@@ -381,15 +387,17 @@ const NO_TABS = JSON.stringify({ refused: 'Not allowed after reading a page: a p
 
 const LONGEST = '…\n\n*The reply reached its longest and stopped here.*';
 
+const size = (m: OllamaMessage): number => m.content.length + (m.thinking?.length ?? 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0) + 16;
+const sizeOf = (messages: readonly OllamaMessage[]): number => messages.reduce((n, m) => n + size(m), 0);
+
 const MADE_ROOM = '{"note":"Removed to make room. Call the tool again if you still need it."}';
 
 /**
  * The messages that fit in `budget` characters: the oldest tool results give
  * way first, then the oldest turns. The instructions and the last message of
- * the user's always stay. Null when even those are too much.
+ * the user's always stay. Null when even those are too much (`asFar`: they are what comes back then).
  */
-export function fit(messages: readonly OllamaMessage[], budget: number): OllamaMessage[] | null {
-  const size = (m: OllamaMessage) => m.content.length + (m.thinking?.length ?? 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0) + 16;
+export function fit(messages: readonly OllamaMessage[], budget: number, asFar = false): OllamaMessage[] | null {
   const kept = messages.map((m) => ({ ...m }));
   let total = kept.reduce((n, m) => n + size(m), 0);
   const results = kept.filter((m) => m.role === 'tool' || m.page);
@@ -411,7 +419,7 @@ export function fit(messages: readonly OllamaMessage[], budget: number): OllamaM
       drop++;
     } while (drop < lastUser && !asks(kept[drop]!));
   }
-  return total > budget ? null : [...kept.slice(0, first), ...kept.slice(drop)];
+  return total > budget && !asFar ? null : [...kept.slice(0, first), ...kept.slice(drop)];
 }
 
 /* ---------- The session ---------- */
@@ -461,9 +469,7 @@ export class OllamaSession implements AssistantSession {
   /** Passages that may be written for an AI in the pages this chat read: a later answer comes from them too. */
   private planted: string[];
   /** The page this turn read last, as a message and as it was: what gives way when the whole doesn't fit. */
-  private lastPage: { at: number; page: PagePart; asked: string } | null = null;
-  /** Characters to a token, as the last reply measured it: what `fit` goes by. */
-  private charsPerToken = 3.2;
+  private lastPage: { message: OllamaMessage; page: PagePart; says: (page: PagePart) => string } | null = null;
 
   constructor(
     private readonly options: OllamaOptions,
@@ -588,15 +594,7 @@ export class OllamaSession implements AssistantSession {
           continue;
         }
         if (problem === null && c.function.name === 'read_tab') {
-          const read = await this.readOn(args, signal);
-          signal.throwIfAborted();
-          if ('range' in read || !read.isError) this.pageSeen = true;
-          if ('range' in read) {
-            this.messages.push({ role: 'tool', tool_name: 'read_tab', content: pageMessage(read, asked) });
-            this.lastPage = { at: this.messages.length - 1, page: read, asked };
-            continue;
-          }
-          this.messages.push({ role: 'tool', tool_name: 'read_tab', content: read.isError ? (read.text ?? '') : [read.text ?? '', afterPage(asked)].join('\n\n') });
+          this.pageRead(await this.readOn(args, signal), asked, signal);
           continue;
         }
         const out: ToolOutput = problem !== null ? { text: JSON.stringify({ error: problem }), isError: true } : await this.events.onTool(c.function.name, args);
@@ -608,8 +606,7 @@ export class OllamaSession implements AssistantSession {
         const part = fromPage ? pagePart(out) : null;
         if (part) {
           this.notePlanted([part.content]);
-          this.messages.push({ role: 'tool', tool_name: c.function.name, content: pageMessage(part, asked) });
-          this.lastPage = { at: this.messages.length - 1, page: part, asked };
+          this.pageIs(part, (page) => pageMessage(page, asked), { role: 'tool', tool_name: c.function.name });
           continue;
         }
         // The tabs' titles are their pages' text as any.
@@ -678,6 +675,21 @@ export class OllamaSession implements AssistantSession {
     }
   }
 
+  /** What a `read_tab` gave, as the model is told it. */
+  private pageRead(read: PagePart | ToolOutput, asked: string, signal: AbortSignal): void {
+    signal.throwIfAborted();
+    if ('range' in read || !read.isError) this.pageSeen = true;
+    if ('range' in read) this.pageIs(read, (page) => pageMessage(page, asked, restOfPage(page, true)), { role: 'tool', tool_name: 'read_tab' });
+    else this.messages.push({ role: 'tool', tool_name: 'read_tab', content: read.isError ? (read.text ?? '') : [read.text ?? '', afterPage(asked)].join('\n\n') });
+  }
+
+  /** A page is in what the model is told, as its newest: what gives way when all of it is too much. */
+  private pageIs(page: PagePart, says: (page: PagePart) => string, as: Omit<OllamaMessage, 'content'>): void {
+    const message = { ...as, content: says(page) };
+    this.messages.push(message);
+    this.lastPage = { message, page, says };
+  }
+
   /**
    * For a model that can't call tools: the tabs attached to the message, read by Chord as the model would have, each
    * read the chat's own tool call with its scope and cards.
@@ -686,25 +698,48 @@ export class OllamaSession implements AssistantSession {
     for (const ref of attachedRefs(asked)) {
       const read = await this.readOn({ tab_id: ref }, signal);
       signal.throwIfAborted();
-      const whole = 'range' in read;
-      this.messages.push({ role: 'user', page: true, content: whole ? pageMessage(read, asked) : `(Chord couldn't read tab ${ref}: ${read.text ?? ''})` });
-      if (whole) this.lastPage = { at: this.messages.length - 1, page: read, asked };
+      if ('range' in read) this.pageIs(read, (page) => pageMessage(page, asked, restOfPage(page, false)), { role: 'user', page: true });
+      else this.messages.push({ role: 'user', page: true, content: `(Chord couldn't read tab ${ref}: ${read.text ?? ''})` });
     }
   }
 
-  /** A reply, with less of the page just read when all of it is too much (dense text, another script, a chat behind it). */
+  /**
+   * A reply to all of it, or to what fits when Ollama says that's too much: older results and turns go first, then the end of the
+   * page. How many characters a token has differs by the model, the language and the page, and a wrong guess drops what there was
+   * room for, so nothing goes before Ollama has counted this very request. It says no at once, before it reads anything.
+   */
   private async fitted(model: ModelAbilities, signal: AbortSignal, specs: readonly AssistantToolSpec[]): ReturnType<OllamaSession['reply']> {
-    for (;;) {
+    const tools = specs.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
+    const own = JSON.stringify(tools).length;
+    const limit = model.context - REPLY_TOKENS;
+    let room = Infinity;
+    for (let tries = 1; ; tries++) {
+      const messages = fit(this.messages, room) ?? (this.cutPage(room) ? fit(this.messages, room) : null);
+      if (!messages) throw new OllamaError('too-long');
       try {
-        return await this.reply(model, signal, specs);
+        return await this.reply(model, signal, tools, messages);
       } catch (error) {
-        const read = this.lastPage;
-        if (!(error instanceof OllamaError && error.kind === 'too-long') || !read || read.page.content.length < SHORTEST_PAGE) throw error;
-        const content = read.page.content.slice(0, Math.floor(read.page.content.length * 0.6));
-        read.page = { ...read.page, content, range: { ...read.page.range, end: read.page.range.start + content.length } };
-        this.messages[read.at]!.content = pageMessage(read.page, read.asked);
+        if (!(error instanceof OllamaError && error.kind === 'too-long') || tries === FIT_TRIES) throw error;
+        const chars = sizeOf(messages) + own;
+        // By its count, and a little less. Without one that can be so (it may have named only its limit), a fifth less each time.
+        const counted = error.tokens > (error.detail ? model.context : limit) && error.tokens < chars * 4;
+        room = Math.min(chars * (counted ? (limit / error.tokens) * 0.98 : 0.8), chars * 0.97) - own;
       }
     }
+  }
+
+  /** The newest page, cut so that all of it is at most `room` characters. False: there's none, or too little of it would be left. */
+  private cutPage(room: number): boolean {
+    const read = this.lastPage;
+    if (!read) return false;
+    const over = sizeOf(fit(this.messages, room, true)!) - room;
+    // (With what's said of the rest.)
+    const length = Math.floor(read.page.content.length - over - 600);
+    if (length < SHORTEST_PAGE) return false;
+    const content = read.page.content.slice(0, length);
+    read.page = { ...read.page, content, range: { ...read.page.range, end: read.page.range.start + content.length } };
+    read.message.content = read.says(read.page);
+    return true;
   }
 
   /** An answer's lines; one that breaks off says so in plain words. */
@@ -721,11 +756,7 @@ export class OllamaSession implements AssistantSession {
   }
 
   /** One request: what the model writes, as it writes it, and the tools it calls. */
-  private async reply(model: ModelAbilities, signal: AbortSignal, specs: readonly AssistantToolSpec[]): Promise<{ text: string; thinking: string; calls: OllamaToolCall[]; written: boolean; cut: boolean }> {
-    const tools = specs.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
-    const room = (model.context - REPLY_TOKENS) * this.charsPerToken - JSON.stringify(tools).length;
-    const messages = fit(this.messages, room);
-    if (!messages) throw new OllamaError('too-long');
+  private async reply(model: ModelAbilities, signal: AbortSignal, tools: readonly object[], messages: readonly OllamaMessage[]): Promise<{ text: string; thinking: string; calls: OllamaToolCall[]; written: boolean; cut: boolean }> {
     const waits = this.options.waits ?? { first: LOAD_MS, next: SILENT_MS };
     const res = await call(
       this.options.base,
@@ -791,7 +822,8 @@ export class OllamaSession implements AssistantSession {
         finished = true;
         cut = chunk.done_reason === 'length';
         const read = chunk.prompt_eval_count ?? 0;
-        if (read > 200) this.charsPerToken = Math.min(4.5, Math.max(1, (JSON.stringify(messages).length + JSON.stringify(tools).length) / read));
+        // It fit, and left no room for the answer (a model thinks first): the same again, with less of the page.
+        if (cut && shown === 0 && read > model.context - REPLY_TOKENS) throw new OllamaError('too-long', '', read);
         if (read > 0) this.events.onUsage?.({ used: read + (chunk.eval_count ?? 0), window: model.context });
         if (cut && shown > 0) this.events.onText(LONGEST);
       }

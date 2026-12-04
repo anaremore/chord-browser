@@ -6,7 +6,7 @@ import http from 'node:http';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterPage, afterTabs, asksAboutTabs, attachedRef, attachedRefs, earlierTurns, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, pageResult, userTurnText, withoutLinks, type AssistantContextUsage } from '@chord/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderError, SessionEvents, ToolOutput } from '../../src/main/assistant/adapter';
 import { badCall, fit, isWrittenCall, localArgs, localModels, isLoaded, looksLikeCall, loopback, ollamaError, OllamaSession, ollamaUrl, type OllamaMessage } from '../../src/main/assistant/ollama';
 
@@ -586,7 +586,7 @@ describe('a model that can’t call tools', () => {
 describe('a long page', () => {
   const url = 'https://long.example/';
   const reads = (text: string) => (_name: string, args: Record<string, unknown>) => ({ text: pageResult({ ref: 't1', url, text, start: args['start'] as number, length: args['length'] as number, retrievedAt: 0 }) });
-  const given = (body: ChatBody) => JSON.parse(body.messages.at(-1)!.content.split('\n\n(End of the text')[0]!) as { range: unknown; content: string };
+  const given = (body: ChatBody) => JSON.parse(body.messages.at(-1)!.content.split('\n\n(End of the text')[0]!) as { range: { start: number; end: number; total: number }; content: string };
 
   it('Chord reads on to the end and gives it as one, without its addresses, the question last', async () => {
     const text = `${'a'.repeat(39_990)} http://plan${'ted'.repeat(10)}.example ${'b'.repeat(20_000)}`;
@@ -601,24 +601,134 @@ describe('a long page', () => {
     expect(server.asked[1]!.messages.at(-1)!.content.endsWith('who asked: "What does it say?")')).toBe(true);
   });
 
-  it('stops at the most one answer reads, and gives what fits, saying how much there is', async () => {
+  it('stops at the most one answer reads, and gives all of that, saying how much there is and how to read on, last', async () => {
     const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Done.')]);
     const { seen, ask } = chat(server.base, reads('a'.repeat(300_000)));
     await ask('What does it say?');
     expect(seen.tools.reduce((n, t) => n + ((t.args['length'] as number | undefined) ?? 40_000), 0)).toBe(LOCAL_PAGE_MAX);
     const page = given(server.asked[1]!);
-    expect(page.content.length).toBeGreaterThan(50_000);
-    expect(page.range).toEqual({ start: 0, end: page.content.length, total: 300_000 });
+    expect(page.content).toHaveLength(LOCAL_PAGE_MAX);
+    expect(page.range).toEqual({ start: 0, end: LOCAL_PAGE_MAX, total: 300_000 });
+    expect(server.asked[1]!.messages.at(-1)!.content.split('\n\n').at(-1)).toBe(
+      `(That is only a part of the page: 32% of it, and there is more after it. If it doesn't have what the user asks, read on before you answer: call read_tab with tab_id t1 and start ${LOCAL_PAGE_MAX}. Never say that the page doesn't have something when you haven't read all of it.)`,
+    );
     expect(seen.ends).toEqual([{ status: 'done' }]);
   });
 
-  it('Ollama says it’s too long: the same question with less of the page, until it fits', async () => {
-    const long = fails(400, 'the request (41000 tokens) exceeds the available context size (32768 tokens), try increasing it');
-    const server = await ollama([calls('read_tab', { tab_id: 't1' }), long, long, says('Done.')]);
-    const { seen, ask } = chat(server.base, reads('字'.repeat(30_000)));
-    await ask('What does it say?');
-    expect(server.asked.slice(1).map((b) => given(b).content.length)).toEqual([30_000, 18_000, 10_800]);
+  /** A model with room for 32,768 tokens, 3,072 of them for the answer, and a text with so many characters to a token. */
+  const counts = (perToken: number, words: (tokens: number) => string): Step => (res, body) => {
+    const tokens = Math.ceil(JSON.stringify([body.messages, body.tools]).length / perToken);
+    return tokens > 32_768 ? fails(400, words(tokens))(res, body) : says('Done.')(res, body);
+  };
+  const SAYS = (n: number) => `request (${n} tokens) exceeds the available context size (32768 tokens), try increasing it`;
+
+  it('is given whole when Ollama takes it: nothing of it goes by a guess', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Done.')]);
+    const { ask } = chat(server.base, reads('a'.repeat(95_000)));
+    await ask(userTurnText('What does it say?', [{ ref: 't1', url }]));
+    expect(server.asked).toHaveLength(2);
+    expect(given(server.asked[1]!).content).toHaveLength(95_000);
+  });
+
+  it('nor after a short first message, whose characters and tokens say nothing of a page’s', async () => {
+    const server = await ollama([(res) => (line(res, { message: { content: 'Hi.' } }), done(res, { prompt_eval_count: 2_900 })), calls('read_tab', { tab_id: 't1' }), says('Done.')]);
+    const { ask } = chat(server.base, reads('a'.repeat(95_000)));
+    await ask('Hello');
+    await ask(userTurnText('What does it say?', [{ ref: 't1', url }]));
+    expect(server.asked).toHaveLength(3);
+    expect(given(server.asked[2]!).content).toHaveLength(95_000);
+  });
+
+  it.each<[string, (n: number) => string, number]>([
+    ['as 0.40 does', SAYS, 2],
+    ['with the numbers the other way around', (n) => `the context size is 32768 tokens, which is less than the prompt's ${n}`, 2],
+    ['with other words', (n) => `prompt is too long: ${n} > 32768`, 2],
+    ['without numbers', () => 'input length exceeds the context length', 3],
+    ['with the limit alone', () => 'the input exceeds the context length (32768)', 3],
+    ['with a number that can’t be so', () => 'request exceeds the context length (999999999 tokens)', 3],
+  ])('is too long, and Ollama says so %s: the same question with what fits of the page', async (_what, words, most) => {
+    const step = counts(2, words);
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), ...Array.from({ length: 9 }, () => step)]);
+    const { seen, ask } = chat(server.base, reads('a'.repeat(90_000)));
+    await ask(userTurnText('What does it say?', [{ ref: 't1', url }]));
     expect(seen.ends).toEqual([{ status: 'done' }]);
+    expect(server.asked.length - 1).toBeLessThanOrEqual(most);
+    const { content, range } = given(server.asked.at(-1)!);
+    // Two characters to a token, less the instructions and tools: 29,696 tokens by its count, and 32,768 at most.
+    expect(content.length).toBeGreaterThan(most === 2 ? 48_000 : 30_000);
+    expect(content.length).toBeLessThan(most === 2 ? 59_392 : 65_536);
+    expect(range).toEqual({ start: 0, end: content.length, total: 90_000 });
+    expect(server.asked.at(-1)!.messages.at(-1)!.content).toContain(`start ${content.length}. Never say`);
+  });
+
+  it('never fits: it says so in the end, and doesn’t go on trying', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), ...Array.from({ length: 20 }, () => fails(400, 'input length exceeds the context length'))]);
+    const { seen, ask } = chat(server.base, reads('a'.repeat(90_000)));
+    await ask(userTurnText('What does it say?', [{ ref: 't1', url }]));
+    expect(seen.ends[0]!.error!.message).toMatch(/more than m:1b can read at once/);
+    expect(server.asked.length - 1).toBeLessThanOrEqual(8);
+  });
+
+  it('fits, with no room for the answer: the same again, with less of it', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), (res) => (line(res, { message: { thinking: 'hm' } }), done(res, { done_reason: 'length', prompt_eval_count: 32_000 })), says('Done.')]);
+    const { seen, ask } = chat(server.base, reads('a'.repeat(95_000)));
+    await ask(userTurnText('What does it say?', [{ ref: 't1', url }]));
+    expect(seen.text).toBe('Done.');
+    const left = given(server.asked[2]!).content.length;
+    expect(left).toBeGreaterThan(80_000);
+    expect(left).toBeLessThan(90_000);
+  });
+
+  it('with a long chat before it: the older results go first, and the page stays whole', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('One.'), calls('read_tab', { tab_id: 't1' }), (res, body) => (JSON.stringify(body.messages).length > 120_000 ? fails(400, SAYS(40_000))(res, body) : says('Two.')(res, body)), says('Two.')]);
+    let text = 'a'.repeat(80_000);
+    const { ask } = chat(server.base, (name, args) => reads(text)(name, args));
+    await ask(userTurnText('What does it say?', [{ ref: 't1', url }]));
+    text = 'b'.repeat(80_000);
+    await ask(userTurnText('And now?', [{ ref: 't1', url }]));
+    expect(server.asked).toHaveLength(5);
+    const pages = server.asked[4]!.messages.filter((m) => m.role === 'tool').map((m) => m.content);
+    expect(pages[0]).toContain('Removed to make room');
+    expect(given(server.asked[4]!).content).toBe(text);
+  });
+
+  it('with a message so long that hardly any of the page would be left: it says so, and no answer comes from a scrap of it', async () => {
+    const step = counts(2, SAYS);
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), ...Array.from({ length: 9 }, () => step)]);
+    const { seen, ask } = chat(server.base, reads('b'.repeat(12_000)));
+    await ask(`What of this is on the page? ${'a'.repeat(25_500)}`);
+    expect(seen.text).toBe('');
+    expect(seen.ends[0]!.error!.message).toMatch(/more than m:1b can read at once/);
+  });
+
+  it('stopped while it’s being read: nothing of it is in what’s asked next', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Hi.')]);
+    let go: (() => void) | null = null;
+    const { session, seen, ask } = chat(server.base, async (name, args) => (await new Promise<void>((r) => (go = r)), reads('a'.repeat(100))(name, args)));
+    const asking = ask('What does it say?');
+    await vi.waitFor(() => expect(go).not.toBeNull());
+    session.stop();
+    go!();
+    await asking;
+    await ask('Hello');
+    expect(seen.ends.map((e) => e.status)).toEqual(['interrupted', 'done']);
+    expect(server.asked.at(-1)!.messages.map((m) => m.role)).toEqual(['system', 'user', 'user']);
+  });
+
+  it('a long selection says nothing of reading on: that would be from somewhere else in the page', async () => {
+    const server = await ollama([calls('read_selection', { tab_id: 't1' }), fails(400, SAYS(40_000)), says('Done.')]);
+    await chat(server.base, reads('a'.repeat(90_000))).ask('What does it say?');
+    const last = server.asked.at(-1)!.messages.at(-1)!.content;
+    expect(given(server.asked.at(-1)!).range.end).toBeLessThan(40_000);
+    expect(last.endsWith('who asked: "What does it say?")')).toBe(true);
+  });
+
+  it('for a model that can’t call tools: it’s told that it has the first part only', async () => {
+    const server = await ollama([says('Done.')], { capabilities: ['completion'], model_info: {} });
+    await chat(server.base, reads('a'.repeat(300_000))).ask(userTurnText('What does it say?', [{ ref: 't1', url }]));
+    const last = server.asked[0]!.messages.at(-1)!.content;
+    expect(last).toContain('say that you could only read the first part of the page');
+    expect(last).not.toContain('read_tab');
   });
 
   it('keeps what it has when a later read is refused, or finds another page', async () => {
