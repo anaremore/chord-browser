@@ -42,6 +42,8 @@ interface SimExtension {
   profileId: string;
   id: string;
   installed: boolean;
+  /** How many times it's been removed. */
+  removed: number;
   /** Being updated, loaded or given something. */
   busy: boolean;
   load: number;
@@ -78,7 +80,7 @@ it('whatever the order, nothing is given without a yes to a card for exactly tha
       [IDS[0]!, 'p'],
       [IDS[1]!, 'p'],
       [IDS[0]!, 'q'],
-    ].map(([id, profileId]) => ({ profileId: profileId!, id: id!, installed: true, busy: false, load: 1, version: 1, given: NOT_GIVEN, click: null, refused: new Map() }));
+    ].map(([id, profileId]) => ({ profileId: profileId!, id: id!, installed: true, removed: 0, busy: false, load: 1, version: 1, given: NOT_GIVEN, click: null, refused: new Map() }));
     const of = (asker: { profileId: string; id: string }) => extensions.find((e) => e.id === asker.id && e.profileId === asker.profileId)!;
     const windows = new Map<WindowId, { open: boolean; other: boolean; touched: number }>(['w1', 'w2', 'w3'].map((id) => [id as WindowId, { open: true, other: false, touched: -Infinity }]));
     const pages: SimPage[] = [];
@@ -148,6 +150,7 @@ it('whatever the order, nothing is given without a yes to a card for exactly tha
           const how = rng.int(10);
           sim.log(`  ${name(e)} is given ${JSON.stringify(more)}${how === 0 ? ', and that fails' : how === 1 ? ', and that throws' : ''}`);
           given.add(e);
+          const { removed } = e;
           // Its turn comes, after another's of its own (index.ts's queue).
           if (rng.chance(0.3)) await new Promise((resolve) => setTimeout(resolve, rng.latency()));
           while (e.busy) await new Promise((resolve) => setTimeout(resolve, 100));
@@ -159,7 +162,8 @@ it('whatever the order, nothing is given without a yes to a card for exactly tha
           // Taken out and in again, either way.
           e.load++;
           if (how === 1) throw new Error('It can’t be written.');
-          if (how === 0 || !e.installed || String(e.version) !== version) return false;
+          // Removed meanwhile, or that and added again (index.ts's give).
+          if (how === 0 || !e.installed || e.removed !== removed || String(e.version) !== version) return false;
           e.given = givenTogether(e.given, more);
           seen.given++;
           return true;
@@ -226,7 +230,8 @@ it('whatever the order, nothing is given without a yes to a card for exactly tha
           const answered = asked.then(
             (yes) => {
               open--;
-              invariant(now() - at <= WAIT_MS + 20_000, 'answered in time');
+              // A card's time, its turn's, and the slowest yes'.
+              invariant(now() - at <= WAIT_MS + 5_000 + 20_000, 'answered in time');
               sim.log(`  ${name(e)} is told ${yes} for ${JSON.stringify(request)}`);
               if (!yes) return;
               seen.yes++;
@@ -329,6 +334,7 @@ it('whatever the order, nothing is given without a yes to a card for exactly tha
           const how = rng.int(4);
           if (how === 0) {
             e.installed = !e.installed;
+            if (!e.installed) e.removed++;
             if (e.installed) Object.assign(e, { load: e.load + 1, given: NOT_GIVEN });
           } else if (how === 1) e.load++;
           else if (!asks.holds(e.profileId, e.id) || rng.chance(0.2)) {
