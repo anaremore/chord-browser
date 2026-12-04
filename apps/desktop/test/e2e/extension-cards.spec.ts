@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { capturesDir, closeSettings, isSettings, isShell, launch, pageWhere, runAction, startSite, type Site } from './a11y-kit';
+import { capturesDir, closeSettings, dispatch, isSettings, isShell, launch, pageWhere, runAction, startSite, type Site } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 import { systemPointer, systemPointerAvailable } from './system-pointer';
 
@@ -432,21 +432,58 @@ test('its own window that isn’t to have the keyboard is there to be answered, 
   }
 });
 
-test('its extension is taken out while its own window asks: the window stays, as it does with nothing asked, and its card can still be answered', async () => {
+test('its extension is taken out: its own windows go, with changes or a question up, and ask nothing; one on a website stays, and it works after Undo', async () => {
+  const { app, shell } = await open();
+  try {
+    const asking = await ownWindow(app, shell);
+    const id = new URL(asking.url()).host;
+    const another = async (url: string): Promise<Page> => {
+      await asking.evaluate((u) => void (globalThis as unknown as { chrome: { windows: { create(o: object): Promise<unknown> } } }).chrome.windows.create({ url: u, type: 'popup', width: 420, height: 400 }), url);
+      return pageWhere(app, (u) => u.endsWith(url.split('/').at(-1)!));
+    };
+    const changed = await another('own.html?changed');
+    await changed.waitForLoadState();
+    await edit(changed);
+    const site1 = await another(`${site.origin}/?site`);
+    const went = await another('own.html?went');
+    await went.waitForLoadState();
+    await went.evaluate((u) => void (location.href = u), `${site.origin}/?went`);
+    await pageWhere(app, (u) => u === `${site.origin}/?went`);
+    const question = ask(asking, 'confirm', 'Removed');
+    await cardSaying(app, 'Removed');
+
+    await remove(app, shell);
+    const left = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.webContents.getURL()).sort());
+    await expect.poll(left).toEqual([`${site.origin}/?site`, `${site.origin}/?went`]);
+    await noCard(app);
+    expect(await question.heard).not.toBe(true);
+    expect(await site1.title()).toBe('Notes');
+
+    // Back again: its process isn't left waiting for an answer.
+    await dispatch(shell, { t: 'extension.restore', profileId: 'default', id });
+    await closeSettings(app);
+    const page = await popup(app, shell);
+    const again = ask(page, 'confirm', 'Here again');
+    await (await cardSaying(app, 'Here again')).getByRole('button', { name: 'OK' }).click();
+    expect(await again.heard).toBe(true);
+    expect(await nativeBoxes(app)).toBe(0);
+  } finally {
+    await end(app);
+  }
+});
+
+test('its own window has crashed: it goes too as its extension is taken out, and the extension is gone', async () => {
   const { app, shell } = await open();
   try {
     const page = await ownWindow(app, shell);
-    const question = ask(page, 'confirm', 'Removed');
-    const card = await cardSaying(app, 'Removed');
-    await remove(app, shell);
-    await shell.waitForTimeout(1000);
-    await card.getByRole('button', { name: 'OK' }).click();
-    expect(await question.heard).toBe(true);
-    await noCard(app);
-    // And it isn't in the way of closing.
-    await app.evaluate(({ BrowserWindow }) => void setTimeout(() => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/own.html'))!.close(), 0));
-    await gone(app, '/own.html');
-    expect(await nativeBoxes(app)).toBe(0);
+    const id = new URL(page.url()).host;
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer());
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.webContents.isCrashed()))).toEqual([true]);
+    await runAction(shell, 'app.settings');
+    await (await pageWhere(app, isSettings)).evaluate((ext) => (window as unknown as { chord: { extensions: { remove(profileId: string, id: string): Promise<void> } } }).chord.extensions.remove('default', ext), id);
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(0);
+    await closeSettings(app);
+    await expect(button(shell)).toHaveCount(0);
   } finally {
     await end(app);
   }
