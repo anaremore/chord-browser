@@ -257,6 +257,20 @@ describe('a dictation', () => {
     expect(t.sign()!.is).toBe('working');
   });
 
+  it('the system clock is set back or on as you talk (NTP): the clock goes on as before, and it doesn’t stop early', () => {
+    const t = setup();
+    t.talk(0.1);
+    for (let i = 0; i < 10; i++) {
+      vi.advanceTimersByTime(1000);
+      t.microphone().heard.samples(sound());
+    }
+    for (const by of [-3600_000, 2 * 86_400_000]) {
+      vi.setSystemTime(Date.now() + by);
+      t.microphone().heard.samples(sound());
+      expect(t.sign()).toMatchObject({ is: 'listening', seconds: 10 });
+    }
+  });
+
   it('sound that comes faster than the time: the clock goes by the sound, which ends it at two minutes too', () => {
     const t = setup();
     t.talk(0.1);
