@@ -207,7 +207,7 @@ export class Extensions {
   private readonly updating = new Map<string, Promise<boolean>>();
   /** The update check running now: a second caller (the timer, Settings) gets the same one. */
   private updateCheck: Promise<number> | null = null;
-  private readonly popupWindows = new Set<BrowserWindow>();
+  private readonly popupWindows = new Map<BrowserWindow, { profileId: string; url: string }>();
   /** Extensions loading again after Undo, and ones that wouldn't load (by extensionKey). */
   private readonly loading = new Set<string>();
   private readonly unloadable = new Set<string>();
@@ -378,7 +378,7 @@ export class Extensions {
       show: details.focused !== false,
       webPreferences: { session: this.deps.profileSession(profileId), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
     });
-    this.popupWindows.add(win);
+    this.popupWindows.set(win, { profileId, url });
     this.deps.ownWindowMade(win);
     win.on('closed', () => this.popupWindows.delete(win));
     win.webContents.setWindowOpenHandler(({ url: link }) => {
@@ -402,6 +402,18 @@ export class Extensions {
     };
     load();
     return win;
+  }
+
+  /**
+   * An extension is taken out: the windows that show its pages go with it, as in Chrome, and ask nothing (#843). There's
+   * nothing left to save to. One that's on a website by now is that site's, and stays.
+   */
+  private closeWindowsOf(profileId: string, id: string): void {
+    for (const [win, opened] of this.popupWindows) {
+      const contents = win.isDestroyed() ? null : win.webContents;
+      // (Its first page may still wait for its session.)
+      if (contents && opened.profileId === profileId && (contents.mainFrame.url || opened.url).startsWith(`chrome-extension://${id}/`)) contents.close();
+    }
   }
 
   /** The popup whose page this is, and the window it's in. */
@@ -1204,6 +1216,7 @@ export class Extensions {
         this.popups.delete(w);
       }
     }
+    this.closeWindowsOf(profileId, id);
     this.host(profileId, false)?.unload(id);
     this.deps.dispatch({ t: 'extension.forget', profileId, id });
     if (record && windowId) this.deps.toast(windowId, `Removed ${record.name}`, { label: 'Undo', command: { t: 'extension.restore', profileId, id } });
