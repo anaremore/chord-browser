@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 class FakeWindow extends EventEmitter {
   static made: FakeWindow[] = [];
   destroyed = false;
-  readonly webContents = { session: {}, setWindowOpenHandler: vi.fn() };
+  readonly webContents = { session: {}, setWindowOpenHandler: vi.fn(), mainFrame: { url: '' }, close: vi.fn() };
   readonly loadURL = vi.fn(async () => undefined);
   constructor() {
     super();
@@ -86,4 +86,27 @@ describe('an extension’s pop-out waits for its session (#277)', () => {
     await tick();
     expect(win.loadURL).not.toHaveBeenCalled();
   });
+});
+
+/** #843: as an extension is removed, the windows that show its pages go. (extension-cards.spec.ts has the real thing.) */
+it('an extension’s own windows close with it: its pages, or the first still to come; not a website’s, another’s, nor another profile’s', () => {
+  FakeWindow.made.length = 0;
+  const extensions = new Extensions({ ownWindowMade: () => undefined, profileSession: () => ({}) } as never) as unknown as {
+    openPopupWindow(profileId: string, url: string, details: object): unknown;
+    closeWindowsOf(profileId: string, id: string): void;
+  };
+  const rows: [string, string, string, boolean][] = [
+    // [profile, what it was opened with, what it shows, whether it closes]
+    ['default', 'chrome-extension://x/own.html', 'chrome-extension://x/own.html', true],
+    ['default', 'chrome-extension://x/own.html', '', true],
+    ['default', 'https://example.com/', 'chrome-extension://x/back.html', true],
+    ['default', 'chrome-extension://x/own.html', 'https://example.com/', false],
+    ['default', 'https://example.com/', '', false],
+    ['default', 'chrome-extension://xy/own.html', 'chrome-extension://xy/own.html', false],
+    ['work', 'chrome-extension://x/own.html', 'chrome-extension://x/own.html', false],
+  ];
+  for (const [profileId, url] of rows) extensions.openPopupWindow(profileId, url, {});
+  for (const [i, [, , shows]] of rows.entries()) FakeWindow.made[i]!.webContents.mainFrame.url = shows;
+  extensions.closeWindowsOf('default', 'x');
+  expect(rows.map((_, i) => FakeWindow.made[i]!.webContents.close.mock.calls.length === 1)).toEqual(rows.map((row) => row[3]));
 });
