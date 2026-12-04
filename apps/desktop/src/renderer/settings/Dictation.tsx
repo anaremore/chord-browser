@@ -80,6 +80,7 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
   const [unheardAt, setUnheardAt] = useState<string | null>(null);
   // The button you pressed is gone with what it was for: the keys go to the one that's there now.
   const main = useRef<HTMLButtonElement>(null);
+  const choice = useRef<HTMLButtonElement>(null);
   const pressed = useRef(false);
   const row = useRef<HTMLDivElement>(null);
   const was = useRef(state.is);
@@ -91,7 +92,9 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
     was.current = state.is;
   }, [state.is]);
   useEffect(() => {
-    if (pressed.current && document.activeElement === document.body) main.current?.focus();
+    if (!pressed.current || document.activeElement !== document.body) return;
+    // Off while the other is fetched, or with the assistant off: to the choice, in the same row.
+    (main.current && !main.current.disabled ? main.current : choice.current)?.focus();
   }, [state.is, asks]);
   /** Another press in the same place does nothing, and the keys stay in this row. */
   const take = () => {
@@ -154,7 +157,7 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
   };
   return (
     <div ref={row} className={styles.way} data-still>
-      <button type="button" role="radio" aria-checked={chosen} aria-labelledby={`way-${kind}`} aria-describedby={`way-${kind}-does way-${kind}-size`} className={styles.wayChoice} onClick={choose}>
+      <button ref={choice} type="button" role="radio" aria-checked={chosen} aria-labelledby={`way-${kind}`} aria-describedby={`way-${kind}-does way-${kind}-size`} className={styles.wayChoice} onClick={choose}>
         <span className={styles.radio} data-on={chosen || undefined} aria-hidden />
         <span className={styles.wayText}>
           <span id={`way-${kind}`} className={styles.rowLabel}>

@@ -264,6 +264,7 @@ export class DictationService {
 
   /** The box's card is shown, for the model you want. The press that did it is used up, here and in the preload: it downloads nothing. */
   private card(windowId: string): 'model' {
+    this.toldDamaged = this.wantsDamaged();
     const shell = this.deps.window(windowId)?.shell.webContents;
     if (shell) this.deps.presses.take(shell);
     return 'model';
@@ -271,10 +272,12 @@ export class DictationService {
 
   /** There's no model to write it down with, or the one you want was damaged, and you haven't been told. */
   private needsCard(): boolean {
-    const damaged = this.modelStates[this.deps.wants()].is === 'damaged';
-    const tell = damaged && !this.toldDamaged;
-    this.toldDamaged = damaged;
-    return tell || this.deps.model() === null;
+    this.toldDamaged &&= this.wantsDamaged();
+    return (this.wantsDamaged() && !this.toldDamaged) || this.deps.model() === null;
+  }
+
+  private wantsDamaged(): boolean {
+    return this.modelStates[this.deps.wants()].is === 'damaged';
   }
 
   /** `model`: the box's card is shown (`card`). */

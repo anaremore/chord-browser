@@ -62,6 +62,7 @@ it('used once it’s here: the one you chose or that’s on its way, while the o
   expect(of(view(none, none), { used: null, wants: 'live' })).toEqual([]);
 });
 
-it('a language neither writes is named', () => {
+it('a language neither writes is named, and one with no name isn’t', () => {
+  expect(['zzz', 'qaa', 'und', 'mul', 'zxx'].map(unwritten)).toEqual([null, null, null, null, null]);
   expect(['ja', 'ca'].map(unwritten)).toEqual(['Neither of Chord’s speech models writes Japanese.', 'Neither of Chord’s speech models writes Catalan.']);
 });

@@ -335,6 +335,24 @@ test('Settings: *Remove* asks in its row, with the keyboard on the way back; a d
   await settings.waitForTimeout(600);
   await way.getByRole('button', { name: /^Remove it/ }).click();
   expect(await did()).toEqual(['remove live']);
+  await expect(way.getByRole('button', { name: /^Download/ })).toBeFocused();
+});
+
+test('Settings: one is removed while the other is fetched: *Download* is off, and the keyboard is on that way’s own choice', async () => {
+  const way = settings.locator('[data-still]').filter({ has: settings.getByRole('radio', { name: 'Shows words as you talk' }) });
+  for (const [from, first] of [[LIVE.ready, /^Remove:/], [LIVE.stopped, null]] as const) {
+    await tell(view(from, { states: { live: from, after: LIVE.fetching } }));
+    await settings.waitForTimeout(600);
+    await did();
+    if (first) {
+      await way.getByRole('button', { name: first }).press('Enter');
+      await settings.waitForTimeout(600);
+    }
+    await way.getByRole('button', { name: /^Remove it/ }).press('Enter');
+    await expect(way.getByRole('button', { name: /^Download/ })).toBeDisabled();
+    await expect(way.getByRole('radio')).toBeFocused();
+    expect(await did()).toEqual([first ? 'remove live' : 'cancel live']);
+  }
 });
 
 test('little memory is said before the download, with what it needs; *Download* says how much it is and what it accepts', async () => {

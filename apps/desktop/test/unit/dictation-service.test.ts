@@ -584,6 +584,18 @@ describe('the speech models', () => {
     states.mockRestore();
   });
 
+  it('the other way is chosen while you dictate, and its model was damaged: its card says so once too', async () => {
+    const t = setup();
+    t.world.kind = 'live';
+    const states = vi.spyOn(SpeechModels.prototype, 'states', 'get').mockReturnValue({ live: { is: 'ready' }, after: { is: 'damaged' } });
+    rmSync(join(model, 'encoder.data'));
+    t.talk();
+    expect(t.service.act('w1', 'after')).toBe('model');
+    t.service.act('w1', 'cancel');
+    expect([t.world.kind, t.start()]).toEqual(['after', 'started']);
+    states.mockRestore();
+  });
+
   it('another list of words is never read: the model is looked at, and goes', async () => {
     const t = setup();
     const suspect = vi.spyOn(SpeechModels.prototype, 'suspect').mockResolvedValue(true);
