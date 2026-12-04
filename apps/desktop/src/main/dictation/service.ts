@@ -45,8 +45,8 @@ export interface DictationServiceDeps {
   lost(windowId: string, why: 'engine' | 'memory'): void;
   /** You chose this way to write. */
   choose(kind: DictationKind): void;
-  /** One you asked for has come: it's your choice, and you're told. */
-  here(kind: DictationKind): void;
+  /** One you asked for has come: it's your choice, and you're told. `first`: the other isn't here. */
+  here(kind: DictationKind, first: boolean): void;
   /** You took this one away: if the other is here, that's your choice now. */
   removed(kind: DictationKind): void;
   /** Something about the models changed, or whether you're dictating. */
@@ -246,8 +246,8 @@ export class DictationService {
       worker: deps.worker,
       writes: (kind) => service.writing === kind,
       endEngine: (kind) => engines.end(kind),
-      here: (kind) => {
-        deps.here(kind);
+      here: (kind, first) => {
+        deps.here(kind, first);
         session.arrived();
       },
       removed: deps.removed,

@@ -24,8 +24,8 @@ function useModels(card: RefObject<HTMLElement | null>): { view: SpeechModelsVie
     let later = false;
     const off = api.dictation.models.onChanged((next) => {
       later = true;
-      // The panel as it is until now.
-      changed.current = changing(card.current);
+      // The panel as it is until now. (With no card yet, it's as when it opens.)
+      changed.current = card.current && changing(card.current);
       setView(next);
     });
     void api.dictation.models.view().then((now) => {
@@ -34,7 +34,14 @@ function useModels(card: RefObject<HTMLElement | null>): { view: SpeechModelsVie
     return off;
   }, [card]);
   // As it opens: the press that opened it has had its own.
-  return { view, changed: () => (changed.current ? changed.current() : still(card.current)) };
+  return {
+    view,
+    changed: () => {
+      const once = changed.current ?? (() => still(card.current));
+      changed.current = null;
+      once();
+    },
+  };
 }
 
 /** The keys are in this card, or nowhere. */

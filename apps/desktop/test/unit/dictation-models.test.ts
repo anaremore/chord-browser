@@ -20,7 +20,7 @@ beforeEach(() => void (root = mkdtempSync(join(tmpdir(), 'chord-models-'))));
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 function setup() {
-  const world = { writes: null as DictationKind | null, held: false, asked: [] as string[], here: [] as DictationKind[], removed: [] as DictationKind[], ended: [] as DictationKind[], changes: 0 };
+  const world = { writes: null as DictationKind | null, held: false, asked: [] as string[], here: [] as DictationKind[], first: [] as boolean[], removed: [] as DictationKind[], ended: [] as DictationKind[], changes: 0 };
   let go: (() => void) | null = null;
   const ask: Ask = async (url, _from, signal) => {
     world.asked.push(url);
@@ -35,7 +35,12 @@ function setup() {
     worker: '',
     writes: (kind) => world.writes === kind,
     endEngine: async (kind) => (world.ended.push(kind), true),
-    here: (kind) => void world.here.push(kind),
+    here: (kind, first) => {
+      // By then it's on the disk, under its own name: it's one of those that are here.
+      expect(existsSync(join(root, DICTATION_MODEL_IDS[kind]))).toBe(true);
+      world.here.push(kind);
+      world.first.push(first);
+    },
     removed: (kind) => void world.removed.push(kind),
     changed: () => void world.changes++,
     model: (kind) => ({ ...SMALL_MODEL, id: DICTATION_MODEL_IDS[kind], name: kind }),
@@ -60,6 +65,22 @@ it('the one you asked for is fetched, and used once it’s here; not the other',
   await t.models.act('live', 'download');
   await soon(() => expect(t.is()).toEqual(['ready', 'none']));
   expect(t.world.here).toEqual(['live']);
+});
+
+it('the first one there is, or one with the other here already: by the disk as it is then', async () => {
+  const t = setup();
+  const gets = async (kind: DictationKind) => {
+    await t.models.act(kind, 'download');
+    await soon(() => expect(t.models.states[kind].is).toBe('ready'));
+  };
+  await gets('after');
+  await gets('live');
+  await t.models.act('after', 'remove');
+  await gets('after');
+  await t.models.act('after', 'remove');
+  await t.models.act('live', 'remove');
+  await gets('live');
+  expect([t.world.here, t.world.first]).toEqual([['after', 'live', 'after', 'live'], [true, false, false, true]]);
 });
 
 it('one at a time: the other waits until that one is over, whoever asked', async () => {

@@ -211,8 +211,7 @@ const makeDictation = () =>
       keep: (chat, words) => assistant?.dictated(chat, words) === false && notAll(null, 'engine'),
       lost: (windowId, why) => notAll(windowId, why),
       choose: chooseSpeechModel,
-      here: (kind) => {
-        const first = speechModelNow().used === null;
+      here: (kind, first) => {
         chooseSpeechModel(kind);
         // The box says so (Dictate.tsx), where there's one.
         const windows = browser?.allWindows.filter((w) => !w.isPrivate) ?? [];
@@ -701,8 +700,12 @@ function registerIpc(): void {
     return service?.act(senderWindow(sender).id, action) ?? null;
   });
   handle('dictation:has', async (n, sender) => (await dictation)?.has(senderWindow(sender).id, n));
-  handle('dictation:models', async (_request, sender) => {
+  handle('dictation:models', async (request, sender) => {
     if (!dictationBuilt({ packaged: app.isPackaged })) return null;
+    if (request === 'now') {
+      const loaded = await dictation;
+      return loaded ? speechModelsView(loaded) : null;
+    }
     // Settings' own presses, as a shell's: fetching a model takes one.
     if (sender === browser!.settingsContents) presses.watch(sender);
     const service = await (dictation ??= makeDictation());

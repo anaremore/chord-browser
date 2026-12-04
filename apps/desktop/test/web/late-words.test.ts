@@ -1,15 +1,19 @@
 /**
  * What you said before you left a chat comes in the box that shows it by then (#861): the real panel, with the real React, the real unsent texts of main
  * (assistant/drafts.ts) and what goes between them held back as long as a row says. What the box shows, what it would send and what's kept are one text.
+ *
+ * And what the box says of it that's for a screen reader too, with the models' part of it (#863).
  */
 import type { AssistantAction, AssistantView } from '@chord/ipc';
-import type { DictationSign } from '@chord/core';
+import type { DictationSign, SpeechModelsView, SpeechModelState } from '@chord/core';
 import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import type { createRoot as CreateRoot, Root } from 'react-dom/client';
 import { PresenceContext } from 'motion/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Drafts } from '../../src/main/assistant/drafts';
+
+vi.mock('../../src/renderer/shell/announce', () => ({ announce: vi.fn(), Announcer: () => null }));
 
 const dom = parseHTML('<!doctype html><html><body></body></html>');
 const globals = globalThis as unknown as Record<string, unknown>;
@@ -20,6 +24,7 @@ type Words = { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boo
 interface Shell {
   signs: Set<(sign: DictationSign) => void>;
   words: Set<(words: Words) => void>;
+  models: Set<(view: SpeechModelsView) => void>;
   /** What it said it has saved of the words that came, and what main had in the chat's text by then. */
   has: [number, string][];
 }
@@ -33,6 +38,12 @@ let drafts: Drafts;
 let said: AssistantAction[];
 let held: AssistantAction[] | null;
 let sent: string[];
+/** What main has of the models as the panel opens, and when it's here. */
+let models: Promise<SpeechModelsView | null>;
+/** What main says to a press on the microphone. */
+let answer: string | undefined;
+/** What a screen reader is told. */
+let told: string[];
 /** What was put in as typing does it, so it can be undone. */
 let typedIn: string[];
 const arrives = (action: AssistantAction) => {
@@ -64,11 +75,11 @@ beforeAll(async () => {
       },
     },
     dictation: {
-      act: async () => undefined,
+      act: async () => answer,
       has: async (n: number) => void shell.has.push([n, drafts.texts['c1'] ?? '']),
       onSign: (on: (sign: DictationSign) => void) => (shell.signs.add(on), () => undefined),
       onWords: (on: (words: Words) => void) => (shell.words.add(on), () => undefined),
-      models: { onChanged: () => () => undefined },
+      models: { now: () => models, view: () => new Promise(() => undefined), onChanged: (on: (view: SpeechModelsView) => void) => (shell.models.add(on), () => undefined) },
     },
   };
   // As a browser's text box: a new text has its cursor at its end. And what's typed by the page's own hand goes where the cursor is.
@@ -103,6 +114,8 @@ beforeAll(async () => {
     put(area, area.value.slice(0, from) + text + area.value.slice(to), from + text.length);
   };
   ({ createRoot } = await import('react-dom/client'));
+  const { announce } = await import('../../src/renderer/shell/announce');
+  vi.mocked(announce).mockImplementation((text) => void told.push(text));
   ({ AssistantPanel: Panel } = (await import('../../src/renderer/shell/Assistant')) as unknown as { AssistantPanel: typeof Panel });
 });
 
@@ -122,7 +135,7 @@ function put(area: Area, text: string, at: number) {
 const open: Root[] = [];
 /** A window with the panel open. */
 function panel(chat = 'c1') {
-  const mine: Shell = { signs: new Set(), words: new Set(), has: [] };
+  const mine: Shell = { signs: new Set(), words: new Set(), models: new Set(), has: [] };
   const at = doc.body.appendChild(doc.createElement('div'));
   const root = createRoot(at);
   open.push(root);
@@ -156,6 +169,17 @@ function panel(chat = 'c1') {
       }),
     sign: (sign: object) => act(() => mine.signs.forEach((on) => on(sign as DictationSign))),
     words: (text: string, how: Words['how'] = 'more', n = 0) => act(() => mine.words.forEach((on) => on({ text, how, period: false, n }))),
+    models: (view: SpeechModelsView) => act(() => mine.models.forEach((on) => on(view))),
+    /** The line that's shown: under the box, or where the card goes. */
+    line: () => [...at.querySelectorAll('p')].map((p) => (p.querySelector('span') ?? p).textContent).find((text) => /^(You can talk|Chord uses the model|Stopped when|This computer is too slow|Stops by itself)/.test(text)) ?? null,
+    /** By the keyboard, as a screen reader has it. */
+    microphone: () =>
+      act(async () => {
+        const event = new dom.Event('click', { bubbles: true, cancelable: true }) as unknown as Event;
+        Object.defineProperty(event, 'detail', { value: 0 });
+        at.querySelector('[data-steady]')!.dispatchEvent(event);
+        await Promise.resolve();
+      }),
     /** It slides away, and is still drawn. */
     leaves: () => {
       isPresent = false;
@@ -171,6 +195,7 @@ const FAILED = { is: 'failed', why: 'engine', kept: true, left: '' };
 beforeEach(() => {
   vi.useFakeTimers();
   [drafts, said, held, sent, typedIn] = [new Drafts(), [], null, [], []];
+  [models, answer, told] = [Promise.resolve(null), undefined, []];
   (doc.activeElement as Area).blur?.();
 });
 afterEach(() => {
@@ -434,4 +459,113 @@ describe('what you said before you left the chat, in its box', () => {
     box.enter();
     expect([sent, said.filter((action) => action.do !== 'send')]).toEqual([[`${is}!`], text ? [{ do: 'draft', threadId: 'c1', text, late: 0 }] : []]);
   }));
+});
+
+describe('what it says, on the screen and to a screen reader', () => {
+  const NONE: SpeechModelState = { is: 'none' };
+  const [FETCHING, MAKING, READY] = [{ is: 'fetching', have: 1, total: 2 }, { is: 'making', done: 0.9 }, { is: 'ready' }] as const satisfies SpeechModelState[];
+  const view = (live: SpeechModelState, after: SpeechModelState = NONE, used: SpeechModelsView['used'] = live.is === 'ready' ? 'live' : after.is === 'ready' ? 'after' : null): SpeechModelsView => ({ states: { live, after }, wants: 'live', used, unwritten: null, writing: null, short: null });
+  const [FIRST, SECOND] = ['You can talk now: click the microphone, or hold Ctrl+Shift+D.', 'Chord uses the model you downloaded now.'];
+  const come = () => act(async () => void (await Promise.resolve()));
+  const tells = () => told.splice(0);
+
+  it('you left the window: said, and again as you’re back, where it can be heard; with another line in its place it isn’t', () => {
+    const box = panel();
+    const focus = () => act(() => void dom.window.dispatchEvent(new dom.Event('focus') as never));
+    box.sign({ is: 'asking' });
+    box.sign(LISTENS);
+    box.sign({ is: 'working' });
+    box.words('one', 'all');
+    tells();
+    box.sign({ is: 'off', left: true });
+    expect([box.line(), tells()]).toEqual(['Stopped when you left this window.', ['Stopped when you left this window.']]);
+    focus();
+    focus();
+    expect(tells()).toEqual(['Stopped when you left this window.']);
+    // Gone meanwhile.
+    box.sign({ is: 'asking' });
+    box.sign({ is: 'off', left: true });
+    box.type('x');
+    tells();
+    focus();
+    expect([box.line(), tells()]).toEqual([null, []]);
+    box.sign({ is: 'asking' });
+    box.sign({ is: 'off', left: true, slow: true });
+    expect([box.line(), tells()]).toEqual(['This computer is too slow to show words as you talk.', []]);
+  });
+
+  it('the last ten seconds are said once, whatever else changes in them', () => {
+    const box = panel();
+    box.sign({ is: 'asking' });
+    for (const more of [{ seconds: 1 }, { seconds: 111, waits: true }, { seconds: 112 }, { seconds: 113, slow: true }, { seconds: 114 }]) box.sign({ ...LISTENS, ...more });
+    expect(tells()).toEqual(['Listening', 'Stops by itself in 10 seconds.']);
+    // And the next time again.
+    box.sign({ is: 'off' });
+    box.sign({ is: 'asking' });
+    box.sign({ ...LISTENS, seconds: 115 });
+    expect(tells()).toEqual(['Stops by itself in 10 seconds.']);
+  });
+
+  it.each<[string, SpeechModelsView | null, SpeechModelsView[], string | null]>([
+    ['its last step is the first that’s heard of it', view(MAKING), [view(READY)], FIRST],
+    ['of a download, too', view(FETCHING), [view(READY)], FIRST],
+    ['the other one, with one here', view(FETCHING, READY), [view(READY, READY)], SECOND],
+    ['all of it is heard', null, [view(FETCHING), view(MAKING), view(READY)], FIRST],
+    // Its files have their name a moment before that’s said.
+    ['it’s used already as it’s still being made', null, [view(MAKING), view(MAKING, NONE, 'live'), view(READY)], FIRST],
+    ['it was here already', view(READY), [view(READY)], null],
+    ['none is loaded, and nothing is known', null, [view(READY)], null],
+  ])('a model comes as the panel has just opened: %s', async (_, now, events, line) => {
+    for (const order of ['that first', 'the first event first', 'all of them first']) {
+      let answers!: (view: SpeechModelsView | null) => void;
+      models = new Promise((done) => (answers = done));
+      const box = panel();
+      for (const [i, event] of events.entries()) {
+        if (i === (order === 'that first' ? 0 : 1)) {
+          if (order !== 'all of them first') answers(now);
+          await come();
+        }
+        box.models(event);
+      }
+      answers(now);
+      await come();
+      expect([order, box.line(), tells()]).toEqual([order, line, line ? [line === FIRST ? 'You can talk now.' : line] : []]);
+      box.closes();
+    }
+  });
+
+  it('it comes while something else is shown: that isn’t said either, then or later', async () => {
+    for (const [sign, after] of [[LISTENS, null], [{ is: 'off', left: true }, 'Stopped when you left this window.'], [FAILED, null]] as const) {
+      const box = panel();
+      box.models(view(MAKING, READY));
+      box.sign({ is: 'asking' });
+      box.sign(sign);
+      tells();
+      box.models(view(READY, READY));
+      await come();
+      expect([box.line(), tells()]).toEqual([after, []]);
+      box.sign({ is: 'asking' });
+      box.sign({ is: 'off' });
+      expect([box.line(), tells()]).toEqual([null, []]);
+      box.closes();
+    }
+  });
+
+  it('you can talk, till no model is here any more, or the card is there', async () => {
+    const box = panel();
+    const here = () => {
+      box.models(view(MAKING));
+      box.models(view(READY));
+      expect(box.line()).toBe(FIRST);
+    };
+    here();
+    box.models(view(NONE));
+    expect(box.line()).toBe(null);
+    // Its folder was deleted by hand: only the press finds out.
+    here();
+    answer = 'model';
+    await box.microphone();
+    await come();
+    expect(box.line()).toBe(null);
+  });
 });

@@ -787,6 +787,8 @@ export class Dictation {
   private fail(session: Session, why: DictationProblem, kept: boolean): void {
     const { id } = session;
     session.is = 'failed';
+    // That's what is said now, and however it ends, it's by a press of yours.
+    session.leftWindow = false;
     this.clear(session);
     this.shut(session);
     if (!kept) this.wipe(session);
@@ -813,14 +815,14 @@ export class Dictation {
     quietly(() => session.writer.cancel(session.id));
     // After a failure they're in the box already, and what's closed is its line.
     if (words === 'back' && session.said !== '' && session.is !== 'failed') quietly(() => this.deps.takeBack(session.place));
-    this.over(session, words === 'stays' && session.said !== '');
+    this.over(session, words === 'stays' && session.said !== '', words === 'done' && session.leftWindow);
   }
 
-  /** Nothing more of it is shown. `stopped`: it wasn't done, and words of it are in the box. */
-  private over(session: Session, stopped: boolean): void {
+  /** Nothing more of it is shown. `stopped`: it wasn't done, and words of it are in the box. `left`: it's done, and you left its window for that. */
+  private over(session: Session, stopped: boolean, left = false): void {
     // Someone told of it may have started another there: its sign stays.
     if (this.of(session.place.window)) return;
-    quietly(() => this.deps.show(session.place, { is: 'off', ...slow(session), ...(stopped && { stopped: true }), ...(session.leftWindow && { left: true }) }));
+    quietly(() => this.deps.show(session.place, { is: 'off', ...slow(session), ...(stopped && { stopped: true }), ...(left && { left: true }) }));
   }
 
   private shut(session: Session): void {

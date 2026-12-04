@@ -40,7 +40,7 @@ test.beforeAll(async () => {
   // Main's part, as it answers: a change at once, or a moment later, as a removal has it.
   await app.evaluate(({ ipcMain, webContents }) => {
     const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (event: unknown, payload: unknown) => unknown> })._invokeHandlers;
-    const own = globalThis as unknown as { did: string[]; models: unknown; refuses: boolean; late: number; tell(next: unknown): void };
+    const own = globalThis as unknown as { did: string[]; models: unknown; silent: boolean; refuses: boolean; late: number; tell(next: unknown): void };
     own.did = [];
     own.refuses = false;
     own.late = 0;
@@ -48,7 +48,7 @@ test.beforeAll(async () => {
       own.models = next;
       for (const contents of webContents.getAllWebContents()) if (/shell|settings/.test(contents.getURL())) contents.send('dictation:changed', next);
     };
-    handlers.set('dictation:models', () => own.models);
+    handlers.set('dictation:models', () => (own.silent ? new Promise(() => undefined) : own.models));
     handlers.set('dictation:do', (_event, action) => {
       own.did.push(String(action));
       return action === 'start' ? 'model' : null;
@@ -264,6 +264,28 @@ test('the microphone counts at once where it was before the change: you may have
   }
 });
 
+test('something changes before the card knows anything: its buttons have their half second all the same', async () => {
+  await open(view(LIVE.none));
+  const { x, y, width, height } = (await card().getByRole('button', { name: 'Download' }).boundingBox())!;
+  await box.press('Escape');
+  await expect(card()).toHaveCount(0);
+  const silent = (is: boolean) => app.evaluate((_electron, now) => void ((globalThis as unknown as { silent: boolean }).silent = now), is);
+  await silent(true);
+  await shell.waitForTimeout(550);
+  await microphone().click();
+  await shell.waitForTimeout(600);
+  await expect(card()).toHaveCount(0);
+  await did();
+  await tell(view(LIVE.none));
+  await expect(card()).toBeVisible();
+  await shell.mouse.click(x + width / 2, y + height / 2);
+  await shell.waitForTimeout(600);
+  expect(await did()).toEqual([]);
+  await shell.mouse.click(x + width / 2, y + height / 2);
+  await expect.poll(did).toEqual(['download live']);
+  await silent(false);
+});
+
 test('after that half second the next press counts, with the keyboard where it was left', async () => {
   await tell(view(LIVE.ready));
   const button = (label: string) => settings.getByRole('button', { name: `${label}: Shows words as you talk`, exact: true });
@@ -313,6 +335,19 @@ test('the model is here: that’s said in the card’s place and to a screen rea
     await shell.waitForTimeout(600);
     await box.press('Escape');
     await expect(line).toHaveCount(0);
+    // Removed while it's said; and the card is in its place, not beside it.
+    if (line === first) {
+      for (const gone of ['removed', 'the card'] as const) {
+        await tell(before);
+        await tell(after);
+        await expect(line).toBeVisible();
+        if (gone === 'removed') await tell(view(LIVE.none));
+        else await microphone().click();
+        await expect(line).toHaveCount(0);
+      }
+      await expect(card()).toHaveCount(0);
+      await tell(after);
+    }
     // Not again at the next change.
     await tell({ ...after, wants: 'live' });
     await shell.waitForTimeout(200);

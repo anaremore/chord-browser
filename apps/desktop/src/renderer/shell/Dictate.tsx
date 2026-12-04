@@ -103,6 +103,9 @@ export interface DictationBox {
   keep(text: string, chat: string): void;
 }
 
+/** That a model has come isn't so any more, or isn't what's to say. */
+const notHere = (now: Shown): Shown => (now.is === 'here' ? { is: 'off' } : now);
+
 export function useDictation({ has, input, chat, was, put, keep }: DictationBox): Dictating {
   const [shown, setShown] = useState<Shown>({ is: 'off' });
   const [live, setLive] = useState<LiveWords | null>(null);
@@ -171,7 +174,7 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       const waits = sign.is === 'listening' && Boolean(sign.waits);
       const now = `${soon ? 'soon' : sign.is}${slow ? ' slow' : ''}${waits ? ' waits' : ''}`;
       if (now === last && sign.is !== 'failed') return;
-      const listened = last.startsWith('listening');
+      const [listened, wasSoon] = [last.startsWith('listening'), last.startsWith('soon')];
       last = now;
       clearTimeout(long);
       if (sign.is === 'working')
@@ -180,8 +183,9 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
           setShown((at) => (at.is === 'working' ? { ...at, long: true } : at));
         }, LONG_MS);
       // (The line that it's too slow is an alert of its own.)
-      if (soon) announce(SOON_LINE);
-      else if (sign.is === 'listening' && !slow && !listened) announce(waits ? `Listening. ${WAITS_LINE}` : 'Listening');
+      if (soon) {
+        if (!wasSoon) announce(SOON_LINE);
+      } else if (sign.is === 'listening' && !slow && !listened) announce(waits ? `Listening. ${WAITS_LINE}` : 'Listening');
       else if (sign.is === 'working') announce('Writing it down');
       // Nothing went wrong, so it's said when it's quiet. (A problem's line is an alert of its own.)
       else if (sign.is === 'failed' && sign.left) announce(`${lineFor(sign, 'linux')!.text} Put it in?`);
@@ -219,22 +223,46 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     });
     // One you asked for has come, with the card open or not.
     let before: SpeechModelsView | null = null;
-    const offModels = api.dictation.models.onChanged((view) => {
+    let events = 0;
+    const sees = (view: SpeechModelsView) => {
       const was = before;
       before = view;
-      if (!was || !DICTATION_KINDS.some((kind) => ['fetching', 'making'].includes(was.states[kind].is) && view.states[kind].is === 'ready')) return;
-      const first = was.used === null;
-      announce(first ? 'You can talk now.' : lineFor({ is: 'here', first }, 'linux')!.text);
+      const come = was && DICTATION_KINDS.find((kind) => ['fetching', 'making'].includes(was.states[kind].is) && view.states[kind].is === 'ready');
       // (Not over a dictation, or a problem.)
-      setShown((now) => (now.is === 'off' ? { is: 'here', first } : now));
+      if (come) setShown((now) => (now.is === 'off' ? { is: 'here', first: !DICTATION_KINDS.some((other) => other !== come && view.states[other].is === 'ready') } : now));
+      // None is here any more: you can't talk now.
+      else if (view.used === null) setShown(notHere);
+    };
+    const offModels = api.dictation.models.onChanged((view) => {
+      events++;
+      sees(view);
+    });
+    // As it was before the first of those: that may be the one that says it has come. After two, they say more than this.
+    void api.dictation.models.now().then((view) => {
+      if (!view || events > 1) return;
+      const next = before;
+      before = view;
+      if (next) sees(next);
     });
     return () => {
+      events = Infinity;
       offSign();
       offWords();
       offModels();
       clearTimeout(long);
     };
   }, [input]);
+
+  // What isn't an alert of its own is said as it's shown, and only then.
+  useEffect(() => {
+    if (shown.is !== 'here' && shown.is !== 'left') return;
+    const tell = () => announce(shown.is === 'here' && shown.first ? 'You can talk now.' : lineFor(shown, 'linux')!.text);
+    tell();
+    // You're in another window, where this one isn't heard: once more as you're back.
+    if (shown.is !== 'left' || document.hasFocus()) return;
+    window.addEventListener('focus', tell, { once: true });
+    return () => window.removeEventListener('focus', tell);
+  }, [shown]);
 
   /** `by`: the microphone's button, if it was pressed by the keyboard, which then stays there. */
   const say = (action: DictationAction, by?: HTMLElement) => {
@@ -254,6 +282,8 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
         // Once more while it's there: to the card.
         if (asksForModel) setToCard((n) => n + 1);
         setAsks(true);
+        // The card says what there is to say.
+        setShown(notHere);
         by?.focus();
       }
       else if (started === 'busy') setShown({ is: 'busy' });

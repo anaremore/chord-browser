@@ -24,8 +24,8 @@ export interface SpeechModelsDeps {
   writes(kind: DictationKind): boolean;
   /** Ends its engine, and resolves once its process has gone, with whether it did. */
   endEngine(kind: DictationKind): Promise<boolean>;
-  /** One you asked for is here. */
-  here(kind: DictationKind): void;
+  /** One you asked for is here. `first`: the other isn't. */
+  here(kind: DictationKind, first: boolean): void;
   /** You took one away. */
   removed(kind: DictationKind): void;
   changed(): void;
@@ -103,7 +103,7 @@ export class SpeechModels {
         gentle: availableParallelism() <= FEW,
         endEngine: () => deps.endEngine(kind),
         changed: () => {
-          if (this.stores[kind].ready && this.wanted.delete(kind)) deps.here(kind);
+          if (this.stores[kind].ready && this.wanted.delete(kind)) deps.here(kind, !DICTATION_KINDS.some((other) => other !== kind && this.stores[other].ready));
           deps.changed();
         },
       });

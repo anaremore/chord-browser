@@ -426,6 +426,43 @@ test('Settings: each model by itself, one download at a time, the one you asked 
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('hello there');
 });
 
+test('with no message box open a toast says it: that you can talk now, and with one here already that it’s the new one', async () => {
+  await open();
+  await runAction(shell, 'assistant.toggle');
+  await expect(panel).toHaveCount(0);
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
+  const button = (label: string, way: string) => settings.getByRole('button', { name: `${label}: ${way}` });
+  const first = shell.getByText('You can talk to the assistant now: there’s a microphone in its message box.');
+  const second = shell.getByText('Dictation uses the model you downloaded now.');
+  await button('Download', 'Writes when you stop').scrollIntoViewIfNeeded();
+  for (const [way, says, not] of [['Writes when you stop', first, second], ['Shows words as you talk', second, first]] as const) {
+    await click(button('Download', way), 'settings');
+    await expect(says).toBeVisible(FETCHED);
+    await expect(not).toHaveCount(0);
+    await expect(button('Remove', way)).toBeVisible();
+  }
+});
+
+test('the panel opens while a model comes: the line in it says so, and no toast', async () => {
+  await open();
+  holds = 20_000;
+  await click(microphone());
+  await click(card('Talk instead of typing').getByRole('button', { name: 'Download' }));
+  await expect(card('Getting the speech model').getByRole('progressbar')).toBeVisible();
+  await expect.poll(() => asked.length).toBe(2);
+  // What has come so far has been told: the next thing that's heard of it is after the panel is open again.
+  await shell.waitForTimeout(1000);
+  await runAction(shell, 'assistant.toggle');
+  await expect(panel).toHaveCount(0);
+  await runAction(shell, 'assistant.toggle');
+  await expect(microphone()).toBeVisible();
+  go();
+  await expect(panel.getByText('You can talk now:')).toBeVisible(FETCHED);
+  await expect(shell.getByText('You can talk to the assistant now:')).toHaveCount(0);
+});
+
 test('a system in German is offered the model that writes it; *Other choices* opens Settings at Dictation', async () => {
   await open({ languages: ['de-DE', 'en-US'] });
   await click(microphone());

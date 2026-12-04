@@ -48,7 +48,7 @@ const api: ShellApi = {
   chords: { onEdit: (listener) => subscribe('chord:edit', listener) },
   toasts: { onShow: (listener) => subscribe('toast:show', listener) },
   assistant: { view: () => invoke('assistant:view'), act: (action) => invoke('assistant:do', action), onState: (listener) => subscribe('assistant:state', listener) },
-  dictation: { act: (action) => (pressedByYou(), invoke('dictation:do', action)), has: (n) => invoke('dictation:has', n), onSign: (listener) => subscribe('dictation:sign', listener), onWords: (listener) => subscribe('dictation:words', listener), models: { view: () => invoke('dictation:models', undefined), act: (kind, action) => invoke('dictation:model', { kind, action, yours: pressedByYou() }), onChanged: (listener) => subscribe('dictation:changed', listener) } },
+  dictation: { act: (action) => (pressedByYou(), invoke('dictation:do', action)), has: (n) => invoke('dictation:has', n), onSign: (listener) => subscribe('dictation:sign', listener), onWords: (listener) => subscribe('dictation:words', listener), models: { view: () => invoke('dictation:models', undefined), now: () => invoke('dictation:models', 'now'), act: (kind, action) => invoke('dictation:model', { kind, action, yours: pressedByYou() }), onChanged: (listener) => subscribe('dictation:changed', listener) } },
   gestures: { onPhase: (listener) => subscribe('gesture:phase', listener) },
   action: { run: (action) => invoke('action:run', { action }) },
   proxy: { openSettings: (chordId) => invoke('proxy:settings', { chordId }), failing: () => invoke('proxy:failing'), onFailing: (listener) => subscribe('proxy:failing', listener) },

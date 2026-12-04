@@ -1946,8 +1946,8 @@ export const invokeChannels = {
   'dictation:has': { roles: ['shell'], request: z.number().int().nonnegative(), response: z.void() },
   /** The message box's microphone (S21, main/dictation). Starting one takes a press of yours that main heard itself. */
   'dictation:do': { roles: ['shell'], request: z.enum(DICTATION_ACTIONS), response: z.enum(['started', 'busy', 'no', 'model']).nullable() },
-  /** The speech models, for the box's card and Settings. Null in a build without dictation. */
-  'dictation:models': { roles: ['shell', 'internal'], request: z.void(), response: z.custom<SpeechModelsView | null>() },
+  /** The speech models, for the box's card and Settings. Null in a build without dictation. `now`: only what main has of them already. */
+  'dictation:models': { roles: ['shell', 'internal'], request: z.literal('now').optional(), response: z.custom<SpeechModelsView | null>() },
   /** One of them: fetched, stopped and taken away, or removed. Fetching and removing take a press of yours: one that main heard, or `yours`, the preload's, which no script in the page can make or use twice (preload/press.ts). Whether it counted. */
   'dictation:model': { roles: ['shell', 'internal'], request: z.strictObject({ kind: z.enum(DICTATION_KINDS), action: z.enum(SPEECH_MODEL_ACTIONS), yours: z.boolean() }), response: z.boolean() },
   /** The command bar's @chats. */
@@ -2486,7 +2486,8 @@ export interface ShellApi {
     has(n: number): Promise<void>;
     onSign(listener: (sign: DictationSign) => void): () => void;
     onWords(listener: (words: { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean; n: number }) => void): () => void;
-    models: SpeechModelsApi;
+    /** `now`: as they are, with nothing loaded or looked at for it. Null with nothing loaded: then none is being fetched. */
+    models: SpeechModelsApi & { now(): Promise<SpeechModelsView | null> };
   };
   /** Stop a tab's share (its sidebar row shows it's sharing), or the shares of a tab that's being shared. */
   share: { stop(nodeId: string): Promise<void> };

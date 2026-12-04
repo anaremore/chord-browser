@@ -259,6 +259,41 @@ describe('a dictation', () => {
     expect(await over((t) => (t.dictation.start(A), t.dictation.blur('w1'), t.microphone().heard.started(), t.microphone().heard.samples(sound()), vi.advanceTimersByTime(FOCUS_MS)))).toEqual({ is: 'off' });
   });
 
+  it('you left the window, and then something else ended it: that you left isn’t said', async () => {
+    for (const [how, offered, ends] of [
+      ['Try again', false, (t: ReturnType<typeof setup>) => (t.dictation.again('w1'), t.given.at(-1)!.says('One.'))],
+      ['its line closed', false, (t: ReturnType<typeof setup>) => t.dictation.cancel('w1')],
+      ['two minutes', false, () => vi.advanceTimersByTime(KEPT_MS)],
+      ['Ctrl+.', false, (t: ReturnType<typeof setup>) => t.dictation.stop()],
+      ['another chat', false, (t: ReturnType<typeof setup>) => t.dictation.moved('w1', 'c2')],
+      ['Put it in', true, (t: ReturnType<typeof setup>) => t.dictation.again('w1')],
+      ['its line closed', true, (t: ReturnType<typeof setup>) => t.dictation.cancel('w1')],
+    ] as const) {
+      const t = setup();
+      t.talk(1);
+      t.dictation.blur('w1');
+      t.microphone().heard.finished();
+      if (offered) t.given[0]!.says('Mm.', false);
+      else t.given[0]!.fails();
+      await settle();
+      expect([how, t.sign()]).toEqual([how, expect.objectContaining({ is: 'failed' })]);
+      t.dictation.focus('w1');
+      ends(t);
+      await settle();
+      expect([how, t.sign()]).toEqual([how, { is: 'off' }]);
+    }
+    // As it's written down: your own Esc, and another chat.
+    for (const ends of [(t: ReturnType<typeof setup>) => t.dictation.cancel('w1'), (t: ReturnType<typeof setup>) => t.dictation.moved('w1', 'c2')]) {
+      const t = setup();
+      t.talk(1);
+      t.dictation.blur('w1');
+      t.dictation.focus('w1');
+      ends(t);
+      await settle();
+      expect(t.sign()).toEqual({ is: 'off' });
+    }
+  });
+
   it('the same chat’s box, or another window’s: it goes on', () => {
     const t = setup();
     t.talk(1);
