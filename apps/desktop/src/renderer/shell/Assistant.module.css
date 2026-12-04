@@ -201,6 +201,21 @@
   font: var(--text-small);
 }
 
+/* The model in use, as Settings marks it; its place is kept on the others, so the sizes line up. */
+.menuCheck {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--color-accent);
+}
+
+.menuSize + .menuCheck {
+  margin-inline-start: 0;
+}
+
+.menuCheck[data-off] {
+  visibility: hidden;
+}
+
 .danger {
   color: var(--color-danger);
 }
@@ -1676,6 +1691,10 @@
 /* ---------- Windows High Contrast (DESIGN.md §10) ---------- */
 
 @media (forced-colors: active) {
+  .menuItem[aria-checked='true'] .menuCheck {
+    color: HighlightText;
+  }
+
   .menuItem[aria-checked='true'],
   .scopeOption[aria-checked='true'] {
     forced-color-adjust: none;
