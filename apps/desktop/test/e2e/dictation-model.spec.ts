@@ -421,7 +421,7 @@ test('Settings: each model by itself, one download at a time, the one you asked 
   await closeSettings(app);
   await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.focus());
   await click(microphone());
-  await expect(panel.getByText('0:01')).toBeVisible();
+  await listenedFor(app, panel, 1);
   await click(panel.getByRole('button', { name: 'Done dictating' }));
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('hello there');
 });
