@@ -6,7 +6,7 @@ import { CLICK_MS, DEAD_MS, ExtensionAsks, NO_CLICK, WAIT_MS, type Asker, type A
 
 const [W1, W2] = ['w1', 'w2'] as [WindowId, WindowId];
 const [A, B] = ['a'.repeat(32), 'b'.repeat(32)] as [string, string];
-const OWN = { manifest_version: 3, permissions: ['storage'], optional_permissions: ['tabs', 'alarms', 'bookmarks', 'cookies'], optional_host_permissions: ['https://*/*'] };
+const OWN = { manifest_version: 3, permissions: ['storage'], optional_permissions: ['tabs', 'webNavigation', 'notifications', 'alarms', 'idle', 'bookmarks', 'cookies'], optional_host_permissions: ['https://*/*'] };
 const SITE = { origins: ['https://charts.example/*'] };
 
 beforeEach(() => void vi.useFakeTimers());
@@ -229,6 +229,34 @@ describe('its card', () => {
     expect(await press()).toBe(1);
   });
 
+  it('pressed too soon, on it or on one before it: the wait begins anew, so a double click is no answer (Neon’s S2 on #877)', async () => {
+    const { asks, ask, card, gave, settled } = chord();
+    ask();
+    for (const id of [1, 1, 99]) {
+      await vi.advanceTimersByTimeAsync(DEAD_MS - 1);
+      asks.respond(W1, id, true);
+    }
+    await vi.advanceTimersByTimeAsync(DEAD_MS - 1);
+    asks.respond(W1, 1, true);
+    await settled();
+    expect([gave, card()?.id]).toEqual([[], 1]);
+    await vi.advanceTimersByTimeAsync(DEAD_MS);
+    asks.respond(W1, 1, true);
+    await settled();
+    expect(gave).toHaveLength(1);
+  });
+
+  it('it can’t be shown: a no, and nothing waits (Neon’s N2 on #877)', async () => {
+    const said = vi.spyOn(console, 'error').mockReturnValue(undefined);
+    const { asks, ask, card, settled, deps } = chord({ cardsChanged: () => { throw new Error('No popover.'); } });
+    const answer = ask();
+    await settled();
+    expect([answer.is, card(), asks.holds('p', A), vi.getTimerCount(), said.mock.calls.length]).toEqual([false, null, false, 0, 2]);
+    deps.cardsChanged = () => undefined;
+    ask();
+    expect(card()).not.toBeNull();
+  });
+
   it('an answer to another one, or in another window, is nobody’s', async () => {
     const { asks, ask, card, gave, answers, settled } = chord();
     ask();
@@ -284,6 +312,35 @@ describe('its card', () => {
     }
   });
 
+  it.each<[string, Given, object, Given]>([
+    ['it gave up what its card left out, as it had that', { sites: [], permissions: ['tabs'] }, { permissions: ['webNavigation', 'notifications'] }, { sites: [], permissions: [] }],
+    ['…or one of what it asked for, which it had', { sites: [], permissions: ['alarms'] }, { permissions: ['alarms', 'notifications'] }, { sites: [], permissions: [] }],
+    ['…or a site that had every one of these in it', { sites: ['https://*/*'], permissions: [] }, { ...SITE, permissions: ['notifications'] }, { sites: [], permissions: [] }],
+  ])('%s: a no, and a click on it just before that’s heard gives nothing (Neon’s N1 on #877)', async (_what, has, request, then) => {
+    for (const heard of [true, false]) {
+      const c = chord({}, withGiven(OWN, has));
+      const answer = c.ask(c.page, request);
+      expect(c.card()!.lines.map((l) => l.text)).toEqual(['Show notifications']);
+      await vi.advanceTimersByTimeAsync(DEAD_MS);
+      c.running.manifest = withGiven(OWN, then);
+      if (heard) c.asks.look();
+      else c.asks.respond(W1, 1, true);
+      await c.settled();
+      expect([answer.is, c.card(), c.gave], String(heard)).toEqual([false, null, []]);
+    }
+  });
+
+  it('it gave up something its card has nothing to do with: that stays, and what’s asked for is what was asked then', async () => {
+    const c = chord({}, withGiven(OWN, { sites: [], permissions: ['tabs'] }));
+    const request = { origins: ['https://charts.example/*'] };
+    c.ask(c.page, request);
+    request.origins.push('https://b.example/*');
+    c.running.manifest = withGiven(OWN, { sites: [], permissions: [] });
+    c.asks.look();
+    await c.answers(true);
+    expect(c.gave).toEqual([[A, { sites: ['https://charts.example/*'], permissions: [] }, '2.0']]);
+  });
+
   it('its page goes after you said yes: it has what you allowed, and nobody is told yes', async () => {
     const { ask, answers, done, deps } = chord();
     const answer = ask();
@@ -309,6 +366,23 @@ describe('its card', () => {
       expect(card()).not.toBeNull();
       await answers(false);
     }
+  });
+
+  it.each<[string, object[]]>([
+    ['a site beside every site', [{ origins: ['https://*/*'] }, { origins: ['https://*/*', 'https://1.example/*'] }, { origins: ['https://2.example/*', 'https://*/*'] }]],
+    ['what has no line', [{ permissions: ['tabs'] }, { permissions: ['tabs', 'alarms'] }, { permissions: ['alarms', 'tabs', 'idle'] }]],
+    ['another name for the same', [{ permissions: ['tabs'] }, { permissions: ['webNavigation'] }, { permissions: ['tabs', 'webNavigation'] }]],
+  ])('…however it’s asked for: with %s, it’s the same card, and there’s no third (Neon’s S1 on #877)', async (_what, asked) => {
+    const { ask, page, card, answers, settled } = chord();
+    const read = new Set<string>();
+    for (const request of asked.slice(0, 2)) {
+      ask(page, request);
+      read.add(JSON.stringify(card()!.lines));
+      await answers(false);
+    }
+    const third = ask(page, asked[2]);
+    await settled();
+    expect([read.size, third.is, card()]).toEqual([1, false, null]);
   });
 
   it('a yes between starts that count again, and a card that went counts for nothing', async () => {

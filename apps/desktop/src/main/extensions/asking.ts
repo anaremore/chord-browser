@@ -14,7 +14,7 @@ export const CLICK_MS = 5_000;
 export const DEAD_MS = 500;
 /** How long a card waits for you. */
 export const WAIT_MS = 5 * 60_000;
-/** *Not now* to the same list, and then it isn't asked about until Chord starts again. */
+/** *Not now* to a card that says the same, and then it isn't asked about until Chord starts again. */
 export const NOT_NOW = 2;
 
 /** Chrome's own words, which extensions look for. */
@@ -73,6 +73,8 @@ interface Waiting {
   key: string;
   windowId: WindowId;
   running: Running;
+  /** What it was called with, and what that would give. */
+  request: unknown;
   fresh: Given;
   card: AskCard;
   /** From when its buttons do something. */
@@ -90,7 +92,7 @@ export class ExtensionAsks {
   private readonly giving = new Set<string>();
   /** Your last click in each (by extensionKey), not used up. */
   private readonly clicks = new Map<string, number>();
-  /** *Not now*, by extension and list. */
+  /** *Not now*, by extension and what its card said. */
   private readonly refusals = new Map<string, number>();
   private nextId = 1;
 
@@ -110,7 +112,9 @@ export class ExtensionAsks {
    * `permissions.request`: true once it has all of it. It throws what Chrome does for what can't be asked for, or without a click. Anything else that's in the way
    * is a no. Up to the card there's no wait, so nothing can come between.
    */
-  async ask(asker: Asker, request: unknown): Promise<boolean> {
+  async ask(asker: Asker, called: unknown): Promise<boolean> {
+    // What whoever asked does to its own after this changes nothing.
+    const request = structuredClone(called);
     this.look();
     const key = keyOf(asker);
     const running = this.deps.running(asker);
@@ -126,14 +130,15 @@ export class ExtensionAsks {
     if (windowId === undefined || this.holds(asker.profileId, asker.id) || this.cards.has(windowId) || this.deps.hasOtherCard(windowId)) return false;
     // Nothing to say of it, as at an install or an update: no card.
     if (isNothing(more)) return await this.give(asker, fresh, running.version);
-    if ((this.refusals.get(listOf(key, fresh)) ?? 0) >= NOT_NOW) return false;
     const card: AskCard = { id: this.nextId++, name: extensionName(running.name), icon: running.icon, lines: accessLines(more, had), lot: isALot(more, had) };
+    if ((this.refusals.get(saidOf(key, card)) ?? 0) >= NOT_NOW) return false;
     const yes = await new Promise<boolean>((answer) => {
       const timer = setTimeout(() => this.end(waiting, false), WAIT_MS);
       timer.unref?.();
-      const waiting: Waiting = { asker, key, windowId, running, fresh, card, alive: this.now() + DEAD_MS, timer, answer };
+      const waiting: Waiting = { asker, key, windowId, running, request, fresh, card, alive: this.now() + DEAD_MS, timer, answer };
       this.cards.set(windowId, waiting);
-      this.deps.cardsChanged();
+      // One that can't be shown isn't waited for.
+      if (!this.showCards()) this.end(waiting, false);
     });
     return yes && (await this.give(asker, fresh, running.version, windowId));
   }
@@ -152,10 +157,12 @@ export class ExtensionAsks {
   respond(windowId: WindowId, cardId: number, allow: boolean): void {
     this.look();
     const waiting = this.cards.get(windowId);
-    if (waiting?.card.id !== cardId || this.now() < waiting.alive) return;
-    const list = listOf(waiting.key, waiting.fresh);
-    if (allow) this.refusals.delete(list);
-    else this.refusals.set(list, (this.refusals.get(list) ?? 0) + 1);
+    // Pressed too soon: the wait begins anew, so a double click never answers.
+    if (waiting && this.now() < waiting.alive) return this.touched(windowId);
+    if (waiting?.card.id !== cardId) return;
+    const said = saidOf(waiting.key, waiting.card);
+    if (allow) this.refusals.delete(said);
+    else this.refusals.set(said, (this.refusals.get(said) ?? 0) + 1);
     this.end(waiting, allow);
   }
 
@@ -176,9 +183,12 @@ export class ExtensionAsks {
     for (const waiting of [...this.cards.values()]) if (!this.stands(waiting)) this.end(waiting, false);
   }
 
-  private stands({ asker, windowId, running }: Waiting): boolean {
+  private stands({ asker, windowId, running, request, fresh, card }: Waiting): boolean {
     const now = this.deps.running(asker);
-    return now !== null && now.load === running.load && this.deps.stays(asker, windowId);
+    if (now === null || now.load !== running.load || !this.deps.stays(asker, windowId)) return false;
+    // It can give some back itself, with no load. What the card left out, as it had that already, would come in unsaid.
+    const asked = askedFor(now.manifest, request);
+    return !('error' in asked) && JSON.stringify([asked.fresh, accessLines(asked.more, asked.had)]) === JSON.stringify([fresh, card.lines]);
   }
 
   private end(waiting: Waiting, yes: boolean): void {
@@ -190,7 +200,17 @@ export class ExtensionAsks {
     // Held from here on, with no moment between.
     if (yes) this.giving.add(waiting.key);
     waiting.answer(yes);
-    this.deps.cardsChanged();
+    this.showCards();
+  }
+
+  private showCards(): boolean {
+    try {
+      this.deps.cardsChanged();
+      return true;
+    } catch (error) {
+      console.error('Showing what an extension asks for failed:', error);
+      return false;
+    }
   }
 
   /** `saidIn`: where you said yes to it. */
@@ -217,4 +237,5 @@ export class ExtensionAsks {
   }
 }
 
-const listOf = (key: string, fresh: Given) => JSON.stringify([key, fresh.sites, fresh.permissions]);
+/** What you said no to is what you read, however it was asked for. */
+const saidOf = (key: string, { lines }: AskCard) => JSON.stringify([key, lines]);

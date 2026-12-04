@@ -300,8 +300,10 @@ export function askedFor(file: Manifest, request: unknown): Ask | { error: strin
   const patterns = sites.map(parsePattern);
   if (patterns.includes(null)) return { error: NOT_LISTED };
   const required = { sites: sitesOf(file['host_permissions']), names: permissionNames(file['permissions']) };
+  const new_ = (patterns.filter((p) => p !== 'file') as SitePattern[]).filter((p) => !coveredBy(required.sites, p));
   const fresh: Given = {
-    sites: sorted((patterns.filter((p) => p !== 'file') as SitePattern[]).filter((p) => !coveredBy(required.sites, p)).map(writePattern)),
+    // One that another of them covers gives nothing more, and isn't named on a card either. Two that cover each other are written alike.
+    sites: sorted(new_.filter((p) => !new_.some((other) => covers(other, p) && !covers(p, other))).map(writePattern)),
     permissions: names.filter((name) => !required.names.includes(name)),
   };
   const listed = permissionNames(own['optional_permissions']);
