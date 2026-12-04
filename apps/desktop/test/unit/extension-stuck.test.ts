@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { COMES_MS, endIfStuck, LOOK_MS, whileRunning } from '../../src/main/extensions/stuck';
 
 /** A clock of its own: `at` runs what happens by then. */
-function look({ answers = null, works = () => 0, comes = null, pid = () => 7, inUse = false, runs = () => true }: { inUse?: boolean; runs?: (ms: number) => boolean;  answers?: number | 'refused' | null; works?: (ms: number) => number | null; comes?: number | null; pid?: (ms: number) => number } = {}) {
+function look({ answers = null, works = () => 0, comes = null, pid = () => 7, inUse = () => false, runs = () => true }: { inUse?: (processId: number | null) => boolean; runs?: (ms: number) => boolean;  answers?: number | 'refused' | null; works?: (ms: number) => number | null; comes?: number | null; pid?: (ms: number) => number } = {}) {
   let now = 0;
   const page = { end: vi.fn(() => Promise.resolve()), close: vi.fn() };
   let heard: () => void = () => undefined;
@@ -17,7 +17,7 @@ function look({ answers = null, works = () => 0, comes = null, pid = () => 7, in
     {
       empty,
       worked: () => works(now),
-      inUse: () => inUse,
+      inUse,
       wait: async (ms) => {
         now += ms;
         if (typeof answers === 'number' && now >= answers) heard();
@@ -44,11 +44,17 @@ describe('an extension that’s stuck (#836)', () => {
     expect(l.empty).not.toHaveBeenCalled();
   });
 
+  it('in use already as it’s looked at: no page is opened', async () => {
+    const l = look({ inUse: () => true });
+    expect(await l.ended).toBe(false);
+    expect(l.empty).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['its page comes while it’s looked at', { comes: COMES_MS + LOOK_MS }],
     ['an empty page of it answers', { answers: COMES_MS + LOOK_MS }],
     ['an empty page of it is refused', { answers: 'refused' as const }],
-    ['something of it is there, or something else is in its process', { inUse: true }],
+    ['something of it is there, or something else is in its process', { inUse: (processId: number | null) => processId !== null }],
     ['Chord hardly got to run meanwhile', { runs: (ms: number) => ms < COMES_MS + LOOK_MS }],
     ['it’s at work', { works: (ms: number) => ms / 1000 }],
     ['it works a little: a busy computer gives it little time', { works: (ms: number) => ms / 50_000 }],

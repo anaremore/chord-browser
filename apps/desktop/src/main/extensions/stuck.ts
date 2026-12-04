@@ -21,27 +21,27 @@ export interface StuckDeps {
   empty(): { answered: Promise<unknown>; pid: () => number; processId: () => number; end(): Promise<void>; close(): void };
   /** The processor time a process has had, in seconds, or null if it isn't known. */
   worked(pid: number): number | null;
-  /** Whether anything is there that would go with that process, or says the extension is well: what it's asked of is Chromium's own number for it. */
-  inUse(processId: number): boolean;
+  /** Whether anything is there that would go with its process, or says the extension is well: Chromium's own number for it, or null while it isn't known. */
+  inUse(processId: number | null): boolean;
   /** False if Chord hardly got to run meanwhile (whileRunning). */
   wait(ms: number): Promise<boolean>;
 }
 
-/** True if it was stuck, and its process has ended. `over`: what was waited for came, or the extension is gone. */
+/** True if it was stuck, and its process has ended. `over`: what was waited for came, the extension is gone, or Chord is quitting: its pages may be closed by then. */
 export async function endIfStuck({ empty, worked, inUse, wait }: StuckDeps, over: () => boolean): Promise<boolean> {
-  if (!(await wait(COMES_MS)) || over()) return false;
+  if (!(await wait(COMES_MS)) || over() || inUse(null)) return false;
   const page = empty();
   try {
     let answered = false;
     const heard = () => void (answered = true);
     page.answered.then(heard, heard);
     // A moment in, so what starting the page itself takes isn't counted.
-    if (!(await wait(500))) return false;
+    if (!(await wait(500)) || over()) return false;
     const pid = page.pid();
     const before = worked(pid);
-    if (!(await wait(LOOK_MS - 500))) return false;
+    if (!(await wait(LOOK_MS - 500)) || over()) return false;
     const after = worked(pid);
-    if (over() || answered || pid !== page.pid() || before === null || after === null || after - before > IDLE_S || inUse(page.processId())) return false;
+    if (answered || pid !== page.pid() || before === null || after === null || after - before > IDLE_S || inUse(page.processId())) return false;
     await page.end();
     return true;
   } finally {

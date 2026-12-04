@@ -30,6 +30,13 @@ export interface Wanted {
   signal?: AbortSignal;
 }
 
+export interface EmptyPage {
+  contents: WebContents;
+  /** Settles once it's there, or refused. */
+  answered: Promise<void>;
+  close(): void;
+}
+
 export class ExtensionPages {
   /** Pages open now: if Chord quits before one finishes, it's closed, never left to Electron's teardown. */
   private readonly open = new Set<WebContentsView>();
@@ -71,6 +78,31 @@ export class ExtensionPages {
       this.open.delete(view);
       if (!contents.isDestroyed()) contents.close();
     }
+  }
+
+  /**
+   * The empty page itself, asked for at once, for whoever wants only to know whether the extension answers (extensions/stuck.ts).
+   * Kept as the others are until it's closed, by its `close` or as Chord quits. For Manifest V3 only, as `blank` is. It throws
+   * once Chord is quitting.
+   */
+  empty(extensionId: string): EmptyPage {
+    if (this.closed) throw new Error('Chord is quitting');
+    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    this.open.add(view);
+    const { webContents: contents } = view;
+    return {
+      contents,
+      answered: contents.loadURL(`chrome-extension://${extensionId}/_generated_background_page.html`),
+      close: () => {
+        this.open.delete(view);
+        if (!contents.isDestroyed()) contents.close();
+      },
+    };
+  }
+
+  /** Chord is quitting: no page is opened any more. */
+  get isClosed(): boolean {
+    return this.closed;
   }
 
   /** From here, no service worker answers for what the page loads. If that can't be had, the page isn't loaded (it throws). */
