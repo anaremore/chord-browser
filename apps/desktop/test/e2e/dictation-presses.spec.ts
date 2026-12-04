@@ -5,7 +5,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SpeechModelState, SpeechModelsView } from '@chord/core';
+import type { DictationSign, SpeechModelState, SpeechModelsView } from '@chord/core';
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { fakeClaude, isSettings, isShell, launch, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
@@ -499,6 +499,17 @@ test('it stops with the card closed: a line in the card’s place says so, stays
   await stops();
   await tell(view(LIVE.none));
   await expect(line).toHaveCount(0);
+  // You dictate with the other one as it stops: once you're done.
+  const sign = (next: DictationSign) => app.evaluate(({ webContents }, what) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.send('dictation:sign', what), next);
+  const other = (after: SpeechModelState) => tell(view(LIVE.ready, { states: { live: LIVE.ready, after } }));
+  await other(LIVE.fetching);
+  await sign({ is: 'working' });
+  await expect(panel.getByText('Writing it down…')).toBeVisible();
+  await other(LIVE.broke);
+  await shell.waitForTimeout(200);
+  await expect(line).toHaveCount(0);
+  await sign({ is: 'off' });
+  await expect(line).toBeVisible();
   // With the card open it's the card's to say, and it isn't said again as you close it.
   await open(view(LIVE.fetching));
   await tell(view(LIVE.broke));
