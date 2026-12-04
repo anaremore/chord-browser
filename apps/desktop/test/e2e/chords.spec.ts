@@ -408,6 +408,14 @@ test('the color wheel: keys turn the hue, a click moves the nearest color, and a
     const count = await handles.count();
     await editor.getByRole('button', { name: 'Add a color' }).click();
     await expect(handles).toHaveCount(count + 1);
+    // The keyboard goes to the new one, which is the one that's chosen now.
+    await expect(editor.getByRole('radio', { name: `Color ${count + 1}` })).toBeFocused();
+    // And with one taken out by its own button, to the first; then it's there again.
+    await editor.getByRole('button', { name: `Remove color ${count + 1}` }).click();
+    await expect(handles).toHaveCount(count);
+    await expect(editor.getByRole('radio', { name: 'Color 1' })).toBeFocused();
+    await editor.getByRole('button', { name: 'Add a color' }).click();
+    await expect(handles).toHaveCount(count + 1);
     await showWheel();
     box = (await wheel.boundingBox())!;
     const added = (await handles.nth(count).boundingBox())!;

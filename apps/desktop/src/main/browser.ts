@@ -297,6 +297,13 @@ export class Browser {
   /** An outside agent's connect card for a window (S18 M1d). Set by main once there's an agent service. */
   agentCardFor: ((windowId: WindowId) => AgentConnectCard | AgentSiteCard | AgentStepCard | null) | null = null;
 
+  /** This build has dictation (S21). Set by main. */
+  hasDictation = false;
+
+  get settingsContents(): WebContents | undefined {
+    return this.settingsWindow?.view.webContents;
+  }
+
   /** Settings → Agents asks for its view again (an agent connected, went, stopped or continued). */
   agentsChanged(): void {
     const contents = this.settingsWindow?.view.webContents;
@@ -2454,6 +2461,7 @@ export class Browser {
       linkRoutes: Object.values(state.linkRoutes).sort((a, b) => a.host.localeCompare(b.host)),
       effects: this.effects.sites(),
       assistantActing: buildActs(),
+      dictation: this.hasDictation,
     };
   }
 
@@ -3118,10 +3126,15 @@ export class Browser {
     const peeking = this.peeks.windowOf(nodeId);
     // Only a popup has a window of its own: what Electron says is any other page's window can be Chord's.
     if (this.popupOpener.has(contents)) {
+      // One from a mini window has none of its own to go to: the normal one used last, there before it closes (Chord could quit with it).
+      const shown = this.windowShowing(nodeId) ?? peeking;
+      const other = !shown && this.minis.has(nodeId) ? this.normalWindowForLinks() : undefined;
+      const windowId = shown ?? other?.id;
       // Closed whatever its page says.
       BrowserWindow.fromWebContents(contents)?.destroy();
-      const windowId = this.windowShowing(nodeId) ?? peeking;
       if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url });
+      // You weren't in that window: there it is, with the warning.
+      if (other) this.comeForward(other);
       return true;
     }
     const peekWindow = peeking ? this.windows.get(peeking) : undefined;
@@ -3141,11 +3154,16 @@ export class Browser {
       mini.window.close();
       if (w) {
         this.store.dispatch({ t: 'tab.open', windowId: w.id, url, ...(sandbox ? { sandbox } : {}) });
-        w.window.focus();
+        this.comeForward(w);
       }
       return true;
     }
     return false;
+  }
+
+  private comeForward(w: AppWindow): void {
+    if (w.window.isMinimized()) w.window.restore();
+    w.window.focus();
   }
 
   /** Safe Browsing's warning: the tab's page closes with what it was doing, and its frame says why. The tab goes by the page before it, if there's one. */

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { failOnMainErrors } from './main-errors';
-import { isPopover, isShell, pageWhere } from './a11y-kit';
+import { GONE, isPopover, isShell, pageWhere } from './a11y-kit';
 import { CODEX, agents, launch, relay } from './agents-shared';
 
 failOnMainErrors();
@@ -68,12 +68,12 @@ async function watch(popover: Page, ms: number) {
   while (Date.now() - t0 < ms) {
     const card = popover.getByRole('alertdialog').first();
     if (await card.isVisible().catch(() => false)) {
-      const text = (await card.textContent().catch(() => '')) ?? '';
+      const text = (await card.textContent(GONE).catch(() => '')) ?? '';
       await popover.waitForTimeout(650);
       const labels = /Send data to /.test(text) ? ['Don’t'] : ['Allow for now', 'Allow once', 'Allow'];
       for (const label of labels) {
         const b = card.getByRole('button', { name: label, exact: true });
-        if (await b.count()) { await b.click().catch(() => undefined); break; }
+        if (await b.count()) { await b.click(GONE).catch(() => undefined); break; }
       }
     }
     await popover.waitForTimeout(200);

@@ -39,7 +39,7 @@ async function run(sim: Sim): Promise<void> {
   // One in four worlds has engines that don't go when they're told to.
   const stubborn = rng.chance(0.25);
   const alive = () => engines.filter((e) => !e.gone);
-  /** When a session with something left was finished, and whether `stop` is being called. */
+  /** When the minute began that sessions with something left have: as one was finished, and as an engine was ready or answered since. And whether `stop` is being called. */
   const finished: number[] = [];
   let stopping = false;
   /** Sessions still being talked in: an engine with nothing to do stays for them. */
@@ -59,6 +59,7 @@ async function run(sim: Sim): Promise<void> {
   /** The test's own list of tokens: each letter is its character's number. */
   const tokens = (text: string) => Uint16Array.from(text, (c) => c.charCodeAt(0));
   const engine = new DictationEngine({
+    cant: () => undefined,
     lowMemory: () => low,
     words: (said) => String.fromCharCode(...said),
     start: (said, ended) => {
@@ -76,6 +77,7 @@ async function run(sim: Sim): Promise<void> {
           if (!fake.since.ready && m.says === 'ready') fake.since.ready = true;
           else if (asked && m.says === 'tokens' && m.session === asked.session && m.piece === asked.piece && m.tokens instanceof Uint16Array) fake.since = { ...fake.since, given: null, idle: Date.now() };
           else fake.broke = true;
+          if (!fake.broke && finished.length > 0) finished.push(Date.now());
           said(message);
         },
         die: () => {
@@ -93,6 +95,7 @@ async function run(sim: Sim): Promise<void> {
           fake.given.push(p);
           fake.since.given = Date.now();
         },
+        forget: () => undefined,
         end: () => {
           // Said by `holds`: the engine catches what its end throws.
           if (fake.told === null && !fake.gone && reason(fake) === null) forNothing = `engine ${engines.indexOf(fake) + 1} (${JSON.stringify(fake.since)} at ${Date.now()}) ended with nothing wrong with it`;

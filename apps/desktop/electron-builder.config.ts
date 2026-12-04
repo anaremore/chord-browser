@@ -229,10 +229,10 @@ const config: Configuration = {
       CFBundleDocumentTypes: [
         { CFBundleTypeName: 'HTML document', CFBundleTypeRole: 'Viewer', LSHandlerRank: 'Alternate', LSItemContentTypes: ['public.html', 'public.xhtml'] },
       ],
-      // What macOS shows when a site you allowed asks for these. Electron's own strings name "this app"
+      // What macOS shows when a site you allowed asks for these, or your dictation for the microphone. Electron's own strings name "this app"
       // and it has none for location, so sites asking where you are would get nothing.
       NSCameraUsageDescription: 'Sites you allow can use your camera, for video calls and the like.',
-      NSMicrophoneUsageDescription: 'Sites you allow can use your microphone, for calls and voice notes.',
+      NSMicrophoneUsageDescription: 'Sites you allow can use your microphone, for calls and voice notes. So can you, to dictate messages.',
       NSLocationUsageDescription: 'Sites you allow can see roughly where you are, for maps and local results.',
       NSLocationWhenInUseUsageDescription: 'Sites you allow can see roughly where you are, for maps and local results.',
     },

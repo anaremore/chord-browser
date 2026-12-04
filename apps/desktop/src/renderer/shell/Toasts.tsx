@@ -97,24 +97,28 @@ function ToastCard({
       <span id={messageId} className={styles.toastMessage}>
         {toast.message}
       </span>
-      {[toast.secondary, toast.action].map(
-        (action) =>
-          action && (
-            <button
-              key={action.label}
-              type="button"
-              className={styles.toastAction}
-              // Several toasts can each have an Undo: each names what it undoes.
-              aria-describedby={messageId}
-              onClick={() => {
-                runAction(action);
-                keepFocusFrom(card.current);
-                onDone();
-              }}
-            >
-              {action.label}
-            </button>
-          ),
+      {(toast.secondary || toast.action) && (
+        <span className={styles.toastActions}>
+          {[toast.secondary, toast.action].map(
+            (action) =>
+              action && (
+                <button
+                  key={action.label}
+                  type="button"
+                  className={styles.toastAction}
+                  // Several toasts can each have an Undo: each names what it undoes.
+                  aria-describedby={messageId}
+                  onClick={() => {
+                    runAction(action);
+                    keepFocusFrom(card.current);
+                    onDone();
+                  }}
+                >
+                  {action.label}
+                </button>
+              ),
+          )}
+        </span>
       )}
     </>
   );
@@ -158,7 +162,7 @@ function ToastCard({
             <span id={alsoId} className={styles.toastMessage}>
               {also.message}
             </span>
-            {alsoButton(also, also.action.label)}
+            <span className={styles.toastActions}>{alsoButton(also, also.action.label)}</span>
           </div>
         </>
       ) : (

@@ -2,11 +2,12 @@
  * One dictation in main (S21, main/dictation/session.ts): each row of the plan's *Every way it ends*, with the microphone, the
  * writer and the box faked. dictation-session.sim.test.ts has the orders.
  */
-import { DICTATION_MAX_SECONDS, DICTATION_PIECE_SECONDS, DICTATION_RATE, DICTATION_RELEASED, type DictationSign } from '@chord/core';
+import { DICTATION_MAX_SECONDS, DICTATION_PIECE_SECONDS, DICTATION_RATE, DICTATION_RELEASED, type DictationSign, type LateWords } from '@chord/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HeldAudio } from '../../src/main/dictation/audio';
 import { EngineError, type EnginePiece, type Written } from '../../src/main/dictation/engine';
-import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAST_MS, QUIET, STALL_MS, tidy, type DictationDeps, type DictationPlace, type Heard } from '../../src/main/dictation/session';
+import { ASK_MS, Dictation, FOCUS_MS, KEPT_MS, LAG_SECONDS, MOST_KEPT_MS, LAST_MS, LATE_MS, follow, QUIET, STALL_MS, tidy, type DictationDeps, type DictationPlace, type Heard } from '../../src/main/dictation/session';
+import { LEAD, STEP, stepCame, stepEnd, stepSound, TAIL } from '../../src/main/dictation/steps';
 
 const A: DictationPlace = { window: 'w1', chat: 'c1' };
 const B: DictationPlace = { window: 'w2', chat: 'c9' };
@@ -23,21 +24,27 @@ class Microphone {
 
 interface Given extends EnginePiece {
   /** `speech`: whether there's any in it. */
-  says(text: string, speech?: boolean): void;
+  says(text: string, speech?: boolean, took?: number): void;
   fails(problem?: ConstructorParameters<typeof EngineError>[0]): void;
 }
 
-function setup({ pieces = true } = {}) {
+function setup({ takes = 'pieces' as 'pieces' | 'steps' | 'all' } = {}) {
   const log: string[] = [];
   const microphones: Microphone[] = [];
   const given: Given[] = [];
   const words: [DictationPlace, string][] = [];
+  /** What came without a box, and what's said about it. */
+  const late: [DictationPlace, LateWords | 'engine' | 'memory'][] = [];
+  const rested = vi.fn();
   const signs = new Map<string, DictationSign>();
-  const world = { may: true, throws: false, atOnce: null as ((heard: Heard) => void) | null };
+  const world = { may: true, throws: false, tidies: true, saysSlow: true, coming: false, model: true, takes, atOnce: null as ((heard: Heard) => void) | null };
   const writer = {
-    pieces,
+    get takes() {
+      return world.takes;
+    },
+    ready: true,
     warm: vi.fn((session: number) => void log.push(`warm ${session}`)),
-    write: vi.fn((piece: EnginePiece) => new Promise<Written>((done, fail) => void given.push({ ...piece, says: (text, speech = true) => done({ text, speech }), fails: (problem = 'crashed') => fail(new EngineError(problem)) }))),
+    write: vi.fn((piece: EnginePiece) => new Promise<Written>((done, fail) => void given.push({ ...piece, says: (text, speech = true, took = 400) => done({ text, speech, took }), fails: (problem = 'crashed') => fail(new EngineError(problem)) }))),
     finish: vi.fn((session: number) => void log.push(`finish ${session}`)),
     cancel: vi.fn((session: number) => void log.push(`cancel ${session}`)),
   };
@@ -51,12 +58,23 @@ function setup({ pieces = true } = {}) {
       world.atOnce?.(heard);
       return made;
     },
-    writer: () => writer,
+    // Another one, for another model.
+    writer: () => {
+      if (!world.model) throw new Error('no model');
+      return Object.create(writer, { takes: { value: world.takes } }) as typeof writer;
+    },
+    tidies: () => world.tidies,
+    saysSlow: () => world.saysSlow,
     show: (place, sign) => {
       if (sign.is !== 'listening' || signs.get(place.window)?.is !== 'listening') log.push(`${place.window} ${sign.is}`);
       signs.set(place.window, sign);
     },
-    put: (place, text) => void words.push([place, text]),
+    put: (place, text, how, period) => void words.push([place, `${{ all: '', more: '+', whole: '=' }[how]}${text}${period ? ' [.]' : ''}`]),
+    coming: () => world.coming,
+    takeBack: (place) => void words.push([place, '-']),
+    keep: (...all) => void late.push(all),
+    lost: (...all) => void late.push(all),
+    rested,
   };
   const dictation = Dictation.make(deps, { packaged: false })!;
   const microphone = () => microphones.at(-1)!;
@@ -72,7 +90,7 @@ function setup({ pieces = true } = {}) {
     dictation.done(window);
     microphone().heard.finished();
   };
-  return { dictation, world, log, microphones, microphone, given, words, writer, deps, talk, done, sign: (window = 'w1') => signs.get(window) };
+  return { dictation, world, log, microphones, microphone, given, words, late, rested, writer, deps, talk, done, sign: (window = 'w1') => signs.get(window) };
 }
 
 /** Whether every audio made here has been overwritten and let go of. */
@@ -111,8 +129,8 @@ describe('a dictation', () => {
     expect(t.microphone().closed).toBe(1);
     expect(t.given.map((p) => [p.session, p.piece, p.samples.length])).toEqual([[1, 0, 3200]]);
     expect(t.log.at(-1)).toBe('finish 1');
-    // The quarter of a second that was waited is over with it.
-    vi.advanceTimersByTime(LAST_MS);
+    // The time that was waited is over with it.
+    vi.advanceTimersByTime(LAST_MS + LATE_MS);
     expect(t.writer.finish).toHaveBeenCalledTimes(1);
     expect([t.words.length, kept()]).toEqual([0, 3200]);
     t.given[0]!.says(' Hello there. ');
@@ -139,18 +157,30 @@ describe('a dictation', () => {
   });
 
   it('a writer that takes it whole gets all of it as one, and nothing before you’re done', () => {
-    const t = setup({ pieces: false });
+    const t = setup({ takes: 'all' });
     t.talk(35);
     expect(t.given).toHaveLength(0);
     t.done();
     expect(t.given.map((p) => [p.piece, p.samples.length])).toEqual([[0, 35 * DICTATION_RATE]]);
   });
 
-  it('the last samples are waited for a quarter of a second at most', () => {
+  it('the last samples are waited for two seconds and a bit at most, and count till then: a busy computer is late with the end of what you said', () => {
+    // It comes 150 ms after you're done when all is well (worklet.ts).
+    expect(LAST_MS).toBeGreaterThanOrEqual(2000);
+    const late = setup();
+    late.talk();
+    late.dictation.done('w1');
+    // All that time nothing of Chord's ran: the sound came, and its turn is after the timer's.
+    vi.advanceTimersByTime(LAST_MS);
+    late.microphone().heard.samples(sound());
+    late.microphone().heard.finished();
+    expect(late.given.map((p) => p.samples.length)).toEqual([DICTATION_RATE + sound().length]);
+    late.dictation.cancel('w1');
+    held = [];
     const t = setup();
     t.talk();
     t.dictation.done('w1');
-    vi.advanceTimersByTime(LAST_MS - 1);
+    vi.advanceTimersByTime(LAST_MS + LATE_MS - 1);
     expect([t.microphone().closed, t.given.length]).toEqual([0, 0]);
     vi.advanceTimersByTime(1);
     expect([t.microphone().closed, t.given.length]).toEqual([1, 1]);
@@ -161,8 +191,35 @@ describe('a dictation', () => {
     expect([t.given.length, kept()]).toEqual([1, DICTATION_RATE]);
   });
 
+  it('a busy computer, and you’re done before the first of your sound is here: all of it counts', () => {
+    const t = setup();
+    t.dictation.start(A);
+    t.microphone().heard.started();
+    vi.advanceTimersByTime(900);
+    t.dictation.done('w1');
+    vi.advanceTimersByTime(700);
+    for (let i = 0; i < 9; i++) t.microphone().heard.samples(sound());
+    t.microphone().heard.finished();
+    expect(t.given.map((p) => p.samples.length)).toEqual([0.9 * DICTATION_RATE]);
+  });
+
+  it.each([300, 1000, 1900])('a busy computer, and all of your sound comes %i ms late from the first on: what you said last counts too', (late) => {
+    const t = setup();
+    t.dictation.start(A);
+    t.microphone().heard.started();
+    // Three seconds, and you're done as they're said. The worklet's 150 ms after that come too.
+    const done = 3000;
+    for (let at = 100; at <= done + 100 + late; at += 100) {
+      vi.advanceTimersByTime(100);
+      if (at === done) t.dictation.done('w1');
+      if (at > late && at - late <= done + 100) t.microphone().heard.samples(sound());
+    }
+    t.microphone().heard.finished();
+    expect(t.given.map((p) => p.samples.length)).toEqual([(done + 100) / 1000 * DICTATION_RATE]);
+  });
+
   it.each<[string, (t: ReturnType<typeof setup>) => void]>([
-    ['two minutes by the clock', () => void vi.advanceTimersByTime(DICTATION_MAX_SECONDS * 1000 + LAST_MS)],
+    ['two minutes by the clock', () => void vi.advanceTimersByTime(DICTATION_MAX_SECONDS * 1000 + LAST_MS + LATE_MS)],
     ['two minutes of sound', (t) => { for (let i = 0; i < DICTATION_MAX_SECONDS; i++) t.microphone().heard.samples(sound(0.3, 1)); }],
     ['the window loses focus', (t) => (t.dictation.blur('w1'), t.microphone().heard.finished())],
     ['the computer locks', (t) => t.dictation.lock()],
@@ -181,21 +238,127 @@ describe('a dictation', () => {
     expect([t.words.length, t.sign()!.is, kept()]).toEqual([1, 'off', 0]);
   });
 
-  it('the box is another chat’s, or there’s none: over. The same chat’s, or another window’s: it goes on', () => {
-    for (const chat of ['another', null]) {
+  it('a busy computer gets the sound late, or some not at all: the clock goes by the time, so it says when its two minutes are nearly up', async () => {
+    const t = setup();
+    t.talk(0.1);
+    // Ten seconds go by, with a second of sound in them.
+    for (let i = 0; i < 10; i++) {
+      vi.advanceTimersByTime(1000);
+      t.microphone().heard.samples(sound());
+    }
+    expect(t.sign()).toMatchObject({ is: 'listening', seconds: 10 });
+    for (let i = 10; i < DICTATION_MAX_SECONDS - 2; i++) {
+      vi.advanceTimersByTime(1000);
+      t.microphone().heard.samples(sound());
+    }
+    expect(t.sign()).toMatchObject({ is: 'listening', seconds: DICTATION_MAX_SECONDS - 2 });
+    // It ends as the clock says it does, and what came is written down: nothing is lost, and it isn't "nothing heard".
+    vi.advanceTimersByTime(2000);
+    expect(t.sign()!.is).toBe('working');
+    t.microphone().heard.finished();
+    expect(t.given.length).toBeGreaterThan(0);
+    for (const piece of t.given) piece.says('words');
+    await settle();
+    expect([t.words.length, t.sign()!.is]).toEqual([1, 'off']);
+  });
+
+  it('sound that comes faster than the time: the clock goes by the sound, which ends it at two minutes too', () => {
+    const t = setup();
+    t.talk(0.1);
+    for (let i = 0; i < 300; i++) t.microphone().heard.samples(sound());
+    expect(t.sign()).toMatchObject({ is: 'listening', seconds: 30.1 });
+  });
+
+  it('you left the window, and that ended it: that’s said once it’s over. Not if you were done already', async () => {
+    const over = async (go: (t: ReturnType<typeof setup>) => void) => {
+      const t = setup();
+      go(t);
+      t.microphone().heard.finished();
+      for (const piece of t.given) piece.says('words');
+      await settle();
+      return t.sign();
+    };
+    const left = { is: 'off', left: true };
+    expect(await over((t) => (t.talk(1), t.dictation.blur('w1')))).toEqual(left);
+    // Back, and gone again, as it's written down: it still ended there.
+    expect(await over((t) => (t.talk(1), t.dictation.blur('w1'), t.dictation.focus('w1'), t.dictation.blur('w1')))).toEqual(left);
+    expect(await over((t) => (t.talk(1), t.dictation.done('w1'), t.dictation.blur('w1')))).toEqual({ is: 'off' });
+    expect(await over((t) => (t.talk(1), t.dictation.letGo('w1')))).toEqual({ is: 'off' });
+    // Another window's is no business of this one.
+    expect(await over((t) => (t.talk(1), t.dictation.blur('w2'), t.dictation.done('w1')))).toEqual({ is: 'off' });
+    // It only asked: nothing was stopped that you'd said.
+    expect(await over((t) => (t.dictation.start(A), t.dictation.blur('w1'), t.microphone().heard.started(), t.microphone().heard.samples(sound()), vi.advanceTimersByTime(FOCUS_MS)))).toEqual({ is: 'off' });
+  });
+
+  it('you left the window, and then something else ended it: that you left isn’t said', async () => {
+    for (const [how, offered, ends] of [
+      ['Try again', false, (t: ReturnType<typeof setup>) => (t.dictation.again('w1'), t.given.at(-1)!.says('One.'))],
+      ['its line closed', false, (t: ReturnType<typeof setup>) => t.dictation.cancel('w1')],
+      ['two minutes', false, () => vi.advanceTimersByTime(KEPT_MS)],
+      ['Ctrl+.', false, (t: ReturnType<typeof setup>) => t.dictation.stop()],
+      ['another chat', false, (t: ReturnType<typeof setup>) => t.dictation.moved('w1', 'c2')],
+      ['Put it in', true, (t: ReturnType<typeof setup>) => t.dictation.again('w1')],
+      ['its line closed', true, (t: ReturnType<typeof setup>) => t.dictation.cancel('w1')],
+    ] as const) {
       const t = setup();
       t.talk(1);
-      t.dictation.moved('w1', A.chat);
-      t.dictation.moved('w2', chat);
-      expect(t.sign()!.is).toBe('listening');
-      t.dictation.moved('w1', chat);
-      expect([t.sign()!.is, t.microphone().closed, kept()]).toEqual(['off', 1, 0]);
+      t.dictation.blur('w1');
+      t.microphone().heard.finished();
+      if (offered) t.given[0]!.says('Mm.', false);
+      else t.given[0]!.fails();
+      await settle();
+      expect([how, t.sign()]).toEqual([how, expect.objectContaining({ is: 'failed' })]);
+      t.dictation.focus('w1');
+      ends(t);
+      await settle();
+      expect([how, t.sign()]).toEqual([how, { is: 'off' }]);
+    }
+    // As it's written down: your own Esc, and another chat.
+    for (const ends of [(t: ReturnType<typeof setup>) => t.dictation.cancel('w1'), (t: ReturnType<typeof setup>) => t.dictation.moved('w1', 'c2')]) {
+      const t = setup();
+      t.talk(1);
+      t.dictation.blur('w1');
+      t.dictation.focus('w1');
+      ends(t);
+      await settle();
+      expect(t.sign()).toEqual({ is: 'off' });
     }
   });
 
+  it('the same chat’s box, or another window’s: it goes on', () => {
+    const t = setup();
+    t.talk(1);
+    t.dictation.moved('w1', A.chat);
+    t.dictation.moved('w2', null);
+    t.dictation.gone('w2');
+    expect([t.sign()!.is, t.microphone().closed]).toEqual(['listening', 0]);
+  });
+
+  it('Ctrl+.: the microphone closes at once, and what was heard is in the box', async () => {
+    const t = setup();
+    t.talk(1);
+    t.dictation.stop();
+    expect([t.sign(), t.microphone().closed]).toEqual([{ is: 'working' }, 1]);
+    t.dictation.stop();
+    t.given[0]!.says('One.');
+    await settle();
+    expect([t.words, t.sign(), kept()]).toEqual([[[A, 'One.']], { is: 'off' }, 0]);
+    // While it's asked for there's nothing yet, and after a failure its line goes.
+    const asking = setup();
+    asking.dictation.start(A);
+    asking.dictation.stop();
+    const failed = setup();
+    failed.talk(1);
+    failed.done();
+    failed.given[0]!.fails();
+    await settle();
+    failed.dictation.stop();
+    expect([asking, failed].map((other) => [other.sign(), other.words, other.late, other.microphone().closed])).toEqual([[{ is: 'off' }, [], [], 1], [{ is: 'off' }, [], [], 1]]);
+  });
+
   it.each<[string, (t: ReturnType<typeof setup>) => void]>([
-    ['Esc, or the chat, the panel or the window closed', (t) => t.dictation.cancel('w1')],
-    ['Ctrl+., the assistant off, another engine', (t) => t.dictation.cancelAll()],
+    ['Esc', (t) => t.dictation.cancel('w1')],
+    ['the assistant or dictation off', (t) => t.dictation.cancelAll()],
     ['quitting', (t) => t.dictation.quit()],
   ])('%s, at any moment: closed at once, wiped, and what comes late is nobody’s', async (_what, go) => {
     const moments: [string, (t: ReturnType<typeof setup>) => void][] = [
@@ -303,20 +466,22 @@ describe('limits', () => {
     expect(t.sign('w2')!.is).toBe('listening');
   });
 
-  it('a microphone that goes silent without a word, or never sends any: two seconds, and what was heard is written down', () => {
+  it('a microphone that goes silent without a word, or never sends any: five seconds and a bit, and what was heard is written down', () => {
+    // A busy computer is late with it: as long as the microphone's view waits (dictation-page.test.ts).
+    expect(STALL_MS).toBeGreaterThanOrEqual(5000);
     const t = setup();
     t.talk(1);
-    vi.advanceTimersByTime(STALL_MS - 1);
+    vi.advanceTimersByTime(STALL_MS + LATE_MS - 1);
     expect(t.sign()!.is).toBe('listening');
     t.microphone().heard.samples(sound(0));
-    vi.advanceTimersByTime(STALL_MS - 1);
+    vi.advanceTimersByTime(STALL_MS + LATE_MS - 1);
     expect(t.sign()!.is).toBe('listening');
     vi.advanceTimersByTime(1);
     expect([t.sign()!.is, t.microphone().closed, t.given.length]).toEqual(['working', 1, 1]);
     const u = setup();
     u.dictation.start(A);
     u.microphone().heard.started();
-    vi.advanceTimersByTime(STALL_MS);
+    vi.advanceTimersByTime(STALL_MS + LATE_MS);
     expect([u.sign(), u.microphone().closed]).toEqual([{ is: 'failed', why: 'nothing', kept: false, left: '' }, 1]);
   });
 
@@ -439,8 +604,8 @@ describe('words with no speech behind them', () => {
   it('a box that ends it as the words land: nothing more is shown of it', async () => {
     const t = setup();
     const put = t.deps.put;
-    t.deps.put = (place, text) => {
-      put(place, text);
+    t.deps.put = (...said) => {
+      put(...said);
       t.dictation.cancelAll();
     };
     t.talk(12);
@@ -476,6 +641,421 @@ describe('words with no speech behind them', () => {
   });
 });
 
+describe('its box goes before it’s written down (#861)', () => {
+  const ways: [string, (t: ReturnType<typeof setup>) => void][] = [
+    ['another chat', (t) => t.dictation.moved('w1', 'another')],
+    ['the panel closed', (t) => t.dictation.moved('w1', null)],
+    ['its window gone', (t) => t.dictation.gone('w1')],
+    [
+      'it can’t be shown any more',
+      (t) => {
+        t.deps.show = () => {
+          throw new Error('gone');
+        };
+        t.microphone().heard.samples(sound());
+        // (With the microphone closed already, the next thing that's shown.)
+        t.dictation.gone('w1');
+      },
+    ],
+  ];
+  it.each(ways)('%s, at any moment: the microphone closes at once, and what you said is its chat’s', async (_what, goes) => {
+    for (const moment of ['listening', 'the last samples on their way', 'writing it down', 'failed, with the audio kept']) {
+      const t = setup();
+      t.talk(15);
+      if (moment !== 'listening') t.dictation.done('w1');
+      if (moment.startsWith('writing') || moment.startsWith('failed')) t.microphone().heard.finished();
+      if (moment.startsWith('failed')) t.given.forEach((piece) => piece.fails());
+      await settle();
+      goes(t);
+      expect([t.microphone().closed, t.dictation.busy, t.dictation.writes], moment).toEqual([1, false, true]);
+      const { heard } = t.microphone();
+      heard.samples(sound());
+      heard.finished();
+      // (Those that failed are asked again.)
+      const asked = t.given.filter(({ session }) => session === t.given.at(-1)!.session);
+      expect(asked.map(({ piece }) => piece), moment).toEqual([0, 1]);
+      asked[1]!.says('Two.');
+      await settle();
+      expect([t.late, t.rested.mock.calls.length], moment).toEqual([[], 0]);
+      asked[0]!.says('One.');
+      await settle();
+      expect([t.words, t.late, t.rested.mock.calls.length, kept(), t.dictation.writes, vi.getTimerCount()], moment).toEqual([[], [[A, { was: '', text: 'One. Two.' }]], 1, 0, false, 0]);
+    }
+  });
+
+  it('with nothing heard, or words that were only offered: nothing comes of it', async () => {
+    const moments: ((t: ReturnType<typeof setup>) => void | Promise<void>)[] = [
+      (t) => void t.dictation.start(A),
+      // You left while the system asked.
+      (t) => {
+        t.dictation.start(A);
+        t.dictation.blur('w1');
+        t.microphone().heard.started();
+        t.microphone().heard.samples(sound());
+      },
+      async (t) => {
+        t.talk(1);
+        t.done();
+        t.given[0]!.says('No.', false);
+        await settle();
+      },
+    ];
+    for (const arrive of moments) {
+      const t = setup();
+      await arrive(t);
+      t.dictation.moved('w1', null);
+      await settle();
+      expect([t.sign(), t.words, t.late, t.dictation.writes, kept(), vi.getTimerCount(), t.microphone().closed]).toEqual([{ is: 'off' }, [], [], false, 0, 0, 1]);
+    }
+  });
+
+  it('you talk in the next chat at once: each has its own words, whichever is done first', async () => {
+    for (const first of [0, 1]) {
+      const t = setup();
+      t.talk(1);
+      t.dictation.moved('w1', 'c2');
+      const next = { window: 'w1', chat: 'c2' };
+      t.talk(1, next);
+      // That one's ✕ is its own.
+      t.dictation.moved('w1', 'c2');
+      t.done();
+      expect(t.given.map(({ session }) => session)).toEqual([1, 2]);
+      t.given[first]!.says(first ? 'Two.' : 'One.');
+      await settle();
+      t.given[1 - first]!.says(first ? 'One.' : 'Two.');
+      await settle();
+      expect([t.words, t.late, t.sign(), t.rested.mock.calls.length]).toEqual([[[next, 'Two.']], [[A, { was: '', text: 'One.' }]], { is: 'off' }, 1]);
+    }
+    const t = setup();
+    t.talk(1);
+    t.dictation.moved('w1', 'c2');
+    t.talk(1, { window: 'w1', chat: 'c2' });
+    t.dictation.cancel('w1');
+    t.given[0]!.says('One.');
+    await settle();
+    expect([t.words, t.late]).toEqual([[], [[A, { was: '', text: 'One.' }]]]);
+  });
+
+  it('a piece fails: it’s asked once more, and then all of it is there', async () => {
+    const t = setup();
+    t.talk(25);
+    t.dictation.moved('w1', null);
+    t.given[0]!.says('One.');
+    t.given[1]!.fails();
+    await settle();
+    expect(t.given).toHaveLength(3);
+    t.given[2]!.says('Three.');
+    await settle();
+    expect(t.given.slice(3).map(({ session, piece }) => [session, piece])).toEqual([[2, 1]]);
+    expect(t.writer.finish).toHaveBeenLastCalledWith(2);
+    t.given[3]!.says('Two.');
+    await settle();
+    expect([t.late, t.rested.mock.calls.length, kept()]).toEqual([[[A, { was: '', text: 'One. Two. Three.' }]], 1, 0]);
+  });
+
+  it('and fails again: that’s said, and the rest is there all the same', async () => {
+    for (const [problem, why] of [['crashed', 'engine'], ['memory', 'memory']] as const) {
+      const t = setup();
+      t.talk(25);
+      t.dictation.moved('w1', null);
+      t.given[0]!.says('One.');
+      t.given[1]!.fails(problem);
+      t.given[2]!.says('Three.');
+      await settle();
+      t.given[3]!.fails(problem);
+      await settle();
+      expect([t.late, t.rested.mock.calls.length, kept()]).toEqual([[[A, why], [A, { was: '', text: 'One. Three.' }]], 1, 0]);
+    }
+  });
+
+  it('dictation is turned off, or Chord quits: over', async () => {
+    for (const end of [(d: Dictation) => d.cancelAll(), (d: Dictation) => d.quit()]) {
+      const t = setup();
+      t.talk(15);
+      t.dictation.moved('w1', null);
+      end(t.dictation);
+      expect([kept(), t.dictation.writes, t.rested.mock.calls.length, vi.getTimerCount()]).toEqual([0, false, 1, 0]);
+      for (const piece of t.given) piece.says('late');
+      await settle();
+      expect([t.words, t.late]).toEqual([[], []]);
+    }
+  });
+
+  it.each<[string, string[], boolean, { was: string; text: string } | null]>([
+    ['the rest, tidied', [' I think it costs', ' um five dollars now'], true, { was: '', text: '$5 now.' }],
+    ['as it’s said', [' I think it costs', ' um five dollars now'], false, { was: '', text: 'um five dollars now' }],
+    ['not if what it depends on had come', [' It costs a hundred and', ' five dollars now'], true, { was: '', text: 'five dollars now.' }],
+    ['nor if that changes', [' I think um it costs', ' five dollars now'], true, { was: '', text: 'five dollars now.' }],
+    ['nor with a web address', [' Go to example', ' dot com now'], true, { was: '', text: 'dot com now' }],
+    ['with its last period', [' I think it costs', ' five dollars for the other'], true, { was: '', text: '$5 for the other.' }],
+    ['nothing but a hesitation', [' I think that was it', ' um um um um.'], true, null],
+    ['none had come', ['', ' It’s five dollars now'], true, { was: '', text: 'It’s $5 now' }],
+    ['a word that’s cut in two is whole', [' one two thr', 'ee four'], false, { was: 'thr', text: 'three four' }],
+    ['and so is its price', [' It costs $1', '00 or so'], false, { was: '$1', text: '$100 or so' }],
+    ['a comma alone is nothing', [' one two', ', three'], false, { was: '', text: 'three' }],
+    ['nor is a period', [' One two', '.'], false, null],
+    ['all of it had come', [' One', ''], true, null],
+  ])('words as you talk: what came is there, and the rest comes. %s', async (_what, [came, rest], tidies, late) => {
+    const t = setup({ takes: 'steps' });
+    t.world.tidies = tidies;
+    t.talk(2);
+    t.given[0]!.says(came!);
+    await settle();
+    t.dictation.moved('w1', null);
+    // It isn't done, and what's shown stays.
+    expect([t.words, t.sign()]).toEqual(came ? [[[A, `+${came.trim()}`]], { is: 'off', stopped: true }] : [[], { is: 'off' }]);
+    t.given[1]!.says(rest!);
+    for (const piece of t.given.slice(2)) piece.says('');
+    await settle();
+    expect([t.words.length, t.late, t.rested.mock.calls.length]).toEqual([came ? 1 : 0, late ? [[A, late]] : [], 1]);
+  });
+
+  describe('its window is gone, with words on their way to its box', () => {
+    /** Three steps' words have gone there, and it has saved so many of them. */
+    const threeSent = async (saved: number | null) => {
+      const t = setup({ takes: 'steps' });
+      t.talk(6);
+      for (const [i, text] of [' Hello', ' there,', ' every'].entries()) t.given[i]!.says(text);
+      await settle();
+      expect(t.words.length).toBe(3);
+      if (saved !== null) t.dictation.has('w1', saved);
+      // Another window's is nobody's, and what's saved stays saved.
+      t.dictation.has('w2', 3);
+      t.dictation.has('w1', 0);
+      if (saved === 3) t.dictation.has('w1', 1);
+      return t;
+    };
+    const ends = async (t: ReturnType<typeof setup>) => {
+      for (const given of t.given.slice(3)) given.says(given === t.given[3] ? 'one' : '');
+      await settle();
+      expect([kept(), t.rested.mock.calls.length]).toEqual([0, 1]);
+      return t.late;
+    };
+
+    it.each<[number | null, { was: string; text: string }]>([
+      [null, { was: '', text: 'Hello there, everyone' }],
+      [1, { was: '', text: 'there, everyone' }],
+      [3, { was: 'every', text: 'everyone' }],
+      [9, { was: '', text: 'Hello there, everyone' }],
+    ])('it had saved %s of the three: the rest is kept', async (saved, words) => {
+      const t = await threeSent(saved);
+      t.dictation.gone('w1');
+      expect(await ends(t)).toEqual([[A, words]]);
+      // Its sign can't be shown any more, and that says it first.
+      const u = await threeSent(saved);
+      u.deps.show = () => {
+        throw new Error('gone');
+      };
+      u.microphone().heard.samples(sound());
+      u.dictation.gone('w1');
+      expect(await ends(u)).toEqual([[A, words]]);
+    });
+
+    it('what the last dictation’s box had saved, heard late, says nothing of this one’s', async () => {
+      const t = setup({ takes: 'steps' });
+      t.talk(3);
+      t.given[0]!.says(' Old');
+      t.given[1]!.says(' words');
+      await settle();
+      t.done();
+      for (const given of t.given.slice(2)) given.says('');
+      await settle();
+      const before = t.given.length;
+      t.talk(3);
+      t.given[before]!.says(' New');
+      t.given[before + 1]!.says(' ones');
+      await settle();
+      t.dictation.has('w1', 2);
+      t.dictation.gone('w1');
+      for (const given of t.given.slice(before + 2)) given.says('');
+      await settle();
+      expect(t.late).toEqual([[A, { was: '', text: 'New ones' }]]);
+    });
+
+    it('words the box couldn’t take once count when they’re there', async () => {
+      const t = setup({ takes: 'steps' });
+      t.talk(6);
+      const { put } = t.deps;
+      t.given[0]!.says(' Hello');
+      await settle();
+      t.deps.put = () => {
+        throw new Error('another chat is open');
+      };
+      t.given[1]!.says(' there,');
+      await settle();
+      t.done();
+      await settle();
+      t.deps.put = put;
+      const before = t.given.length;
+      expect(t.dictation.again('w1')).toBe(true);
+      t.given[before]!.says(' every');
+      await settle();
+      expect(t.words.map(([, words]) => words)).toEqual(['+Hello', '+ there,', '+ every']);
+      // (The one that didn't go had a number too.)
+      t.dictation.has('w1', 4);
+      t.dictation.gone('w1');
+      for (const given of t.given.slice(before + 1)) given.says(given === t.given[before + 1] ? 'one' : '');
+      await settle();
+      expect(t.late).toEqual([[A, { was: 'every', text: 'everyone' }]]);
+    });
+
+    it('the panel closed, or another chat: the box saves as it goes, so nothing is there twice', async () => {
+      for (const chat of [null, 'another']) {
+        const t = await threeSent(1);
+        t.dictation.moved('w1', chat);
+        expect(await ends(t)).toEqual([[A, { was: 'every', text: 'everyone' }]]);
+      }
+    });
+
+    it('and another model writes the rest: from what it had saved on', async () => {
+      const t = await threeSent(1);
+      t.done();
+      t.given[3]!.fails('memory');
+      await settle();
+      t.world.takes = 'pieces';
+      const before = t.given.length;
+      t.dictation.gone('w1');
+      expect(t.given.slice(before).map((p) => p.samples.length)).toEqual([6 * DICTATION_RATE - stepEnd(0)]);
+      t.given.at(-1)!.says('There, everyone.');
+      await settle();
+      expect(t.late).toEqual([[A, { was: '', text: 'There, everyone.' }]]);
+    });
+  });
+
+  describe('another model is the one that’s used by then', () => {
+    /** Two steps of it in the box, the third failed. */
+    const twoIn = async () => {
+      const t = setup({ takes: 'steps' });
+      t.talk(6);
+      t.given[0]!.says(' Hello');
+      t.given[1]!.says(' there');
+      await settle();
+      t.done();
+      t.given[2]!.fails('memory');
+      await settle();
+      expect([t.sign(), t.words]).toEqual([{ is: 'failed', why: 'memory', kept: true, left: '' }, [[A, '+Hello'], [A, '+ there']]]);
+      t.given.length = 0;
+      return t;
+    };
+    const REST = 6 * DICTATION_RATE - stepEnd(1);
+
+    it('it writes what the box hasn’t, and that’s what’s kept: never again what is in the chat’s text', async () => {
+      const t = await twoIn();
+      t.world.takes = 'pieces';
+      t.dictation.moved('w1', null);
+      expect(t.given.map((p) => [p.piece, p.samples.length])).toEqual([[0, REST]]);
+      t.given[0]!.says('Everyone, all of you.');
+      await settle();
+      expect([t.late, t.words.length, kept(), t.rested.mock.calls.length]).toEqual([[[A, { was: '', text: 'Everyone, all of you.' }]], 2, 0, 1]);
+    });
+
+    it('it was writing all of it anew as the box went: the same', async () => {
+      const t = await twoIn();
+      t.world.takes = 'pieces';
+      expect(t.dictation.again('w1')).toBe(true);
+      expect(t.given.map((p) => p.samples.length)).toEqual([6 * DICTATION_RATE]);
+      t.dictation.moved('w1', null);
+      expect(t.given.slice(1).map((p) => p.samples.length)).toEqual([REST]);
+      // What becomes of the first of them now is nobody's.
+      expect(t.writer.cancel).toHaveBeenLastCalledWith(t.given[0]!.session);
+      t.given[0]!.fails();
+      await settle();
+      t.given[1]!.says('Everyone.');
+      await settle();
+      expect([t.late, t.words.length, kept()]).toEqual([[[A, { was: '', text: 'Everyone.' }]], 2, 0]);
+    });
+
+    it('and back to the first one, after that failed too: from the step after those in the box, with the sound before it', async () => {
+      const t = await twoIn();
+      t.world.takes = 'pieces';
+      t.dictation.again('w1');
+      t.given[0]!.fails('memory');
+      await settle();
+      t.given.length = 0;
+      t.world.takes = 'steps';
+      t.dictation.moved('w1', null);
+      expect(t.given.map((p) => p.piece)).toEqual(t.given.map((_, i) => i + 2));
+      expect(t.given[0]!.before!.length).toBe(stepEnd(1) + LEAD);
+      // (Whether it's speech goes by the steps before it too, and you were talking then.)
+      for (const given of t.given) given.says({ 2: ' every', 3: 'one' }[given.piece] ?? '', false);
+      await settle();
+      expect([t.late, t.words.length, kept()]).toEqual([[[A, { was: '', text: 'everyone' }]], 2, 0]);
+    });
+
+    it('it writes all of it anew, in steps, and is ten seconds behind as it begins: that isn’t said', async () => {
+      const t = setup();
+      t.talk(LAG_SECONDS + 4);
+      t.done();
+      for (const given of t.given) given.fails();
+      await settle();
+      t.given.length = 0;
+      t.world.takes = 'steps';
+      expect(t.dictation.again('w1')).toBe(true);
+      t.given[0]!.says(' Hello');
+      await settle();
+      expect(t.sign()).toEqual({ is: 'working' });
+      t.dictation.cancel('w1');
+    });
+
+    it('the first one wrote when you stop, and nothing is in the box yet: all of it', async () => {
+      const t = setup();
+      t.talk(4);
+      t.done();
+      t.given[0]!.fails();
+      await settle();
+      t.given.length = 0;
+      t.world.takes = 'steps';
+      t.dictation.moved('w1', null);
+      expect(t.given[0]!.piece).toBe(0);
+      for (const given of t.given) given.says({ 0: ' Hello', 1: ' there' }[given.piece] ?? '');
+      await settle();
+      expect([t.late, t.words, kept()]).toEqual([[[A, { was: '', text: 'Hello there' }]], [], 0]);
+    });
+
+    it('there’s none any more: it’s said that not all of it could be written, what had come is in the chat, and no sound stays', async () => {
+      for (const moment of ['failed', 'still listening', 'it had begun to write all of it anew']) {
+        const t = setup({ takes: 'steps' });
+        t.talk(6);
+        t.given[0]!.says(' Hello');
+        t.given[1]!.fails('cant');
+        await settle();
+        if (moment !== 'still listening') t.done();
+        await settle();
+        if (moment.startsWith('it had')) {
+          t.world.takes = 'pieces';
+          t.dictation.again('w1');
+          t.given.at(-1)!.fails('cant');
+          await settle();
+        }
+        t.given.length = 0;
+        t.world.model = false;
+        t.dictation.moved('w1', null);
+        await settle();
+        expect([t.late, t.given.length, t.words, kept(), t.rested.mock.calls.length, vi.getTimerCount()], moment).toEqual([[[A, 'engine']], 0, [[A, '+Hello']], 0, 1, 0]);
+      }
+    });
+  });
+
+  it('it had failed already as its box goes: that’s tried once more, and no more', async () => {
+    for (const shown of [true, false]) {
+      const t = setup();
+      t.talk(25);
+      if (shown) t.dictation.done('w1');
+      if (shown) t.microphone().heard.finished();
+      t.given[0]!.says('One.');
+      t.given[1]!.fails();
+      await settle();
+      expect(t.sign(), 'the line is there, or you’re still talking').toMatchObject({ is: shown ? 'failed' : 'listening' });
+      t.dictation.moved('w1', null);
+      const again = t.given.slice(2).find(({ piece }) => piece === 1)!;
+      for (const given of t.given.slice(2)) if (given !== again) given.says('Three.');
+      again.fails();
+      await settle();
+      expect([t.late.map(([, what]) => (typeof what === 'string' ? what : what.text.slice(0, 4))), t.dictation.writes, kept(), t.given.filter(({ piece }) => piece === 1).length]).toEqual([['engine', 'One.'], false, 0, 2]);
+    }
+  });
+});
+
 describe('when it couldn’t be written down', () => {
   it.each([['crashed', 'engine'], ['slow', 'engine'], ['cant', 'engine'], ['memory', 'memory']] as const)('%s: the audio is kept, and Try again writes the same down', async (problem, why) => {
     const t = setup();
@@ -503,6 +1083,119 @@ describe('when it couldn’t be written down', () => {
     t.given[3]!.says('Two.');
     await settle();
     expect([t.words, kept(), t.sign()!.is]).toEqual([[[A, 'One. Two. Three.']], 0, 'off']);
+  });
+
+  it('another model is used by then: it writes all of it down anew, in place of what came', async () => {
+    const t = setup({ takes: 'steps' });
+    t.talk(4);
+    t.given[0]!.says(' Hello their');
+    await settle();
+    t.done();
+    t.given[1]!.fails('memory');
+    await settle();
+    expect([t.sign(), t.words]).toEqual([{ is: 'failed', why: 'memory', kept: true, left: '' }, [[A, '+Hello their']]]);
+    t.world.takes = 'pieces';
+    const before = t.given.length;
+    expect(t.dictation.again('w1')).toBe(true);
+    expect(t.given.slice(before).map((p) => [p.piece, p.samples.length])).toEqual([[0, 4 * DICTATION_RATE]]);
+    t.given[before]!.says('Hello there, all of you.');
+    await settle();
+    expect([t.words.at(-1), t.sign(), kept()]).toEqual([[A, '=Hello there, all of you.'], { is: 'off' }, 0]);
+
+    // The other way round, with nothing in the box yet: it goes there when it's all in.
+    const u = setup();
+    u.talk(4);
+    u.done();
+    u.given[0]!.fails();
+    await settle();
+    u.world.takes = 'steps';
+    u.dictation.again('w1');
+    const steps = u.given.slice(1);
+    expect(steps.length).toBeGreaterThan(3);
+    steps[0]!.says(' Hello');
+    await settle();
+    expect(u.words).toEqual([]);
+    for (const step of steps.slice(1)) step.says(step === steps[1] ? ' there' : '');
+    await settle();
+    expect([u.words, u.sign()]).toEqual([[[A, 'Hello there']], { is: 'off' }]);
+
+    // It has no words for it: what had come stays. Words with no speech behind them are offered after that.
+    for (const left of ['', 'Mm.']) {
+      const v = setup({ takes: 'steps' });
+      v.talk(4);
+      v.given[0]!.says(' Hello');
+      await settle();
+      v.done();
+      v.given[1]!.fails();
+      await settle();
+      v.world.takes = 'pieces';
+      v.dictation.again('w1');
+      v.given.at(-1)!.says(left, false);
+      await settle();
+      expect([v.words, v.sign()]).toEqual([[[A, '+Hello']], left ? { is: 'failed', why: 'part', kept: false, left } : { is: 'off' }]);
+    }
+  });
+
+  it('a speech model is being fetched: the sound is kept till it’s here, and two minutes more; not if it never comes', async () => {
+    const fails = async (t: ReturnType<typeof setup>) => {
+      t.talk(2);
+      t.done();
+      t.given[0]!.fails('cant');
+      await settle();
+    };
+    const t = setup();
+    await fails(t);
+    t.world.coming = true;
+    vi.advanceTimersByTime(3.5 * KEPT_MS);
+    expect([t.sign()!.is, kept()]).toEqual(['failed', 2 * DICTATION_RATE]);
+    t.world.coming = false;
+    t.dictation.arrived();
+    vi.advanceTimersByTime(KEPT_MS - 1);
+    expect([t.sign()!.is, kept()]).toEqual(['failed', 2 * DICTATION_RATE]);
+    vi.advanceTimersByTime(1);
+    expect([t.sign()!.is, kept(), vi.getTimerCount()]).toEqual(['off', 0, 0]);
+    // However slowly it comes: an hour at most.
+    const slow = setup();
+    await fails(slow);
+    slow.world.coming = true;
+    vi.advanceTimersByTime(MOST_KEPT_MS - KEPT_MS);
+    expect([slow.sign()!.is, kept()]).toEqual(['failed', 2 * DICTATION_RATE]);
+    vi.advanceTimersByTime(KEPT_MS);
+    expect([slow.sign()!.is, kept()]).toEqual(['off', 0]);
+    // Since it first failed, however often it's tried again.
+    const often = setup();
+    await fails(often);
+    often.world.coming = true;
+    for (let i = 0; i < 3; i++) {
+      vi.advanceTimersByTime(MOST_KEPT_MS / 3 - 1000);
+      expect(often.dictation.again('w1'), String(i)).toBe(true);
+      often.given.at(-1)!.fails('cant');
+      await settle();
+    }
+    expect(often.sign()!.is).toBe('failed');
+    vi.advanceTimersByTime(KEPT_MS);
+    expect([often.sign()!.is, kept()]).toEqual(['off', 0]);
+    const u = setup();
+    await fails(u);
+    u.world.coming = true;
+    vi.advanceTimersByTime(KEPT_MS);
+    u.world.coming = false;
+    vi.advanceTimersByTime(KEPT_MS);
+    expect([u.sign()!.is, kept()]).toEqual(['off', 0]);
+    // Words that are offered don't wait for a model.
+    const offered = setup();
+    offered.talk(2);
+    offered.done();
+    offered.given[0]!.says('Yeah.', false);
+    await settle();
+    offered.world.coming = true;
+    vi.advanceTimersByTime(KEPT_MS - 1);
+    expect(offered.sign()).toMatchObject({ is: 'failed', why: 'nothing', left: 'Yeah.' });
+    vi.advanceTimersByTime(1);
+    expect(offered.sign()).toEqual({ is: 'off' });
+    // With nothing kept, or nothing at all, it's nobody's.
+    u.dictation.arrived();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('a piece that fails while you talk: you go on, no more is given, and it’s said once you’re done', async () => {
@@ -644,7 +1337,7 @@ describe('one in the whole app', () => {
   });
 });
 
-/** Each outward call that throws, at each moment it's made: the microphone closes, the audio goes, and the next dictation works. */
+/** Each outward call that throws, at each moment it's made: the microphone closes, what was heard is written down without the box, and the next dictation works. */
 describe('when what’s outside throws', () => {
   const boom = () => {
     throw new Error('boom');
@@ -664,7 +1357,11 @@ describe('when what’s outside throws', () => {
       await settle();
       expect(t.microphone().closed).toBe(1);
     }
-    expect([kept(), t.dictation.busy, vi.getTimerCount()]).toEqual([0, false, 0]);
+    // A failure that can't be said is tried once more.
+    if (is === 'failed') t.given.at(-1)!.says('One.');
+    await settle();
+    expect([kept(), t.dictation.writes, vi.getTimerCount()]).toEqual([0, false, 0]);
+    expect([t.words.length, t.late.length]).toEqual({ asking: [0, 0], listening: [0, 0], working: [0, 1], failed: [0, 1], off: [1, 0] }[is]);
     t.deps.show = show;
     expect(t.dictation.start(B)).toBe('started');
   });
@@ -792,18 +1489,21 @@ describe('when what’s outside throws', () => {
       else t.writer.finish.mockImplementation(boom);
       expect(t.dictation.again('w1'), what).toBe(what === 'finish');
       t.deps.show = show;
-      t.given[1]?.says('words');
+      t.given[1]!.says('words');
       await settle();
-      expect([t.given.length, t.words.length, kept(), t.dictation.busy, vi.getTimerCount()], what).toEqual([what === 'finish' ? 2 : 1, what === 'finish' ? 1 : 0, 0, false, 0]);
+      expect([t.given.length, t.words.length, t.late.length, kept(), t.dictation.writes, vi.getTimerCount()], what).toEqual([2, what === 'finish' ? 1 : 0, what === 'finish' ? 0 : 1, 0, false, 0]);
     }
   });
 
-  it('the level can’t be shown any more, in the middle: closed and wiped', () => {
+  it('the level can’t be shown any more, in the middle: closed, and what was heard is its chat’s', async () => {
     const t = setup();
     t.talk();
     t.deps.show = boom;
     t.microphone().heard.samples(sound());
-    expect([t.microphone().closed, kept(), t.dictation.busy]).toEqual([1, 0, false]);
+    expect([t.microphone().closed, t.dictation.busy]).toEqual([1, false]);
+    t.given[0]!.says('One.');
+    await settle();
+    expect([t.late, kept()]).toEqual([[[A, { was: '', text: 'One.' }]], 0]);
   });
 
   it.each(['warm', 'finish', 'cancel', 'write'] as const)('the writer’s %s', async (what) => {
@@ -834,7 +1534,7 @@ describe('when what’s outside throws', () => {
     t.microphone().finish = boom;
     t.microphone().close = boom;
     t.dictation.done('w1');
-    vi.advanceTimersByTime(LAST_MS);
+    vi.advanceTimersByTime(LAST_MS + LATE_MS);
     t.microphone().heard.samples(sound());
     expect([t.given.length, kept()]).toEqual([1, DICTATION_RATE]);
   });
@@ -892,4 +1592,512 @@ describe('words for the box', () => {
     [['US$5, A$6 and $7, a$b'], 'US$5, A$6 and $7, a$b'],
     [['', ' '], ''],
   ])('%j', (pieces, text) => expect(tidy(pieces)).toBe(text));
+});
+
+describe('a model that writes when you stop', () => {
+  it.each([
+    [true, 'I think it costs $5 for the other [.]'],
+    [false, 'I think um it costs five dollars for the other'],
+  ])('its words are tidied: %s', async (tidies, writes) => {
+    const t = setup();
+    t.world.tidies = tidies;
+    // In two pieces, and the price is in both.
+    t.talk(DICTATION_PIECE_SECONDS + 2);
+    t.done();
+    expect(t.given).toHaveLength(2);
+    t.given[0]!.says('I think um it costs five');
+    t.given[1]!.says('dollars for the other');
+    await settle();
+    expect([t.words, t.sign()]).toEqual([[[A, writes]], { is: 'off' }]);
+  });
+});
+
+describe('words as you talk', () => {
+  /** Sound for `n` steps: the first is 0.7 s, then 1.12 s each. */
+  const seconds = (n: number) => Math.ceil((stepEnd(n - 1) / DICTATION_RATE) * 10) / 10;
+  const steps = () => setup({ takes: 'steps' });
+
+  it('its model isn’t loaded yet: that’s said, until it is; not with one that writes when you stop', () => {
+    for (const takes of ['steps', 'pieces', 'all'] as const) {
+      const t = setup({ takes });
+      t.writer.ready = false;
+      t.talk(2);
+      const waits = () => (t.sign() as { waits?: true }).waits ?? false;
+      expect([takes, t.sign()!.is, waits()]).toEqual([takes, 'listening', takes === 'steps']);
+      t.writer.ready = true;
+      t.microphone().heard.samples(sound());
+      expect([takes, t.sign()!.is, waits()]).toEqual([takes, 'listening', false]);
+      t.dictation.cancelAll();
+    }
+  });
+
+  it('each step goes to the engine as it comes, with what came before it, and its words to the box at once, in order', async () => {
+    const t = steps();
+    t.talk(seconds(3));
+    expect(t.given.map(({ piece, samples, before }) => [piece, samples.length, before!.length])).toEqual([
+      [0, stepEnd(0) + LEAD, 0],
+      [1, STEP, stepEnd(0) + LEAD],
+      [2, STEP, stepEnd(1) + LEAD],
+    ]);
+    t.given[0]!.says(' The quick');
+    await settle();
+    expect(t.words).toEqual([[A, '+The quick']]);
+    expect(t.sign()).toMatchObject({ is: 'listening' });
+    // Out of order it waits.
+    t.given[2]!.says(' over');
+    await settle();
+    expect(t.words).toHaveLength(1);
+    t.given[1]!.says('est fox');
+    await settle();
+    expect(t.words.slice(1)).toEqual([[A, '+est fox'], [A, '+ over']]);
+    t.done();
+    // The rest of the sound, and silence for the last word to be over.
+    expect(t.given.length).toBeGreaterThan(3);
+    for (const given of t.given.slice(3)) given.says('');
+    await settle();
+    expect([t.sign(), t.words.length]).toEqual([{ is: 'off' }, 3]);
+  });
+
+  it('the last words come after you’re done, and then it’s over', async () => {
+    const t = steps();
+    t.talk(1);
+    t.given[0]!.says(' One');
+    t.done();
+    expect(t.sign()).toEqual({ is: 'working' });
+    for (const [i, given] of t.given.slice(1).entries()) {
+      await settle();
+      expect(t.sign()).toEqual({ is: 'working' });
+      given.says(i === 0 ? ' two.' : '');
+    }
+    await settle();
+    expect([t.words, t.sign()]).toEqual([[[A, '+One'], [A, '+ two.']], { is: 'off' }]);
+    expect(t.log.filter((line) => line.startsWith('finish'))).toHaveLength(1);
+  });
+
+  it('cancelled, while it listens or writes the last of it: what came is taken out again; with nothing there, nothing is', async () => {
+    const t = steps();
+    t.talk(1);
+    t.dictation.cancel('w1');
+    expect(t.words).toEqual([]);
+    for (const done of [false, true]) {
+      t.talk(1);
+      t.given.at(-1)!.says(' Hello');
+      await settle();
+      if (done) t.done();
+      t.words.length = 0;
+      t.dictation.cancel('w1');
+      expect([t.words, t.sign()]).toEqual([[[A, '-']], { is: 'off' }]);
+    }
+    // What another end leaves stays: the key that stops everything, another chat.
+    for (const end of [() => t.dictation.cancelAll(), () => t.dictation.moved('w1', 'c2')]) {
+      t.talk(1);
+      t.given.at(-1)!.says(' Hello');
+      await settle();
+      t.words.length = 0;
+      end();
+      expect([t.words, t.sign()]).toEqual([[], { is: 'off', stopped: true }]);
+    }
+  });
+
+  it('a step that fails: what came stays, Try again goes on from there, and closing the line takes nothing out', async () => {
+    const t = steps();
+    t.talk(seconds(3));
+    t.given[0]!.says(' One');
+    t.given[1]!.fails();
+    t.given[2]!.says(' three');
+    await settle();
+    expect(t.words).toEqual([[A, '+One']]);
+    t.done();
+    expect(t.sign()).toMatchObject({ is: 'failed', why: 'engine', kept: true });
+    const before = t.given.length;
+    expect(t.dictation.again('w1')).toBe(true);
+    const again = t.given.slice(before);
+    expect([again[0]!.piece, again[0]!.before!.length]).toEqual([1, stepEnd(0) + LEAD]);
+    again[0]!.says(' two');
+    for (const given of again.slice(1)) given.says(given.piece === 2 ? ' three' : '');
+    await settle();
+    expect([t.words, t.sign()]).toEqual([[[A, '+One'], [A, '+ two'], [A, '+ three']], { is: 'off' }]);
+
+    t.talk(seconds(2));
+    t.given.at(-2)!.says(' One');
+    t.given.at(-1)!.fails();
+    await settle();
+    t.done();
+    t.words.length = 0;
+    t.dictation.cancel('w1');
+    expect(t.words).toEqual([]);
+  });
+
+  it('a space the model ends with isn’t left there', async () => {
+    const t = steps();
+    t.talk(seconds(2));
+    t.done();
+    t.given[0]!.says(' One ');
+    for (const given of t.given.slice(1)) given.says('');
+    await settle();
+    expect(t.words.at(-1)).toEqual([A, '=One']);
+  });
+
+  it('ended before you’re done: the box is as it was, but for who turns it off, goes to another chat or quits', async () => {
+    for (const [end, stays] of [
+      [(d: Dictation) => d.cancel('w1'), false],
+      [(d: Dictation) => d.cancelAll(), true],
+      [(d: Dictation) => d.moved('w1', 'another'), true],
+      [(d: Dictation) => d.moved('w1', null), true],
+      [(d: Dictation) => d.quit(), true],
+    ] as const) {
+      const t = steps();
+      t.talk(seconds(2));
+      t.given[0]!.says(' One');
+      await settle();
+      end(t.dictation);
+      expect([t.words, t.sign()]).toEqual([[[A, '+One'], ...(stays ? [] : [[A, '-']])], { is: 'off', ...(stays && { stopped: true }) }]);
+    }
+  });
+
+  it('you left while the system asked: what’s written in that second is nowhere, whatever ends it, and there as soon as you’re back', async () => {
+    const left = async () => {
+      const t = steps();
+      t.dictation.start(A);
+      t.dictation.blur('w1');
+      const { heard } = t.microphone();
+      heard.started();
+      for (let more = stepEnd(0); more > 0; more -= 1600) heard.samples(new Int16Array(1600).fill(3000));
+      t.given[0]!.says(' One');
+      await settle();
+      expect(t.words).toEqual([]);
+      return t;
+    };
+    for (const end of [() => void vi.advanceTimersByTime(FOCUS_MS), (d: Dictation) => d.done('w1'), (d: Dictation) => d.letGo('w1'), (d: Dictation) => d.blur('w1'), (d: Dictation) => d.lock(), (d: Dictation) => d.cancel('w1'), (d: Dictation) => d.cancelAll(), (d: Dictation) => d.moved('w1', 'another'), (d: Dictation) => d.moved('w1', null), (d: Dictation) => d.quit()]) {
+      const t = await left();
+      end(t.dictation);
+      expect([t.words, t.sign()]).toEqual([[], { is: 'off' }]);
+    }
+    const t = await left();
+    t.dictation.focus('w1');
+    expect([t.words, t.sign()!.is]).toEqual([[[A, '+One']], 'listening']);
+  });
+
+  it('cancelled by the one who’s told of the words, as they’re put: they’re taken back', async () => {
+    const t = steps();
+    t.talk(seconds(2));
+    const { put } = t.deps;
+    t.deps.put = (...all) => (put(...all), t.dictation.cancel('w1'));
+    t.given[0]!.says(' One');
+    await settle();
+    expect([t.words, t.sign()]).toEqual([[[A, '+One'], [A, '-']], { is: 'off' }]);
+  });
+
+  it('with no speech in ten seconds its words wait, and are offered after; a word that comes a step late counts', async () => {
+    const t = steps();
+    t.talk(seconds(13));
+    t.given[0]!.says(' Mm.', false);
+    t.given[1]!.says('', true);
+    // Nine steps after it, and then the tenth.
+    for (let i = 2; i <= 10; i++) t.given[i]!.says(i === 10 ? ' late' : '', false);
+    t.given[11]!.says(' Yeah.', false);
+    t.given[12]!.says('', false);
+    t.done();
+    for (const given of t.given.slice(13)) given.says('', false);
+    await settle();
+    expect([t.words, t.sign()]).toEqual([[[A, '+late']], { is: 'failed', why: 'part', kept: false, left: 'Mm. Yeah.' }]);
+    expect(t.dictation.again('w1')).toBe(true);
+    expect(t.words.at(-1)).toEqual([A, '+ Mm. Yeah.']);
+  });
+
+  it.each<[string, number[], number | null]>([
+    ['three running that take longer than they last', [900, 1200, 1200, 1200], 3],
+    ['two, a quick one, and two', [900, 1200, 1200, 500, 1200, 1200], null],
+    ['one that takes three times as long', [900, 3400], 1],
+    ['the first, which may have waited for the engine', [9000, 900], null],
+  ])('too slow for words as you talk: %s', async (_what, times, at) => {
+    const t = steps();
+    t.talk(seconds(times.length));
+    for (const [i, took] of times.entries()) {
+      t.given[i]!.says(` ${i}`, true, took);
+      await settle();
+      t.microphone().heard.samples(sound());
+      expect(Boolean((t.sign() as { slow?: boolean }).slow), String(i)).toBe(at !== null && i >= at);
+    }
+    // It goes on, and says so to the end and after it: the words are all there.
+    t.done();
+    for (const given of t.given.slice(times.length)) given.says('', false, 500);
+    expect(t.sign()).toEqual(at === null ? { is: 'working' } : { is: 'working', slow: true });
+    await settle();
+    expect([t.sign(), t.words.length]).toEqual([at === null ? { is: 'off' } : { is: 'off', slow: true }, times.length]);
+  });
+
+  it.each<[string, (t: ReturnType<typeof steps>) => void | Promise<void>]>([
+    ['never answers', () => {}],
+    ['answered once, and no more', (t) => t.given[0]!.says(' One')],
+    ['is gone', (t) => t.given[0]!.fails('crashed')],
+    ['has no memory', (t) => t.given[0]!.fails('memory')],
+  ])('the engine %s while you talk: ten seconds on, the box says it’s too slow; what came stays, and the rest is kept', async (_what, happens) => {
+    const t = steps();
+    t.talk(seconds(2));
+    const came = t.given[0]!;
+    await happens(t);
+    await settle();
+    const said = t.words.length;
+    const slow = () => Boolean((t.sign() as { slow?: boolean }).slow);
+    let behind = 0;
+    for (let i = 0; !slow() && i < 200; i++, behind += 0.1) t.microphone().heard.samples(sound());
+    expect([t.sign()!.is, slow()]).toEqual(['listening', true]);
+    expect(behind).toBeGreaterThan(LAG_SECONDS - 3);
+    expect(behind).toBeLessThan(LAG_SECONDS);
+    t.done();
+    for (const given of t.given.filter((g) => g !== came)) given.fails('slow');
+    await settle();
+    expect(t.sign()).toMatchObject({ is: 'failed', kept: true });
+    expect(t.words).toHaveLength(said);
+    // Try again writes only what isn't, and says where it ended.
+    const before = t.given.length;
+    expect(t.dictation.again('w1')).toBe(true);
+    const again = t.given.slice(before);
+    expect(again[0]!.piece).toBe(said);
+    for (const given of again) given.says(given === again[0] ? ' more' : '');
+    await settle();
+    expect(t.words.at(-1)![1]).toMatch(/more/);
+    expect(t.sign()!.is).toBe('off');
+  });
+
+  it('ten seconds behind as the engine loads, and then they catch up: it isn’t said any more. One that’s slow for each stays so', async () => {
+    for (const took of [300, 1200]) {
+      const t = steps();
+      t.talk(seconds(1));
+      for (let i = 0; i < LAG_SECONDS * 10; i++) t.microphone().heard.samples(sound());
+      expect(t.sign()).toMatchObject({ is: 'listening', slow: true });
+      const slow: boolean[] = [];
+      for (let i = 0; i < t.given.length; i++) {
+        t.given[i]!.says(` ${i}`, true, i === 0 ? 11_000 : took);
+        await settle();
+        if (i === t.given.length - 1) break;
+        t.microphone().heard.samples(sound());
+        slow.push('slow' in t.sign()!);
+      }
+      // Till they're no more than two steps behind.
+      expect(slow.indexOf(false)).toBe(took === 300 ? slow.lastIndexOf(true) + 1 : -1);
+      if (took === 300) expect(slow.length - slow.indexOf(false)).toBeLessThan(5);
+      t.done();
+      expect('slow' in t.sign()!).toBe(took !== 300);
+      t.dictation.cancel('w1');
+    }
+  });
+
+  it('you’re done while they’re far behind: it’s said as the rest is written, till they’ve caught up', async () => {
+    const t = steps();
+    t.talk(LAG_SECONDS + 2);
+    t.done();
+    expect(t.sign()).toEqual({ is: 'working', slow: true });
+    const signs: boolean[] = [];
+    for (const given of t.given.slice(0, -1)) {
+      given.says(' a', true, 300);
+      await settle();
+      expect(t.sign()!.is).toBe('working');
+      signs.push('slow' in t.sign()!);
+    }
+    expect(signs.indexOf(false)).toBeGreaterThan(5);
+    expect(signs.lastIndexOf(true)).toBe(signs.indexOf(false) - 1);
+    expect(signs.length - signs.indexOf(false)).toBeLessThan(4);
+  });
+
+  it('you’ve chosen what to do about it: it isn’t said any more, however slow the rest is', async () => {
+    const t = steps();
+    t.talk(seconds(6));
+    for (const given of t.given.slice(0, 4)) given.says(' a', true, 2000);
+    await settle();
+    t.microphone().heard.samples(sound());
+    expect(t.sign()).toMatchObject({ is: 'listening', slow: true });
+    t.dictation.chose('w2');
+    t.dictation.chose('w1');
+    t.microphone().heard.samples(sound());
+    expect('slow' in t.sign()!).toBe(false);
+    for (let i = 0; i < (LAG_SECONDS + 2) * 10; i++) t.microphone().heard.samples(sound());
+    expect('slow' in t.sign()!).toBe(false);
+    t.done();
+    for (const given of t.given.slice(4)) given.says('', false, 9000);
+    await settle();
+    expect(t.sign()).toEqual({ is: 'off' });
+    // While it’s written to its end.
+    t.talk(seconds(6));
+    t.done();
+    for (const given of t.given.slice(-5, -3)) given.says(' a', true, 9000);
+    for (const given of t.given.filter((g) => g.session === 2).slice(0, 4)) given.says(' a', true, 2000);
+    await settle();
+    expect(t.sign()).toEqual({ is: 'working', slow: true });
+    t.dictation.chose('w1');
+    expect(t.sign()).toEqual({ is: 'working' });
+  });
+
+  it('it’s found out only as it’s written to its end', async () => {
+    const t = steps();
+    t.talk(seconds(4));
+    t.done();
+    for (const given of t.given.slice(0, 4)) given.says(' a', true, 2000);
+    await settle();
+    expect(t.sign()).toEqual({ is: 'working', slow: true });
+  });
+
+  it('what stays is tidied as it ends, once: what showed as you talked is as it came', async () => {
+    const t = steps();
+    t.talk(1);
+    // A price in two steps: nobody could know at the first.
+    t.given[0]!.says(' It costs less than$');
+    t.done();
+    for (const given of t.given.slice(1)) given.says(given.piece === 1 ? '6.' : '', given.piece === 1);
+    await settle();
+    expect([t.words.map(([, text]) => text), t.sign()]).toEqual([['+It costs less than$', '+6.', '=It costs less than $6.'], { is: 'off' }]);
+  });
+
+  it.each([
+    ['tidied', true, '=I think that it costs $5 for them [.]'],
+    ['not tidied, as you chose', false, null],
+  ])('%s: what you said, once it ends', async (_what, tidies, whole) => {
+    const t = steps();
+    t.world.tidies = tidies;
+    t.talk(seconds(2));
+    // As it was when you started.
+    t.world.tidies = !tidies;
+    t.given[0]!.says(' I think that');
+    t.given[1]!.says(' it um costs');
+    t.done();
+    for (const given of t.given.slice(2)) given.says(given.piece === 2 ? ' five dollars for them' : '');
+    await settle();
+    expect([t.words.map(([, text]) => text), t.sign()]).toEqual([['+I think that', '+ it um costs', '+ five dollars for them', ...(whole ? [whole] : [])], { is: 'off' }]);
+  });
+
+  it('a period alone is worth the whole once more, and there’s none where words are offered to come after it', async () => {
+    for (const offered of [false, true]) {
+      const t = steps();
+      t.talk(seconds(12));
+      t.given[0]!.says(' I saw that it is the other thing');
+      for (const given of t.given.slice(1)) given.says('', false);
+      t.done();
+      for (const given of t.given.slice(12)) given.says(offered && given.piece === 12 ? ' and they um want five dollars' : '', false);
+      await settle();
+      expect(t.words.map(([, text]) => text)).toEqual(['+I saw that it is the other thing', ...(offered ? [] : ['=I saw that it is the other thing [.]'])]);
+      if (offered) expect(t.sign()).toMatchObject({ is: 'failed', why: 'part', left: 'and they want $5' });
+    }
+  });
+
+  it('nothing but noise: nothing in the box, and its words are offered', async () => {
+    const t = steps();
+    t.talk(1);
+    t.done();
+    for (const given of t.given) given.says([' Ye', 'ah.'][given.piece] ?? '', false);
+    await settle();
+    expect([t.words, t.sign()]).toEqual([[], { is: 'failed', why: 'nothing', kept: false, left: 'Yeah.' }]);
+    expect(t.dictation.again('w1')).toBe(true);
+    expect(t.words).toEqual([[A, 'Yeah.']]);
+  });
+
+  it('a box that isn’t there as they land: kept, and Try again puts them in', async () => {
+    const t = steps();
+    const { put } = t.deps;
+    t.deps.put = () => {
+      throw new Error('gone');
+    };
+    t.talk(seconds(2));
+    t.given[0]!.says(' One');
+    await settle();
+    t.deps.put = put;
+    t.given[1]!.says(' two');
+    t.done();
+    expect(t.sign()).toMatchObject({ is: 'failed', why: 'engine', kept: true });
+    const before = t.given.length;
+    t.dictation.again('w1');
+    for (const given of t.given.slice(before)) given.says(given.piece === 1 ? ' two' : '');
+    await settle();
+    expect(t.words.map(([, text]) => text).join('')).toBe('+One+ two');
+  });
+
+  it('a box that ends it as a word lands: nothing more is put', async () => {
+    const t = steps();
+    const { put } = t.deps;
+    t.deps.put = (...args) => {
+      put(...args);
+      t.dictation.cancelAll();
+    };
+    t.talk(seconds(2));
+    t.given[1]!.says(' two');
+    await settle();
+    t.given[0]!.says(' One');
+    await settle();
+    expect([t.words, t.sign()]).toEqual([[[A, '+One']], { is: 'off', stopped: true }]);
+
+    // The same as Try again puts them in: what was left out isn't offered for a dictation that's over.
+    t.talk(seconds(2));
+    t.deps.put = () => {
+      throw new Error('gone');
+    };
+    const [noise, said] = t.given.slice(2);
+    noise!.says(' Mm.', false);
+    said!.says(' One');
+    for (const given of t.given.slice(4)) given.says('', false);
+    t.done();
+    for (const given of t.given.slice(4)) given.says('', false);
+    await settle();
+    expect(t.sign()).toMatchObject({ is: 'failed', why: 'engine' });
+    // Still no box.
+    const tries = t.given.length;
+    t.dictation.again('w1');
+    for (const given of t.given.slice(tries)) given.says('', false);
+    await settle();
+    expect(t.sign()).toMatchObject({ is: 'failed', why: 'engine', kept: true });
+    // All of it is written down by now.
+    t.dictation.again('w1');
+    expect(t.sign()).toMatchObject({ is: 'failed', why: 'engine', kept: true });
+    t.deps.put = () => t.dictation.cancelAll();
+    t.dictation.again('w1');
+    await settle();
+    expect(t.sign()).toEqual({ is: 'off', stopped: true });
+  });
+
+  it.each([
+    ['', ' The', 'The'],
+    ['The', ' fox', ' fox'],
+    ['The fo', 'x', 'x'],
+    ['The ', ' fox', 'fox'],
+    ['less than', '$600', ' $600'],
+    ['less', ' than$600 or', ' than $600 or'],
+    ['US', '$600', '$600'],
+  ])('after “%s”, “%s” is “%s”', (said, text, words) => expect(follow(said, text)).toBe(words));
+});
+
+describe('the steps', () => {
+  const copy = (length: number) => {
+    const all = Int16Array.from({ length }, (_, i) => (i % 30_000) + 1);
+    return (from: number, to: number) => all.slice(from, to);
+  };
+  it('half a second of silence on either side: the first word and the last are whole', () => expect([LEAD, TAIL]).toEqual([8000, 8000]));
+
+  it('together they’re all of the sound, once, after half a second of silence and with at least that after it', () => {
+    for (const length of [1, 1600, stepEnd(0) - 1, stepEnd(0), stepEnd(0) + 1, stepEnd(3) - TAIL, stepEnd(3) - TAIL + 1, stepEnd(3), 8 * DICTATION_RATE]) {
+      const parts: Int16Array[] = [];
+      for (let n = 0; stepCame(n, length, true); n++) parts.push(stepSound(n, length, copy(length)).samples);
+      const all = Int16Array.from(parts.flatMap((part) => [...part]));
+      expect([...all.subarray(0, LEAD)].every((sample) => sample === 0)).toBe(true);
+      expect(Buffer.compare(Buffer.from(all.slice(LEAD, LEAD + length).buffer), Buffer.from(copy(length)(0, length).buffer))).toBe(0);
+      const after = all.subarray(LEAD + length);
+      expect(after.every((sample) => sample === 0)).toBe(true);
+      expect([after.length >= TAIL, after.length < TAIL + STEP]).toEqual([true, true]);
+    }
+    expect(stepCame(0, 0, true)).toBe(false);
+  });
+
+  it('each is there once all of it has come, and what came before goes back five steps', () => {
+    expect([stepCame(0, stepEnd(0) - 1, false), stepCame(0, stepEnd(0), false), stepCame(1, stepEnd(0), false)]).toEqual([false, true, false]);
+    const length = 20 * DICTATION_RATE;
+    const sound = copy(length);
+    // All the steps' own sound, one after the other.
+    const whole = new Int16Array(length);
+    let to = 0;
+    for (let n = 0; n < 12; n++) {
+      const { samples, before } = stepSound(n, length, sound);
+      // The frames of a step start before its own sound, so it goes back to where the fifth last one's do.
+      expect(Buffer.compare(Buffer.from(before.buffer), Buffer.from(whole.slice(Math.max(0, n - 5) * STEP, to).buffer)), String(n)).toBe(0);
+      whole.set(samples, to);
+      to += samples.length;
+    }
+  });
 });

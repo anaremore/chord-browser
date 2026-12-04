@@ -6,9 +6,9 @@
  */
 const RATE = 16_000;
 
-/** How long it may deliver nothing, and at first: a Bluetooth headset takes a while to switch to calls. */
-const STALL_MS = 2000;
-const FIRST_MS = 4000;
+/** How long it may deliver nothing, and at first: a Bluetooth headset takes a while to switch to calls. As long as main waits (session.ts): a busy computer can be late with it. */
+const STALL_MS = 5000;
+const FIRST_MS = 5000;
 
 /**
  * A microphone that has stopped without a word. Its worklet goes on all the same, and is given zeros in its place, so only what the

@@ -160,6 +160,23 @@ describe('a page on the list', () => {
     expect(t.deps.warn).not.toHaveBeenCalled();
   });
 
+  it('you leave one that went on to another address for a page that’s fine, before it came: nothing', async () => {
+    const t = setup();
+    const p = t.page();
+    p.goes(BEFORE);
+    p.starts(BAD);
+    p.redirected('https://on.test/');
+    p.goes(NEXT);
+    await t.answer(BAD, true);
+    expect(t.deps.warn).not.toHaveBeenCalled();
+    // But one that it led to, and that you set out for too, could be either.
+    p.starts(`${BAD}2`);
+    p.redirected('https://on.test/2');
+    p.goes('https://on.test/2');
+    await t.answer(`${BAD}2`, true);
+    expect(t.deps.warn).toHaveBeenCalledOnce();
+  });
+
   it('a load that was called off does nothing to the page that’s there', async () => {
     for (const how of ['stopped', 'nothing came of it'] as const) {
       const t = setup();
