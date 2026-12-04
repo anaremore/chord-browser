@@ -6,9 +6,10 @@
  * has to replace this file.
  */
 import { ElectronChromeExtensions } from '@chord/chrome-extensions';
-import { app, type BaseWindow, type ContextMenuParams, type MenuItem, type Session, type WebContents } from 'electron';
+import { app, webContents, WebContentsView, type BaseWindow, type ContextMenuParams, type MenuItem, type Session, type WebContents, type WebFrameMain } from 'electron';
 import { ExtensionPages } from '../extension-page';
 import { proxies } from '../proxy';
+import { endIfStuck, whileRunning } from './stuck';
 
 /** What a tab looks like to `chrome.tabs`, beyond what the library reads from the page itself. */
 interface TabFacts {
@@ -119,6 +120,17 @@ export async function deliver(send: () => Promise<boolean>, deadline = Date.now(
     await backoff(attempt, deadline);
   }
 }
+
+/** Every frame that's there, of every page. */
+const frames = (): WebFrameMain[] =>
+  webContents.getAllWebContents().flatMap((c) => {
+    try {
+      return c.mainFrame.framesInSubtree.filter((f) => !f.detached && !f.isDestroyed());
+    } catch {
+      // A page that's going.
+      return [];
+    }
+  });
 
 /** How often one ruleset is tried in one page: a changed file is refused once, for its old checksum, then taken. */
 const INDEX_TRIES = 3;
@@ -248,7 +260,9 @@ export class ExtensionHost {
     const id = ext.id;
     this.loads.set(id, (this.loads.get(id) ?? 0) + 1);
     if ((ext.manifest as { background?: { service_worker?: string } } | undefined)?.background?.service_worker) {
-      this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.session.extensions.getExtension(id)));
+      const load = this.loads.get(id);
+      // Nor once its process was ended for being stuck (freeIfStuck): that starts it itself, after a page of it is there.
+      this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.session.extensions.getExtension(id) || this.ended.get(id) === load));
     }
     return ext;
   }
@@ -276,6 +290,98 @@ export class ExtensionHost {
    */
   async workerRan(id: string): Promise<boolean> {
     return (await this.workers.get(id)) ?? false;
+  }
+
+  /** The extensions being looked at now: whether each was stuck, and who waits for a page of it. */
+  private readonly looking = new Map<string, { was: Promise<boolean>; came: (() => boolean)[] }>();
+  /** Those whose process was ended, and in which load: once each until Chord quits, so it can't go round in circles. */
+  private readonly ended = new Map<string, number | undefined>();
+
+  /**
+   * A page of the extension's was asked for, `came` once it's there: if it doesn't come because the extension is stuck, its
+   * process is ended (stuck.ts). True then: the page can be asked for again. It goes on if whoever asked has gone, so the next
+   * press finds it working, and a press meanwhile waits for the same look.
+   */
+  freeIfStuck(id: string, came: () => boolean, loadAgain: () => Promise<void>): Promise<boolean> {
+    const now = this.looking.get(id);
+    if (now) {
+      now.came.push(came);
+      return now.was;
+    }
+    if (this.ended.has(id)) return Promise.resolve(false);
+    const asked = [came];
+    const was = this.free(id, () => asked.some((c) => c()), loadAgain).finally(() => this.looking.delete(id));
+    this.looking.set(id, { was, came: asked });
+    return was;
+  }
+
+  /**
+   * Whether ending this process could cost anyone anything, or the extension is well: a page of its is open anywhere (a message it
+   * shows, printing or a breakpoint would hold the others), its worker runs, it has a native host, or the process has something
+   * else in it.
+   */
+  private inUse(id: string, own: string, processId: number): boolean {
+    const workers = Object.values(this.session.serviceWorkers.getAllRunning());
+    return (
+      this.lib.hasNativeHost(id) ||
+      workers.some((w) => w.scope === own || w.renderProcessId === processId) ||
+      frames().some((f) => f.url.startsWith(own) || (f.processId === processId && f.url !== '' && f.url !== 'about:blank'))
+    );
+  }
+
+  private async free(id: string, came: () => boolean, loadAgain: () => Promise<void>): Promise<boolean> {
+    const loadOver = this.loadOver(id);
+    const own = `chrome-extension://${id}/`;
+    const was = await endIfStuck(
+      {
+        wait: (ms) => whileRunning(ms),
+        worked: (pid) => app.getAppMetrics().find((m) => m.pid === pid)?.cpu.cumulativeCPUUsage ?? null,
+        inUse: (processId) => this.inUse(id, own, processId),
+        empty: () => {
+          const page = this.emptyPage(own);
+          return { ...page, end: () => (this.ended.set(id, this.loads.get(id)), page.end()) };
+        },
+      },
+      () => came() || loadOver(),
+    );
+    if (!was) return false;
+    console.warn(`Extension ${id} was stuck: its process was ended, and has a new one`);
+    // Its worker went with it. It starts again once a page of the extension's is there: a process started by the worker could be
+    // stuck the same way. One that was still being registered isn't there to start, and takes loading the extension again, into
+    // the process the page keeps.
+    const page = this.emptyPage(own);
+    try {
+      await within(page.answered.catch(() => undefined), 5_000);
+      if (this.workers.has(id) && !loadOver()) {
+        const started = await within(this.startWorkerOf(id).then(() => true, () => false), 3_000);
+        if (started) this.workers.set(id, Promise.resolve(true));
+        else if (!loadOver()) await loadAgain();
+      }
+      // Or not: whoever asked has waited long enough.
+      await within(Promise.resolve(this.workers.get(id)), 3_000);
+    } finally {
+      page.close();
+    }
+    return true;
+  }
+
+  /** An empty page of the extension's own, out of sight (Chromium makes it: nothing is read from the disk). */
+  private emptyPage(own: string) {
+    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    const page = view.webContents;
+    return {
+      // Kept by whoever has this: a view nobody has is collected, and its page goes with it.
+      view,
+      answered: page.loadURL(`${own}_generated_background_page.html`),
+      pid: () => page.getOSProcessId(),
+      processId: () => page.getProcessId(),
+      end: async () => {
+        const gone = new Promise<void>((resolve) => page.once('render-process-gone', () => resolve()));
+        page.forcefullyCrashRenderer();
+        await within(gone, 3_000);
+      },
+      close: () => void (page.isDestroyed() || page.close()),
+    };
   }
 
   /** What a load waits for: the session's proxy taken, or the session held (#468); null when nothing's being set. */

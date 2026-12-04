@@ -1,0 +1,89 @@
+/** When an extension's process is ended for being stuck (#836), and when never: one that's slow, or busy, or was never waited for. */
+import { describe, expect, it, vi } from 'vitest';
+import { COMES_MS, endIfStuck, LOOK_MS, whileRunning } from '../../src/main/extensions/stuck';
+
+/** A clock of its own: `at` runs what happens by then. */
+function look({ answers = null, works = () => 0, comes = null, pid = () => 7, inUse = false, runs = () => true }: { inUse?: boolean; runs?: (ms: number) => boolean;  answers?: number | 'refused' | null; works?: (ms: number) => number | null; comes?: number | null; pid?: (ms: number) => number } = {}) {
+  let now = 0;
+  const page = { end: vi.fn(() => Promise.resolve()), close: vi.fn() };
+  let heard: () => void = () => undefined;
+  const empty = vi.fn(() => ({
+    answered: answers === 'refused' ? Promise.reject(new Error('ERR_FAILED')) : new Promise<void>((resolve) => (heard = resolve)),
+    pid: () => pid(now),
+    processId: () => 3,
+    ...page,
+  }));
+  const ended = endIfStuck(
+    {
+      empty,
+      worked: () => works(now),
+      inUse: () => inUse,
+      wait: async (ms) => {
+        now += ms;
+        if (typeof answers === 'number' && now >= answers) heard();
+        await new Promise((r) => setImmediate(r));
+        return runs(now);
+      },
+    },
+    () => comes !== null && now >= comes,
+  );
+  return { ended, empty, ...page };
+}
+
+describe('an extension that’s stuck (#836)', () => {
+  it('its process is ended when nothing of it answers and it does nothing', async () => {
+    const l = look();
+    expect(await l.ended).toBe(true);
+    expect(l.end).toHaveBeenCalledOnce();
+    expect(l.close).toHaveBeenCalledOnce();
+  });
+
+  it('a page that came in time is never looked at', async () => {
+    const l = look({ comes: COMES_MS });
+    expect(await l.ended).toBe(false);
+    expect(l.empty).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['its page comes while it’s looked at', { comes: COMES_MS + LOOK_MS }],
+    ['an empty page of it answers', { answers: COMES_MS + LOOK_MS }],
+    ['an empty page of it is refused', { answers: 'refused' as const }],
+    ['something of it is there, or something else is in its process', { inUse: true }],
+    ['Chord hardly got to run meanwhile', { runs: (ms: number) => ms < COMES_MS + LOOK_MS }],
+    ['it’s at work', { works: (ms: number) => ms / 1000 }],
+    ['it works a little: a busy computer gives it little time', { works: (ms: number) => ms / 50_000 }],
+    ['what it does isn’t known', { works: () => null }],
+    ['its process became another meanwhile', { pid: (ms: number) => (ms < COMES_MS + LOOK_MS ? 7 : 8) }],
+  ])('never when %s', async (_when, how) => {
+    const l = look(how);
+    expect(await l.ended).toBe(false);
+    expect(l.end).not.toHaveBeenCalled();
+    expect(l.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe('time that counts only while Chord runs', () => {
+  /** Waits with steps that take as long as `takes` says, and what the clock said at the end. */
+  async function waits(ms: number, takes: (step: number) => number) {
+    let now = 0;
+    let steps = 0;
+    const whole = await whileRunning(ms, async (n) => void (now += takes(steps++) || n), () => now);
+    return { whole, now, steps };
+  }
+
+  it('is the time asked for, when nothing is in the way', async () => {
+    expect(await waits(500, () => 0)).toEqual({ whole: true, now: 500, steps: 5 });
+  });
+
+  it('a step that’s a little late counts as one step, not for the time it took', async () => {
+    expect(await waits(500, () => 400)).toEqual({ whole: true, now: 2000, steps: 5 });
+  });
+
+  it('begins again after the computer slept', async () => {
+    expect(await waits(500, (step) => (step === 3 ? 3_600_000 : 0))).toMatchObject({ whole: true, steps: 4 + 5 });
+  });
+
+  it('says so when Chord gets no time again and again', async () => {
+    expect((await waits(500, () => 2_000)).whole).toBe(false);
+  });
+});

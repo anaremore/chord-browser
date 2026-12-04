@@ -9,7 +9,7 @@
  */
 import type { Rect } from '@chord/ipc';
 import { radius } from '@chord/tokens';
-import { WebContentsView, type Session } from 'electron';
+import { WebContentsView, type Session, type WebContents } from 'electron';
 import { toWindowRect, type AppWindow, type FloatingView } from '../window';
 import { POPUP_MAX, popupPosition, popupSize } from './geometry';
 import { openableFrom } from './links';
@@ -28,7 +28,14 @@ export interface ExtensionPopupOptions {
   onClosed(reason: 'blur' | 'other'): void;
   /** What its first load waits for in its session (its proxy, its chord's ad-blocking rules; tabs.ts' whenProxied). */
   proxyReady?(session: Session): Promise<void> | null;
+  /** It's being loaded, `came` once it's there. True: the extension was stuck and isn't now, and it can be loaded again (stuck.ts). */
+  freeIfStuck(came: () => boolean): Promise<boolean>;
+  /** It was stuck, and still doesn't come. */
+  stillStuck(): void;
 }
+
+/** One got going again, how long its page is given to come then. */
+const AGAIN_MS = 10_000;
 
 /** How far outside the window a popup waits while it measures itself. */
 const OFFSTAGE_GAP = 100;
@@ -126,13 +133,38 @@ export class ExtensionPopup implements FloatingView {
           () => load(),
           () => load(pending),
         );
-      else void contents.loadURL(options.url).catch(() => this.close());
+      else this.ask(contents, options.url);
     };
     load();
   }
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  /** Its page, asked for; and once more if the extension was stuck and has been got going. */
+  private ask(contents: WebContents, url: string): void {
+    let came = false;
+    contents.once('did-navigate', () => (came = true));
+    const freed = this.options.freeIfStuck(() => came);
+    contents.loadURL(url).catch(() => {
+      // Refused; or its process was ended for being stuck, and it's asked for again.
+      came = true;
+      void freed.then((yes) => {
+        if (!yes) this.close();
+      });
+    });
+    void freed.then((yes) => {
+      if (!yes || this.closed || contents.isDestroyed()) return;
+      came = false;
+      contents.once('did-navigate', () => (came = true));
+      contents.loadURL(url).catch(() => this.close());
+      setTimeout(() => {
+        if (came || this.closed) return;
+        this.close();
+        this.options.stillStuck();
+      }, AGAIN_MS);
+    });
   }
 
   private place(): void {

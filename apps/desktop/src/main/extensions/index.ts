@@ -334,6 +334,11 @@ export class Extensions {
           url,
           anchor,
           proxyReady: this.deps.proxyReady ? (session) => this.deps.proxyReady!(session) : undefined,
+          freeIfStuck: async (came) => {
+            const host = this.host(profileId, false);
+            return host ? host.freeIfStuck(extensionId, came, () => this.loadAgain(host, extensionKey(profileId, extensionId), 'after it was stuck')) : false;
+          },
+          stillStuck: () => this.deps.toast(w.id, `${this.deps.state().extensions[extensionKey(profileId, extensionId)]?.name ?? 'The extension'} isn’t answering. Quit Chord and open it again to use it.`),
           openTab: (link) => this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: link }),
           onClosed: (reason) => {
             if (this.popups.get(w.id) === popup) this.popups.delete(w.id);
@@ -574,31 +579,36 @@ export class Extensions {
       this.holdForScripts(host, new Promise((resolve) => (loadedAgain = resolve)));
       const keys = Object.values(this.deps.state().extensions).flatMap((e) => (e.profileId === profileId ? [extensionKey(e.profileId, e.id)] : []));
       for (const key of keys) {
-        // Read fresh each time: an install, an update or a removal may have come since (Opus's round 3 on #331).
-        const e = this.deps.state().extensions[key];
-        // One being installed, updated or loaded loads its own version itself, from where that put it.
-        if (!e || !host.get(e.id) || this.installing.has(key) || this.updating.has(key) || this.loading.has(key)) continue;
-        this.loading.add(key);
-        host.unload(e.id);
-        try {
-          await host.load(e.path);
-          // Removed while it loaded again: it doesn't stay loaded.
-          const now = this.deps.state().extensions[key];
-          if (!now) host.unload(e.id);
-          // An install step its unload cut short is this load's to do (#571); one already done isn't done again.
-          else void this.finishInstall(now);
-        } catch (error) {
-          // Not tried again by itself (reconcile skips it), as any extension that won't load.
-          this.unloadable.add(key);
-          console.error(`Extension ${e.name} (${e.id}) didn't load again after its session's proxy failed or its route changed:`, error);
-        } finally {
-          this.loading.delete(key);
-        }
+        // Not tried again by itself (reconcile skips it) if it doesn't load, as any extension that won't.
+        await this.loadAgain(host, key, 'after its session’s proxy failed or its route changed');
       }
       loadedAgain();
     }
     this.sync();
     this.deps.changed();
+  }
+
+  /** Taken out and loaded again as it is, unless it's being installed, updated or loaded anyway. */
+  private async loadAgain(host: ExtensionHost, key: string, why: string): Promise<void> {
+    // Read fresh each time: an install, an update or a removal may have come since (Opus's round 3 on #331).
+    const e = this.deps.state().extensions[key];
+    // One being installed, updated or loaded loads its own version itself, from where that put it.
+    if (!e || !host.get(e.id) || this.installing.has(key) || this.updating.has(key) || this.loading.has(key)) return;
+    this.loading.add(key);
+    host.unload(e.id);
+    try {
+      await host.load(e.path);
+      // Removed while it loaded again: it doesn't stay loaded.
+      const now = this.deps.state().extensions[key];
+      if (!now) host.unload(e.id);
+      // An install step its unload cut short is this load's to do (#571); one already done isn't done again.
+      else void this.finishInstall(now);
+    } catch (error) {
+      this.unloadable.add(key);
+      console.error(`Extension ${e.name} (${e.id}) didn't load again ${why}:`, error);
+    } finally {
+      this.loading.delete(key);
+    }
   }
 
   /* ---------- Install, update, remove ---------- */

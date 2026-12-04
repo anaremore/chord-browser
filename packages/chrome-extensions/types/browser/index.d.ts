@@ -37,6 +37,8 @@ export declare class ElectronChromeExtensions extends EventEmitter {
     private checkWebContentsArgument;
     /** Add webContents to be tracked as a tab. */
     addTab(tab: Electron.WebContents, window: Electron.BaseWindow): void;
+    /** Chord: whether the extension has a native host open. */
+    hasNativeHost(extensionId: string): boolean;
     /** Remove webContents from being tracked as a tab. */
     removeTab(tab: Electron.WebContents): void;
     /** Notify extension system that the active tab has changed. */
