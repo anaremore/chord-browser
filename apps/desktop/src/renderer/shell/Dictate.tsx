@@ -2,17 +2,19 @@
  * The message box's microphone (S21; docs/decisions/S21-dictation: the mock's A, the box itself is the sign). Main decides everything:
  * this shows what it says (`dictation:sign`), and asks. It never has the microphone or the sound, only how loud it is.
  */
-import { DICTATION_MAX_SECONDS, formatKeys, heldKey, wordsAt, type DictationAction, type HeldKey, type Platform } from '@chord/core';
+import { DICTATION_KINDS, DICTATION_MAX_SECONDS, ended, heldKey, wordsAt, type DictationAction, type HeldKey, type Platform, type SpeechModelsView } from '@chord/core';
 import { Check, Mic, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
 import { announce } from './announce';
 import { api } from './api';
 import { over, still } from '../shared/still';
 import styles from './Assistant.module.css';
-import { lineFor, SOON, SOON_LINE, type Shown } from './dictation-line';
-import { ended, inserted, listening, said, withWords, type LiveWords } from './live-words';
+import { lineFor, LONG_LINE, LONG_MS, SOON, SOON_LINE, toStart, WAITS_LINE, type Shown } from './dictation-line';
+import { inserted, listening, said, withWords, type LiveWords } from './live-words';
 
 const BARS = 17;
+/** Those of the box's own: they go as you type, start or press Esc. */
+const LINES: readonly Shown['is'][] = ['busy', 'unheard', 'slow', 'left', 'here'];
 export interface Dictating {
   shown: Shown;
   /** The box is the sign now: it isn't typed in. */
@@ -101,6 +103,9 @@ export interface DictationBox {
   keep(text: string, chat: string): void;
 }
 
+/** That a model has come isn't so any more, or isn't what's to say. */
+const notHere = (now: Shown): Shown => (now.is === 'here' ? { is: 'off' } : now);
+
 export function useDictation({ has, input, chat, was, put, keep }: DictationBox): Dictating {
   const [shown, setShown] = useState<Shown>({ is: 'off' });
   const [live, setLive] = useState<LiveWords | null>(null);
@@ -135,6 +140,7 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
   });
   useEffect(() => {
     let last = '';
+    let long: ReturnType<typeof setTimeout> | undefined;
     /** `text` in place of what's from `from` to `to` in the box, as typing does it, so one Undo takes it out. Not while you're typing somewhere else by now: that keeps the keyboard, and the words are in the box's text. */
     const write = (box: HTMLTextAreaElement, from: number, to: number, text: string, after: string) => {
       const { value } = box;
@@ -165,12 +171,21 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       // Ten a second while it listens: only what changes what's shown here.
       const soon = sign.is === 'listening' && DICTATION_MAX_SECONDS - sign.seconds <= SOON;
       const slow = sign.is !== 'asking' && sign.is !== 'failed' && Boolean(sign.slow);
-      const now = `${soon ? 'soon' : sign.is}${slow ? ' slow' : ''}`;
+      const waits = sign.is === 'listening' && Boolean(sign.waits);
+      const now = `${soon ? 'soon' : sign.is}${slow ? ' slow' : ''}${waits ? ' waits' : ''}`;
       if (now === last && sign.is !== 'failed') return;
+      const [listened, wasSoon] = [last.startsWith('listening'), last.startsWith('soon')];
       last = now;
+      clearTimeout(long);
+      if (sign.is === 'working')
+        long = setTimeout(() => {
+          announce(LONG_LINE);
+          setShown((at) => (at.is === 'working' ? { ...at, long: true } : at));
+        }, LONG_MS);
       // (The line that it's too slow is an alert of its own.)
-      if (soon) announce(SOON_LINE);
-      else if (sign.is === 'listening' && !slow) announce('Listening');
+      if (soon) {
+        if (!wasSoon) announce(SOON_LINE);
+      } else if (sign.is === 'listening' && !slow && !listened) announce(waits ? `Listening. ${WAITS_LINE}` : 'Listening');
       else if (sign.is === 'working') announce('Writing it down');
       // Nothing went wrong, so it's said when it's quiet. (A problem's line is an alert of its own.)
       else if (sign.is === 'failed' && sign.left) announce(`${lineFor(sign, 'linux')!.text} Put it in?`);
@@ -178,9 +193,9 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       if (sign.is === 'off' && settle() && !sign.stopped) announce('Done');
       if (sign.is === 'failed') settle();
       if (sign.is === 'asking' || sign.is === 'off') goesOn.current = null;
-      setShown(sign.is === 'failed' ? sign : sign.is === 'listening' ? { is: 'listening', soon, slow } : sign.is === 'working' ? { is: 'working', slow } : { is: sign.is === 'off' && slow ? 'slow' : sign.is });
+      setShown(sign.is === 'failed' ? sign : sign.is === 'listening' ? { is: 'listening', soon, slow, waits } : sign.is === 'working' ? { is: 'working', slow } : { is: sign.is !== 'off' ? sign.is : slow ? 'slow' : sign.left ? 'left' : 'off' });
     });
-    const offWords = api.dictation.onWords(({ text, how, period }) => {
+    const offWords = api.dictation.onWords(({ text, how, period, n }) => {
       const box = input.current;
       if (!box) return;
       const { selectionStart: from, selectionEnd: to, value } = box;
@@ -204,12 +219,50 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       show(next);
       // Now, and not at the end: the panel may close the next moment, or Chord.
       keepIn(withWords(next), next.chat);
+      if (how === 'more') void api.dictation.has(n);
+    });
+    // One you asked for has come, with the card open or not.
+    let before: SpeechModelsView | null = null;
+    let events = 0;
+    const sees = (view: SpeechModelsView) => {
+      const was = before;
+      before = view;
+      const come = was && DICTATION_KINDS.find((kind) => ['fetching', 'making'].includes(was.states[kind].is) && view.states[kind].is === 'ready');
+      // (Not over a dictation, or a problem.)
+      if (come) setShown((now) => (now.is === 'off' ? { is: 'here', first: !DICTATION_KINDS.some((other) => other !== come && view.states[other].is === 'ready') } : now));
+      // None is here any more: you can't talk now.
+      else if (view.used === null) setShown(notHere);
+    };
+    const offModels = api.dictation.models.onChanged((view) => {
+      events++;
+      sees(view);
+    });
+    // As it was before the first of those: that may be the one that says it has come. After two, they say more than this.
+    void api.dictation.models.now().then((view) => {
+      if (!view || events > 1) return;
+      const next = before;
+      before = view;
+      if (next) sees(next);
     });
     return () => {
+      events = Infinity;
       offSign();
       offWords();
+      offModels();
+      clearTimeout(long);
     };
   }, [input]);
+
+  // What isn't an alert of its own is said as it's shown, and only then.
+  useEffect(() => {
+    if (shown.is !== 'here' && shown.is !== 'left') return;
+    const tell = () => announce(shown.is === 'here' && shown.first ? 'You can talk now.' : lineFor(shown, 'linux')!.text);
+    tell();
+    // You're in another window, where this one isn't heard: once more as you're back.
+    if (shown.is !== 'left' || document.hasFocus()) return;
+    window.addEventListener('focus', tell, { once: true });
+    return () => window.removeEventListener('focus', tell);
+  }, [shown]);
 
   /** `by`: the microphone's button, if it was pressed by the keyboard, which then stays there. */
   const say = (action: DictationAction, by?: HTMLElement) => {
@@ -219,11 +272,18 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
     if (action !== 'letGo' && action !== 'settings') input.current?.focus();
     void api.dictation.act(action).then((started) => {
       // It listens: Enter and Esc are its own, however soon.
-      if (started === 'started') over(input.current);
+      if (started === 'started') {
+        over(input.current);
+        // You talk, with the model that's here.
+        setAsks(false);
+        setToCard(0);
+      }
       else if (started === 'model') {
         // Once more while it's there: to the card.
         if (asksForModel) setToCard((n) => n + 1);
         setAsks(true);
+        // The card says what there is to say.
+        setShown(notHere);
         by?.focus();
       }
       else if (started === 'busy') setShown({ is: 'busy' });
@@ -254,7 +314,7 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
   const moveOn = () => {
     goesOn.current = null;
     if (shown.is === 'failed') say('cancel');
-    else if (shown.is === 'busy' || shown.is === 'unheard' || shown.is === 'slow') setShown({ is: 'off' });
+    else if (LINES.includes(shown.is)) setShown({ is: 'off' });
   };
   /** While the card is there, from the box and the microphone: the first Tab goes to it, the next ones where they always do. Esc puts it away. */
   const cardKey = (e: KeyboardEvent<HTMLElement>): boolean => {
@@ -284,7 +344,7 @@ export function useDictation({ has, input, chat, was, put, keep }: DictationBox)
       if (cardKey(e)) return true;
       if (!on) {
         // A problem's line, or words that are offered: the first Esc is theirs, the next a reply's or a card's.
-        if (e.key !== 'Escape' || !['failed', 'busy', 'unheard', 'slow'].includes(shown.is)) return false;
+        if (e.key !== 'Escape' || (shown.is !== 'failed' && !LINES.includes(shown.is))) return false;
         e.preventDefault();
         moveOn();
         return true;
@@ -322,8 +382,9 @@ export function DictateButton({ dictating, platform }: { dictating: Dictating; p
     <button
       type="button"
       className={styles.iconButton}
+      data-steady
       aria-label="Dictate"
-      title={`Dictate (hold ${formatKeys('Ctrl+Shift+D', platform)})`}
+      title={`Dictate. ${toStart(platform)}`}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         still(e.currentTarget);
@@ -342,6 +403,8 @@ export function DictateButton({ dictating, platform }: { dictating: Dictating; p
     </button>
   );
 }
+
+const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
 /** The box's lower row while it's on: what it's doing, how loud it is and how long it's been. */
 export function DictationLive({ dictating: { shown, say } }: { dictating: Dictating }) {
@@ -366,7 +429,8 @@ export function DictationLive({ dictating: { shown, say } }: { dictating: Dictat
             ))}
           </span>
           <span className={styles.liveTime} aria-hidden>
-            {Math.floor(seconds / 60)}:{String(Math.floor(seconds % 60)).padStart(2, '0')}
+            {clock(seconds)}
+            {DICTATION_MAX_SECONDS - seconds <= 30 && ` of ${clock(DICTATION_MAX_SECONDS)}`}
           </span>
         </>
       ) : (
@@ -387,9 +451,12 @@ export function DictationLive({ dictating: { shown, say } }: { dictating: Dictat
   );
 }
 
-/** One line under the box: that it stops soon, or that it couldn't, with the way out (dictation-line.ts). */
-export function DictationLine({ dictating: { shown, say }, platform }: { dictating: Dictating; platform: Platform }) {
-  const line = lineFor(shown, platform);
+/**
+ * One line under the box: that it stops soon, or that it couldn't, with the way out (dictation-line.ts). That the model has come is said over
+ * the box, where its card was: the microphone stays where it is, as you're about to click it.
+ */
+export function DictationLine({ dictating: { shown, say }, platform, over = false }: { dictating: Dictating; platform: Platform; over?: boolean }) {
+  const line = (shown.is === 'here') === over ? lineFor(shown, platform) : null;
   if (!line) return null;
   if (line.kind === 'soon') return <p className={styles.dictationLine}>{line.text}</p>;
   const { button } = line;

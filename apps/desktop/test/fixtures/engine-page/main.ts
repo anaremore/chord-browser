@@ -69,7 +69,8 @@ function plain(folder: string): Open {
 }
 
 /** Dictation with the real microphone's view, and a writer that only looks at what it's given. */
-const talk = { signs: [] as string[], words: [] as string[], given: [] as { samples: number; hertz: number; loudest: number }[], kept: null as DictationSign | null, pressed: 0, opened: [] as number[] };
+/** `heard`: seconds of sound that came from the view in this dictation. The clock it shows may be ahead of that on a busy computer (session.ts). */
+const talk = { signs: [] as string[], words: [] as string[], given: [] as { samples: number; hertz: number; loudest: number }[], kept: null as DictationSign | null, pressed: 0, opened: [] as number[], heard: 0 };
 let dictation: Dictation | null = null;
 const microphonePage = () => webContents.getAllWebContents().find((contents) => contents.getURL() === 'chord://dictation/');
 
@@ -78,9 +79,27 @@ const api = {
   start(folder: string, window = 'w1') {
     dictation ??= Dictation.make({
       may: () => true,
-      capture: (heard) => openMicrophone({ app: folder, proxies, allows: () => Promise.resolve(true) }, heard),
+      capture: (heard) =>
+        openMicrophone(
+          { app: folder, proxies, allows: () => Promise.resolve(true) },
+          {
+            ...heard,
+            samples: (data) => {
+              if (data instanceof Int16Array) {
+                talk.heard += data.length / 16_000;
+                // The first sound.
+                if (talk.pressed) {
+                  talk.opened.push(Math.round(performance.now() - talk.pressed));
+                  talk.pressed = 0;
+                }
+              }
+              heard.samples(data);
+            },
+          },
+        ),
       writer: () => ({
         takes: 'pieces',
+        ready: true,
         warm: () => undefined,
         finish: () => undefined,
         cancel: () => undefined,
@@ -96,19 +115,18 @@ const api = {
         },
       }),
       show: (place, sign) => {
-        if (sign.is === 'asking') talk.pressed = performance.now();
-        // The first sound it's shown with.
-        if (sign.is === 'listening' && sign.seconds > 0 && talk.pressed) {
-          talk.opened.push(Math.round(performance.now() - talk.pressed));
-          talk.pressed = 0;
-        }
+        if (sign.is === 'asking') [talk.pressed, talk.heard] = [performance.now(), 0];
         talk.kept = sign;
         if (talk.signs.at(-1) !== `${place.window} ${sign.is}`) talk.signs.push(`${place.window} ${sign.is}`);
       },
       put: (_place, text) => void talk.words.push(text),
       coming: () => false,
       takeBack: () => undefined,
+      keep: () => undefined,
+      lost: () => undefined,
+      rested: () => undefined,
       tidies: () => false,
+      saysSlow: () => true,
     }, { packaged: false })!;
     return dictation.start({ window, chat: 'c1' }) === 'started';
   },

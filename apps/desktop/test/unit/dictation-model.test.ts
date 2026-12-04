@@ -8,23 +8,63 @@ import { SPEECH_MODEL_PART } from '@chord/core/speech-model';
 import { speechModelFor, SPEECH_MODELS } from '@chord/core/speech-models';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({ app: { runningUnderARM64Translation: false } }));
-const { asComputer, modelFolder, modelInUse, modelsHere } = await import('../../src/main/dictation/model');
+const system = vi.hoisted(() => ({ languages: ['en-US'] }));
+vi.mock('electron', () => ({ app: { runningUnderARM64Translation: false, getPreferredSystemLanguages: () => system.languages } }));
+const { asComputer, firstLanguage, modelFolder, modelInUse, modelsHere, modelWanted, suited } = await import('../../src/main/dictation/model');
 
 const BOTH: DictationKind[] = ['live', 'after'];
 
-it.each<[DictationKind | null, DictationKind[], DictationKind, DictationKind | null]>([
-  [null, BOTH, 'live', 'live'],
-  [null, BOTH, 'after', 'after'],
-  [null, ['after'], 'live', 'after'],
-  [null, ['live'], 'after', 'live'],
-  [null, [], 'live', null],
-  ['after', BOTH, 'live', 'after'],
-  ['live', BOTH, 'after', 'live'],
-  // Chosen, and not here: never the other one in its place.
-  ['live', ['after'], 'after', null],
-  ['after', ['live'], 'live', null],
-])('chosen %s, here %j, %s suits: %s', (chosen, here, suits, used) => expect(modelInUse(chosen, { here, suits })).toBe(used));
+it.each<[DictationKind | null, DictationKind[], DictationKind, DictationKind | null, DictationKind]>([
+  [null, BOTH, 'live', 'live', 'live'],
+  [null, BOTH, 'after', 'after', 'after'],
+  // You've chosen none, so nobody asks for another.
+  [null, ['after'], 'live', 'after', 'after'],
+  [null, ['live'], 'after', 'live', 'live'],
+  [null, [], 'live', null, 'live'],
+  ['after', BOTH, 'live', 'after', 'after'],
+  ['live', BOTH, 'after', 'live', 'live'],
+  // Chosen, and not here: the other is used till it is.
+  ['live', ['after'], 'after', 'after', 'live'],
+  ['live', ['after'], 'live', 'after', 'live'],
+  ['after', ['live'], 'live', 'live', 'after'],
+  ['after', [], 'live', null, 'after'],
+])('chosen %s, here %j, %s suits: %s is used, %s wanted', (chosen, here, suits, used, wants) => expect([modelInUse(chosen, { here, suits }), modelWanted(chosen, { here, suits })]).toEqual([used, wants]));
+
+describe('the system’s first language', () => {
+  it.each<[string[], string | null]>([
+    [['de-CH', 'en'], 'de'],
+    [['EN'], 'en'],
+    [['pt_BR.UTF-8'], 'pt'],
+    [['zh-Hans-CN'], 'zh'],
+    [['gsw-CH'], 'gsw'],
+    [['C'], null],
+    [['POSIX'], null],
+    [['C.UTF-8'], null],
+    [[''], null],
+    [[], null],
+  ])('%j: %s', (languages, first) => expect(firstLanguage(languages)).toBe(first));
+
+  const strong = { cores: 8, memoryGB: 16, mac: null, measured: true };
+  const weak = { ...strong, cores: 2 };
+  it.each<[string | null, DictationKind, DictationKind, string | null]>([
+    ['en', 'live', 'after', null],
+    [null, 'live', 'after', null],
+    // However fast the computer is: the other writes English alone.
+    ['de', 'after', 'after', null],
+    ['uk', 'after', 'after', null],
+    // Neither writes it, and that's said.
+    ['ja', 'live', 'after', 'ja'],
+    ['nb', 'live', 'after', 'nb'],
+  ])('%s: %s suits, on a slow computer %s; not written: %s', (language, fast, slow, unwritten) => expect([suited(language, strong), suited(language, weak)]).toEqual([fast, slow].map((suits) => ({ suits, unwritten }))));
+
+  it('it’s asked of the system', () => {
+    system.languages = ['fi-FI', 'en-US'];
+    expect(modelsHere('none')).toEqual({ here: [], suits: 'after', unwritten: null });
+    system.languages = ['ja-JP'];
+    expect(modelsHere('none').unwritten).toBe('ja');
+    system.languages = ['en-US'];
+  });
+});
 
 it.each<[number, number, 'apple' | 'intel' | null, DictationKind]>([
   [4, 8, null, 'live'],

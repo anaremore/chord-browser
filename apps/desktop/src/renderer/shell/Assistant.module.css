@@ -1575,6 +1575,13 @@
   flex: none;
 }
 
+.speechLicensed {
+  display: block;
+  margin-top: var(--space-1);
+  font: var(--text-micro);
+  text-wrap: balance;
+}
+
 @container (height > 560px) {
   .speechCard [data-low] {
     display: none;
@@ -1597,6 +1604,22 @@
 .speechActions [data-waiting] {
   opacity: 0.5;
   cursor: default;
+}
+
+/* Lower still (a small window at 150%): what *Download* takes you into has its place, and one line of the words. */
+@container (height <= 420px) {
+  .speechCard {
+    gap: var(--space-1);
+    padding: var(--space-2);
+  }
+
+  .speechText {
+    min-block-size: 1lh;
+  }
+
+  .speechActions {
+    margin-block-start: 0;
+  }
 }
 
 .speechBar {
