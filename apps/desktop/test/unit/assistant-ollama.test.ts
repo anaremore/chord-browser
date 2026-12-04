@@ -660,7 +660,7 @@ describe('a long page', () => {
         const since = body.messages.slice(body.messages.findLastIndex((m) => m.role === 'user')).filter((m) => m.role === 'tool').length;
         const end = (more: object = {}) => done(res, { prompt_eval_count: tokens, eval_count: 100, ...more });
         const call = (args: object) => (line(res, { message: { content: '', tool_calls: [{ function: { name: 'read_tab', arguments: args } }] } }), end());
-        if (body.tools && since < first) return void call({ tab_id: 't1' });
+        if (body.tools && since < first && !last.content.startsWith('No reading')) return void call({ tab_id: 't1' });
         const more = /call read_tab with tab_id (t\d+) and start (\d+)/.exec(last.content);
         if (body.tools && on && more) return void call({ tab_id: more[1], start: Number(more[2]) });
         const cut = kind !== 'takes anything' && tokens + 600 > CONTEXT;
@@ -761,20 +761,21 @@ describe('a long page', () => {
     const { answered, counted, say } = await engine('takes anything', 2.5, 1);
     await chat(await say(), reads('字'.repeat(1_000) + 'a'.repeat(95_000))).ask('What does it say?');
     expect(counted).toHaveLength(2);
-    expect(answered[0]!.tokens).toBeGreaterThan((CONTEXT - ANSWER) * 0.95);
+    expect(answered[0]!.tokens).toBeGreaterThan((CONTEXT - ANSWER) * 0.9);
   });
 
-  it.each<[string, (n: number) => string]>([
-    ['as its MLX engine does for the model’s own length', (n) => `input length (${n} tokens) exceeds the model's maximum context length (32768 tokens)`],
-    ['with the numbers the other way around', (n) => `the context size is 32768 tokens, which is less than the prompt's ${n}`],
-    ['with other words', (n) => `prompt is too long: ${n} > 32768`],
+  it.each<[string, (n: number) => string, number?]>([
+    ['as its MLX engine does for the model’s own length', (n) => `input length (${n} tokens) exceeds the model's maximum context length (32768 tokens)`, 1],
+    ['with the numbers the other way around', (n) => `the context size is 32768 tokens, which is less than the prompt's ${n}`, 1],
+    ['with other words', (n) => `prompt is too long: ${n} > 32768`, 1],
     ['without numbers', () => 'input length exceeds the context length'],
     ['with the limit alone', () => 'the input exceeds the context length (32768)'],
     ['with a number that can’t be so', () => 'request exceeds the context length (999999999 tokens)'],
-  ])('is too long, and Ollama says so %s: the same question with what fits of the page', async (_what, words) => {
+  ])('is too long, and Ollama says so %s: the same question with what fits of the page', async (_what, words, most = 4) => {
+    let no = 0;
     const step: Step = (res, body) => {
       const n = Math.ceil(JSON.stringify([body.messages, body.tools]).length / 2);
-      if (n > CONTEXT) return fails(400, words(n))(res, body);
+      if (n > CONTEXT) return (no++, fails(400, words(n))(res, body));
       return body.options?.num_predict === 1 ? void res.end(JSON.stringify({ done: true, prompt_eval_count: n })) : says('Done.')(res, body);
     };
     const server = await ollama([calls('read_tab', { tab_id: 't1' }), ...Array.from({ length: 12 }, () => step)]);
@@ -785,6 +786,7 @@ describe('a long page', () => {
     const { content, range } = given(server.asked.at(-1)!);
     expect(content.length).toBeGreaterThan(40_000);
     expect(content.length).toBeLessThan(59_392);
+    expect(no).toBeLessThanOrEqual(most);
     expect(range).toEqual({ start: 0, end: content.length, total: 90_000 });
     expect(server.asked.at(-1)!.messages.at(-1)!.content).toContain(`start ${content.length}. Never say`);
   });
@@ -797,7 +799,7 @@ describe('a long page', () => {
     const { seen, ask } = chat(server.base, reads('a'.repeat(96_000)));
     await ask('What does it say?');
     expect(seen.ends[0]!.error!.message).toMatch(/more than m:1b can read at once/);
-    expect(no).toBe(8);
+    expect(no).toBeLessThanOrEqual(10);
   });
 
   it('leaves no room for the answer after all (it was never counted), and the model only thought: the same again, with less of it', async () => {
@@ -808,6 +810,240 @@ describe('a long page', () => {
     const left = given(server.asked[2]!).content.length;
     expect(left).toBeGreaterThan(65_000);
     expect(left).toBeLessThan(75_000);
+  });
+
+  it('and so when Ollama never says how many tokens that was', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), (res) => (line(res, { message: { thinking: 'hm' } }), done(res, { done_reason: 'length', prompt_eval_count: undefined })), says('Done.')]);
+    server.at.counts = (res) => void res.end('{"done":true}');
+    const { seen, ask } = chat(server.base, reads('a'.repeat(80_000)));
+    await ask('What does it say?');
+    expect(seen.text).toBe('Done.');
+    expect(given(server.asked[2]!).content.length).toBeLessThan(60_000);
+  });
+
+  it('a short question a model only thinks about isn’t asked again and again', async () => {
+    const server = await ollama(Array.from({ length: 9 }, () => (res: ServerResponse) => (line(res, { message: { thinking: 'hm' } }), done(res, { done_reason: 'length', prompt_eval_count: undefined }))));
+    const { seen, ask } = chat(server.base);
+    await ask('What is tea?');
+    expect(seen.ends[0]!.error!.message).toContain('thought for too long');
+    expect(server.asked).toHaveLength(1);
+  });
+
+  it('an answer that shows when its context is full ends there, as one that reached its longest: it’s never asked for again', async () => {
+    const full: Step = (res) => (line(res, { message: { content: 'A long answer' } }), line(res, { error: 'Context size has been exceeded.' }), res.end());
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), full, says('And on.')]);
+    const { seen, ask } = chat(server.base, reads('a'.repeat(80_000)));
+    await ask('What does it say?');
+    expect(seen.text).toBe('A long answer…\n\n*The reply reached its longest and stopped here.*');
+    expect(seen.ends).toEqual([{ status: 'done' }]);
+    expect(server.asked).toHaveLength(2);
+    await ask('Go on.');
+    expect(server.asked[2]!.messages.map((m) => m.content)).toContain('A long answer');
+  });
+
+  it('Stop while it’s counted: Ollama is let go of, and nothing more is asked', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Never.')]);
+    let counting: ServerResponse | null = null;
+    let closed = false;
+    server.at.counts = (res) => {
+      counting = res;
+      res.on('close', () => (closed = true));
+    };
+    const { session, seen, ask } = chat(server.base, reads('a'.repeat(80_000)));
+    const asking = ask('What does it say?');
+    await expect.poll(() => counting).not.toBeNull();
+    session.stop();
+    await asking;
+    await expect.poll(() => closed).toBe(true);
+    expect(seen.ends).toEqual([{ status: 'interrupted' }]);
+    expect(server.asked).toHaveLength(1);
+  });
+
+  it('is counted by the very request it’s for, but for one token and all at once', async () => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Done.')]);
+    let counted: ChatBody | null = null;
+    server.at.counts = (res, body) => ((counted = body), void res.end('{"done":true,"prompt_eval_count":20000}'));
+    await chat(server.base, reads('a'.repeat(80_000))).ask('What does it say?');
+    expect(counted).toEqual({ ...server.asked[1]!, stream: false, options: { num_ctx: CONTEXT, num_predict: 1 } });
+    expect(counted).toMatchObject({ truncate: false, shift: false });
+  });
+
+  it('a follow-up has the page as it was cut: Ollama goes on from what it read', async () => {
+    const { answered, asked, say } = await engine('says no', 3);
+    const { ask } = chat(await say(), reads('a'.repeat(96_000)));
+    await ask('What does it say?');
+    expect(answered[0]!.body.messages.at(-1)!.content).toContain('That is only the first');
+    await ask('And in short?');
+    // This model reads again first, and is asked with the page it had.
+    const followUp = asked.find((b) => b.messages.at(-1)!.content === 'And in short?')!;
+    expect(followUp.messages.slice(0, answered[0]!.body.messages.length).map((m) => m.content)).toEqual(answered[0]!.body.messages.map((m) => m.content));
+  });
+
+  // What a chat learned must not stay with it when it's wrong, or when it's another model's.
+  it.each<[string, { prompt_eval_count?: number }]>([
+    ['far too many', { prompt_eval_count: 9_000_000 }],
+    ['far too few', { prompt_eval_count: 1 }],
+  ])('a count of %s tokens, once: the next message still has the page and what was said', async (_what, odd) => {
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), (res) => (line(res, { message: { content: 'Tea.' } }), done(res, odd)), says('Green.'), says('Yes.')]);
+    const { ask } = chat(server.base, reads('a'.repeat(20_000)));
+    await ask('What does it say?');
+    await ask('Which kind?');
+    expect(server.asked[2]!.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'assistant', 'user']);
+    expect(server.asked[2]!.messages[3]!.content.length).toBeGreaterThan(20_000);
+  });
+
+  it('a message that failed: the next one begins without what the chat had learned', async () => {
+    // Each token is one character, as far as it says.
+    const dense: Step = (res) => (line(res, { message: { content: 'Tea.' } }), done(res, { prompt_eval_count: 29_000 }));
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), dense, fails(500, 'something else'), says('Green.')]);
+    const { seen, ask } = chat(server.base, reads('a'.repeat(50_000)));
+    await ask('What does it say?');
+    await ask(`Which kind? ${'b'.repeat(20_000)}`);
+    expect(seen.ends.at(-1)!.status).toBe('error');
+    await ask('Which kind?');
+    expect(server.asked[3]!.messages.filter((m) => m.role === 'tool').at(-1)!.content.length).toBeGreaterThan(50_000);
+  });
+
+  it('another model under the same name, with a smaller context: the next message goes by that one', async () => {
+    const show = { capabilities: ['completion', 'tools'], model_info: { 'x.context_length': 131_072 } };
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), says('Tea.'), says('Green.')], show);
+    server.at.counts = (res, body) => void res.end(JSON.stringify({ done: true, prompt_eval_count: Math.ceil(JSON.stringify(body.messages).length / 4) }));
+    const { ask } = chat(server.base, reads('a'.repeat(80_000)));
+    await ask('What does it say?');
+    show.model_info['x.context_length'] = 8_192;
+    await ask('Which kind?');
+    expect(server.asked.map((b) => b.options.num_ctx)).toEqual([32_768, 32_768, 8_192]);
+    expect(JSON.stringify(server.asked[2]!.messages).length).toBeLessThan(8_192 * 4);
+  });
+
+  it('a picture is no reason to count, and what it takes isn’t taken for words', async () => {
+    const sees = { capabilities: ['completion', 'tools', 'vision'], model_info: { 'x.context_length': 131_072 } };
+    const picture = [{ mime: 'image/png', data: 'i'.repeat(400_000) }];
+    let counts = 0;
+    // 20,000 tokens, nearly all of them the picture's.
+    const server = await ollama([(res) => (line(res, { message: { content: 'A cup.' } }), done(res, { prompt_eval_count: 20_000 })), calls('read_tab', { tab_id: 't1' }), says('Tea.'), says('Tea!')], sees);
+    server.at.counts = (res) => (counts++, void res.end('{"done":true,"prompt_eval_count":28000}'));
+    const { ask } = chat(server.base, reads('a'.repeat(30_000)));
+    await ask('What is this?', picture);
+    expect(counts).toBe(0);
+    await ask('And this page?');
+    expect(counts).toBe(1);
+    // There's room for all of it, and the picture is still there.
+    expect(server.asked[2]!.messages.map((m) => m.images?.length ?? 0)).toEqual([0, 1, 0, 0, 0, 0]);
+  });
+
+  it('a picture stays beside a long message there’s room for', async () => {
+    const sees = { capabilities: ['completion', 'tools', 'vision'], model_info: { 'x.context_length': 131_072 } };
+    const server = await ollama([(res) => (line(res, { message: { content: 'A cup.' } }), done(res, { prompt_eval_count: 20_000 })), says('Tea.')], sees);
+    server.at.counts = (res) => void res.end('{"done":true,"prompt_eval_count":27000}');
+    const { ask } = chat(server.base);
+    await ask('What is this?', [{ mime: 'image/png', data: 'iiii' }]);
+    await ask('a'.repeat(29_000));
+    expect(server.asked[1]!.messages.map((m) => m.images?.length ?? 0)).toEqual([0, 1, 0, 0]);
+  });
+
+  it('a picture beside so much text that it may be too long is one', async () => {
+    const sees = { capabilities: ['completion', 'tools', 'vision'], model_info: { 'x.context_length': 131_072 } };
+    const server = await ollama([says('A cup.')], sees);
+    let counts = 0;
+    server.at.counts = (res) => (counts++, void res.end('{"done":true,"prompt_eval_count":9000}'));
+    await chat(server.base).ask('a'.repeat(25_000), [{ mime: 'image/png', data: 'i'.repeat(400) }]);
+    expect(counts).toBe(1);
+  });
+
+  it('a follow-up isn’t counted when it can’t be too long; with another model under the name it is', async () => {
+    const show: Record<string, unknown> = { capabilities: ['completion', 'tools'], model_info: { 'x.context_length': 131_072 }, modified_at: '2026-01-01' };
+    const server = await ollama([calls('read_tab', { tab_id: 't1' }), ...Array.from({ length: 5 }, () => (res: ServerResponse) => (line(res, { message: { content: 'Tea.' } }), done(res, { prompt_eval_count: 12_000 })))], show);
+    let counts = 0;
+    server.at.counts = (res) => (counts++, void res.end('{"done":true,"prompt_eval_count":12000}'));
+    const { ask } = chat(server.base, reads('a'.repeat(40_000)));
+    await ask('What does it say?');
+    await ask('In short?');
+    await ask('In one word?');
+    expect(counts).toBe(1);
+    show['modified_at'] = '2026-02-02';
+    await ask('And now?');
+    expect(counts).toBe(2);
+  });
+
+  it('the same page twice is counted as two', async () => {
+    const sees = { capabilities: ['completion', 'tools', 'vision'], model_info: { 'x.context_length': 131_072 } };
+    const asked: number[] = [];
+    // It takes anything, and each character is a token. (With a picture in it, the chat learns nothing of that.)
+    const step: Step = (res, body) => {
+      const n = JSON.stringify(body.messages.map(({ images: _images, ...m }) => m)).length;
+      if (body.options?.num_predict === 1) return void res.end(JSON.stringify({ done: true, prompt_eval_count: n }));
+      asked.push(n);
+      if (body.messages.at(-1)!.role === 'user' && asked.length > 1) line(res, { message: { content: '', tool_calls: [{ function: { name: 'read_tab', arguments: { tab_id: 't1' } } }] } });
+      else line(res, { message: { content: 'Tea.' } });
+      done(res, { prompt_eval_count: n });
+    };
+    const server = await ollama(Array.from({ length: 9 }, () => step), sees);
+    server.at.counts = step;
+    const { ask } = chat(server.base, reads('7'.repeat(20_000)));
+    await ask('What is this?', [{ mime: 'image/png', data: 'iiii' }]);
+    await ask('And this page?');
+    await ask('And this page?');
+    expect(Math.max(...asked)).toBeLessThanOrEqual(CONTEXT - ANSWER);
+  });
+
+  it('what’s looked for is found or given up in ten requests, whatever it says', async () => {
+    const size = (body: ChatBody) => JSON.stringify(body.messages).length;
+    const count = (n: number): Step => (res) => void res.end(JSON.stringify({ done: true, prompt_eval_count: n }));
+    const no = fails(400, 'input length exceeds the context length');
+    let taken = 0;
+    const kinds: [string, Step, Step, boolean][] = [
+      // It says no to more than 50,000 characters, and counts too few.
+      ['too few', (res, body) => (size(body) > 50_000 ? no : count(5_000))(res, body), says('Done.'), true],
+      // The same, and what it's asked last breaks off as it thinks, when that's more than 47,000.
+      ['too few, and no room', (res, body) => (size(body) > 50_000 ? no : count(5_000))(res, body), (res, body) => (size(body) > 47_000 ? (line(res, { message: { thinking: 'hm' } }), done(res, { done_reason: 'length', prompt_eval_count: 31_000 })) : says('Done.')(res, body)), true],
+      // It takes one, says that's few, and then takes nothing longer than that.
+      ['no more than one', (res, body) => (size(body) > (taken || 10_000) ? no : count((taken ||= size(body)) && 5_000))(res, body), says('Done.'), true],
+      ['one too many, always', fails(400, 'request (33000 tokens) exceeds the available context size (32768 tokens)'), says('Never.'), false],
+    ];
+    for (const [name, counts, replies, found] of kinds) {
+      const server = await ollama([calls('read_tab', { tab_id: 't1' }), ...Array.from({ length: 30 }, () => replies)]);
+      let n = 0;
+      server.at.counts = (res, body) => (n++, counts(res, body));
+      const { seen, ask } = chat(server.base, reads('a'.repeat(96_000)));
+      await ask('What does it say?');
+      expect(seen.text, name).toBe(found ? 'Done.' : '');
+      expect(n, name).toBeLessThanOrEqual(10);
+    }
+  });
+
+  it('a page never goes for good: after a message too long to have it beside, it’s there again', async () => {
+    const { answered, say } = await engine('says no', 3);
+    const { ask } = chat(await say(), reads('a'.repeat(96_000)));
+    await ask('What does it say?');
+    const before = answered.at(-1)!.body.messages.find((m) => m.role === 'tool')!.content.length;
+    await ask(`No reading: ${'b'.repeat(83_000)}`);
+    expect(answered.at(-1)!.body.messages.find((m) => m.role === 'tool')?.content ?? '').toMatch(/^$|Removed to make room/);
+    await ask('No reading: thanks.');
+    await ask('No reading: and in short?');
+    expect(answered.at(-1)!.body.messages.find((m) => m.role === 'tool')!.content.length).toBe(before);
+  });
+
+  it('less than an eighth of what there’s room for, as a page: it says that the message is too long', async () => {
+    const all: (number | null)[] = [];
+    for (let n = 20_000; n <= 27_000; n += 500) {
+      const { answered, say } = await engine('says no', 2);
+      const { seen, ask } = chat(await say(), reads('b'.repeat(12_000)));
+      await ask('a'.repeat(n));
+      if (answered.length === 0) expect(seen.ends[0]!.error!.message).toMatch(/more than m:1b can read at once/);
+      all.push(answered[0] ? pageIn(answered[0].body).content.length : null);
+    }
+    expect(all).toContain(null);
+    expect(all.filter((n) => n !== null).every((n) => n >= 3_700)).toBe(true);
+    expect(all.some((n) => n !== null && n < 12_000)).toBe(true);
+  });
+
+  it('a count that’s far too low doesn’t have a chat grow without end', async () => {
+    const most: number[] = [];
+    const server = await ollama(Array.from({ length: 30 }, () => (res: ServerResponse, body: ChatBody) => (most.push(JSON.stringify(body.messages).length), body.messages.at(-1)!.role === 'user' ? calls('read_tab', { tab_id: 't1' })(res, body) : (line(res, { message: { content: 'Tea.' } }), done(res, { prompt_eval_count: 1 })))));
+    const { ask } = chat(server.base, reads('a'.repeat(96_000)));
+    for (let n = 0; n < 5; n++) await ask(`Page ${n}?`);
+    expect(Math.max(...most)).toBeLessThan(CONTEXT * 6);
   });
 
   it('an answer that shows is never asked for again', async () => {
@@ -821,7 +1057,7 @@ describe('a long page', () => {
   it('with a message so long that hardly any of the page would be left: it says so, and no answer comes from a scrap of it', async () => {
     const { answered, say } = await engine('says no', 2);
     const { seen, ask } = chat(await say(), reads('b'.repeat(12_000)));
-    await ask(`What of this is on the page? ${'a'.repeat(25_500)}`);
+    await ask(`What of this is on the page? ${'a'.repeat(28_500)}`);
     expect(answered).toEqual([]);
     expect(seen.ends[0]!.error!.message).toMatch(/more than m:1b can read at once/);
   });
@@ -892,13 +1128,13 @@ describe('a long page', () => {
   });
 
   it('and nothing goes that this chat has shown there’s room for', async () => {
-    const { answered, counted, say } = await engine('says no', 5);
-    let text = 'a'.repeat(65_000);
+    const { answered, counted, say } = await engine('says no', 4.5);
+    let text = 'a'.repeat(58_000);
     const { ask } = chat(await say(), (name, args) => reads(text)(name, args));
     await ask('What does it say?');
-    text = 'b'.repeat(65_000);
+    text = 'b'.repeat(58_000);
     await ask('And now?');
-    expect(answered.at(-1)!.body.messages.filter((m) => m.role === 'tool').map((m) => m.content.length > 65_000)).toEqual([true, true]);
+    expect(answered.at(-1)!.body.messages.filter((m) => m.role === 'tool').map((m) => m.content.length > 58_000)).toEqual([true, true]);
     // In a language with many tokens, what's old goes before anything is asked: each is counted once, after the first.
     const other = await engine('takes anything', 1.5);
     const { ask: asks } = chat(await other.say(), (name, args) => reads(text)(name, args));
@@ -1324,6 +1560,54 @@ describe('the pieces', () => {
     expect(fit(messages, 60).map((m) => m.content)).toEqual(['S', 'The question', '{"name":"read_tab"}', '(Chord: that was a tool call written as text.)']);
   });
 
+  describe('what gives way, in order', () => {
+    const is = (role: OllamaMessage['role'], content: string): OllamaMessage => ({ role, content });
+    const s = is('system', 'S');
+    const talk = (name: string, n = 100) => [is('user', `${name}?`.padEnd(n, '.')), is('assistant', `${name}!`.padEnd(n, '.'))];
+    const page = is('tool', 'p'.repeat(1_000));
+    /** At least 100 of it. */
+    const part = (room: number, least: boolean) => (room >= 100 ? 'p'.repeat(Math.floor(room)) : least ? 'p'.repeat(100) : null);
+    const said = (messages: OllamaMessage[]) => messages.map((m) => (m.content.startsWith('p') ? `p${Math.floor(m.content.length / 100)}` : m.content.startsWith('{"note') ? '-' : m.content.replace(/\.+$/, ''))).join(' ');
+    const now = is('user', 'now?');
+
+    it('the oldest talk, down to a quarter of the room beside the last exchange, and then the end of this turn’s page', () => {
+      const all = [s, ...talk('a'), ...talk('b'), now, page];
+      expect(said(fit(all, 1_600, { page, part }))).toBe('S a? a! b? b! now? p10');
+      // 232 of talk in 1,200, and what's left is the page's, but for a little.
+      expect(said(fit([s, ...talk('a'), now, page], 1_200, { page, part }))).toBe('S a? a! now? p8');
+      // With 464 before the last exchange, the oldest goes.
+      expect(said(fit([s, ...talk('a'), ...talk('b'), ...talk('c'), now, page], 1_200, { page, part }))).toBe('S b? b! c? c! now? p6');
+    });
+
+    it('a page from an earlier turn: its end, and not its turn, though that’s the oldest', () => {
+      const all = [s, is('user', 'of it?'), page, is('assistant', 'it!'), ...talk('a'), ...talk('b'), ...talk('c'), ...talk('d'), now];
+      const left = said(fit(all, 1_200, { page, part }));
+      expect(left).toMatch(/^S of it\? p[4-7] it! .*d\? d! now\?$/);
+      expect(left).not.toContain('a!');
+    });
+
+    it('then that page altogether, and only then the talk about it', () => {
+      const all = [s, is('user', 'of it?'), page, is('assistant', 'it!'), ...talk('a', 200), now];
+      expect(said(fit(all, 720, { page, part }))).toMatch(/^S of it\? (p1|-) it! a\? a! now\?$/);
+      expect(said(fit(all, 650, { page, part }))).toBe('S of it? - it! a? a! now?');
+      expect(said(fit(all, 500, { page, part }))).toBe('S a? a! now?');
+      expect(said(fit(all, 100, { page, part }))).toBe('S now?');
+    });
+
+    it('the last exchange goes only when it doesn’t fit beside the least of this turn’s page, which then has its room', () => {
+      const all = [s, ...talk('a', 200), ...talk('b', 200), now, page];
+      expect(said(fit(all, 650, { page, part }))).toBe('S b? b! now? p1');
+      expect(said(fit(all, 590, { page, part }))).toBe('S b? b! now? p1');
+      expect(said(fit(all, 500, { page, part }))).toBe('S now? p4');
+      expect(said(fit(all, 50, { page, part }))).toBe('S now? p1');
+    });
+
+    it('by a guess, this turn’s page stays as it is', () => {
+      expect(said(fit([s, ...talk('a'), now, page], 600, { page, part, guess: true }))).toBe('S a? a! now? p10');
+      expect(said(fit([s, is('user', 'of it?'), page, ...talk('a'), now], 600, { page, part, guess: true }))).toMatch(/^S of it\? p[1-3] a\? a! now\?$/);
+    });
+  });
+
   it('text that may be a call is held; prose and code aren’t', () => {
     for (const t of ['<', '<tool_call>', '{"na', '{"name": "read_tab"}', '```json\n{"name"']) expect(looksLikeCall(t), t).toBe(true);
     for (const t of ['Hello', '<b>', '{"a": 1}', '```js\nlet', '']) expect(looksLikeCall(t), t).toBe(false);
@@ -1349,7 +1633,7 @@ describe('the pieces', () => {
     expect(fit(m, 900).map((x) => x.content)).toEqual(['S', 'two', page]);
     // So does what Chord said after it.
     const no = `{"refused":"${'No. '.repeat(40)}"}`;
-    expect(fit([...m, { role: 'tool', content: no }], 900, m[5]).map((x) => x.content)).toEqual(['S', 'two', page, no]);
+    expect(fit([...m, { role: 'tool', content: no }], 900, { page: m[5] }).map((x) => x.content)).toEqual(['S', 'two', page, no]);
     expect(m[2]!.content).toBe(page);
   });
 
