@@ -216,6 +216,8 @@ export function createUiView(uiSession: Session, surface: UiSurface, hash?: stri
       nodeIntegration: false,
       spellcheck: false,
       zoomFactor: uiScale(),
+      // A view that loads out of sight never takes the keyboard with it (#848): Chord gives it where it's wanted.
+      focusOnNavigation: surface !== 'popover' && surface !== 'preview' && surface !== 'overlay',
     },
   });
   view.setBackgroundColor('#00000000');
