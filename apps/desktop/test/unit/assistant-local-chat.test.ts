@@ -178,13 +178,13 @@ function setup(saved: { thread: AssistantThread; messages: AssistantMessage[] }[
   return { store, threads, extra, start, of, cloud, say, answer };
 }
 /** Every service a test started, for `settle` to ask. */
-const started: { threads: Map<string, { thread: { id: string } | null; sending: boolean; streaming: unknown; queue: string[] }>; live: Map<string, { session: { busy: boolean } }> }[] = [];
+const started: { threads: Map<string, { thread: { id: string } | null; sending: boolean; streaming: unknown; queue: string[]; lastError: unknown }>; live: Map<string, { session: { busy: boolean } }> }[] = [];
 /**
  * Until each chat is at rest: its message is with a session, or it has none under way (one on its way writes files, so how
  * long that takes isn't known). A test that holds one up on purpose waits it out.
  */
 const settle = async () => {
-  const atRest = () => started.every((s) => [...s.threads.values()].every((t) => !t.sending && (t.streaming ? s.live.get(t.thread?.id ?? '')?.session.busy : t.queue.length === 0)));
+  const atRest = () => started.every((s) => [...s.threads.values()].every((t) => !t.sending && (t.streaming ? s.live.get(t.thread?.id ?? '')?.session.busy : t.queue.length === 0 || t.lastError)));
   const ticks = async (n: number) => {
     for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 5));
   };
@@ -283,16 +283,21 @@ describe('a cloud app picked in a chat that was on this computer', () => {
     expect(await t.view()).toMatchObject({ thread: { id: t.local, provider: 'ollama' }, draft: `I moved from ${SECRET} today` });
   });
 
-  it('a queued message goes to the model it was for, in its own chat', async () => {
+  it('a queued message waits in its own chat, and goes to the model it was for when you send it there', async () => {
     const t = await localChat();
     await t.act({ do: 'send', text: 'First' });
     await settle();
     await t.act({ do: 'send', text: `Second, ${SECRET}` });
     expect((await t.view()).queue).toEqual([`Second, ${SECRET}`]);
     await t.act(pickClaude);
-    await settle();
+    // Long enough for anything that was going to be sent: `settle` would sit out its whole wait for a message left waiting.
+    await new Promise((r) => setTimeout(r, 50));
     expect(await t.view()).toMatchObject({ thread: { id: null }, queue: [], busy: false });
-    await vi.waitFor(() => expect(t.of('ollama').flatMap((s) => s.sent).join('\n')).toContain(`Second, ${SECRET}`));
+    await t.act({ do: 'open', threadId: t.local });
+    expect(await t.view()).toMatchObject({ queue: [`Second, ${SECRET}`], busy: false });
+    await t.act({ do: 'sendWaiting', threadId: t.local });
+    await settle();
+    expect(t.of('ollama').flatMap((s) => s.sent).join('\n')).toContain(`Second, ${SECRET}`);
     expect(t.cloud()).toBe('');
   });
 
@@ -715,6 +720,339 @@ describe('a reply that doesn’t get to start', () => {
     expect((await app.view()).queue).toEqual(['Two']);
     await t.answer('ollama', 'First.');
     expect(t.of('ollama').flatMap((o) => o.sent).at(-1)).toContain('Two');
+  });
+});
+
+describe('messages waiting behind a reply (#786)', () => {
+  /** 'Ask' under way with `provider`, and these waiting behind it. */
+  async function waiting(provider: AssistantProvider, ...behind: string[]) {
+    const t = setup([], provider);
+    const app = t.start();
+    await app.inner.opened;
+    await app.view();
+    await app.act({ do: 'send', text: 'Ask' });
+    await settle();
+    for (const text of behind) await app.act({ do: 'send', text });
+    expect((await app.view()).queue).toEqual(behind);
+    /** How many messages any session was given. */
+    const given = () => t.of(provider).flatMap((s) => s.sent).length;
+    /** Your messages in the chat, as it shows them. */
+    const yours = async () => (await app.view()).messages.flatMap((m) => (m.body.role === 'user' ? [m.body.text] : []));
+    const fail = () => t.answer(provider, '', 'error');
+    return { ...t, ...app, given, yours, fail };
+  }
+  /** Long enough for anything that was going to be sent: for where a message is left waiting, which `settle` would sit out. */
+  const moment = () => new Promise((r) => setTimeout(r, 50));
+  const providers: AssistantProvider[] = ['claude', 'codex', 'ollama'];
+  const lists = [[], ['One'], ['One', 'Two']];
+  const cases = providers.flatMap((provider) => lists.map((behind) => [provider, behind.length, behind] as const));
+
+  it.each(cases)('%s: a reply fails with %i waiting: they all stay, in their order, and nothing goes', async (provider, _n, behind) => {
+    const t = await waiting(provider, ...behind);
+    await t.fail();
+    expect(await t.view()).toMatchObject({ busy: false, queue: behind });
+    expect(t.given()).toBe(1);
+    expect(await t.yours()).toEqual(['Ask']);
+  });
+
+  it.each(['claude', 'codex'] as const)('%s ends in the middle of a reply: they stay', async (provider) => {
+    const t = await waiting(provider, 'One', 'Two');
+    const s = t.of(provider)[0]!;
+    s.busy = false;
+    s.alive = false;
+    s.events.onExit({ kind: 'other', message: 'It stopped.' });
+    await settle();
+    expect(await t.view()).toMatchObject({ busy: false, queue: ['One', 'Two'] });
+    expect(t.given()).toBe(1);
+  });
+
+  it.each(providers)('%s: Retry sends the failed one again, and then each waiting one, once', async (provider) => {
+    const t = await waiting(provider, 'One', 'Two');
+    await t.fail();
+    await t.act({ do: 'retry' });
+    await settle();
+    expect((await t.view()).queue).toEqual(['One', 'Two']);
+    for (let i = 0; i < 3; i++) await t.answer(provider, 'Yes.');
+    expect(await t.yours()).toEqual(['Ask', 'Ask', 'One', 'Two']);
+    expect(t.given()).toBe(4);
+    expect(await t.view()).toMatchObject({ busy: false, queue: [] });
+  });
+
+  it('Retry pressed twice asks once', async () => {
+    const t = await waiting('claude', 'One');
+    await t.fail();
+    await Promise.all([t.act({ do: 'retry' }), t.act({ do: 'retry' })]);
+    await settle();
+    expect((await t.view()).queue).toEqual(['One']);
+    await t.answer('claude', 'Yes.');
+    await t.answer('claude', 'Yes.');
+    expect(await t.yours()).toEqual(['Ask', 'Ask', 'One']);
+    expect(t.given()).toBe(3);
+  });
+
+  it.each(providers)('%s: a message typed after the failure goes after the ones waiting, the first of which goes now', async (provider) => {
+    const t = await waiting(provider, 'One', 'Two');
+    await t.fail();
+    await t.act({ do: 'send', text: 'Three' });
+    await settle();
+    expect(await t.view()).toMatchObject({ busy: true, queue: ['Two', 'Three'] });
+    for (let i = 0; i < 3; i++) await t.answer(provider, 'Yes.');
+    expect(await t.yours()).toEqual(['Ask', 'One', 'Two', 'Three']);
+    expect(t.given()).toBe(4);
+  });
+
+  it('Send with nothing typed sends the first one waiting, once however often it’s pressed', async () => {
+    const t = await waiting('claude', 'One', 'Two');
+    await t.fail();
+    const threadId = (await t.view()).chat;
+    // Pressed in another chat, shown a moment ago: not these.
+    await t.act({ do: 'sendWaiting', threadId: 'another' });
+    expect((await t.view()).queue).toEqual(['One', 'Two']);
+    await Promise.all([t.act({ do: 'sendWaiting', threadId }), t.act({ do: 'sendWaiting', threadId })]);
+    await settle();
+    await t.act({ do: 'sendWaiting', threadId });
+    expect(await t.view()).toMatchObject({ busy: true, queue: ['Two'] });
+    expect(await t.yours()).toEqual(['Ask', 'One']);
+    expect(t.given()).toBe(2);
+  });
+
+  it('one that was waiting fails too: it’s in the chat with Retry, and the ones behind it still wait', async () => {
+    const t = await waiting('ollama', 'One', 'Two');
+    await t.fail();
+    await t.act({ do: 'sendWaiting', threadId: (await t.view()).chat });
+    await settle();
+    await t.fail();
+    expect(await t.view()).toMatchObject({ busy: false, queue: ['Two'] });
+    expect(await t.yours()).toEqual(['Ask', 'One']);
+    expect(t.given()).toBe(2);
+  });
+
+  it('a waiting one keeps the image and the tab it was sent with, and can be taken out', async () => {
+    const t = await waiting('claude');
+    await t.act({ do: 'attach', nodeId: t.extra });
+    await t.image('one’s');
+    await t.act({ do: 'send', text: 'One' });
+    await t.act({ do: 'send', text: 'Two' });
+    await t.fail();
+    await t.act({ do: 'unqueue', index: 1 });
+    expect((await t.view()).queue).toEqual(['One']);
+    await t.act({ do: 'sendWaiting', threadId: (await t.view()).chat });
+    await settle();
+    expect(t.of('claude').at(-1)!.sent.at(-1)).toContain(SECRET);
+    expect(t.of('claude').at(-1)!.images.at(-1)).toEqual([{ mime: 'image/jpeg', data: Buffer.from('one’s').toString('base64') }]);
+    await t.answer('claude', 'Yes.');
+    expect(await t.yours()).toEqual(['Ask', 'One']);
+    expect((await t.view()).queue).toEqual([]);
+  });
+
+  it.each(providers)('%s: you press Stop instead: nothing waits and nothing more goes, as before', async (provider) => {
+    const t = await waiting(provider, 'One', 'Two');
+    await t.act({ do: 'stop' });
+    await settle();
+    expect(await t.view()).toMatchObject({ busy: false, queue: [] });
+    expect(t.given()).toBe(1);
+  });
+
+  /** The reply's own save is held until `go`. */
+  function held(app: { service: object }) {
+    const persistence = (app.service as unknown as { persistence: { assistant(op: { op: string; message?: AssistantMessage }): Promise<unknown> } }).persistence;
+    const was = persistence.assistant;
+    let go: () => void = () => undefined;
+    const gate = new Promise<void>((ok) => (go = ok));
+    persistence.assistant = async (op) => {
+      if (op.op === 'saveMessage' && op.message!.body.role === 'assistant') await gate;
+      return was(op);
+    };
+    return () => go();
+  }
+
+  it.each(['done', 'error'])('a message typed while a reply that ended (%s) is still being saved goes after the ones waiting', async (status) => {
+    const t = await waiting('claude', 'One', 'Two');
+    const go = held(t);
+    t.say('claude', 'Hm.', status);
+    await new Promise((r) => setTimeout(r, 5));
+    await t.act({ do: 'send', text: 'Three' });
+    go();
+    await settle();
+    for (let i = 0; i < 3; i++) await t.answer('claude', 'Yes.');
+    expect(await t.yours()).toEqual(['Ask', 'One', 'Two', 'Three']);
+    expect(t.given()).toBe(4);
+  });
+
+  it('you leave the chat as the reply fails: nothing goes, and they’re waiting when you come back', async () => {
+    const t = await waiting('claude', 'One', 'Two');
+    const id = (await t.view()).thread!.id!;
+    const go = held(t);
+    t.say('claude', '', 'error');
+    await new Promise((r) => setTimeout(r, 5));
+    await t.act({ do: 'new' });
+    go();
+    await settle();
+    expect((await t.view()).queue).toEqual([]);
+    await t.act({ do: 'open', threadId: id });
+    await settle();
+    expect(await t.view()).toMatchObject({ busy: false, queue: ['One', 'Two'] });
+    expect(t.given()).toBe(1);
+  });
+
+  it('you delete the chat as the reply fails: nothing waiting goes', async () => {
+    const t = await waiting('claude', 'One', 'Two');
+    const id = (await t.view()).thread!.id!;
+    const go = held(t);
+    t.say('claude', '', 'error');
+    await new Promise((r) => setTimeout(r, 5));
+    const deleting = t.act({ do: 'delete', threadId: id });
+    go();
+    await deleting;
+    await settle();
+    expect(await t.view()).toMatchObject({ busy: false, queue: [] });
+    expect(t.given()).toBe(1);
+  });
+
+  it('the assistant is off for the chord when their turn comes: they stay', async () => {
+    const t = await waiting('claude', 'One', 'Two');
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { offChords: ['c1'] } } });
+    t.say('claude', 'Yes.');
+    await vi.waitFor(async () => expect((await t.view()).busy).toBe(false));
+    await moment();
+    expect(t.given()).toBe(1);
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { offChords: [] } } });
+    expect((await t.view()).queue).toEqual(['One', 'Two']);
+  });
+
+  /** Each thing that cuts a reply off but Stop, which empties the wait. */
+  const cuts: [string, (t: Awaited<ReturnType<typeof waiting>>) => unknown][] = [
+    ['you pick another model', (t) => t.act({ do: 'model', provider: 'claude', model: 'sonnet' })],
+    ['you pick another app', (t) => t.act({ do: 'model', provider: 'codex', model: null })],
+    ['you start a new chat', (t) => t.act({ do: 'new' })],
+    ['acting is turned on or off', (t) => t.store.dispatch({ t: 'settings.set', settings: { assistant: { acting: !t.store.state.settings.assistant.acting } } })],
+    ['it’s set to read nothing', (t) => t.store.dispatch({ t: 'settings.set', settings: { assistant: { readsNothing: true } } })],
+  ];
+
+  it.each(cuts)('%s while a reply streams, with messages waiting: only a reply that’s done sends the next, so they wait', async (_what, cut) => {
+    const t = await waiting('claude', 'One', 'Two');
+    const id = (await t.view()).thread!.id!;
+    await cut(t);
+    await moment();
+    await t.act({ do: 'open', threadId: id });
+    await moment();
+    expect(made.flatMap((s) => (s as Fake).sent)).toHaveLength(1);
+    expect(await t.view()).toMatchObject({ busy: false, queue: ['One', 'Two'] });
+    expect(await t.yours()).toEqual(['Ask']);
+  });
+
+  it('a cloud app picked in a local chat with words waiting: they go to no cloud app by themselves, and wait where they were written', async () => {
+    const t = await waiting('ollama', `Mind ${SECRET}`);
+    const id = (await t.view()).thread!.id!;
+    await t.act(pickClaude);
+    await moment();
+    expect(t.of('claude')).toEqual([]);
+    expect(await t.view()).toMatchObject({ busy: false, queue: [] });
+    await t.act({ do: 'open', threadId: id });
+    await moment();
+    expect(t.cloud()).toBe('');
+    expect(t.given()).toBe(1);
+    expect(await t.view()).toMatchObject({ busy: false, queue: [`Mind ${SECRET}`] });
+  });
+
+  it('models on this computer are turned off while one answers: what waits stays, also as they’re turned on again', async () => {
+    const t = await waiting('ollama', 'One');
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { localModels: false } } });
+    await moment();
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { localModels: true } } });
+    await moment();
+    expect(await t.view()).toMatchObject({ busy: false, queue: ['One'] });
+    expect(t.given()).toBe(1);
+  });
+
+  it('the assistant is turned off while a reply streams: when it’s done nothing waiting goes', async () => {
+    const t = await waiting('claude', 'One');
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { enabled: false } } });
+    t.say('claude', 'Yes.');
+    await moment();
+    t.store.dispatch({ t: 'settings.set', settings: { assistant: { enabled: true } } });
+    await moment();
+    expect(t.given()).toBe(1);
+    expect(await t.view()).toMatchObject({ busy: false, queue: ['One'] });
+  });
+
+  /** The next save of a message of yours is held until `go`: it's on its way meanwhile. */
+  function heldOnItsWay(app: { service: object }) {
+    const persistence = (app.service as unknown as { persistence: { assistant(op: { op: string; message?: AssistantMessage }): Promise<unknown> } }).persistence;
+    const was = persistence.assistant;
+    let go: () => void = () => undefined;
+    const gate = new Promise<void>((ok) => (go = ok));
+    persistence.assistant = async (op) => {
+      if (op.op === 'saveMessage' && op.message!.body.role === 'user') await gate;
+      return was(op);
+    };
+    return () => go();
+  }
+  /** A message on its way, held there: the first of a new chat, or one that was waiting. */
+  const onItsWay: [string, (provider: AssistantProvider) => Promise<{ t: Awaited<ReturnType<typeof waiting>>; go: () => void; sending: Promise<void>; before: number; text: string }>][] = [
+    [
+      'typed',
+      async (provider) => {
+        const t = await waiting(provider);
+        await t.answer(provider, 'Yes.');
+        const go = heldOnItsWay(t);
+        const sending = t.act({ do: 'send', text: 'On its way' });
+        await moment();
+        return { t, go, sending, before: 1, text: 'On its way' };
+      },
+    ],
+    [
+      'one that was waiting',
+      async (provider) => {
+        const t = await waiting(provider, 'One', 'Two');
+        await t.fail();
+        const go = heldOnItsWay(t);
+        const sending = t.act({ do: 'sendWaiting', threadId: (await t.view()).chat });
+        await moment();
+        return { t, go, sending, before: 1, text: 'One' };
+      },
+    ],
+  ];
+
+  it.each(onItsWay)('while a message is on its way (%s) the panel is busy: Send and Retry aren’t offered', async (_what, hold) => {
+    const { t, go, sending } = await hold('claude');
+    expect(await t.view()).toMatchObject({ busy: true });
+    go();
+    await sending;
+    await settle();
+    expect(await t.view()).toMatchObject({ busy: true });
+  });
+
+  it.each(providers.flatMap((provider) => onItsWay.map(([what, hold]) => [provider, what, hold] as const)))('%s: Stop while a message is on its way (%s): no app is given it, it’s in the chat with Retry, and nothing waits', async (provider, _what, hold) => {
+    const { t, go, sending, before, text } = await hold(provider);
+    await t.act({ do: 'stop' });
+    go();
+    await sending;
+    await settle();
+    expect(t.given()).toBe(before);
+    const view = await t.view();
+    expect(view).toMatchObject({ busy: false, queue: [] });
+    expect(view.messages.slice(-2).map((m) => [m.body.role, m.body.role === 'user' ? m.body.text : m.body.role === 'assistant' ? m.body.status : ''])).toEqual([['user', text], ['assistant', 'interrupted']]);
+    // Retry asks it, as for any reply you stopped.
+    await t.act({ do: 'retry' });
+    await settle();
+    expect(t.given()).toBe(before + 1);
+  });
+
+  it.each(['after a reply failed', 'behind a reply under way'])('Chord quits with messages waiting %s: none is sent, and their words are in that chat’s box, before what you’d typed', async (when) => {
+    const t = await waiting('claude', 'One', 'Two');
+    const id = (await t.view()).thread!.id!;
+    if (when === 'after a reply failed') await t.fail();
+    await t.act({ do: 'draft', text: 'unsent', threadId: id });
+    const quitting = t.service.quit();
+    // The box's own save, a moment late: it doesn't take their place.
+    await t.act({ do: 'draft', text: 'unsent still', threadId: id });
+    await quitting;
+    await moment();
+    await (t.service as unknown as { panelSaved: Promise<void> }).panelSaved;
+    const saved = JSON.parse(readFileSync(join((t.service as unknown as { root: string }).root, 'panel.json'), 'utf8')) as { drafts: Record<string, string> };
+    expect(saved.drafts[id]).toBe('One\n\nTwo\n\nunsent still');
+    expect(t.given()).toBe(1);
   });
 });
 

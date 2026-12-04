@@ -977,9 +977,14 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
     input.current?.focus();
   }, [draftSeed]);
   const hasImages = view.pendingImages.length > 0;
+  /** Messages still waiting with no reply under way (one failed): Send, with nothing typed, sends the first. */
+  const stuck = !view.busy && view.queue.length > 0;
   const send = () => {
     // An image alone is a question too.
-    if (!text.trim() && !hasImages) return;
+    if (!text.trim() && !hasImages) {
+      if (stuck) act({ do: 'sendWaiting', threadId: chat });
+      return;
+    }
     dictating.moveOn();
     act({ do: 'send', text: text.trim() || (view.pendingImages.length > 1 ? 'What is in these images?' : 'What is in this image?'), threadId: chat });
     setText('');
@@ -1129,7 +1134,7 @@ function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLi
             <Square size={13} strokeWidth={2.5} fill="currentColor" />
           </button>
         ) : (
-          <button type="button" className={styles.send} aria-label="Send" title="Send (Enter)" disabled={!text.trim() && !hasImages} onClick={send}>
+          <button type="button" className={styles.send} aria-label="Send" title="Send (Enter)" disabled={!text.trim() && !hasImages && !stuck} onClick={send}>
             <ArrowUp size={16} strokeWidth={2.25} />
           </button>
         )}

@@ -211,6 +211,11 @@ async function turn(sent, images = []) {
     writeFileSync(join(config, 'seen.json'), JSON.stringify({ tools: tools.map((t) => t.name), text, images: images.length, tried, instructions: instructions ? readFileSync(instructions, 'utf8') : '' }));
     return finish(await say(tools.length ? `I have ${tools.length} tools.` : 'I have no tools.'));
   }
+  // A reply that fails when the test says (#786): once `break-now` is in the config folder.
+  if (/^break when told/i.test(text)) {
+    while (!existsSync(join(config, 'break-now'))) await new Promise((r) => setTimeout(r, 25));
+    return write({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'It broke.', session_id: session });
+  }
   // Asked for an image, it says it can't and leaves the mark for Codex's button, as the assistant's instructions ask.
   if (/draw|cartoon/i.test(text)) return finish(await say("Claude can't make images.\n\n[[make-image]]"));
   // Writes a tab's handle in its own words, as the assistant is asked not to.

@@ -156,6 +156,8 @@ interface ThreadState extends DuetChat {
   delivering: symbol | null;
   /** A message is on its way to being answered, its reply not showing yet: the next one waits its turn. */
   sending: boolean;
+  /** Stop was pressed while a message was on its way: it goes to no app, and is in the chat to Retry. */
+  stoppedOnItsWay: boolean;
   /** The page Chord itself may read on in, with no card of its own for each part (a local model's long pages: S21). */
   readingOn: { nodeId: NodeId; url: string } | null;
   streaming: AssistantMessage | null;
@@ -596,6 +598,7 @@ export class AssistantService {
       box: new Map(),
       delivering: null,
       sending: false,
+      stoppedOnItsWay: false,
       readingOn: null,
       // The chat is the agent; its cards are approval messages in the chat.
       control: new ControlAgent(`duet:${randomUUID()}`, (card, signal) => this.showCard(state, card, signal)),
@@ -1105,7 +1108,8 @@ export class AssistantService {
       note: state.thread ? null : this.newNote(state),
       threads: this.recent.get(chordId) ?? [],
       messages: state.streaming ? [...state.messages.filter((m) => m.id !== state.streaming!.id), state.streaming] : state.messages,
-      busy: Boolean(state.streaming),
+      // A message on its way too: Send and Retry would do nothing then.
+      busy: Boolean(state.streaming || state.sending),
       startedAt: state.startedAt,
       loading: state.loading,
       queue: state.queue,
@@ -1464,6 +1468,7 @@ export class AssistantService {
         this.endActing(state, null);
         // Through the gate: a tool call in flight answers at once, and its card goes. The next message lets it go on.
         state.control.stop();
+        if (state.sending) state.stoppedOnItsWay = true;
         this.stopTurn(state);
         return;
       case 'reuseImages': {
@@ -1480,11 +1485,17 @@ export class AssistantService {
         return;
       }
       case 'retry': {
+        // Pressed twice: once is under way, and a second would go again behind what waits.
+        if (state.streaming || state.sending) return;
         const lastUser = [...state.messages].reverse().find((m) => m.body.role === 'user');
         // Its own tab, as it was sent (Claude's S8 on #147): never the one on screen now.
         if (lastUser?.body.role === 'user') return this.send(windowId, state, lastUser.body.text, lastUser.body.attachments, lastUser.body.images ?? [], state.sentTabs.get(lastUser.id) ?? null);
         return;
       }
+      case 'sendWaiting':
+        // Pressed in a chat the panel has left since: this one's wait is its own.
+        if (this.chatNow(action.threadId) !== this.chatKey(state)) return;
+        return this.sendNext(state, windowId);
       case 'unqueue':
         state.queue.splice(action.index, 1);
         state.queuedWith.splice(action.index, 1);
@@ -1650,14 +1661,17 @@ export class AssistantService {
     if (!trimmed || state.thread?.newer || this.gone.has(state.thread?.id ?? '') || this.settings.offChords.includes(state.chordId)) return;
     /** The box's images, taken out as the message goes, whether now or when its turn comes. */
     const takeBox = (): PendingImage[] => this.boxOf(state, windowId).images.splice(0);
-    if (state.streaming || state.sending) {
+    const busy = Boolean(state.streaming || state.sending);
+    // Some still wait after a reply that failed (#786): a new one goes behind them, and the first of them goes now.
+    const behind = !reuse && state.queue.length > 0;
+    if (busy || behind) {
       // Follow-ups wait their turn instead of being refused (they show as queued), with what was attached as they were
       // sent: a tab you look at while they wait (an agent's) is never theirs (S18 M2e-1).
       state.queue.push(trimmed);
       state.queuedWith.push(reuse ?? (this.settings.readsNothing ? [] : this.attachments(windowId).map((node) => ({ ref: state.refs.refFor(node.id), url: node.url, title: node.title || node.url }))));
       state.queuedTab.push(this.acting() ? (tab !== undefined ? tab : this.tabOnScreen(windowId)) : null);
       state.queuedImages.push(reuseImages ? [] : takeBox());
-      return;
+      return busy ? undefined : this.sendNext(state, windowId);
     }
     // A new message lets the chat go on after Stop (the gate refused its tools until now).
     state.control.resume();
@@ -1669,6 +1683,8 @@ export class AssistantService {
     // Before anything is waited for: another app picked meanwhile finds it so.
     if (provider === 'ollama') state.local = state.messages.some((m) => m.body.role === 'user' && !m.body.local) ? 'part' : 'all';
     state.sending = true;
+    state.stoppedOnItsWay = false;
+    this.schedulePush();
     // It's off again as the reply shows (begin); here, only if it never got that far.
     await this.begin(windowId, state, provider, trimmed, pending, reuse, reuseImages, tab).catch((error: unknown) => {
       if (!state.streaming) state.sending = false;
@@ -1754,6 +1770,7 @@ export class AssistantService {
     state.sending = false;
     state.startedAt = Date.now();
     this.schedulePush();
+    if (state.stoppedOnItsWay) return this.finishTurn(state, { status: 'interrupted' });
     await this.deliver(state, sent, pending);
   }
 
@@ -2106,13 +2123,21 @@ export class AssistantService {
       if (live) this.touch(state.thread.id, live);
     }
     this.schedulePush();
+    // Only a reply that's done sends the next (#786). After one that failed or was cut off (another model, another chat,
+    // something turned off) they wait, as they are: for Retry, Send, or the next message.
+    if (outcome.status === 'done' && state.windowId) void this.sendNext(state, state.windowId);
+  }
+
+  /** The first message waiting goes, if one can now; else it stays where it is, shown as waiting. */
+  private async sendNext(state: ThreadState, windowId: WindowId): Promise<void> {
     // Quitting: what's queued isn't sent, to a provider that's never started (#684).
-    if (this.quitting) return;
-    const next = state.queue.shift();
-    const with_ = state.queuedWith.shift();
+    if (this.quitting || state.streaming || state.sending || state.queue.length === 0) return;
+    if (!this.settings.enabled || state.thread?.newer || this.gone.has(state.thread?.id ?? '') || this.settings.offChords.includes(state.chordId)) return;
+    const next = state.queue.shift()!;
+    const with_ = state.queuedWith.shift() ?? [];
     const tab = state.queuedTab.shift() ?? null;
     const queuedImages = state.queuedImages.shift() ?? [];
-    if (next && state.windowId && outcome.status !== 'error') void this.send(state.windowId, state, next, with_, undefined, tab, queuedImages);
+    await this.send(windowId, state, next, with_, undefined, tab, queuedImages);
   }
 
   private async addMessage(state: ThreadState, body: AssistantMessageBody): Promise<AssistantMessage> {
@@ -2887,7 +2912,13 @@ export class AssistantService {
     const left = this.left.map(({ provider, id }) => ({ provider, id }));
     const file = join(this.root, 'panel.json');
     // Whole or not at all: it has the drafts, and what's still to be deleted.
-    await writeFile(`${file}.tmp`, JSON.stringify({ drafts: this.drafts, firstUseSeen: this.firstUseSeen, localFirstUseSeen: this.localFirstUseSeen, wsl, left }), { encoding: 'utf8', mode: 0o600 })
+    // Quitting: a waiting message's words are kept in its chat's box, before what was typed there (#786). Added as it's
+    // written, so the box's own last save, a moment late, takes nothing of them away.
+    const drafts = { ...this.drafts };
+    if (this.quitting) {
+      for (const s of this.threads.values()) if (s.queue.length > 0) drafts[this.chatKey(s)] = [...s.queue, drafts[this.chatKey(s)]].filter(Boolean).join('\n\n');
+    }
+    await writeFile(`${file}.tmp`, JSON.stringify({ drafts, firstUseSeen: this.firstUseSeen, localFirstUseSeen: this.localFirstUseSeen, wsl, left }), { encoding: 'utf8', mode: 0o600 })
       .then(() => rename(`${file}.tmp`, file))
       .catch(() => undefined);
   }
@@ -2933,7 +2964,8 @@ export class AssistantService {
     }
     for (const id of [...this.live.keys()]) this.drop(id);
     this.deleter?.close();
-    // What's still to be deleted is in panel.json before Chord goes.
+    // What's still waiting to be sent, and what's still to be deleted, is in panel.json before Chord goes.
+    if ([...this.threads.values()].some((s) => s.queue.length > 0)) void this.savePanel();
     await Promise.all([...saves, this.panelSaved]);
   }
 
