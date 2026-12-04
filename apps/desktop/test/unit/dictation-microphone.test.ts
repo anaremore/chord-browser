@@ -187,7 +187,14 @@ it.each([
   [`M${'\u0336'.repeat(40)}ic`, 'M\u0336\u0336ic'],
   // The cut never takes a letter from its mark, or an emoji from the ones it's joined to.
   [`${'a'.repeat(59)}e\u0301xyz`, `${'a'.repeat(59)}e\u0301…`],
-  ['\u{1f469}\u200d\u{1f469}\u200d\u{1f467}'.repeat(61), `${'\u{1f469}\u200d\u{1f469}\u200d\u{1f467}'.repeat(60)}…`],
+  // Joiners make one letter of as many as you like: no more than twice a name's length is kept, in whole letters, and one too long goes.
+  ['\u{1f469}\u200d\u{1f469}\u200d\u{1f467}'.repeat(61), `${'\u{1f469}\u200d\u{1f469}\u200d\u{1f467}'.repeat(15)}…`],
+  [`a${'\u200d'.repeat(10_000)}`, 'a'],
+  [`${'\u{1f469}\u200d'.repeat(1000)}\u{1f469}`, ''],
+  [`Mic${'\u200d\u200c'.repeat(500)}phone`, 'Mic\u200dphone'],
+  // A joiner at either end joins nothing.
+  ['Default\u200c', ''],
+  ['Mic\u200d (Built-in)', 'Mic'],
 ])('a microphone that says it’s %j is called %j', (label, name) => expect(microphoneName(label)).toBe(name));
 
 describe('what the view says', () => {
