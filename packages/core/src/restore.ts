@@ -281,6 +281,7 @@ export function restoreSettings(saved: Record<string, unknown>, platform?: Platf
     if (typeof assistant['codexImages'] === 'boolean') settings.assistant.codexImages = assistant['codexImages'];
     if (typeof assistant['acting'] === 'boolean') settings.assistant.acting = assistant['acting'];
     settings.assistant.actSites = cleanActSites(strings(assistant['actSites']));
+    if (typeof assistant['dictate'] === 'boolean') settings.assistant.dictate = assistant['dictate'];
     settings.assistant.dictation = DICTATION_KINDS.find((kind) => kind === assistant['dictation']) ?? null;
     if (typeof assistant['tidyDictation'] === 'boolean') settings.assistant.tidyDictation = assistant['tidyDictation'];
   }

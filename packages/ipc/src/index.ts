@@ -27,8 +27,11 @@ import {
   ASSISTANT_SCOPES,
   DICTATION_ACTIONS,
   DICTATION_KINDS,
+  SPEECH_MODEL_ACTIONS,
   type DictationAction,
   type DictationKind,
+  type SpeechModelAction,
+  type SpeechModelsView,
   type DictationSign,
   type ActionId as CoreActionId,
   type ArchiveAfter,
@@ -350,6 +353,7 @@ const SettingsPatch = z.strictObject({
       codexImages: z.boolean(),
       acting: z.boolean(),
       actSites: z.array(z.string().max(253)).max(100),
+      dictate: z.boolean(),
       dictation: z.enum(DICTATION_KINDS).nullable(),
       tidyDictation: z.boolean(),
     })
@@ -420,8 +424,16 @@ export interface SettingsSnapshot {
   effects: EffectsSite[];
   /** Whether this build lets the assistant click and type (S18 M2e): Settings → Assistant's *Acting on pages* shows. */
   assistantActing: boolean;
-  /** The speech models that are here, and the one used until you choose; null in a build without dictation. */
-  dictation: { here: DictationKind[]; suits: DictationKind } | null;
+  /** This build has dictation: Settings → Assistant's *Dictation* shows. */
+  dictation: boolean;
+}
+
+/** The speech models, for the message box's card and Settings. */
+export interface SpeechModelsApi {
+  view(): Promise<SpeechModelsView | null>;
+  /** Whether it counted: fetching one takes a press of yours. */
+  act(kind: DictationKind, action: SpeechModelAction): Promise<boolean>;
+  onChanged(listener: (view: SpeechModelsView) => void): () => void;
 }
 
 /** A site with Effects, as Settings → Effects lists it. */
@@ -1553,7 +1565,7 @@ export interface AssistantView {
   tabNames: Record<string, AssistantTabName>;
   /** Providers Setup is still looking for inside WSL (Windows). */
   lookingInWsl: AssistantProvider[];
-  /** The message box has a microphone: this build has dictation, and the speech model is here. */
+  /** The message box has a microphone: this build has dictation, and it's on. */
   dictation: boolean;
   /** It clicks and types when asked (S18 M2e: a build with it, Settings' switch on, not *Nothing*): the first-use note says so. */
   acting: boolean;
@@ -1921,7 +1933,11 @@ export const invokeChannels = {
   'assistant:view': { roles: ['shell'], request: z.void(), response: z.custom<AssistantView>() },
   'assistant:do': { roles: ['shell'], request: AssistantAction, response: z.void() },
   /** The message box's microphone (S21, main/dictation). Starting one takes a press of yours that main heard itself. */
-  'dictation:do': { roles: ['shell'], request: z.enum(DICTATION_ACTIONS), response: z.enum(['started', 'busy', 'no']).nullable() },
+  'dictation:do': { roles: ['shell'], request: z.enum(DICTATION_ACTIONS), response: z.enum(['started', 'busy', 'no', 'model']).nullable() },
+  /** The speech models, for the box's card and Settings. Null in a build without dictation. */
+  'dictation:models': { roles: ['shell', 'internal'], request: z.void(), response: z.custom<SpeechModelsView | null>() },
+  /** One of them: fetched, stopped and taken away, or removed. Fetching and removing take a press of yours: one that main heard, or `yours`, the preload's, which no script in the page can make or use twice (preload/press.ts). Whether it counted. */
+  'dictation:model': { roles: ['shell', 'internal'], request: z.strictObject({ kind: z.enum(DICTATION_KINDS), action: z.enum(SPEECH_MODEL_ACTIONS), yours: z.boolean() }), response: z.boolean() },
   /** The command bar's @chats. */
   'assistant:search': { roles: ['overlay'], request: z.strictObject({ query: z.string().max(200) }), response: z.custom<AssistantHit[]>() },
   'assistant:openHit': { roles: ['overlay'], request: z.strictObject({ chordId: id, threadId: id }), response: z.void() },
@@ -2303,6 +2319,8 @@ interface EventPayloads {
   'assistant:state': AssistantView;
   /** What the message box shows of a dictation started in it, ten times a second while it listens. */
   'dictation:sign': DictationSign;
+  /** Something about the speech models changed (while one is fetched, once for each megabyte). */
+  'dictation:changed': SpeechModelsView;
   /** Words for the box: all of them at the cursor, more after the last ones as you talk, the whole of those as it ends, or those taken out again (you cancelled). `period`: one belongs at their end, if nothing comes after them in the box. */
   'dictation:words': { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean };
   /** The frame changes size by its snapshot (ARCHITECTURE.md §5): pictures of the pages to show, move, then drop. */
@@ -2450,9 +2468,11 @@ export interface ShellApi {
   assistant: { view(): Promise<AssistantView>; act(action: AssistantAction): Promise<void>; onState(listener: (view: AssistantView) => void): () => void };
   /** The message box's microphone. */
   dictation: {
-    act(action: DictationAction): Promise<'started' | 'busy' | 'no' | null>;
+    /** `model`: there's none here yet. */
+    act(action: DictationAction): Promise<'started' | 'busy' | 'no' | 'model' | null>;
     onSign(listener: (sign: DictationSign) => void): () => void;
     onWords(listener: (words: { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean }) => void): () => void;
+    models: SpeechModelsApi;
   };
   /** Stop a tab's share (its sidebar row shows it's sharing), or the shares of a tab that's being shared. */
   share: { stop(nodeId: string): Promise<void> };
@@ -2563,6 +2583,8 @@ export interface SettingsApi {
     /** Settings → Agents' *Add to Antigravity*, and its Undo. */
     antigravity(request: AntigravityRequest): Promise<AntigravityAnswer>;
     onAgentsChange(listener: () => void): () => void;
+    /** Settings → Assistant → Dictation. */
+    speechModels: SpeechModelsApi;
     openUrl(url: string): Promise<void>;
     /** Settings → Privacy → Safe Browsing: available in this build, and how its lists are doing. */
     safeBrowsing(): Promise<SafeBrowsingStatus>;

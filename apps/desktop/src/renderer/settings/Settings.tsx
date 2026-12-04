@@ -556,7 +556,7 @@ export function Settings({ info: infoSource, snapshot: snapshotSource, about }: 
               {section === 'sites' && <SitesSection snapshot={snapshot} />}
               {section === 'extensions' && <ExtensionsSection snapshot={snapshot} />}
               {section === 'data' && <YourDataSection snapshot={snapshot} info={info} onUpdates={checkForUpdates} />}
-              {section === 'assistant' && <AssistantSettings snapshot={snapshot} />}
+              {section === 'assistant' && <AssistantSettings snapshot={snapshot} platform={info.platform} />}
               {section === 'agents' && <AgentsSettings snapshot={snapshot} />}
               {section === 'shortcuts' && <ShortcutsSection snapshot={snapshot} info={info} />}
               {section === 'about' && <About about={about} snapshot={snapshot} />}

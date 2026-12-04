@@ -306,7 +306,7 @@ describe('which settings travel', () => {
     expect(back['searchEngine']).toBe('duckduckgo');
     expect(back['adBlocking']).toEqual({ enabled: true, offSites: ['nytimes.com'] });
     // No chord switched off: no per-chord field (#495), and restore fills in the empty list.
-    expect(back['assistant']).toEqual({ enabled: true, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: ['https://bank.example'], codexImages: true, tidyDictation: true });
+    expect(back['assistant']).toEqual({ enabled: true, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: ['https://bank.example'], codexImages: true, dictate: true, tidyDictation: true });
     expect(back['shortcuts']).toEqual({ 'tab.new': ['Ctrl+Alt+T'] });
     expect(back['proxy']).toEqual(settings.proxy);
     expect(settingsFromFields(fields, 'linux')['shortcuts']).toBeUndefined();

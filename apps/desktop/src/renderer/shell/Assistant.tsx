@@ -57,6 +57,7 @@ import { announce } from './announce';
 import { api } from './api';
 import styles from './Assistant.module.css';
 import { BoxEdge, useBoxShare } from './BoxEdge';
+import { DictationCard } from './DictationCard';
 import { DictateButton, DictationLive, DictationLine, LiveText, useDictation } from './Dictate';
 import { cardWait, forgetCard } from '../shared/card-guard';
 import { replyBlocks, type Block } from './reply-blocks';
@@ -882,7 +883,7 @@ function Timeline({ view, onLink, onEdit }: { view: AssistantView; onLink(url: s
 
 /* ---------- Composer ---------- */
 
-function Composer({ view, provider, model, draftSeed, platform }: { view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number; thread: string }; platform: Platform }) {
+function Composer({ view, provider, model, draftSeed, platform, onLink }: { onLink(url: string): void; view: AssistantView; provider: AssistantProvider; model: string | null; draftSeed: { text: string; n: number; thread: string }; platform: Platform }) {
   const [text, setText] = useState(view.draft);
   const [picking, setPicking] = useState(false);
   const picker = useMenu(picking, () => setPicking(false));
@@ -991,6 +992,7 @@ function Composer({ view, provider, model, draftSeed, platform }: { view: Assist
           ))}
         </ul>
       )}
+      {dictating.asksForModel && <DictationCard go={dictating.toCard} close={dictating.closeCard} onLink={onLink} />}
       <div className={styles.chips}>
         {view.pendingImages.map((p, i) => (
           <span key={p.id} className={styles.imageChip}>
@@ -1362,6 +1364,7 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
       className={styles.panel}
       aria-label="Assistant"
       data-region="assistant"
+      data-still
       inert={!present}
       initial={OFF_RIGHT}
       animate={{ x: 0, transition: slide.enter }}
@@ -1647,7 +1650,7 @@ export function AssistantPanel({ view, windowId, info, slide }: { view: Assistan
               }}
             />
           )}
-          <Composer view={view} provider={provider} model={model} draftSeed={seed} platform={info.platform} />
+          <Composer onLink={openLink} view={view} provider={provider} model={model} draftSeed={seed} platform={info.platform} />
         </>
       )}
     </motion.aside>

@@ -699,6 +699,8 @@ interface AssistantSettings {
   acting: boolean;
   /** Sites you said *Always on this site* for (registrable domains), the newest last, at most AGENT_ACT_SITES_MAX. Stays on this computer. */
   actSites: string[];
+  /** The message box has a microphone (S21: *Dictate messages*). */
+  dictate: boolean;
   /** How dictation writes (S21), once you've chosen; null is what suits this computer. Stays on it. */
   dictation: DictationKind | null;
   /** What you dictate is tidied as it ends (spoken.ts): *um* left out, prices and web addresses written as people do. */
@@ -737,7 +739,7 @@ export const DEFAULT_SETTINGS: Settings = {
   safeBrowsingAsked: false,
   adBlocking: { enabled: true, offSites: [] },
   tabCounts: { enabled: true, offSites: [] },
-  assistant: { enabled: true, provider: null, model: null, localModels: false, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: [], offChords: [], codexImages: true, acting: true, actSites: [], dictation: null, tidyDictation: true },
+  assistant: { enabled: true, provider: null, model: null, localModels: false, keep: 'forever', scope: 'ask', readsNothing: false, neverSites: [], offChords: [], codexImages: true, acting: true, actSites: [], dictate: true, dictation: null, tidyDictation: true },
   externalLinks: 'mini',
   miniWindowSize: null,
   reader: DEFAULT_READER,

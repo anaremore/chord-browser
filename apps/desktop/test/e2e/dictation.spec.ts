@@ -3,12 +3,14 @@
  * own fake microphone, the real pages and walls. The engine's worker is a script of ours that says which words it "heard": CI has no
  * model (dictation-engine.spec.ts has the real one).
  */
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DICTATION_MODEL_IDS } from '@chord/core';
+import { speechModelFor } from '@chord/core/speech-models';
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
-import { appDir, capturesDir, closeSettings, fakeClaude, isSettings, isShell, launch, pageWhere, runAction } from './a11y-kit';
+import { appDir, capturesDir, closeSettings, fakeClaude, isSettings, isShell, launch, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -20,6 +22,9 @@ const WORKER = `postMessage('up'); addEventListener('message', (e) => { const po
   if (!data.samples) return port.postMessage({ says: 'ready' });
   port.postMessage({ says: 'tokens', session: data.session, piece: data.piece, tokens: Uint16Array.from(data.piece === 0 ? [0, 1, 2, 3, 4] : []), speech: true });
 }; }, { once: true });`;
+
+/** Its entry in Chord's list: only its words are looked at here. */
+const PINNED = (kind: 'live' | 'after') => ({ ...speechModelFor(kind), files: [{ name: 'tokens.txt', size: Buffer.byteLength(TOKENS), sha256: createHash('sha256').update(TOKENS).digest('hex'), parts: [] }] });
 
 let root: string;
 let app: ElectronApplication;
@@ -49,8 +54,7 @@ async function open(microphone: boolean, { real, live = false, worker = live ? L
   if (real) symlinkSync(real.model, model, 'junction');
   else {
     mkdirSync(model);
-    writeFileSync(join(model, 'tokens.txt'), TOKENS);
-    writeFileSync(join(model, 'encoder.data'), '');
+    for (const { name } of speechModelFor('live').files) writeFileSync(join(model, name), name === 'tokens.txt' ? TOKENS : '');
   }
   mkdirSync(join(root, 'config'));
   app = await launch(
@@ -60,12 +64,14 @@ async function open(microphone: boolean, { real, live = false, worker = live ? L
       CHORD_ASSISTANT_CODEX: join(root, 'no-codex'),
       CLAUDE_CONFIG_DIR: join(root, 'config'),
       CHORD_SPEECH_MODELS: join(root, 'models'),
+      ...(!real && { CHORD_SPEECH_TEST: JSON.stringify({ origin: 'http://127.0.0.1:9', models: { live: PINNED('live'), after: PINNED('after') } }) }),
       CHORD_DICTATION_ENGINE: engine,
     },
     { profile: join(root, 'profile'), args: [...(microphone ? ['--use-fake-device-for-media-stream'] : []), ...(real ? [`--use-file-for-fake-audio-capture=${real.sound}%noloop`] : [])] },
   );
   if (process.platform !== 'linux') await app.evaluate(({ systemPreferences }, says) => void (systemPreferences.getMediaAccessStatus = () => says), system);
   shell = await pageWhere(app, isShell);
+  await windowsHaveKeys(app);
   await runAction(shell, 'assistant.toggle');
   panel = shell.getByRole('complementary', { name: 'Assistant' });
   await expect(panel).toBeVisible();
@@ -73,9 +79,6 @@ async function open(microphone: boolean, { real, live = false, worker = live ? L
   await panel.getByRole('button', { name: 'Got it' }).click();
   box = panel.getByRole('textbox', { name: 'Message' });
 }
-// Chord listens only in a window that has the keyboard, and under headless Weston none ever says so, even after focus() (#340). Its part
-// in saying yes is a unit's (press.ts); these rows come to Wayland before dictation is on (#803).
-test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'Headless Weston has no active window.');
 test.afterEach(async () => {
   // (A worker whose first test is skipped has none.)
   await app?.close();
@@ -463,7 +466,7 @@ test('both models are here: Settings says which is used, and another is used fro
   await runAction(shell, 'app.settings');
   const settings = await pageWhere(app, isSettings);
   await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
-  const ways = settings.getByRole('radiogroup', { name: 'Dictation' });
+  const ways = settings.getByRole('radiogroup', { name: 'How it writes' });
   await ways.getByRole('radio', { name: 'Writes when you stop' }).click();
   await expect(ways.getByRole('radio', { name: 'Writes when you stop' })).toBeChecked();
   await ways.screenshot({ path: join(capturesDir, 'dictation-settings.png') });
@@ -509,6 +512,7 @@ for (const live of [true, false]) test(`a price and an um${live ? ', which show 
 
 for (const live of [false, true]) test(`with the real model, when it’s here: what a recording says is in the box${live ? ', as it’s said' : ''}`, async () => {
   const real = { model: join(share, live ? 'speech-model-live' : 'speech-model'), sound: join(share, 'speech.wav') };
+  test.skip(process.platform === 'darwin', 'On GitHub’s Macs a sound file is a silent microphone (dictation-engine.spec.ts).');
   test.skip(!share || !existsSync(real.model) || !existsSync(real.sound), 'Needs the speech model and a recording (CHORD_E2E_SHARE).');
   test.setTimeout(120_000);
   await open(true, { real, live });

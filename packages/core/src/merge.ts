@@ -386,6 +386,7 @@ const SETTING_NAMES: Record<string, [label: string, describe: (value: unknown) =
   'assistant.neverSites': ['Sites the assistant never reads', sites],
   'assistant.offChords': ['Chords where the assistant is off', (v) => (Array.isArray(v) ? (v.length === 0 ? 'None' : `${v.length} chords`) : String(v))],
   'assistant.codexImages': ['Codex can make images', ON_OFF],
+  'assistant.dictate': ['Dictate messages', ON_OFF],
   'assistant.tidyDictation': ['Tidy up what I say', ON_OFF],
   externalLinks: ['Links from other apps open in', named({ mini: 'A mini window', tab: 'A new tab' })],
   'reader.size': ['Reader view’s text size', (v) => String(v)],
