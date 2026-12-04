@@ -204,14 +204,14 @@ export const NAMED_MAX = 2;
 
 /** Which pages would be left, by their top frames. */
 export function leavingPages(frames: readonly Pick<AskingFrame, 'origin'>[], extensionName: (id: string) => string | null): LeavingPages {
-  const names = new Set<string>();
+  const names = new Map<string, LeavingPages['names'][number]>();
   let unnamed = 0;
   for (const { origin } of frames) {
     const who = askerOf({ origin, parent: null }, extensionName);
     if (typeof who === 'string') unnamed = 1;
-    else names.add('site' in who ? who.site : who.extension);
+    else names.set(JSON.stringify(who), who);
   }
-  const named = [...names].slice(0, NAMED_MAX);
+  const named = [...names.values()].slice(0, NAMED_MAX);
   return { pages: frames.length, names: named, more: named.length === 0 ? 0 : names.size - named.length + unnamed };
 }
 

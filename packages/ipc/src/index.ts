@@ -956,8 +956,8 @@ export const DIALOG_TEXT_MAX = 100_000;
 export interface LeavingPages {
   /** How many. */
   pages: number;
-  /** The first of where they are, each once: a site's host (with its port), or an extension's name. */
-  names: string[];
+  /** The first of where they are, each once: a site's host (with its port), or an extension's name, which may read like one. */
+  names: ({ site: string } | { extension: string })[];
   /** Further places, those with no name counted as one. */
   more: number;
 }
