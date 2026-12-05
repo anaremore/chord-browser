@@ -45,6 +45,7 @@ import {
   type ProfileId,
   type Section,
   type SidebarNode,
+  type AppLinkAlways,
   type SitePermission,
   type SplitDirection,
   type SplitNode,
@@ -231,6 +232,8 @@ export type Command =
   | { t: 'permission.set'; origin: string; permissions: SitePermission[]; decision: PermissionDecision | null }
   /** Forget everything decided for a site (Settings → Site permissions). */
   | { t: 'permission.forget'; origin: string }
+  /** A site's links of this kind open this app with no card (#899); with null, they ask again. Undo is the same command with what was there. */
+  | { t: 'appLink.always'; origin: string; kind: string; always: AppLinkAlways | null }
   /** The page zoom you chose for a site; 1 forgets it. */
   | { t: 'zoom.set'; host: string; factor: number }
   /**
@@ -2539,6 +2542,21 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
     case 'permission.forget':
       delete draft.sitePermissions[cmd.origin];
       return;
+
+    case 'appLink.always': {
+      if (!cmd.origin || !cmd.kind) return;
+      if (cmd.always) {
+        const { program, path, at } = cmd.always;
+        if (!program || !path) return;
+        (draft.appLinksAlways[cmd.origin] ??= {})[cmd.kind] = { program, path, at };
+        return;
+      }
+      const site = draft.appLinksAlways[cmd.origin];
+      if (!site?.[cmd.kind]) return;
+      delete site[cmd.kind];
+      if (Object.keys(site).length === 0) delete draft.appLinksAlways[cmd.origin];
+      return;
+    }
 
     case 'zoom.set': {
       if (!cmd.host) return;

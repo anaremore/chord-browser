@@ -278,6 +278,24 @@ describe('restoreState', () => {
     expect(only).toMatchObject({ activeChordId: 'c1', activeTab: { c1: null }, sidebar: 'docked' });
   });
 
+  it('keeps a site’s Always that’s whole, and drops the rest (#899)', () => {
+    const zoom = { program: 'Zoom', path: '/Applications/zoom.us.app', at: 5 };
+    const saved = {
+      chords: [chord('c1', 'a0')],
+      nodes: [],
+      windows: [],
+      settings: {},
+      appLinksAlways: {
+        'https://zoom.test': { zoommtg: zoom, 'Not A Kind!': zoom, mailto: { ...zoom, path: '' } },
+        'https://zoom.test/path': { zoommtg: zoom },
+        'file://': { zoommtg: zoom },
+        'http://local.test:8080': { msteams: { ...zoom, at: 'now' } },
+      },
+    } as unknown as PersistedState;
+    expect(restoreState(saved, seed).appLinksAlways).toEqual({ 'https://zoom.test': { zoommtg: zoom } });
+    expect(restoreState({ ...saved, chords: [] }, seed).appLinksAlways).toEqual({ 'https://zoom.test': { zoommtg: zoom } });
+  });
+
   it('keeps page zoom per site and spelling settings that make sense, and drops the rest', () => {
     const saved: PersistedState = {
       chords: [chord('c1', 'a0')],

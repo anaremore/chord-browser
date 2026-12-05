@@ -21,6 +21,7 @@ import type {
   SavedEffects,
   Settings,
   SidebarNode,
+  AppLinksAlways,
   SitePermissions,
   State,
   WindowModel,
@@ -72,6 +73,8 @@ export type WriteOp = (
   | { k: 'setting'; id: string; value: Settings[keyof Settings] | null }
   /** All of one site's remembered permission decisions. */
   | { k: 'sitePermission'; id: string; value: SitePermissions[string] | null }
+  /** A site's *Always*, by origin: all its kinds, written whole (#899). */
+  | { k: 'appLinkAlways'; id: string; value: AppLinksAlways[string] | null }
   | { k: 'download'; id: string; value: Download | null }
   | { k: 'favorite'; id: string; value: Favorite | null }
   /** One installed extension, by `extensionKey(profileId, id)`. */
@@ -478,6 +481,11 @@ export function opsFromPatches(patches: readonly PathPatch[], state: State, befo
       for (const host of hosts) add({ k: 'siteZoom', id: host, value: state.siteZoom[host] ?? null });
       continue;
     }
+    if (collection === 'appLinksAlways') {
+      const origins = id === undefined ? Object.keys(state.appLinksAlways) : [String(id)];
+      for (const origin of origins) add({ k: 'appLinkAlways', id: origin, value: state.appLinksAlways[origin] ?? null });
+      continue;
+    }
     if (collection === 'sitePermissions') {
       const origins = id === undefined ? Object.keys(state.sitePermissions) : [String(id)];
       for (const origin of origins) add({ k: 'sitePermission', id: origin, value: state.sitePermissions[origin] ?? null });
@@ -581,6 +589,7 @@ export function opsForState(state: State): WriteOp[] {
     ...Object.values(state.windows).map((value): WriteOp => ({ k: 'window', id: value.id, value })),
     ...(Object.keys(state.settings) as (keyof Settings)[]).map((key): WriteOp => ({ k: 'setting', id: key, value: state.settings[key] })),
     ...Object.entries(state.sitePermissions).map(([origin, value]): WriteOp => ({ k: 'sitePermission', id: origin, value })),
+    ...Object.entries(state.appLinksAlways).map(([origin, value]): WriteOp => ({ k: 'appLinkAlways', id: origin, value })),
     ...Object.values(state.downloads).map((value): WriteOp => ({ k: 'download', id: value.id, value })),
     ...Object.values(state.favorites).map((value): WriteOp => ({ k: 'favorite', id: value.id, value })),
     ...Object.entries(state.extensions).map(([key, value]): WriteOp => ({ k: 'extension', id: key, value })),
