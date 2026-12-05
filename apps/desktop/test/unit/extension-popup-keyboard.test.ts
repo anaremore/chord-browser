@@ -16,10 +16,13 @@ const { ExtensionPopup } = await import('../../src/main/extensions/popup');
 
 let shell: FakeView;
 let page: FakeContents;
+/** Chord's card over the popup, with what its page asks (#750). */
+let card: FakeContents;
 beforeEach(() => {
   agents.input = false;
   shell = new FakeView();
   page = new FakeContents();
+  card = new FakeContents();
 });
 
 /** A popup whose button was pressed in the sidebar, or by a shortcut in the page. */
@@ -28,8 +31,8 @@ function open(from: 'sidebar' | 'page' = 'sidebar', { windowFocused = true } = {
   const own = Object.assign(new EventEmitter(), { isDestroyed: () => false, isFocused: () => focused.window === own });
   focused.window = windowFocused ? own : null;
   const onClosed = vi.fn();
-  const host = { shell, showFloating: vi.fn(), releaseFloating: vi.fn(), window: own, frameBounds: { x: 0, y: 0, width: 800, height: 600, frameTop: 40 } };
-  const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), made: vi.fn(), cardHasKeys: () => false, onClosed, freeIfStuck: async () => false, wasEnded: () => false, stillStuck: vi.fn() });
+  const host = { shell, showFloating: vi.fn(), releaseFloating: vi.fn(), placeCards: vi.fn(), window: own, frameBounds: { x: 0, y: 0, width: 800, height: 600, frameTop: 40 } };
+  const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), made: vi.fn(), cardHasKeys: () => focused.now === card, onClosed, freeIfStuck: async () => false, wasEnded: () => false, stillStuck: vi.fn() });
   const contents = (popup.view as unknown as FakeView).page;
   /** Its page says its size, and it's shown. */
   const comes = () => (popup as unknown as { show(): void }).show();
@@ -138,5 +141,54 @@ describe('a popup that comes late', () => {
     const other = open();
     other.popup.close();
     expect(shell.page.listenerCount('before-mouse-event')).toBe(0);
+  });
+
+  describe('and its page asks (#750)', () => {
+    /** Shown while another app was in front, for what its page asks: the card can't take the keyboard there either. */
+    function asksAway() {
+      const t = open();
+      focused.window = null;
+      focused.now = null;
+      t.popup.asks(true);
+      expect(t.popup.isClosed).toBe(false);
+      return t;
+    }
+
+    it('you come back by clicking its card: it stays, and the card keeps the keyboard', () => {
+      const t = asksAway();
+      focused.window = t.own;
+      focused.now = card;
+      t.own.emit('focus');
+      expect(t.popup.isClosed).toBe(false);
+      expect(t.contents.focus, 'not taken from the card').not.toHaveBeenCalled();
+      expect(t.own.listenerCount('focus')).toBe(0);
+      expect(shell.page.listenerCount('before-mouse-event'), 'hears no press elsewhere from here').toBe(0);
+    });
+
+    it('you come back where you were: it takes the keyboard, the card takes it back, and it stays', async () => {
+      const t = asksAway();
+      focused.window = t.own;
+      focused.now = shell.page;
+      t.own.emit('focus');
+      expect(t.contents.focus).toHaveBeenCalledOnce();
+      focused.now = card;
+      t.contents.emit('blur');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(t.popup.isClosed).toBe(false);
+    });
+
+    it('asks before it says its size: once answered it has one all the same, not just the card’s room', async () => {
+      vi.useFakeTimers();
+      try {
+        const t = open();
+        t.contents.emit('did-finish-load');
+        t.popup.asks(true);
+        t.popup.asks(false);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect((t.popup as unknown as { size: unknown }).size).toEqual({ width: 800, height: 600 });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
