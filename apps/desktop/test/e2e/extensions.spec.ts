@@ -525,7 +525,8 @@ test('turning an extension’s rulesets on shows it nothing: its worker answers 
         },
         [store.origin, store.id] as const,
       );
-    await expect.poll(ownPage).toBe(1);
+    // Its worker installs, starts and takes the extension's pages in its own time: on a busy computer, longer than a poll's usual ten seconds (#900).
+    await expect.poll(ownPage, { timeout: 30_000 }).toBe(1);
     await asExtension(app, store.origin, store.id, "await chrome.declarativeNetRequest.updateEnabledRulesets({ disableRulesetIds: ['on'] }); await chrome.storage.local.remove('ran');");
     const noted = async () => (await asExtension(app, store.origin, store.id, "return chrome.storage.local.get(['seen', 'ran']);")) as { seen: string[]; ran?: string };
     const before = await noted();
