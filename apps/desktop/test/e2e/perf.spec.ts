@@ -852,6 +852,121 @@ test('frame preloads: a page with 20 other sites’ frames, with the preloads in
   }
 });
 
+test('spike: frame preload breakdown', async () => {
+  test.setTimeout(600_000);
+  const app = await launch({});
+  try {
+    await pageWhere(app, (u) => u.startsWith(site.origin));
+    const info = await app.evaluate(({ webContents, app: a, ipcMain }, from) => {
+      const fs = process.getBuiltinModule('fs') as { writeFileSync(p: string, d: string): void; readFileSync(p: string, e: 'utf8'): string; statSync(p: string): { size: number } };
+      const path = process.getBuiltinModule('path') as { join(...p: string[]): string };
+      const ses = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+      const g = globalThis as unknown as Record<string, unknown>;
+      g.framesSession = ses;
+      const orig = ses.getPreloadScripts().filter((p) => p.type === 'frame').map((p) => ({ id: p.id!, type: p.type, filePath: p.filePath }));
+      g.origPreloads = orig;
+      const empty = path.join(a.getPath('userData'), 'empty-preload.cjs');
+      fs.writeFileSync(empty, '');
+      g.emptyPreload = empty;
+      const pw = fs.readFileSync(orig.find((p) => p.id === 'chord-passwords')!.filePath, 'utf8');
+      const files: Record<string, string> = {
+        'pw-guarded': `(function () { if (globalThis.top !== globalThis) return;\n${pw}\n})();`,
+        'g-noact': `function body() {\n${pw.slice(0, pw.indexOf('var { protocol } = page.location;'))}\n}\nif (globalThis.top === globalThis) body();`,
+        'g-req': `if (globalThis.top === globalThis) { const electron = require('electron'); void electron.ipcRenderer; void electron.contextBridge; void electron.webFrame; }`,
+        'g-req-only': `if (globalThis.top === globalThis) { const electron = require('electron'); void electron; }`,
+        'g-mo-ctor': `if (globalThis.top === globalThis) { const w = new MutationObserver(() => {}); void w; }`,
+        't-cdoc': `if (globalThis.top === globalThis) document.addEventListener('load', (e) => { const t = e.target; if (t && t.tagName === 'IFRAME') void t.contentDocument; }, { capture: true, passive: true });`,
+        't-mo': `if (globalThis.top === globalThis) new MutationObserver(() => {}).observe(document, { attributes: true, attributeFilter: ['sandbox'], subtree: true });`,
+        't-qsa': `if (globalThis.top === globalThis) globalThis.addEventListener('load', () => { for (const f of Array.from(document.querySelectorAll('iframe,frame'))) void f.hasAttribute('sandbox'); }, { once: true });`,
+        't-listen': `if (globalThis.top === globalThis) { globalThis.addEventListener('focusin', () => {}, { capture: true, passive: true }); globalThis.addEventListener('input', () => {}, { capture: true, passive: true }); }`,
+        'g-sub': `function body() {\n${pw}\n}\nif (globalThis.top !== globalThis) body();`,
+        'g-decl': `function body() {\n${pw}\n}\nif (globalThis.top === globalThis) body();`,
+        'g-decl-anc': `function body() {\n${pw}\n}\nif (globalThis.location.ancestorOrigins.length === 0) body();`,
+        'g-report': `(function () { const t = globalThis.top !== globalThis; require('electron').ipcRenderer.send('spike-mf', 'guard', t, globalThis.location.href); if (t) return;\n${pw}\n})();`,
+        'r-full': `(function () { return;\n${pw}\n})();`,
+        'r-noasync': `(function () { return;\n${pw.replace('async function wake', 'function wake').replace(/\bawait /g, '')}\n})();`,
+        'r-head': `(function () { return;\n${pw.split('\n').slice(0, 29).join('\n')}\n})();`,
+        'r-tail': `(function () { return;\n${pw.split('\n').slice(53).join('\n')}\n})();`,
+        'top': `void (globalThis.top === globalThis);`,
+        'parent': `void (globalThis.parent === globalThis);`,
+        'ancestors': `const n = globalThis.location.ancestorOrigins.length; require('electron').ipcRenderer.send('spike-mf', 'ancestors', n, globalThis.location.href);`,
+        'mainframe': `const m = process.isMainFrame; require('electron').ipcRenderer.send('spike-mf', 'mainframe', m, globalThis.location.href);`,
+        'pw-never': `function never() {\n${pw}\n}`,
+        'pw-string': `const text = ${JSON.stringify(pw)};`,
+        'pw-half1': pw.split('\n').slice(0, Math.floor(pw.split('\n').length / 2)).map((l) => '// ' + l).join('\n') + '\nvoid 0;',
+        'e-require': `const { contextBridge, ipcRenderer, webFrame } = require('electron'); void contextBridge; void ipcRenderer; void webFrame;`,
+        'e-ipc': `require('electron').ipcRenderer;`,
+        'e-webframe': `require('electron').webFrame;`,
+        'dom': `globalThis.location.protocol; const o = new MutationObserver(() => {}); globalThis.addEventListener('focusin', () => {}, { capture: true, passive: true });`,
+        'argv': `process.argv.length;`,
+      };
+      const made: Record<string, string> = {};
+      for (const [k, v] of Object.entries(files)) { const f = path.join(a.getPath('userData'), `${k}.cjs`); fs.writeFileSync(f, v); made[k] = f; }
+      g.madePreloads = made;
+      const seen: unknown[] = [];
+      g.spikeSeen = seen;
+      ipcMain.on('spike-mf', (_e: unknown, ...a: unknown[]) => { if (seen.length < 200) seen.push(a); });
+      return orig.map((p) => ({ ...p, bytes: fs.statSync(p.filePath).size }));
+    }, site.origin);
+    console.log('[spike] preloads', JSON.stringify(info));
+    const variants: Record<string, string[] | null> = { off: null, none: [], empty: ['__empty'], page: ['chord-page'], pw: ['chord-passwords'], all: info.map((p) => p.id) };
+    const use = (ids: string[]) => app.evaluate((_e, ids) => {
+      const g = globalThis as unknown as { framesSession: Electron.Session; origPreloads: { id: string; type: 'frame'; filePath: string }[]; emptyPreload: string };
+      for (const p of g.framesSession.getPreloadScripts()) if (p.type === 'frame') g.framesSession.unregisterPreloadScript(p.id!);
+      for (const id of ids) {
+        if (id === '__empty') g.framesSession.registerPreloadScript({ type: 'frame', id: 'empty', filePath: g.emptyPreload });
+        else if (id.startsWith('made:')) g.framesSession.registerPreloadScript({ type: 'frame', id, filePath: (g as unknown as { madePreloads: Record<string, string> }).madePreloads[id.slice(5)]! });
+        else g.framesSession.registerPreloadScript(g.origPreloads.find((p) => p.id === id)!);
+      }
+    }, ids);
+    const load = async (inSubframes: boolean) => {
+      const r = await app.evaluate(async ({ BrowserWindow }, [url, on]) => {
+        const session = (globalThis as unknown as { framesSession: Electron.Session }).framesSession;
+        const win = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: on } });
+        (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow = win;
+        await win.loadURL(url);
+        const read = () => win.webContents.executeJavaScript('({ firsts: window.firsts.slice(), load: (() => { const n = performance.getEntriesByType("navigation")[0]; return n ? n.loadEventEnd - n.startTime : NaN; })() })') as Promise<{ firsts: number[]; load: number }>;
+        let page = await read();
+        for (let i = 0; i < 50 && page.firsts.length < 20; i++) page = await new Promise((done) => setTimeout(() => done(read()), 100));
+        return { ...page, frames: win.webContents.mainFrame.framesInSubtree.length };
+      }, [`${site.origin}/frames/20`, inSubframes] as const);
+      await new Promise((done) => setTimeout(done, 1500));
+      const memoryMb = await app.evaluate(({ app: electronApp }) => {
+        const win = (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow;
+        const pids = new Set(win.webContents.mainFrame.framesInSubtree.map((f) => f.osProcessId));
+        const top = win.webContents.mainFrame.osProcessId;
+        return electronApp.getAppMetrics().filter((m) => pids.has(m.pid)).map((m) => ({ pid: m.pid, top: m.pid === top, kb: m.memory.privateBytes ?? m.memory.workingSetSize }));
+      });
+      await app.evaluate(() => (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow.destroy());
+      const status = (pid: number, key: string) => Number(new RegExp(`^${key}:\\s+(\\d+) kB`, 'm').exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ?? NaN);
+      const mb = memoryMb.reduce((sum, { pid, kb }) => sum + (process.platform === 'linux' ? status(pid, 'RssAnon') + status(pid, 'VmSwap') : kb) / 1024, 0);
+      const topMb = memoryMb.filter((m) => m.top).reduce((sum, { pid, kb }) => sum + (process.platform === 'linux' ? status(pid, 'RssAnon') + status(pid, 'VmSwap') : kb) / 1024, 0);
+      return { loadMs: r.load, firstScriptMs: median(r.firsts), memoryMb: mb, topMb };
+    };
+    const runs: Record<string, { loadMs: number; firstScriptMs: number; memoryMb: number; topMb: number }[]> = {};
+    const names = Object.keys(variants);
+    for (let pass = -1; pass < 6; pass++) {
+      for (const name of pass % 2 ? names : [...names].reverse()) {
+        const v = variants[name]!;
+        await use(v ?? info.map((p) => p.id));
+        const one = await load(v !== null);
+        if (pass >= 0) (runs[name] ??= []).push(one);
+      }
+    }
+    await use(info.map((p) => p.id));
+    const out: Record<string, unknown> = {};
+    for (const name of names) {
+      const xs = runs[name]!;
+      out[name] = { load: round(median(xs.map((x) => x.loadMs))), first: round(median(xs.map((x) => x.firstScriptMs))), mb: round(median(xs.map((x) => x.memoryMb))) };
+      console.log(`[spike] raw ${name} top=${xs.map((x) => round((x as unknown as { topMb: number }).topMb)).join(',')} mb=${xs.map((x) => round(x.memoryMb)).join(',')} load=${xs.map((x) => round(x.loadMs)).join(',')}`);
+    }
+    console.log('[spike] medians', JSON.stringify(out));
+    console.log('[spike] seen', JSON.stringify(await app.evaluate(() => { const s = (globalThis as unknown as { spikeSeen: unknown[][] }).spikeSeen; const u = new Map<string, number>(); for (const a of s) { const k = JSON.stringify([a[0], a[1], String(a[2]).replace(/:\\d+/, '')]); u.set(k, (u.get(k) ?? 0) + 1); } return [...u]; })));
+  } finally {
+    await app.close();
+  }
+});
+
 /* ---------- Peek ---------- */
 
 /** Starts counting a page's frames (requestAnimationFrame); the function returned stops and gives the gaps between them. */
