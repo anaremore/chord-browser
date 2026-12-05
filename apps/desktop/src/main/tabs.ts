@@ -1576,9 +1576,12 @@ export class TabManager {
       noteUserTab(opener, 'popup', url.slice(0, 4096));
       return { action: 'deny' };
     }
-    // A link to another program (#712), with a size or not: no window and no tab, whatever comes of it.
-    // By the page that asks: a floating page's and a popup's are refused, with a size too (Electron would show an empty window).
-    if (from && handedOver(url, from.session)) return from === opener ? this.programLink(opener, url) : { action: 'deny' };
+    // A link to another program (#712), with a size or not: no window and no tab, whatever comes of it. By the page that asks: a
+    // tab's, or a floating page's (Peek's, #904), and whether it's asked about is AppLinks' (`mayProgramLink`: a mini window's is
+    // refused there for now). A popup's, or a frame's that isn't the page's own, is neither, and is refused, with a size too
+    // (Electron would show an empty window).
+    const asker = opener ?? pageOf(this.floating.get(openerNodeId)?.view);
+    if (from && handedOver(url, from.session)) return asker && from === asker ? this.programLink(asker, url) : { action: 'deny' };
     if (!intent && disposition === 'new-window' && features) {
       return {
         action: 'allow',

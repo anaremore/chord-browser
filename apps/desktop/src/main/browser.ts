@@ -2855,6 +2855,11 @@ export class Browser {
     contents.on('input-event', (_event, input) => {
       if (input.type === 'mouseDown') this.paneFocused(nodeId);
     });
+    // Your click or key in its reader view is the tab's, for a link's one ask too: Peek from a link followed there shares it (#904,
+    // Neon's N2). The view has no scripts of its own, so only you follow its links.
+    watchYourHands(contents, (_why, asks) => {
+      if (asks) this.appLinks.pressed(nodeId);
+    });
     // Ctrl + wheel (and pinching) changes the text size, as the zoom keys do.
     contents.on('zoom-changed', (_event, direction) => this.stepReaderSize(direction === 'in' ? 1 : -1));
     contents.once('destroyed', () => this.readerSent.delete(contents.id));
