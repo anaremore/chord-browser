@@ -275,7 +275,9 @@ export function canGive(own: Manifest, asked: Given): boolean {
  * cookies (#732's measurement). A script's site isn't a host permission, though: no cookies API there, nor `insertCSS`, a tab's address or
  * `permissions.contains` (Chromium's, and canReach in permissions.ts).
  */
-const requiredSites = (own: Manifest): SitePattern[] => read(requiredAccess(own).sites);
+const requiredSites = (own: Manifest): SitePattern[] =>
+  // A V3 one's stray pattern among its permissions is an unknown permission to Chromium: shown, but it gives nothing (#855 r3, Opus's N2).
+  read(requiredAccess(own['manifest_version'] === 3 ? { ...own, permissions: strings(own['permissions']).filter((p) => !looksLikePattern(p)) } : own).sites);
 
 /**
  * What of it an update keeps, and what it has already as you give it: what the new version still lists as optional, and doesn't have by its own host
@@ -292,25 +294,37 @@ export function stillGiven(own: Manifest, given: Given): Given {
   };
 }
 
-/**
- * Whether it requires any of these by itself, so it isn't without them once they're taken back. A site its scripts run in too: they read and change its
- * pages all the same (#855 r1, B1).
- */
-export function requiresAny(own: Manifest, what: Given): boolean {
-  const required = requiredSites(own);
-  const names = permissionNames(own['permissions']);
-  return what.sites.some((site) => isWritten(site) && coveredBy(required, parsePattern(site) as SitePattern)) || what.permissions.some((name) => names.includes(name));
-}
-
 export const givenTogether = (a: Given, b: Given): Given => ({ sites: sorted([...a.sites, ...b.sites]), permissions: sorted([...a.permissions, ...b.permissions]) });
 /** Without these, and without what's only a part of one of them. */
 export const givenWithout = (given: Given, less: Given): Given => {
   const gone = sitesOf(less.sites);
   return { sites: given.sites.filter((site) => !coveredBy(gone, parsePattern(site) as SitePattern)), permissions: given.permissions.filter((name) => !less.permissions.includes(name)) };
 };
-/** Whether what's given still gives any of these: a wider site does what's under it, and a site isn't taken back in part. */
-export const givesAny = (given: Given, what: Given): boolean =>
-  what.sites.some((site) => isWritten(site) && coveredBy(sitesOf(given.sites), parsePattern(site) as SitePattern)) || what.permissions.some((name) => given.permissions.includes(name));
+/**
+ * These as Chord writes them, or null with one that isn't a site, which is refused as `canGive` refuses it: `chrome.permissions.remove` passes them as the
+ * extension writes them (`https://a.example/`, `https://A.example/*`), and the same site can't be taken back for one answer and kept for another (#855 r3).
+ */
+export function asWritten(what: Given): Given | null {
+  const sites: string[] = [];
+  for (const site of what.sites) {
+    const p = parsePattern(site);
+    if (p === null || p === 'file') return null;
+    sites.push(writePattern(p));
+  }
+  return { sites: sorted(sites), permissions: sorted(what.permissions) };
+}
+
+/**
+ * Whether, these taken back, it still has any of them: by itself (its host permissions, its permissions, and its scripts' sites, where they read and change
+ * the pages all the same: #855 r1, B1) and by what stays given (a wider site does what's under it: a site isn't taken back in part), the two together, as
+ * `http:` from one and `https:` from the other is all of it (#855 r3). `own` is null when its folder can't be read, so nothing of it loads either.
+ */
+export function keepsAny(own: Manifest | null, given: Given, less: Given): boolean {
+  const left = givenWithout(given, less);
+  const sites = [...(own ? requiredSites(own) : []), ...sitesOf(left.sites)];
+  const names = [...(own ? permissionNames(own['permissions']) : []), ...left.permissions];
+  return less.sites.some((site) => isWritten(site) && coveredBy(sites, parsePattern(site) as SitePattern)) || less.permissions.some((name) => names.includes(name));
+}
 export const isNotGiven = (given: Given): boolean => given.sites.length + given.permissions.length === 0;
 
 /* ---------- What you agreed to, and an update that waits ---------- */

@@ -20,7 +20,7 @@ import {
   type State,
   type WindowId,
 } from '@chord/core';
-import { agreedNow, agreedTo, canGive, givenTogether, givenWithout, givesAny, heldUpdate, isNotGiven, NONE, NOT_GIVEN, ownManifest, requiredAccess, requiresAny, stillGiven, waiting as waitingUpdate, type ExtensionAccess, type Given } from '@chord/core/extension-access';
+import { agreedNow, agreedTo, asWritten, canGive, givenTogether, givenWithout, heldUpdate, isNotGiven, keepsAny, NONE, NOT_GIVEN, ownManifest, requiredAccess, stillGiven, waiting as waitingUpdate, type ExtensionAccess, type Given } from '@chord/core/extension-access';
 import type { ExtensionAction, ExtensionInfo, ExtensionsBarState, InstallResult, Rect, Toast } from '@chord/ipc';
 import { BaseWindow, BrowserWindow, Menu, nativeImage, type ContextMenuParams, type MenuItemConstructorOptions, type Session, type WebContents } from 'electron';
 import { existsSync } from 'node:fs';
@@ -992,29 +992,32 @@ export class Extensions {
    * It hasn't got it any more by the answer, unless it's loading itself again just then: that can come in with it, and is then loaded once more.
    * False: that couldn't be written down yet, and a Chord killed now would start with it again. Or it isn't installed, and Undo brings it back as it was.
    * Or the version that's in by its turn requires some of it: an update can have come meanwhile. Or a wider one you gave it still gives some of it (every site,
-   * over one site): a site isn't taken back in part. The rest goes all the same.
+   * over one site): a site isn't taken back in part. The rest goes all the same. Or one of them isn't a site (#855 r3).
    */
-  takeBack(profileId: string, id: string, less: Given): Promise<boolean> {
+  takeBack(profileId: string, id: string, asked: Given): Promise<boolean> {
     const key = extensionKey(profileId, id);
+    // As Chord writes them, or a no for one that isn't a site, as give says (#855 r3).
+    const less = asWritten(asked);
     return this.givenTurn(key, async () => {
       const e = this.deps.state().extensions[key];
-      if (!e) return false;
-      let required = false;
+      if (!e || !less) return false;
+      let own: Record<string, unknown> | null = null;
       try {
-        required = requiresAny(readManifest(e.path, e.source === 'store'), less);
+        // A folder of yours as it's written: a key Chord writes in a store one is its own there (#855 r1, Fable's N5).
+        own = readManifest(e.path, e.source === 'store');
       } catch {
         // Its folder can't be read, so nothing of it loads either.
       }
       const given = e.access?.given ?? NOT_GIVEN;
-      // Under a wider one that stays, it still has it (#855 r1, Fable's N1).
-      const kept = givesAny(givenWithout(given, less), less);
+      // What it requires and what stays given, together (#855 r3).
+      const keeps = keepsAny(own, given, less);
       // Not in its record by now, and maybe on the disk still: taken back before, when that couldn't be written down.
-      if (isNotGiven(givenBut(given, givenWithout(given, less)))) return (await this.deps.saved()) && !required && !kept;
+      if (isNotGiven(givenBut(given, givenWithout(given, less)))) return (await this.deps.saved()) && !keeps;
       this.recordGiven(key, (now) => givenWithout(now, less));
       const saved = await this.deps.saved();
       const host = this.host(profileId, false);
       if (host) await this.loadAgain(host, key, 'with less given');
-      return saved && !required && !kept;
+      return saved && !keeps;
     });
   }
 

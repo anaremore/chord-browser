@@ -1,6 +1,6 @@
 /** What you gave an extension while using it (#732, S24's D and F): in its manifest and out again, what can be given, and what an update keeps. */
 import { describe, expect, it } from 'vitest';
-import { agreedNow, agreedTo, canGive, givenIn, givenTogether, givenWithout, heldLines, heldUpdate, isNews, isNotGiven, moreThan, NONE, NOT_GIVEN, ownManifest, requiredAccess, requiresAny, savedAgreement, stillGiven, toldOf, withGiven, type Given } from '../src/extension-access';
+import { agreedNow, agreedTo, canGive, givenIn, givenTogether, givenWithout, heldLines, heldUpdate, isNews, isNotGiven, moreThan, NONE, NOT_GIVEN, ownManifest, requiredAccess, asWritten, keepsAny, savedAgreement, stillGiven, toldOf, withGiven, type Given } from '../src/extension-access';
 
 const OWN = {
   manifest_version: 3,
@@ -99,8 +99,30 @@ describe('an update', () => {
 
   it('one whose scripts run in a site you gave it requires that site: taking it back is a no, as for its host permissions (#855 r1, B1)', () => {
     const script = { ...OWN, content_scripts: [{ matches: ['https://a.example/app/*'], js: ['c.js'] }] };
-    expect([requiresAny(script, SITE), requiresAny(OWN, SITE), requiresAny(script, gives(['https://b.example/*']))]).toEqual([true, false, false]);
-    expect(requiresAny({ ...OWN, host_permissions: ['https://*.a.example/*'] }, SITE)).toBe(true);
+    expect([keepsAny(script, SITE, SITE), keepsAny(OWN, SITE, SITE), keepsAny(script, NOT_GIVEN, gives(['https://b.example/*']))]).toEqual([true, false, false]);
+    expect(keepsAny({ ...OWN, host_permissions: ['https://*.a.example/*'] }, SITE, SITE)).toBe(true);
+    // Its folder can't be read: only what stays given.
+    expect([keepsAny(null, SITE, SITE), keepsAny(null, gives(['https://*/*']), SITE)]).toEqual([false, true]);
+  });
+
+  it.each<[string, Record<string, unknown>, Given, Given, boolean]>([
+    // What it has by itself and what stays given, together (#855 r3, Fable's N2).
+    ['its http: and a wider https: you gave', { ...OWN, host_permissions: ['http://b.example/*'] }, gives(['*://b.example/*', 'https://*/*']), gives(['*://b.example/*']), true],
+    ['its http: alone', { ...OWN, host_permissions: ['http://b.example/*'] }, gives(['*://b.example/*']), gives(['*://b.example/*']), false],
+    ['a permission it lists', OWN, NOT_GIVEN, gives([], ['storage']), true],
+    ['a permission still given', OWN, gives([], ['tabs']), gives([], ['alarms']), false],
+    // A V3 site among its permissions gives nothing in Chromium: taken back, it hasn't got it (#855 r3, Opus's N2).
+    ['a V3 stray pattern among its permissions', { ...OWN, permissions: ['storage', 'https://a.example/*'] }, SITE, SITE, false],
+    ['…which a V2 one has', { ...OWN, manifest_version: 2, permissions: ['storage', 'https://a.example/*'] }, SITE, SITE, true],
+  ])('taken back, it keeps some of it: %s', (_what, own, given, less, keeps) => {
+    expect(keepsAny(own, given, less)).toBe(keeps);
+  });
+
+  it('what’s taken back, as Chord writes it, or nothing for one that isn’t a site (#855 r3, Fable’s S1)', () => {
+    expect(asWritten(gives(['https://a.example/', 'https://A.example/*', 'https://a.example/x/*', '<all_urls>'], ['tabs', 'alarms']))).toEqual(
+      gives(['*://*/*', 'https://a.example/*'], ['alarms', 'tabs']),
+    );
+    for (const site of ['a.example', 'https://a.example', 'ftp://a.example/*', 'file:///*']) expect(asWritten(gives([site]))).toBeNull();
   });
 
   const asks = (...host_permissions: string[]) => requiredAccess({ host_permissions, permissions: ['tabs'] });

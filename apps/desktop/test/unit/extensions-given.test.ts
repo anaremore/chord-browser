@@ -354,6 +354,18 @@ describe('giving', () => {
     expect([await t.extensions.give('default', ID, AB), t.log]).toEqual([true, []]);
   });
 
+  it('…and its scripts run in the site: that’s no host permission, so it’s loaded again with it (#855 r3, Fable’s N3)', async () => {
+    const file = { ...OWN, content_scripts: [{ matches: ['https://a.example/*'], js: ['c.js'] }] };
+    const t = await chord({ given: A, file, launch: false });
+    t.state.extensions[KEY] = { ...t.record()!, access: { ...agreedTo(requiredAccess(file)), given: A } };
+    mkdirSync(join(t.path, 'manifest.json.chord-next', 'x'), { recursive: true });
+    await t.extensions.start();
+    t.extensions.stop();
+    expect(t.has()).toEqual(OWN_HAS);
+    rmSync(join(t.path, 'manifest.json.chord-next'), { recursive: true });
+    expect([await t.extensions.give('default', ID, A), t.has()]).toEqual([true, [...OWN_HAS, 'https://a.example/*']]);
+  });
+
   it('removed as its new manifest is put in place: it isn’t loaded any more (Neon’s S4)', async () => {
     const t = await chord();
     const { extensions } = t;
@@ -575,6 +587,38 @@ describe('as Chord starts, its folder is as its record says', () => {
     const requires = (e: InstalledExtension) => (t.extensions as unknown as { requires(e: InstalledExtension): { sites: string[] } }).requires(e).sites;
     expect(requires({ ...t.record()!, source: 'unpacked', updatedAt: 2 })).toEqual(['https://a.example/*', 'https://have.example/*']);
     expect(requires(t.record()!)).toEqual(['https://have.example/*']);
+  });
+
+  it('a folder of yours that lists the site itself: taking it back is a no, whatever key is in it (#855 r3, N1)', async () => {
+    const t = await chord({ launch: false });
+    writeFileSync(join(t.path, 'manifest.json'), JSON.stringify({ ...OWN, host_permissions: ['https://have.example/*', 'https://a.example/*'], chord_given: { host_permissions: ['https://a.example/*'] } }));
+    t.state.extensions = { [KEY]: { ...t.record()!, source: 'unpacked' } };
+    expect(await t.extensions.takeBack('default', ID, A)).toBe(false);
+  });
+
+  it.each(['https://a.example/', 'https://a.example/x/*', 'https://A.example/*'])(
+    'as the extension writes it (%s), with its scripts in the site: a no, and what you gave goes (#855 r3, Fable’s S1)',
+    async (site) => {
+      const t = await chord({ file: { ...OWN, content_scripts: [{ matches: ['https://a.example/*'], js: ['c.js'] }] } });
+      await t.extensions.give('default', ID, A);
+      expect([await t.extensions.takeBack('default', ID, { sites: [site], permissions: [] }), t.record()!.access!.given, t.has()]).toEqual([false, undefined, OWN_HAS]);
+    },
+  );
+
+  it('what it requires, as the extension writes it: a no. One that isn’t a site: a no, and nothing changes (#855 r3, Fable’s S1)', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, A);
+    expect(await t.extensions.takeBack('default', ID, { sites: ['https://have.example/'], permissions: [] })).toBe(false);
+    t.log.length = 0;
+    expect([await t.extensions.takeBack('default', ID, { sites: ['https://a.example/*', 'a.example'], permissions: [] }), t.log, t.record()!.access!.given]).toEqual([false, [], A]);
+  });
+
+  it('its own http: and a wider https: you gave still have the site you take back: a no (#855 r3, Fable’s N2)', async () => {
+    const t = await chord({ file: { ...OWN, host_permissions: ['https://have.example/*', 'http://b.example/*'], optional_host_permissions: ['*://*/*'] } });
+    const B = { sites: ['*://b.example/*'], permissions: [] };
+    expect(await t.extensions.give('default', ID, { sites: ['https://*/*'], permissions: [] })).toBe(true);
+    expect(await t.extensions.give('default', ID, B)).toBe(true);
+    expect([await t.extensions.takeBack('default', ID, B), t.record()!.access!.given]).toEqual([false, { sites: ['https://*/*'], permissions: [] }]);
   });
 
   it('in a folder another profile’s uses too: neither has it', async () => {
