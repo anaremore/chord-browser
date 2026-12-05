@@ -161,6 +161,13 @@ window, whether it's active, loading or playing) is every extension's.
   and `chrome.tabs.executeScript` find a page by its ID, any page in the session. So the extension's world asks main first
   (`tabs.scriptable`), and a page the hook names is refused with the same error as a tab that doesn't exist. The library's
   own `chrome.tabs` calls never had such a page, as it's never added as a tab.
+  Also `chrome.tabs.executeScript` (Manifest V2), `getZoom`, `setZoom`, `getZoomSettings` and `setZoomSettings`, and
+  `chrome.userScripts.execute` where Electron has it: Electron's own, which find a page by its ID too. Main's answer is a
+  plain true or false: a frame has it before the call returns (`crx-scriptable`, a synchronous message), a service worker
+  in a function of its own. No promise the extension's script can reach is waited on, and the built-ins used are taken
+  before its script runs. For a no, Electron's call is still made, with an ID no page has (2147483647), and the ID is put
+  back in its error and `lastError`: its checks, words and callbacks are its own. `scripting` is wrapped wherever Electron
+  gives it.
 - **`src/preload.ts`, `src/frame-gate.ts`** (new, #922): Chord's tabs load the session's frame preloads in every frame, so
   an extension's own frames (in its popup, or in a page) get its APIs and the checks above, as its pages do. Content
   scripts' worlds get the APIs where they did before: a tab's top frame, and every frame of an agent's tab

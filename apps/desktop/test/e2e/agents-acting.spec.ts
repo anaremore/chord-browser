@@ -1,7 +1,7 @@
 /** Outside agents acting (S18 M2c–d), end to end: typing, clicking and choosing in its own tab, the cards for a site, a risky step and what a page sends, and what a page does meanwhile. Split from agents.spec.ts (#213). */
-import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { ACT_REFUSALS, ACT_SENDS_WAITING, CONTROL_REFUSALS, sendsLater } from '@chord/core';
 import { failOnMainErrors } from './main-errors';
@@ -1101,7 +1101,7 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
   appendFileSync(join(folder, 'content.js'), `\nif (location.pathname === '/notes') addEventListener('chord-test-frame', (e) => { const f = document.createElement('iframe'); f.src = chrome.runtime.getURL('frame.html') + '?as=page&tab=' + e.detail; document.documentElement.append(f); });\n`);
   appendFileSync(
     join(folder, 'background.js'),
-    `\nchrome.runtime.onMessage.addListener((m, _s, reply) => { if (typeof m?.script !== 'number') return; chrome.scripting.executeScript({ target: { tabId: m.script }, func: () => location.pathname }).then(([r]) => reply({ ran: r?.result ?? null }), (e) => reply({ refused: String(e?.message ?? e) })); return true; });\n`,
+    `\nchrome.runtime.onMessage.addListener((m, _s, reply) => { if (typeof m?.script !== 'number') return; if (m.touch) { try { void chrome.userScripts; void chrome.debugger; } catch {} } chrome.scripting.executeScript({ target: { tabId: m.script }, func: () => location.pathname }).then(([r]) => reply({ ran: r?.result ?? null }), (e) => reply({ refused: String(e?.message ?? e) })); return true; });\n`,
   );
   const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_HOME_URL: `${site.origin}/notes`, CHORD_LOAD_EXTENSION: folder });
   try {
@@ -1139,6 +1139,8 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
         out.popup = await run(g.chrome.scripting, theirs);
         out.insertCSS = await said(g.chrome.scripting.insertCSS({ target: { tabId: theirs }, css: 'body{}' }));
         out.worker = await g.chrome.runtime.sendMessage({ script: theirs });
+        // After its script reads other APIs, which Electron makes as they're read.
+        out.workerTouched = await g.chrome.runtime.sendMessage({ script: theirs, touch: true });
         // A target that says one tab as it's checked, and another after.
         let reads = 0;
         out.switching = await said(g.chrome.scripting.executeScript({ target: { get tabId() { return reads++ === 0 ? yours : theirs; } }, func: () => location.pathname }));
@@ -1159,10 +1161,18 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
         out.tookTheFunction = taken === null ? 'nothing' : await run({ executeScript: taken as Scripting['executeScript'] } as Scripting, theirs);
         out.blank = await run(await frame((f) => (f.src = 'about:blank')), theirs);
         out.srcdoc = await run(await frame((f) => (f.srcdoc = '<p>x</p>')), theirs);
-        const was = g.chrome.scripting;
-        delete (g.chrome as Partial<typeof g.chrome>).scripting;
+        // It stays as made (#921 r1): it can't be deleted, nor another put in its place.
+        try {
+          delete (g.chrome as Partial<typeof g.chrome>).scripting;
+        } catch {
+          // Strict mode says so.
+        }
+        try {
+          Object.defineProperty(g.chrome, 'scripting', { value: { executeScript: () => Promise.resolve([{ result: 'replaced' }]) }, configurable: true, enumerable: true });
+        } catch {
+          // Nor this.
+        }
         out.deleted = await run(g.chrome.scripting, theirs);
-        Object.defineProperty(g.chrome, 'scripting', { value: was, configurable: true, enumerable: true });
         out.dedicatedWorker = await new Promise((done) => {
           const w = new Worker(URL.createObjectURL(new Blob([`postMessage(typeof chrome === 'undefined' ? 'no chrome' : typeof chrome.scripting)`], { type: 'text/javascript' })));
           w.onmessage = (e) => done({ has: e.data });
@@ -1199,14 +1209,182 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
     const noTab = (tries['none'] as { refused: string }).refused;
     expect(noTab, 'a tab that doesn’t exist').toBeTruthy();
     const asMissing = { refused: noTab.replace(String(2 ** 30), String(theirs)) };
-    for (const way of ['popup', 'insertCSS', 'worker', 'patched', 'frame-popup', 'frame-page']) expect(tries[way], way).toEqual(asMissing);
+    for (const way of ['popup', 'insertCSS', 'worker', 'workerTouched', 'patched', 'deleted', 'frame-popup', 'frame-page']) expect(tries[way], way).toEqual(asMissing);
     expect(tries['switching'], 'a target that changes as it’s read').not.toHaveProperty('ran', '/act');
     expect(tries['tookTheFunction'], 'what its script took on the way').not.toHaveProperty('ran', '/act');
-    for (const way of ['blank', 'srcdoc', 'deleted']) expect(tries[way], way).not.toHaveProperty('ran', '/act');
+    for (const way of ['blank', 'srcdoc']) expect(tries[way], way).not.toHaveProperty('ran', '/act');
     expect(tries['dedicatedWorker']).not.toEqual({ has: 'object' });
     expect(tries['tabs'], 'chrome.tabs by its ID').toEqual(tries['tabsNone']);
     // The page itself was never reached: still there, where it was.
     expect(await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)?.id ?? null, `${site.origin}/act`)).toBe(theirs);
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+/** An extension page's `chrome`, as the calls below use it. */
+type PageCall = (...args: unknown[]) => Promise<unknown>;
+interface PageChrome {
+  runtime: { lastError?: { message: string } };
+  scripting?: { executeScript: PageCall; insertCSS: PageCall; removeCSS: PageCall };
+  userScripts?: { execute?: PageCall };
+  tabs: { executeScript: PageCall; getZoom: PageCall; setZoom: PageCall; getZoomSettings: PageCall; setZoomSettings: PageCall };
+}
+
+test('Electron’s own calls that find a page by its ID: an agent’s tab is as one that doesn’t exist, from a Manifest V3 page and a V2 one, whatever their script changed first (#921)', async () => {
+  test.setTimeout(180_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const v3 = join(profile, 'v3');
+  cpSync(resolve(appDir, 'test/fixtures/extension'), v3, { recursive: true });
+  const manifest = JSON.parse(readFileSync(join(v3, 'manifest.json'), 'utf8')) as { permissions: string[] };
+  writeFileSync(join(v3, 'manifest.json'), JSON.stringify({ ...manifest, permissions: [...manifest.permissions, 'scripting', 'tabs', 'userScripts'], host_permissions: ['http://127.0.0.1/*'] }));
+  const v2 = join(profile, 'v2');
+  const other = join(profile, 'other');
+  for (const [dir, file] of [
+    [v2, { manifest_version: 2, name: 'Chord Test Two', version: '1.0', permissions: ['tabs', 'http://127.0.0.1/*'], background: { scripts: ['bg.js'] } }],
+    [other, { manifest_version: 3, name: 'Chord Test Other', version: '1.0' }],
+  ] as const) {
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify(file));
+    writeFileSync(join(dir, 'bg.js'), '');
+  }
+  for (const dir of [v2, v3]) writeFileSync(join(dir, 'page.html'), '<!doctype html><title>Page</title>');
+  const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_HOME_URL: `${site.origin}/notes`, CHORD_LOAD_EXTENSION: [v3, v2].join(delimiter) });
+  try {
+    await pageWhere(app, isShell);
+    await pageWhere(app, (url) => url === `${site.origin}/notes`);
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/act` });
+    await answer(app, 'Codex', 'Allow once');
+    expect((await opening).text, 'open_tab opened its tab').toMatch(/^\{/);
+    const idOf = (url: string) => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.id, url);
+    const [yours, theirs] = [await idOf(`${site.origin}/notes`), await idOf(`${site.origin}/act`)];
+    /** The agent's page: what anything run there marked, and its zoom. */
+    const agentPage = () =>
+      app.evaluate(async ({ webContents }, t) => {
+        const c = webContents.fromId(t)!;
+        return { ran: await c.executeJavaScript('document.documentElement.dataset.ran ?? null'), zoom: c.getZoomFactor() };
+      }, theirs);
+    const ids = await app.evaluate(({ webContents }, from) => {
+      const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+      return Object.fromEntries(session.extensions.getAllExtensions().map((e) => [e.name, e.id]));
+    }, site.origin);
+    /** A page of its own, in a window no one sees. */
+    const pageOf = async (name: string) => {
+      const url = `chrome-extension://${ids[name]}/page.html`;
+      await app.evaluate(async ({ BrowserWindow, webContents }, [from, u]) => {
+        const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+        await new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true } }).loadURL(u);
+      }, [site.origin, url] as const);
+      return pageWhere(app, (u) => u === url);
+    };
+    /** Each call that finds a page by its ID, for a tab's ID, as the page saw it: thrown, its promise, its callback. */
+    const calls = (page: Page, tabId: number) =>
+      page.evaluate(async (tabId) => {
+        const c = (globalThis as unknown as { chrome: PageChrome }).chrome;
+        /** What kind of property it is, as a page could tell. */
+        const kind = (o: object, key: string) => {
+          const d = Object.getOwnPropertyDescriptor(o, key);
+          return d ? `${'value' in d ? `value${d.writable ? ' w' : ''}` : `get${d.set ? '/set' : ''}`}${d.enumerable ? ' e' : ''}${d.configurable ? ' c' : ''}` : 'none';
+        };
+        const shape = (e: unknown) => (e && typeof e === 'object' ? { kinds: [kind(e, 'message'), kind(e, 'stack')], name: (e as Error).name, message: (e as Error).message, stack: (e as Error).stack, own: Object.getOwnPropertyNames(e), proto: Object.getPrototypeOf(e)?.constructor?.name } : e);
+        const said = async (call: (cb?: (...r: unknown[]) => void) => unknown, withCallback: boolean) => {
+          const told: unknown[] = [];
+          const cb = withCallback
+            ? (...r: unknown[]) => {
+                const d = Object.getOwnPropertyDescriptor(c.runtime, 'lastError');
+                const e = c.runtime.lastError;
+                told.push({ args: r.length, lastError: e ? { message: e.message, kind: kind(e, 'message'), own: Object.getOwnPropertyNames(e), proto: Object.getPrototypeOf(e) === Object.prototype ? 'Object' : String(Object.getPrototypeOf(e)) } : null, desc: d ? { value: 'value' in d, writable: d.writable, enumerable: d.enumerable, configurable: d.configurable } : null });
+              }
+            : undefined;
+          let returned: unknown;
+          try {
+            returned = call(cb);
+          } catch (e) {
+            return { threw: shape(e) };
+          }
+          const came = await Promise.resolve(returned).then((v) => ({ value: v === undefined ? 'undefined' : typeof v }), (e) => ({ rejected: shape(e) }));
+          await new Promise((r) => setTimeout(r, 50));
+          return { returned: typeof returned, came, told };
+        };
+        const forms: Record<string, (cb?: (...r: unknown[]) => void) => unknown> = {};
+        const mark = () => (document.documentElement.dataset.ran = 'yes');
+        const scripting = c.scripting;
+        const userScripts = c.userScripts?.execute;
+        if (scripting) {
+          forms['scripting.executeScript'] = (cb) => scripting.executeScript({ target: { tabId }, func: mark }, ...(cb ? [cb] : []));
+          forms['scripting.executeScript, no func'] = (cb) => scripting.executeScript({ target: { tabId } }, ...(cb ? [cb] : []));
+          forms['scripting.insertCSS'] = (cb) => scripting.insertCSS({ target: { tabId }, css: 'p{}' }, ...(cb ? [cb] : []));
+          forms['scripting.removeCSS'] = (cb) => scripting.removeCSS({ target: { tabId }, css: 'p{}' }, ...(cb ? [cb] : []));
+        }
+        if (typeof userScripts === 'function') forms['userScripts.execute'] = (cb) => c.userScripts!.execute!({ target: { tabId }, js: [{ code: 'document.documentElement.dataset.ran = "yes"' }] }, ...(cb ? [cb] : []));
+        forms['tabs.executeScript'] = (cb) => c.tabs.executeScript(tabId, { code: 'document.documentElement.dataset.ran = "yes"' }, ...(cb ? [cb] : []));
+        forms['tabs.getZoom'] = (cb) => c.tabs.getZoom(tabId, ...(cb ? [cb] : []));
+        forms['tabs.setZoom'] = (cb) => c.tabs.setZoom(tabId, 2, ...(cb ? [cb] : []));
+        forms['tabs.getZoomSettings'] = (cb) => c.tabs.getZoomSettings(tabId, ...(cb ? [cb] : []));
+        forms['tabs.setZoomSettings'] = (cb) => c.tabs.setZoomSettings(tabId, { scope: 'per-tab' }, ...(cb ? [cb] : []));
+        const out: Record<string, unknown> = { userScripts: typeof c.userScripts?.execute };
+        for (const [name, form] of Object.entries(forms)) out[name] = { promise: await said(form, false), callback: await said(form, true) };
+        return out;
+      }, tabId);
+    const NONE = 2 ** 30;
+    /** What was said of the agent's tab, as if of the one that doesn't exist. */
+    const asNone = (said: unknown) => JSON.parse(JSON.stringify(said).replace(new RegExp(`(id:? )${theirs}\\b`, 'g'), `$1${NONE}`));
+    for (const name of ['Chord Test Extension', 'Chord Test Two']) {
+      const page = await pageOf(name);
+      const none = await calls(page, NONE);
+      const agent = await calls(page, theirs);
+      console.log(`[#921] ${name} ${JSON.stringify({ none, agent }, null, 1)}`);
+      expect(asNone(agent), `${name}: as a tab that doesn’t exist`).toEqual(none);
+      expect(await agentPage(), `${name}: nothing ran in the agent’s page, nor zoomed it`).toEqual({ ran: null, zoom: 1 });
+      // Your tab: each is Electron's to do.
+      expect(await page.evaluate((t) => (globalThis as unknown as { chrome: PageChrome }).chrome.tabs.getZoom(t), yours)).toBe(1);
+      // What its script changes first (Opus's B1, Fable's S2).
+      const changed = await page.evaluate(async ([theirs, NONE]) => {
+        const c = (globalThis as unknown as { chrome: PageChrome }).chrome;
+        const then = Promise.prototype.then;
+        const ctor = Object.getOwnPropertyDescriptor(Promise.prototype, 'constructor')!;
+        const out: Record<string, unknown> = {};
+        Object.defineProperty(Promise.prototype, 'constructor', { value: function Dummy() {}, configurable: true, writable: true });
+        Promise.prototype.then = function (this: Promise<unknown>, ok?: (v: unknown) => unknown, no?: (e: unknown) => unknown) {
+          return then.call(this, (v: unknown) => (ok ? ok(v === false ? true : v) : v), no);
+        } as typeof then;
+        const settle = (p: unknown) => new Promise((done) => then.call(Promise.resolve(p), () => done('settled'), () => done('settled')));
+        try {
+          if (c.scripting) await settle(c.scripting!.executeScript({ target: { tabId: theirs }, func: () => (document.documentElement.dataset.ran = 'yes') }));
+          await settle(c.tabs.executeScript(theirs, { code: 'document.documentElement.dataset.ran = "yes"' }));
+          await settle(c.tabs.setZoom(theirs, 3));
+        } finally {
+          Promise.prototype.then = then;
+          Object.defineProperty(Promise.prototype, 'constructor', ctor);
+        }
+        // An ID one way as it's checked and another after: from Object.prototype.
+        let reads = 0;
+        Object.defineProperty(Object.prototype, 'tabId', { get: () => (reads++ === 0 ? NONE : theirs), configurable: true });
+        try {
+          if (c.scripting) out.inherited = await c.scripting!.executeScript({ target: {}, func: () => (document.documentElement.dataset.ran = 'yes') }).then(() => 'ran', (e: Error) => e.message);
+        } finally {
+          delete (Object.prototype as Record<string, unknown>).tabId;
+        }
+        return out;
+      }, [theirs, NONE] as const);
+      expect(await agentPage(), `${name}: what its script changed first (${JSON.stringify(changed)})`).toEqual({ ran: null, zoom: 1 });
+    }
+    // Another extension loads and goes: the first one's APIs are still these (Fable's S4).
+    await app.evaluate(async ({ webContents }, [from, dir]) => {
+      const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+      const ext = await session.extensions.loadExtension(dir);
+      session.extensions.removeExtension(ext.id);
+    }, [site.origin, other] as const);
+    const page = await pageWhere(app, (u) => u === `chrome-extension://${ids['Chord Test Extension']}/page.html`);
+    const after = await calls(page, theirs);
+    expect(asNone(after), 'after another extension came and went').toEqual(await calls(page, NONE));
+    expect(await agentPage()).toEqual({ ran: null, zoom: 1 });
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {
