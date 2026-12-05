@@ -107,6 +107,11 @@ export async function systemPointer(app: ElectronApplication): Promise<SystemPoi
     move: async (x, y) => void xdo('mousemove', Math.round(origin.x + x), Math.round(origin.y + y)),
     down: async () => void xdo('mousedown', 1),
     up: async () => void xdo('mouseup', 1),
-    close: () => {},
+    // Left in the screen's far corner: a pointer that rests where it was is over the next test's window, and a view that comes
+    // or changes under it hears it (a drag in Peek, done with Playwright's mouse, ended at once).
+    close: () => {
+      const [width, height] = execFileSync('xdotool', ['getdisplaygeometry']).toString().trim().split(/\s+/).map(Number);
+      xdo('mousemove', width! - 1, height! - 1);
+    },
   };
 }
