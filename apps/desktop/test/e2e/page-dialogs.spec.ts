@@ -370,6 +370,24 @@ test('an extension’s page in a tab: named as an extension, never as a site its
   }
 });
 
+test('a click on the dimmed part leaves the keyboard in the card: Esc still answers, and a message with no words takes no room', async () => {
+  const { app, page } = await open('/');
+  try {
+    for (const message of ['Delete it?', '']) {
+      const question = ask(page, 'confirm', message);
+      const card = await cardSaying(app, message || '127.0.0.1');
+      expect(await card.evaluate(() => document.querySelector<HTMLElement>('[role=alertdialog] p[dir=auto]')!.getClientRects().length)).toBe(message ? 1 : 0);
+      const size = await card.evaluate(() => [innerWidth, innerHeight] as const);
+      await card.mouse.click(20, size[1] - 20);
+      expect(await card.evaluate(() => document.activeElement?.closest('[role=alertdialog]') !== null && document.activeElement !== document.body)).toBe(true);
+      await card.keyboard.press('Escape');
+      expect(await question.heard).toBe(false);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test('a page that keeps asking: from its second, the card offers to stop it; stopped, an endless loop is answered unseen and Chord stays quick, until it loads again', async () => {
   const { app, shell, page } = await open('/loop');
   try {

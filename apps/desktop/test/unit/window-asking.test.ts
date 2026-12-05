@@ -122,6 +122,7 @@ const { PageDialogCards, windowCardDeps } = await import('../../src/main/page-di
 const { send } = await import('../../src/main/ipc');
 const { sendAgentInput } = await import('../../src/main/control/input');
 const { ExtensionPopup } = await import('../../src/main/extensions/popup');
+const { pageOf } = await import('../../src/main/view-page');
 
 /** Browser's word that a box asks for the keyboard (`setBoxes`): a new one each time, as ids are never used twice. */
 let boxIds = 0;
@@ -1336,7 +1337,9 @@ describe('an extension’s popup while it loads', () => {
   const box = (s: ReturnType<typeof world>) => (s.w.setPopoverOver(true), s.cardsOfSize(), s.w.setBoxes(newBox()));
   function open(s: ReturnType<typeof world>) {
     const closed = vi.fn();
-    const popup = new ExtensionPopup(s.w, { extensionId: 'x', session: {} as Session, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), onClosed: closed, freeIfStuck: async () => false, wasEnded: () => false, stillStuck: vi.fn() });
+    // Its own card, with what its page asks, as browser.ts reads it (#750).
+    const cardHasKeys = (): boolean => Boolean(pageOf(s.cards.over(popup.view.webContents) ?? undefined)?.isFocused());
+    const popup: InstanceType<typeof ExtensionPopup> = new ExtensionPopup(s.w, { extensionId: 'x', session: {} as Session, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), made: vi.fn(), cardHasKeys, onClosed: closed, freeIfStuck: async () => false, wasEnded: () => false, stillStuck: vi.fn() });
     const view = popup.view as unknown as SimView;
     const says = () => view.page.emit('console-message', { level: 'debug', frame: undefined, message: 'chord-popup-size:300x200' });
     return { popup, view, closed, says };

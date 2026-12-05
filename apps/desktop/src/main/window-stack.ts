@@ -19,6 +19,8 @@ export interface Shown<V> {
   overlay: V;
   /** An extension's popup. */
   popup: V | null;
+  /** The card over an extension's popup, with what its page asks (#750): just above it. */
+  popupCard?: V | null;
   /** Peek, while it's on screen: its page once that's in its card. */
   peek: { page: V | null } | null;
   /** The page filling the screen. */
@@ -58,7 +60,8 @@ export function stackOrder<V>(s: Shown<V>): V[] {
       ? // A page filling the screen is above Chord's views; only the command bar goes over it.
         [...bottom, ...small, ...withCard(s.full), ...front, s.overlay]
       : [...bottom, ...around(small), s.overlay];
-  return order.filter((v): v is V => Boolean(v));
+  const popupCard = s.popup ? (s.popupCard ?? null) : null;
+  return order.flatMap((v) => (v && v === s.popup && popupCard ? [v, popupCard] : [v])).filter((v): v is V => Boolean(v));
 }
 
 /** What a view's parent has to offer. */

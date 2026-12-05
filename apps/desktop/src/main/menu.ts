@@ -9,7 +9,7 @@
  * catches them in `before-input-event` and stops them there.
  */
 import { keysFor, shortcutById, SHORTCUTS, type ActionId, type Platform } from '@chord/core';
-import { Menu, shell, type MenuItemConstructorOptions } from 'electron';
+import { Menu, shell, type BaseWindow, type MenuItemConstructorOptions } from 'electron';
 import { platform } from './platform';
 import { shortcutOverrides } from './shortcut-overrides';
 
@@ -50,12 +50,12 @@ const NOT_BUILT: ReadonlySet<ActionId> = new Set(['nav.stop', 'page.save', 'app.
 export const OPTIONS_MENU_WIDTH = 230;
 
 /** `presenting`: presenting mode is on, so its item is checked (the menu is built again when it changes). */
-export function buildAppMenu(run: (action: ActionId) => void, presenting = false): Menu {
+export function buildAppMenu(run: (action: ActionId, window?: BaseWindow) => void, presenting = false): Menu {
   const used: ActionId[] = [];
   const item = (label: string, action: ActionId): MenuItemConstructorOptions => {
     used.push(action);
     const accelerator = acceleratorFor(action);
-    return { label, ...(accelerator ? { accelerator } : {}), click: () => run(action) };
+    return { label, ...(accelerator ? { accelerator } : {}), click: (_item, window) => run(action, window) };
   };
   const presentingItem = (label: string): MenuItemConstructorOptions => ({ ...item(label, 'view.presenting'), type: 'checkbox', checked: presenting });
   /** Secondary keys (⌘← for Back, F5 for Reload…) work too, from items nobody sees. */
@@ -63,7 +63,7 @@ export function buildAppMenu(run: (action: ActionId) => void, presenting = false
     used.flatMap((action) =>
       acceleratorsFor(action)
         .slice(1)
-        .map((accelerator) => ({ label: action, accelerator, visible: false, click: () => run(action) })),
+        .map((accelerator): MenuItemConstructorOptions => ({ label: action, accelerator, visible: false, click: (_item, window) => run(action, window) })),
     );
   /**
    * Page-first actions with keys but no item of their own (Show or hide the assistant,
@@ -72,7 +72,7 @@ export function buildAppMenu(run: (action: ActionId) => void, presenting = false
    */
   const unlisted = (): MenuItemConstructorOptions[] =>
     SHORTCUTS.filter((sc) => sc.kind === 'page-first' && !used.includes(sc.id) && !NOT_BUILT.has(sc.id)).flatMap((sc) =>
-      acceleratorsFor(sc.id).map((accelerator) => ({ label: sc.id, accelerator, visible: false, click: () => run(sc.id) })),
+      acceleratorsFor(sc.id).map((accelerator): MenuItemConstructorOptions => ({ label: sc.id, accelerator, visible: false, click: (_item, window) => run(sc.id, window) })),
     );
   const help: MenuItemConstructorOptions = { label: 'Report an issue…', click: () => void shell.openExternal(ISSUES_URL) };
 

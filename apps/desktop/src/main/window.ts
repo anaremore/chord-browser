@@ -16,11 +16,12 @@ import { AGENT_BAR_HEIGHT, clampPeekCard, DEFAULT_DEVTOOLS, devtoolsLayout, devt
 import type { OverlayOpenEvent, PeekState, PopoverCover as Cover, Rect, Role, Toast } from '@chord/ipc';
 import type { DockWindow } from './player/dock';
 import { frameRadius, radius, size, space, springCurve, springs } from '@chord/tokens';
-import { BaseWindow, MessageChannelMain, WebContentsView, nativeTheme, screen, type Menu, type MessagePortMain, type Session, type WebContents, type View } from 'electron';
+import { MessageChannelMain, type BaseWindow, WebContentsView, nativeTheme, screen, type Menu, type MessagePortMain, type Session, type WebContents, type View } from 'electron';
 import { FrameSnapshots, offscreen } from './frame-snapshot';
 import { registerCaller, send } from './ipc';
 import { epochNow, markLaunch } from './perf';
 import { atLeastTall, browserMinSize, keptInside } from './bounds';
+import { ownWindow } from './own-window';
 import { applyMaterial, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale, windowChromeOptions } from './platform';
 import { lockToOrigins } from './security';
 import { originOf } from './urls';
@@ -382,7 +383,7 @@ export class AppWindow extends WindowKeyboard {
     const min = browserMinSize(uiScale(), area);
     // A size saved at a smaller interface size grows to this one's smallest.
     const saved = bounds && atLeastTall(bounds, min.height, area);
-    this.window = new BaseWindow({
+    this.window = ownWindow({
       ...(saved ? { x: saved.x, y: saved.y, width: saved.width, height: saved.height } : { width: 1280, height: 820 }),
       minWidth: min.width,
       minHeight: min.height,
@@ -1747,13 +1748,17 @@ export class AppWindow extends WindowKeyboard {
       const card = contents ? this.cardOver?.(contents) : null;
       return card && pageOf(card) ? [{ page, card, corners: page === peek ? radius.lg : frameRadius[platform] }] : [];
     });
+    // An extension's popup asks too (#750): its card is just over it, its size.
+    const popup = this.floating?.view;
+    const popupCard = popup && pageOf(popup) ? this.cardOver?.(popup.webContents) : null;
+    const all = popup && popupCard && pageOf(popupCard) ? [...asking, { page: popup, card: popupCard, corners: radius.md }] : asking;
     const was = this.cardsOn;
-    const came = asking.filter((a) => !was.includes(a.card)).map((a) => a.card);
+    const came = all.filter((a) => !was.includes(a.card)).map((a) => a.card);
     const root = this.window.contentView;
-    for (const card of was) if (!asking.some((a) => a.card === card)) takeCardOff(root, card);
-    this.cardsOn = asking.map((a) => a.card);
-    this.restack(asking);
-    for (const { page, card, corners } of asking) {
+    for (const card of was) if (!all.some((a) => a.card === card)) takeCardOff(root, card);
+    this.cardsOn = all.map((a) => a.card);
+    this.restack(asking, all === asking ? null : popupCard!);
+    for (const { page, card, corners } of all) {
       place(card, page.getBounds());
       card.setBorderRadius(corners);
       if (!card.getVisible()) card.setVisible(true);
@@ -1761,11 +1766,11 @@ export class AppWindow extends WindowKeyboard {
     if (this.previewWanted) this.showPreview();
     if (came.length > 0) this.listGivesWay(came);
     this.noteCovered();
-    if (asking.length > 0 || was.length > 0) this.placementChanged();
+    if (all.length > 0 || was.length > 0) this.placementChanged();
   }
 
   /** Every view the window holds, in the order stackOrder gives; only what's out of place moves. */
-  private restack(cards: readonly { page: WebContentsView; card: WebContentsView }[]): void {
+  private restack(cards: readonly { page: WebContentsView; card: WebContentsView }[], popupCard: WebContentsView | null = null): void {
     const root = this.window.contentView;
     const now = root.children;
     const pages: View[] = [...this.panes];
@@ -1785,6 +1790,7 @@ export class AppWindow extends WindowKeyboard {
       preview: this.preview,
       overlay: this.overlay,
       popup: there(this.floating?.view ?? null),
+      popupCard: there(popupCard),
       peek: this.peekOnScreen ? { page: there(this.peekIn) } : null,
       full: there(this.pageFullScreen ? this.tabView : null),
       cards,

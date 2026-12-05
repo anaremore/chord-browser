@@ -35,6 +35,8 @@ export function reservedShortcut(input: Parameters<typeof findShortcut>[0] & { _
  * action doesn't run (its handler declines it) isn't taken: the page gets it, and it's your input there.
  */
 const taken = new WeakSet<object>();
+/** Whether Chord took this key for itself: the page never sees it. Asked on the same event, after the router (below). */
+export const takenByChord = (event: object): boolean => taken.has(event);
 /** #643: the contents with Chord's shortcut router on: watchYourHands must come after it, on the same events. */
 const routed = new WeakSet<object>();
 

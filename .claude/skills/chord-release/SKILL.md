@@ -11,12 +11,12 @@ description: Cut a Chord (anaremore/chord-browser) patch or minor release, from 
 ## 1. Where the release commit goes
 
 - **A minor (A.B.0), or a patch when main has nothing unreleased:** the release commit goes to `main` through a PR.
-- **A patch while main has unreleased work** (0.14.1: main had agents acting, which ships only in the next minor): cut a branch from the last tag, in its own worktree on Z:, and cherry-pick only the fix. Here `vA.B.C` is the last release's tag (`v0.14.0`) and `A.B.x` its branch's version (so 0.14.1 came from v0.14.0 on the branch release/0.14.x):
+- **A patch while main has unreleased work** (0.14.1: main had agents acting, which ships only in the next minor): cut a branch from the last tag, in its own worktree beside your others, and cherry-pick only the fix. Here `vA.B.C` is the last release's tag (`v0.14.0`) and `A.B.x` its branch's version (so 0.14.1 came from v0.14.0 on the branch release/0.14.x):
 
   ```sh
   git fetch origin --tags
-  git worktree add -b release/A.B.x /z/Projects/chord-browser-wt/release-A-B-x vA.B.C
-  cd /z/Projects/chord-browser-wt/release-A-B-x
+  git worktree add -b release/A.B.x ../release-A-B-x vA.B.C   # from one of your worktrees; on the PC they're on Z:, never C:
+  cd ../release-A-B-x
   git cherry-pick -x <fix-sha>          # a conflict: keep the release's side unless the fix needs the line
   ```
 
@@ -30,7 +30,7 @@ newer; then write the notes entry over its placeholder. `node scripts/release-pr
 it's complete; `.github/workflows/release.yml` runs the same check on the tag before it builds anything.
 - `version` in `apps/desktop/package.json`;
 - a `<release>` line at the top of `<releases>` in `flatpak/io.github.anaremore.chord-browser.metainfo.xml`;
-- the entry at the top of `RELEASE_NOTES.md` (append-only; a security release names the Electron and Chromium versions: runbook §9);
+- the entry at the top of `RELEASE_NOTES.md` (append-only; its date is the metainfo's: change both, and `--check` compares them; a security release names the Electron and Chromium versions: runbook §9);
 - for a minor with a major feature: the site's copy and the README's and site's screenshots (`site/README.md`, *With each release*; `node scripts/dev/shots.mjs`). Skip `pnpm --filter @chord/desktop lists` on a security patch.
 
 Typecheck and the unit tests pass locally (AGENTS.md: read the exit codes).
@@ -48,6 +48,7 @@ Not green: fix it, or rerun the failed jobs once to rule out a flake. Never tag 
 ## 4. Tag only
 
 ```sh
+git fetch origin                       # tag by SHA from any worktree: never `git switch main`, which may be checked out elsewhere
 git tag -a vA.B.C -m "Chord A.B.C" <release-commit-sha>
 git push origin vA.B.C                 # the tag alone: never push the branch with it by habit
 ```
@@ -60,7 +61,8 @@ The release run waits on the `release` environment (twice: builds, then the draf
 
 ## 6. Check the draft, then the owner publishes (runbook §7–8)
 
-- Download the draft's files and verify them: `sha256sum -c SHA256SUMS.txt` (at least the Windows installer, from Z:, never C:).
+- Download the draft's files to a folder outside the repository (on the PC, on Z:, never C:) and verify them: `sha256sum -c SHA256SUMS.txt`.
+- The checks by hand need a Windows PC, an Apple silicon Mac and a Linux desktop (runbook §7's table). Say which weren't done, and why, when you ask the owner to publish.
 - The owner installs it over the previous version on Windows, and publishes (the same prerelease flag as the last release unless they say otherwise).
 
 ## 7. After publishing

@@ -48,15 +48,17 @@ class FakeWindow extends EventEmitter {
   setWindowButtonPosition = vi.fn();
 }
 
+/** What has the keyboard. */
+const focus = vi.hoisted(() => ({ window: null as unknown, page: null as unknown }));
 vi.mock('electron', async () => ({
   WebContentsView: (await import('./fake-view')).FakeView,
-  BaseWindow: FakeWindow,
+  webContents: { getFocusedWebContents: () => focus.page },
+  BaseWindow: Object.assign(FakeWindow, { getFocusedWindow: () => focus.window ?? FakeWindow.focused }),
   MessageChannelMain: class {},
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
   screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }), getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }) },
   systemPreferences: {},
   ipcMain: { handle: vi.fn(), on: vi.fn() },
-  webContents: { getFocusedWebContents: () => null },
 }));
 vi.mock('../../src/main/ipc', () => ({ registerCaller: vi.fn(), send: vi.fn() }));
 vi.mock('../../src/main/security', () => ({ lockToOrigins: vi.fn() }));
@@ -517,6 +519,28 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     s.w.showTabs([s.tab as unknown as WebContentsView], 0, null, []);
     expect(s.above(card, s.tab)).toBe(true);
     expect(card.getVisible()).toBe(true);
+  });
+
+  it('an extension’s popup has its own, just above it, and off with it; while it or that has the keyboard, the tab’s card isn’t given it (#750)', () => {
+    const s = asking();
+    focus.window = s.window;
+    const tabs = s.ask(s.tab);
+    const popup = new FakeView();
+    const floating = { view: popup, close: vi.fn() } as never;
+    s.w.showFloating(floating);
+    popup.setBounds({ x: 10, y: 20, width: 340, height: 280 });
+    const card = s.ask(popup);
+    expect([s.views[s.views.indexOf(popup) + 1], card.getBounds(), s.above(tabs, s.tab)]).toEqual([card, popup.getBounds(), true]);
+    for (const has of [popup, card]) {
+      focus.page = has.page;
+      vi.mocked(tabs.page.focus).mockClear();
+      s.w.settleKeys();
+      expect(tabs.page.focus, String(has === card)).not.toHaveBeenCalled();
+    }
+    s.w.releaseFloating(floating);
+    s.w.placeCards();
+    expect([s.views.includes(popup), s.views.includes(card)]).toEqual([false, false]);
+    focus.window = focus.page = null;
   });
 
   it('Peek’s is over Peek’s page, in its card', () => {

@@ -36,6 +36,7 @@ import { writeRulesOnly } from './rules-only';
 import { putsScriptsInPages, ScriptsReady } from './scripts-ready';
 import { unpackInWorker } from './unpack';
 import { isNewerVersion, type WebStore } from './webstore';
+import { live, pageOf } from '../view-page';
 
 /**
  * One extension's update (download, unpack, load, the install step) fails if
@@ -56,7 +57,14 @@ const NEW_TAB_URL = 'about:blank';
 export interface ExtensionsDeps {
   state(): State;
   dispatch(command: Command): void;
+  /** Do this once these commands may be done in this window: a Peek you've used there may ask first (#144), and it rejects if you stay. */
+  onceMayDo<T>(commands: readonly Command[], work: () => T, w: AppWindow): Promise<T>;
   profileSession(profileId: string): Session;
+  /** An extension's popup's page is made, and a window of its own: what they ask is Chord's card over them (#750). */
+  popupMade(contents: WebContents): void;
+  ownWindowMade(window: BrowserWindow): void;
+  /** Whether the card over this page has the keyboard. */
+  cardHasKeys(contents: WebContents): boolean;
   /** What a page's first load waits for in its session (its proxy, its chord's ad-blocking rules; tabs.ts' whenProxied). */
   proxyReady?(session: Session): Promise<void> | null;
   /**
@@ -84,6 +92,10 @@ export interface ExtensionsDeps {
   windows(): Iterable<AppWindow>;
   windowById(windowId: WindowId): AppWindow | undefined;
   lastWindow(): AppWindow | undefined;
+  /** Chord quits: no window opens any more (quit.ts). */
+  quitting?(): boolean;
+  /** An extension's own window was made: Chord's reserved keys reach it, to close it and such (#840). */
+  wireOwnWindow?(contents: WebContents): void;
   /** The Chord window a tab belongs to (showing it, or showing its chord). */
   windowOfNode(nodeId: NodeId): WindowId | undefined;
   nodeFor(contents: WebContents): NodeId | undefined;
@@ -204,7 +216,7 @@ export class Extensions {
   private readonly updating = new Map<string, Promise<boolean>>();
   /** The update check running now: a second caller (the timer, Settings) gets the same one. */
   private updateCheck: Promise<number> | null = null;
-  private readonly popupWindows = new Set<BrowserWindow>();
+  private readonly popupWindows = new Map<BrowserWindow, { profileId: string; url: string }>();
   /** Extensions loading again after Undo, and ones that wouldn't load (by extensionKey). */
   private readonly loading = new Set<string>();
   private readonly unloadable = new Set<string>();
@@ -279,12 +291,19 @@ export class Extensions {
         const w = (named && !named.isPrivate ? named : undefined) || this.deps.lastWindow();
         if (!w) throw new Error('No window to open a tab in');
         const nodeId = uuidv7();
-        const before = this.deps.state();
-        this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: url ?? NEW_TAB_URL, background: !active, id: nodeId });
-        const contents = openedTab(before, this.deps.state(), w.id, nodeId) ? this.deps.ensureTab(nodeId) : undefined;
-        if (!contents) throw new Error('The tab could not be opened');
-        if (contents.session !== this.host(profileId, false)?.session) throw new Error('The tab opened in another profile');
-        return [contents, w.window];
+        const command: Command = { t: 'tab.open', windowId: w.id, url: url ?? NEW_TAB_URL, background: !active, id: nodeId };
+        return this.deps.onceMayDo(
+          [command],
+          () => {
+            const before = this.deps.state();
+            this.deps.dispatch(command);
+            const contents = openedTab(before, this.deps.state(), w.id, nodeId) ? this.deps.ensureTab(nodeId) : undefined;
+            if (!contents) throw new Error('The tab could not be opened');
+            if (contents.session !== this.host(profileId, false)?.session) throw new Error('The tab opened in another profile');
+            return [contents, w.window];
+          },
+          w,
+        );
       },
       selectTab: (contents, base) => {
         const nodeId = this.deps.nodeFor(contents);
@@ -313,12 +332,20 @@ export class Extensions {
       },
       createWindow: async (details) => {
         const urls = (Array.isArray(details.url) ? details.url : details.url ? [details.url] : []).filter((u) => /^(https?|chrome-extension):/i.test(u));
+        if (this.deps.quitting?.()) throw new Error('Chord is quitting');
         if (details.type === 'popup' || details.type === 'panel') return this.openPopupWindow(profileId, urls[0] ?? NEW_TAB_URL, details);
         // Chord opens new windows only from its own UI for now: the pages go to tabs in the last window.
         const w = this.deps.lastWindow();
         if (!w) throw new Error('No window');
-        for (const url of urls) this.deps.dispatch({ t: 'tab.open', windowId: w.id, url });
-        return w.window;
+        const opens = urls.map((url): Command => ({ t: 'tab.open', windowId: w.id, url }));
+        return this.deps.onceMayDo(
+          opens,
+          () => {
+            for (const command of opens) this.deps.dispatch(command);
+            return w.window;
+          },
+          w,
+        );
       },
       closeWindow: (base) => {
         if (base instanceof BrowserWindow && this.popupWindows.has(base)) base.close();
@@ -332,7 +359,7 @@ export class Extensions {
         this.pendingAnchor = null;
         const anchor = pending && pending.extensionId === extensionId && pending.windowId === w.id ? pending.anchor : null;
         this.popups.get(w.id)?.close();
-        const popup = new ExtensionPopup(w, {
+        const popup: ExtensionPopup = new ExtensionPopup(w, {
           extensionId,
           session: tab.session,
           url,
@@ -364,6 +391,8 @@ export class Extensions {
             this.deps.toast(w.id, `${this.deps.state().extensions[key]?.name ?? 'The extension'} isn’t answering. Quit Chord and open it again to use it.`);
           },
           openTab: (link) => this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: link }),
+          made: (contents) => this.deps.popupMade(contents),
+          cardHasKeys: () => this.deps.cardHasKeys(popup.view.webContents),
           onClosed: (reason) => {
             if (this.popups.get(w.id) === popup) this.popups.delete(w.id);
             if (reason === 'blur') this.lastBlurClose = { windowId: w.id, extensionId, at: Date.now() };
@@ -373,6 +402,11 @@ export class Extensions {
       },
       actionsChanged: () => this.sync(),
     };
+  }
+
+  /** Whether this is a window an extension made for a page of its own. */
+  isOwnWindow(window: unknown): boolean {
+    return this.popupWindows.has(window as BrowserWindow);
   }
 
   /** `windows.create({type: 'popup'})`: a password manager's pop-out, say. A small window on the profile's session. */
@@ -385,7 +419,12 @@ export class Extensions {
       webPreferences: { session: this.deps.profileSession(profileId), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
     });
     onlyOwnLoads(win.webContents, { on: () => !win.webContents.isDevToolsOpened() });
-    this.popupWindows.add(win);
+    this.popupWindows.set(win, { profileId, url });
+    // Before what listens for your input there: a key that Chord takes isn't input.
+    this.deps.wireOwnWindow?.(win.webContents);
+    this.deps.ownWindowMade(win);
+    // As Chrome does: there, with the keyboard left where it was. One nobody sees could wait for an answer for ever.
+    if (details.focused === false) win.showInactive();
     win.on('closed', () => this.popupWindows.delete(win));
     win.webContents.setWindowOpenHandler(({ url: link }) => {
       const w = this.deps.lastWindow();
@@ -408,6 +447,25 @@ export class Extensions {
     };
     load();
     return win;
+  }
+
+  /**
+   * An extension is taken out: the windows that show its pages go with it, as in Chrome, and ask nothing (#843). There's
+   * nothing left to save to. One that's on a website by now is that site's, and stays.
+   */
+  private closeWindowsOf(profileId: string, id: string): void {
+    for (const [win, opened] of this.popupWindows) {
+      // (A window or a page may be gone already, or have crashed: what's left of the removal goes on.)
+      const contents = win.isDestroyed() ? null : win.webContents;
+      // (Its first page may still wait for its session.)
+      if (live(contents) && opened.profileId === profileId && (contents.getURL() || opened.url).startsWith(`chrome-extension://${id}/`)) contents.close();
+    }
+  }
+
+  /** The popup whose page this is, and the window it's in. */
+  popupOf(contents: WebContents | undefined): { popup: ExtensionPopup; windowId: WindowId } | null {
+    for (const [windowId, popup] of this.popups) if (contents && pageOf(popup.view) === contents) return { popup, windowId };
+    return null;
   }
 
   /* ---------- Tabs and menus (called by Browser) ---------- */
@@ -1214,6 +1272,7 @@ export class Extensions {
         this.popups.delete(w);
       }
     }
+    this.closeWindowsOf(profileId, id);
     this.host(profileId, false)?.unload(id);
     this.deps.dispatch({ t: 'extension.forget', profileId, id });
     if (record && windowId) this.deps.toast(windowId, `Removed ${record.name}`, { label: 'Undo', command: { t: 'extension.restore', profileId, id } });

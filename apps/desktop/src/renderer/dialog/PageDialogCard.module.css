@@ -76,6 +76,13 @@
   flex: none;
 }
 
+/* Chord's own question. */
+.question {
+  flex: none;
+  margin: 0;
+  font: var(--text-title);
+}
+
 /* Whole, however long: the end of an address is whose it is. */
 .host {
   color: var(--color-fg);
@@ -98,14 +105,14 @@
   cursor: auto;
 }
 
-.message:empty {
-  display: none;
-}
-
 .message:focus-visible {
   outline: var(--size-focus-ring) solid var(--color-focus-ring);
   outline-offset: var(--size-focus-ring);
   border-radius: var(--radius-xs);
+}
+
+.message:has(> span:empty) {
+  display: none;
 }
 
 .field {
@@ -181,7 +188,8 @@
   transform: scale(0.97);
 }
 
-.primary[aria-disabled='true'] {
+.primary[aria-disabled='true'],
+.secondary[aria-disabled='true'] {
   opacity: 0.45;
 }
 

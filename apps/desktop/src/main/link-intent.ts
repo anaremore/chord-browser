@@ -10,7 +10,7 @@ import type { HandlerDetails, WebContents } from 'electron';
 import { sameUrl } from './menu-open';
 
 /** How long a click's open has to reach main's window-open handler. */
-export const LINK_CLICK_MS = 1000;
+const LINK_CLICK_MS = 1000;
 
 const clicks = new WeakMap<WebContents, { href: string; at: number }>();
 
