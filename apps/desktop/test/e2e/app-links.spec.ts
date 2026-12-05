@@ -663,7 +663,8 @@ test('a mini window (#904): its page asks in the mini window’s own card, never
     }, process.platform === 'darwin');
     await expect.poll(() => app.windows().some((p) => !p.isClosed() && p.url() === `${other}/peek`)).toBe(false);
     await noMiniAppCard(app);
-    await again.page().waitForTimeout(NONE_MS).catch(() => undefined);
+    // Its card's page has gone: a plain timer, not that page's (Neon's N on #911 r2).
+    await new Promise((done) => setTimeout(done, NONE_MS));
     expect(program.got().length).toBe(before + 1);
   } finally {
     await app.close();
@@ -740,7 +741,8 @@ test('a mini window (#904): a page’s own question and the app-link card never 
     // The card answers on the key's way down and goes: its key up may find it gone.
     await card.page().keyboard.press('Escape').catch(() => undefined);
     await noMiniAppCard(app);
-    await card.page().waitForTimeout(NONE_MS).catch(() => undefined);
+    // Its card's page has gone: a plain timer, not that page's (Neon's N on #911 r2).
+    await new Promise((done) => setTimeout(done, NONE_MS));
     expect(program.got().length).toBe(before);
   } finally {
     await app.close();
