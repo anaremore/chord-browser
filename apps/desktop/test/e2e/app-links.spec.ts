@@ -552,3 +552,53 @@ test('no app for a link; a card that goes with its page and waits for its tab; a
     await app.close();
   }
 });
+
+test('Always (#899): ticked on the card, a later click opens the app with no card and says so; Stop always, and Settings’ Remove, bring the card back', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/join');
+  try {
+    const tab = await pageWhere(app, (url) => url === `${origin}/join`);
+    const shell = await pageWhere(app, isShell);
+    const host = new URL(origin).host;
+    const card = await cardsIn(app);
+    const box = card.getByRole('checkbox', { name: `Always open ${program.name} from ${host}` });
+    // Off at first, and there once the app's path is known.
+    await expect(box).toBeVisible({ timeout: 15_000 });
+    await expect(box).not.toBeChecked();
+    await card.page().screenshot({ path: 'test-results/captures/app-link-always-card.png' }).catch(() => undefined);
+    await card.page().waitForTimeout(MEANT_MS);
+    await box.check();
+    const before = program.got().length;
+    await card.getByRole('button', { name: `Open ${program.name}` }).click();
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:meeting?n=1`]);
+
+    // The next click: no card, the app opens, and a toast says so.
+    await tab.locator('#more').click();
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:meeting?n=1`, `${OPENS}:meeting?n=2`]);
+    await tab.waitForTimeout(NONE_MS);
+    await expect(card).toHaveCount(0);
+    const opened = shell.getByRole('group', { name: `Opened ${program.name}` });
+    await expect(opened).toBeVisible();
+    await shell.screenshot({ path: 'test-results/captures/app-link-always-toast.png' }).catch(() => undefined);
+    await opened.getByRole('button', { name: 'Stop always' }).click();
+    const undo = shell.getByRole('group', { name: `${host} will ask before it opens ${program.name}` });
+    await expect(undo).toBeVisible();
+    await undo.getByRole('button', { name: 'Undo' }).click();
+
+    // Undo put it back: no card again. Settings lists it, and Remove takes it back.
+    await tab.locator('#more').click();
+    await expect.poll(() => program.got().length - before, { timeout: 15_000 }).toBe(3);
+    await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('app.settings'));
+    const settings = await pageWhere(app, (url) => url.startsWith('chord://settings') || url.includes('/settings/index.html'));
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Site permissions' }).click();
+    await expect(settings.getByText(`Opens ${program.name} links`)).toBeVisible();
+    await settings.screenshot({ path: 'test-results/captures/app-link-always-settings.png' }).catch(() => undefined);
+    await settings.getByRole('button', { name: `Remove: ${host} opens ${program.name} links` }).click();
+    await expect(settings.getByText(`Opens ${program.name} links`)).toHaveCount(0);
+    await settings.close();
+    await tab.locator('#more').click();
+    await expect(card).toBeVisible();
+    expect(program.got().length - before).toBe(3);
+  } finally {
+    await app.close();
+  }
+});
