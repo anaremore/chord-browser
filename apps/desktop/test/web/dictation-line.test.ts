@@ -1,9 +1,10 @@
 /** The line under the message box when dictation couldn't, and its way out (S21, renderer/shell/dictation-line.ts). */
-import type { Platform } from '@chord/core';
+import type { Platform, SpeechModelState } from '@chord/core';
 import { expect, it } from 'vitest';
 import { lineFor, type Shown } from '../../src/renderer/shell/dictation-line';
 
 const failed = (why: Extract<Shown, { is: 'failed' }>['why'], kept = false, left = ''): Shown => ({ is: 'failed', why, kept, left });
+const fell = (state: SpeechModelState, unheard = false): Shown => ({ is: 'fell', kind: 'live', state, unheard });
 it.each<[Shown, Platform, string | null, string | null]>([
   [{ is: 'off' }, 'win32', null, null],
   [{ is: 'asking' }, 'win32', null, null],
@@ -15,6 +16,10 @@ it.each<[Shown, Platform, string | null, string | null]>([
   [{ is: 'here', first: true }, 'win32', 'You can talk now: click the microphone, or hold Ctrl+Shift+D.', null],
   [{ is: 'here', first: true }, 'darwin', 'You can talk now: click the microphone, or hold ⌃⇧D.', null],
   [{ is: 'here', first: false }, 'win32', 'Chord uses the model you downloaded now.', null],
+  [fell({ is: 'stopped', why: 'broke', have: 240e6, total: 660e6 }), 'win32', 'The speech model’s download stopped. Check your internet connection.', 'Continue: download'],
+  [fell({ is: 'stopped', why: 'no', have: 0, total: 660e6 }), 'win32', 'The speech model’s download stopped. It isn’t on Hugging Face right now.', 'Try again: download'],
+  [fell({ is: 'room', needs: 1.52e9, have: 0 }), 'win32', 'There isn’t room for the speech model. It needs 1.6 GB.', 'Try again: download'],
+  [fell({ is: 'stopped', why: 'broke', have: 240e6, total: 660e6 }, true), 'win32', 'The speech model’s download stopped. Check your internet connection. Press it once more.', 'Continue: download'],
   [{ is: 'working', slow: false, long: true }, 'win32', 'This takes longer than usual. What you said is still here.', null],
   [{ is: 'left' }, 'win32', 'Stopped when you left this window.', null],
   [{ is: 'busy' }, 'win32', 'You’re already dictating in another window.', null],
@@ -24,6 +29,7 @@ it.each<[Shown, Platform, string | null, string | null]>([
   [failed('refused'), 'linux', 'Chord can’t use your microphone.', 'Try again: start'],
   [failed('missing'), 'win32', 'No microphone found.', 'Try again: start'],
   [failed('nothing'), 'win32', 'Nothing heard. Is the right microphone on?', 'Try again: start'],
+  [{ ...(failed('nothing') as object), microphone: 'Yeti Nano' } as Shown, 'win32', 'Nothing heard from “Yeti Nano”. Is it on, and the right one?', 'Try again: start'],
   // Words with nobody's voice behind them: shown, to be put in or not.
   [failed('nothing', false, 'Yeah.'), 'win32', 'Maybe heard: “Yeah.”', 'Put it in: again'],
   [failed('part', false, 'No.'), 'win32', 'Not sure you said: “No.”', 'Put it in: again'],

@@ -28,7 +28,7 @@ Afterwards, delete the temp folder and the layout.
 |---|---|
 | Ask something in two sentences, with a name and a number | It's in the box. How many words would you fix? |
 | The same quietly, sitting back | It's in the box, or offered with *Put it in*. Nothing is lost without a word |
-| Say nothing for ten seconds, then ✓ | Nothing goes in the box |
+| Say nothing for ten seconds, then ✓ | Nothing goes in the box, and the line under it names the microphone you used |
 | Mute the microphone while you talk | It stops, and writes down what it had heard |
 
 ## 3. A screen reader (5 minutes)

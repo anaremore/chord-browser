@@ -36,6 +36,47 @@ export function mayUseMicrophone({ contents, permission, mainFrame, url, types }
 
 const walled = new WalledSession('chord-dictation-microphone', mayUseMicrophone);
 
+/** As long as a name is, in letters as you see them. */
+const NAME = 60;
+/** And in what's stored: joiners make one letter of as many as you like. */
+const UNITS = 2 * NAME;
+/** Marks on one letter: more than a real name has, fewer than piles up over the lines around it. */
+const MARKS = 2;
+const letters = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+/** A space, or a joiner with nothing to join on that side. */
+const LOOSE_END = /[\s\u200c\u200d]+$/u;
+/**
+ * What you'd know it by: `Default - Yeti Nano (046d:0ab7)` is *Yeti Nano*. Empty where it says only that it's the default one (Linux). A device
+ * says its name itself, so it's one line, no longer than a name, with no marks above or below the text around it, and no letter cut from its mark.
+ */
+export function microphoneName(label: string): string {
+  const name = label
+    // (Not the joiners: some letters and emoji are made with them. One at a time is all they take.)
+    .replace(/(?:(?![\u200c\u200d])[\p{C}\p{Z}])+/gu, ' ')
+    .replace(/([\u200c\u200d])[\u200c\u200d]+/gu, '$1')
+    .replace(new RegExp(`(\\p{M}{${MARKS}})\\p{M}+`, 'gu'), '$1')
+    .trim()
+    .replace(/^(?:Default|Communications) -(?: |$)/, '')
+    // A mark or joiner with no letter of its own sits on what's before the name.
+    .replace(/^[\s\p{M}\u200c\u200d]+/u, '')
+    .replace(LOOSE_END, '')
+    .replace(/ \((?:Built-in|Virtual|Bluetooth|[0-9a-f]{4}:[0-9a-f]{4})\)$/i, '')
+    .replace(LOOSE_END, '');
+  if (/^(?:default|communications)?$/i.test(name)) return '';
+  // Whole letters only, and a last one that's too long isn't there at all.
+  let cut = '';
+  let count = 0;
+  for (const { segment } of letters.segment(name)) {
+    if (count === NAME || cut.length + segment.length > UNITS) break;
+    cut += segment;
+    count++;
+  }
+  if (cut.length === name.length) return name;
+  cut = cut.replace(LOOSE_END, '');
+  return cut && `${cut}…`;
+}
+const named = (data: unknown): data is { named: string } => typeof data === 'object' && data !== null && 'named' in data && typeof data.named === 'string';
+
 /** Whether the system lets Chord use the microphone; macOS asks you the first time. Linux has no such setting. */
 export async function systemAllows(platform = process.platform): Promise<boolean> {
   if (platform !== 'darwin' && platform !== 'win32') return true;
@@ -72,6 +113,7 @@ export function openMicrophone({ app, proxies, allows = systemAllows }: Micropho
   port.on('message', ({ data }: { data: unknown }) => {
     if (closed) return;
     if (data instanceof Int16Array) heard.samples(data);
+    else if (named(data)) heard.named(microphoneName(data.named));
     else if (data === 'open') heard.started();
     else if (data === 'finished') heard.finished();
     else if (data === 'refused' || data === 'missing') heard.failed(data);

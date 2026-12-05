@@ -1,8 +1,8 @@
 /** Settings → Assistant → Dictation (S21 slice 4): on or off, and the two ways it writes, each with its speech model. */
-import { DEFAULT_SETTINGS, DICTATION_KINDS, formatKeys, type DictationKind, type Platform, type SpeechModelAction, type SpeechModelsView } from '@chord/core';
+import { DEFAULT_SETTINGS, DICTATION_KINDS, formatKeys, languagesOf, type DictationKind, type Platform, type SpeechModelAction, type SpeechModelsView } from '@chord/core';
 import type { SettingsSnapshot } from '@chord/ipc';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { arrived, comes, fetching, hasRest, NVIDIA_LICENSE, percent, picksUp, progress, STARTS_WITH, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { arrived, comes, fetching, hasRest, languages, NVIDIA_LICENSE, percent, picksUp, progress, STARTS_WITH, UNHEARD, WAYS, wrongWith } from '../shared/speech-models';
 import { still } from '../shared/still';
 import { api } from './api';
 import { RadioGroup, Row, Switch } from './controls';
@@ -79,10 +79,11 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
   const waits = other !== null || !on;
   /** What it was at a press that didn't count. */
   const [unheardAt, setUnheardAt] = useState<string | null>(null);
-  // The button you pressed is gone with what it was for: the keys go to the one that's there now.
+  // The button that had the keys is gone with what it was for: they go to the one that's there now.
   const main = useRef<HTMLButtonElement>(null);
   const choice = useRef<HTMLButtonElement>(null);
-  const pressed = useRef(false);
+  /** The keys are in this row, or were as what had them went: that's no blur, and React hears of none. */
+  const had = useRef(false);
   const row = useRef<HTMLDivElement>(null);
   const was = useRef(state.is);
   /** *Remove* was pressed, and asks. */
@@ -93,21 +94,19 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
     was.current = state.is;
   }, [state.is]);
   /** The keys go on in this row, if they were with a button of it that has gone, or that's off now: that one has them till the page is next drawn. */
-  const keys = (gone: boolean) => {
+  const keys = () => {
     const at = document.activeElement;
     const off = at instanceof HTMLButtonElement && at.disabled && row.current!.contains(at);
-    if (!off && !(gone && at === document.body)) return;
+    if (!off && !(had.current && at === document.body)) return;
     // Off while the other is fetched, or with the assistant off: to the choice, in the same row.
     (main.current && !main.current.disabled ? main.current : choice.current)?.focus();
   };
-  // Before it's drawn, with what has changed there already.
-  useLayoutEffect(() => keys(pressed.current), [state.is, asks]);
-  // The other is fetched, the assistant is turned off, or you dictate: nothing here has gone.
-  useLayoutEffect(() => keys(false), [waits, writing]);
-  /** Another press in the same place does nothing, and the keys stay in this row. */
-  const take = () => {
+  // Before it's drawn, with what has changed there already. Also as the other is fetched, the assistant is turned off, or you dictate.
+  useLayoutEffect(keys, [state.is, asks, waits, writing]);
+  /** Another press in the same place does nothing, and the keys stay in this row: a screen reader's press may not bring them. */
+  const take = (button: HTMLButtonElement) => {
     still(row.current);
-    pressed.current = true;
+    button.focus();
   };
   const button = (label: string, action: SpeechModelAction, disabled = false) => (
     <button
@@ -117,8 +116,8 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
       aria-label={`${label}: ${way.name}`}
       aria-describedby={action === 'download' ? `way-${kind}-size way-${kind}-note` : undefined}
       disabled={disabled}
-      onClick={() => {
-        take();
+      onClick={(e) => {
+        take(e.currentTarget);
         setAsks(false);
         void api.settings.speechModels.act(kind, action).then((heard) => setUnheardAt(heard ? null : state.is));
       }}
@@ -134,8 +133,8 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
       className={styles.linkButton}
       aria-label={`${label}: ${way.name}`}
       disabled={disabled}
-      onClick={() => {
-        take();
+      onClick={(e) => {
+        take(e.currentTarget);
         setAsks(asked);
       }}
     >
@@ -162,7 +161,14 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
     );
   };
   return (
-    <div ref={row} className={styles.way} data-still>
+    <div
+      ref={row}
+      className={styles.way}
+      data-still
+      onFocus={() => (had.current = true)}
+      // Not as the window loses them: they're back here with it.
+      onBlur={(e) => (had.current = document.activeElement === e.target)}
+    >
       <button ref={choice} type="button" role="radio" aria-checked={chosen} aria-labelledby={`way-${kind}`} aria-describedby={`way-${kind}-does way-${kind}-size`} className={styles.wayChoice} onClick={choose}>
         <span className={styles.radio} data-on={chosen || undefined} aria-hidden />
         <span className={styles.wayText}>
@@ -178,7 +184,24 @@ function Way({ kind, view, chosen, on, choose }: { kind: DictationKind; view: Sp
         </span>
       </button>
       <div className={styles.wayActions}>{actions()}</div>
+      {languagesOf(kind).length > 1 && <Languages kind={kind} />}
       <Note kind={kind} view={view} writing={writing} on={on} unheard={unheardAt === state.is} asks={asks && state.is === 'ready'} />
+    </div>
+  );
+}
+
+/** The row names four of them, and how many more. */
+function Languages({ kind }: { kind: DictationKind }) {
+  const [shown, setShown] = useState(false);
+  const list = useId();
+  return (
+    <div className={styles.wayNote}>
+      <button type="button" className={styles.wayLink} aria-expanded={shown} aria-controls={list} onClick={() => setShown(!shown)}>
+        All {languagesOf(kind).length} languages
+      </button>
+      <p id={list} hidden={!shown}>
+        {languages(kind)}.
+      </p>
     </div>
   );
 }

@@ -148,3 +148,8 @@ window, whether it's active, loading or playing) is every extension's.
   forgotten, and `onRemoved` said, before it closed. Both come as it closes now, once. `test/window-stays.test.ts`.
 - **The same two files** (#858): a window that has closed is never added or listed, and `windows.create` fails if it closes before it's there. Each window is
   watched once, also when its last tab goes and another comes. A closed window is no longer the last focused one.
+
+## 2026-12-04
+
+- **`src/browser/index.ts`, `src/browser/api/runtime.ts`, `src/browser/api/lib/native-messaging-host.ts`** (#836): `hasNativeHost()`,
+  whether an extension has a native host open. Chord never ends the process of one that has.

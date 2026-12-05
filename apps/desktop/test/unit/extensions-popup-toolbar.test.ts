@@ -7,7 +7,7 @@ import { durations } from '@chord/tokens';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FakeContents, FakeView } from './fake-view';
 
-vi.mock('electron', async () => ({ WebContentsView: (await import('./fake-view')).FakeView }));
+vi.mock('electron', async () => ({ WebContentsView: (await import('./fake-view')).FakeView, webContents: { getFocusedWebContents: () => null }, BaseWindow: { getFocusedWindow: () => null } }));
 
 const { ExtensionPopup } = await import('../../src/main/extensions/popup');
 
@@ -24,7 +24,7 @@ const tick = async () => {
 function open(waits: Array<ReturnType<typeof held>>) {
   const session = {};
   const asked: object[] = [];
-  const host = { showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), placeCards: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
+  const host = { shell: undefined, showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), placeCards: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
   const popup = new ExtensionPopup(host as never, {
     extensionId: 'x',
     session: session as never,
@@ -34,6 +34,8 @@ function open(waits: Array<ReturnType<typeof held>>) {
     made: vi.fn(),
     cardHasKeys: () => false,
     onClosed: vi.fn(),
+    freeIfStuck: async () => false,
+    wasEnded: () => false,
     proxyReady: (s: object) => (asked.push(s), waits.find((w) => !w.over)?.promise ?? null),
   } as never);
   const page = (popup.view as unknown as FakeView).page as FakeContents;
@@ -63,8 +65,8 @@ describe('the toolbar’s extension popup waits for its session (#287)', () => {
   it('a wait that rejects (#299): over, it loads; the same rejected wait again doesn’t spin', async () => {
     const failed = Promise.reject(new Error('no'));
     failed.catch(() => {});
-    const host = { showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), placeCards: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
-    const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), made: vi.fn(), cardHasKeys: () => false, onClosed: vi.fn(), proxyReady: () => failed } as never);
+    const host = { shell: undefined, showFloating: vi.fn(), hideFloating: vi.fn(), releaseFloating: vi.fn(), placeCards: vi.fn(), window: { isDestroyed: () => false, isFocused: () => true }, frameBounds: { x: 0, y: 0, width: 800, height: 600 } };
+    const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), made: vi.fn(), cardHasKeys: () => false, onClosed: vi.fn(), freeIfStuck: async () => false, wasEnded: () => false, proxyReady: () => failed } as never);
     await tick();
     expect(((popup.view as unknown as FakeView).page as FakeContents).loadURL).toHaveBeenCalledOnce();
   });
@@ -96,7 +98,7 @@ describe('the toolbar’s extension popup while its page asks', () => {
     const made = vi.fn();
     const onClosed = vi.fn();
     const host = { showFloating: vi.fn(), releaseFloating: vi.fn(), placeCards: vi.fn(), window: { isDestroyed: () => false, isFocused: () => keys.window }, frameBounds: { width, height, frameTop: 0 } };
-    const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), made, cardHasKeys: () => keys.card, onClosed } as never);
+    const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), made, cardHasKeys: () => keys.card, onClosed, freeIfStuck: async () => false, wasEnded: () => false } as never);
     const view = popup.view as unknown as FakeView;
     const mainFrame = {};
     const page = Object.assign(view.page as FakeContents, { mainFrame });
