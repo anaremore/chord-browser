@@ -60,10 +60,10 @@ test.afterAll(() => {
   program.remove();
 });
 
-async function launch(profile: string, home = '/'): Promise<ElectronApplication> {
+async function launch(profile: string, home = '/', more: string[] = []): Promise<ElectronApplication> {
   const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: profile, CHORD_E2E_HOOKS: '1', CHORD_HOME_URL: `${origin}${home}` };
   delete env['ELECTRON_RUN_AS_NODE'];
-  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir], env, cwd: appDir }));
+  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, ...more], env, cwd: appDir }));
 }
 
 async function pageWhere(app: ElectronApplication, match: (url: string) => boolean): Promise<Page> {
@@ -622,6 +622,28 @@ test('Peek (#904): its page’s links that want a new tab or a window ask over P
       await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([address]);
       await expect(card).toHaveCount(0);
     }
+  } finally {
+    await app.close();
+  }
+});
+
+test('a mini window (#904): its page asks in the mini window’s own card, never in the main window’s; a yes opens the app', async () => {
+  // A link another app handed Chord: it opens in a mini window, which has one ask to start with.
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/', ['--single-argument', `${other}/peek`]);
+  try {
+    const isCard = (url: string) => url.startsWith('chord://dialog') || url.includes('/dialog/index.html');
+    const card = (await pageWhere(app, isCard)).getByRole('alertdialog');
+    await expect(card).toContainText(`Open ${program.name}?`);
+    await expect(card).toContainText(`${new URL(other).host} wants to open this app.`);
+    // Not over the main window: no popover there has a card.
+    const popovers = app.windows().filter((p) => !p.isClosed() && isPopover(p.url()));
+    for (const popover of popovers) await expect(popover.getByRole('alertdialog')).toHaveCount(0);
+    await card.page().waitForTimeout(MEANT_MS);
+    const before = program.got().length;
+    await card.getByRole('button', { name: `Open ${program.name}` }).click();
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:peek`]);
+    // Answered: its card goes, view and all.
+    await expect.poll(() => app.windows().filter((p) => !p.isClosed() && isCard(p.url())).length).toBe(0);
   } finally {
     await app.close();
   }

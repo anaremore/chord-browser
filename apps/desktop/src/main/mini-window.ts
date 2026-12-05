@@ -292,6 +292,11 @@ export class MiniWindows {
     return this.open.has(nodeId);
   }
 
+  /** Each that's open, with its page's id: the app-link cards follow what's shown (#904). */
+  all(): readonly MiniWindow[] {
+    return [...this.open.values()];
+  }
+
   /**
    * Every mini window whose page is in this session goes (its proxy began failing, #331): its page out of it at once
    * (closeFloatingIn closes it), the window fading away as "Open in" does. What each showed, and its chord, come back,

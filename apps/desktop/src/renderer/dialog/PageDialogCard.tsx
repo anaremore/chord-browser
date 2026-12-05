@@ -3,7 +3,7 @@
  * behind it. The first line is Chord's: who asks, as main read it from the frame. What's below is the page's own words,
  * as plain text. The page waits until you answer.
  */
-import type { PageDialog, PageDialogState, SystemInfo } from '@chord/ipc';
+import type { AppLinkPrompt, PageDialog, PageDialogState, SystemInfo } from '@chord/ipc';
 import { DIALOG_TEXT_MAX } from '@chord/ipc';
 import { durations } from '@chord/tokens';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
@@ -162,6 +162,80 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
   );
 }
 
+/**
+ * A link that opens an app, asked about in a mini window (#904): the popover's card in words and buttons, here over the page, as
+ * a page's question is. Its buttons wait their moment from each showing, as OK does; main checks that too.
+ */
+function AppLinkCard({ prompt, shown }: { prompt: AppLinkPrompt; shown: number }) {
+  const ids = useId();
+  const [armedFor, setArmedFor] = useState(0);
+  const armed = shown > 0 && armedFor === shown;
+  const first = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => void api.dialog.drawn(prompt.id), [prompt.id]);
+  useEffect(() => first.current?.focus(), []);
+  useEffect(() => {
+    if (shown === 0) return;
+    const timer = setTimeout(() => setArmedFor(shown), durations.promptInputDelay);
+    return () => clearTimeout(timer);
+  }, [shown]);
+  const answer = (open: boolean) => {
+    if (open && !armed) return;
+    void api.dialog.appLink(prompt.id, open);
+  };
+  const { program, site, kind } = prompt;
+  return (
+    <div
+      className={styles.card}
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby={`${ids}-who`}
+      aria-describedby={`${ids}-message`}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        answer(false);
+      }}
+    >
+      <p id={`${ids}-who`} className={styles.who}>
+        {program === null ? 'No app opens this link' : <>Open <bdi>{program}</bdi>?</>}
+      </p>
+      <p id={`${ids}-message`} className={styles.message} dir="auto">
+        {program === null ? (
+          site === null ? (
+            <>No app on this computer handles “{kind}” links.</>
+          ) : (
+            <>
+              <bdi className={styles.host}>{site}</bdi> tried to open a “{kind}” link, and no app on this computer handles those.
+            </>
+          )
+        ) : site === null ? (
+          'You entered this address.'
+        ) : (
+          <>
+            <bdi className={styles.host}>{site}</bdi> wants to open this app.
+          </>
+        )}
+      </p>
+      <div className={styles.actions}>
+        {program === null ? (
+          <button ref={first} type="button" className={styles.primary} onClick={() => answer(false)}>
+            OK
+          </button>
+        ) : (
+          <>
+            <button ref={first} type="button" className={styles.secondary} onClick={() => answer(false)}>
+              Not now
+            </button>
+            <button type="button" className={styles.primary} aria-disabled={!armed || undefined} onClick={() => answer(true)}>
+              Open <bdi>{program}</bdi>
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function PageDialogCard({ info: infoSource, state: stateSource }: { info: Live<SystemInfo>; state: Live<PageDialogState> }) {
   const info = useLive(infoSource);
   const state = useLive(stateSource);
@@ -169,8 +243,9 @@ export function PageDialogCard({ info: infoSource, state: stateSource }: { info:
   useRootColorScheme(appearance);
   useLayoutEffect(() => void document.documentElement.toggleAttribute('data-reduced-motion', state.reducedMotion), [state.reducedMotion]);
   return (
-    <div className={styles.root} style={style} data-scrim={Boolean(state.dialog) || undefined}>
+    <div className={styles.root} style={style} data-scrim={Boolean(state.dialog ?? state.appLink) || undefined}>
       {state.dialog && <Card key={state.dialog.id} dialog={state.dialog} shown={state.shown} />}
+      {!state.dialog && state.appLink && <AppLinkCard key={state.appLink.id} prompt={state.appLink} shown={state.shown} />}
     </div>
   );
 }
