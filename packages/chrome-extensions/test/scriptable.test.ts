@@ -14,7 +14,13 @@ vi.mock('electron', () => ({
   MenuItem: class {},
   Notification: class {},
   nativeImage: {},
-  webContents: { fromId: (id: number) => pages.get(id) },
+  // As Electron's: a number made an integer on the way in, anything else refused (#921 r2, N1).
+  webContents: {
+    fromId: (id: unknown) => {
+      if (typeof id !== 'number') throw new TypeError('Error processing argument at index 0, conversion failure')
+      return pages.get(Math.trunc(id))
+    },
+  },
   webFrameMain: {},
 }))
 const { ElectronChromeExtensions } = await import('../src/browser')
@@ -33,6 +39,8 @@ it.each<[string, unknown, boolean]>([
   ['an agent’s tab that has gone', 3, true],
   ['no page at all', 99, true],
   ['not a number', '2', true],
+  ['a fraction of an agent’s ID: Electron’s own check refuses it', 2.5, true],
+  ['NaN', Number.NaN, true],
 ])('%s', (_what, tabId, scriptable) => {
   pages.set(1, { isDestroyed: () => false, agent: false })
   pages.set(2, { isDestroyed: () => false, agent: true })

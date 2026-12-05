@@ -83,6 +83,8 @@ function electronApis(calls: Calls) {
     (...args: unknown[]) => {
       given.add(args[0])
       calls.push([name, args])
+      // Electron's own argument check, thrown as it's called.
+      if (typeof args[1] === 'string') throw new TypeError(`Error in invocation of ${name}: No matching signature.`)
       const callback = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : undefined
       if (args[0] !== YOURS) return fail(missing, bare(missing), callback)
       if (callback) (callback as (result: unknown) => void)(answer)
@@ -272,6 +274,40 @@ describe('what the extension’s own script can change first', () => {
     await Promise.resolve(chrome.tabs.setZoom(AGENT, 2)).catch(() => undefined)
     await Promise.resolve(chrome.scripting.executeScript({ target: { tabId: AGENT }, func: () => 1 })).catch(() => undefined)
     expect(ran()).toBe(false)
+  })
+
+  it('Electron throws as it’s called (its argument check): the same throw, for the agent’s tab as for a missing one (r2, N1)', () => {
+    const thrown = (tabId: number) => {
+      try {
+        chrome.tabs.setZoom(tabId, 'two' as never)
+        return 'returned'
+      } catch (e) {
+        return { name: (e as Error).name, message: (e as Error).message }
+      }
+    }
+    expect(thrown(AGENT)).toEqual(thrown(MISSING))
+    expect(thrown(AGENT)).toEqual({ name: 'TypeError', message: 'Error in invocation of tabs.setZoom: No matching signature.' })
+  })
+
+  it('a no gives Electron every argument as given, the ID alone changed (r2, O2)', async () => {
+    const extra = { more: true }
+    await Promise.resolve((chrome.tabs.setZoom as (...a: unknown[]) => unknown)(AGENT, 2, extra)).catch(() => undefined)
+    const injection = { target: { tabId: AGENT, frameIds: [0] }, func: () => 1, world: 'MAIN' }
+    await Promise.resolve((chrome.scripting.executeScript as (...a: unknown[]) => unknown)(injection, undefined, extra)).catch(() => undefined)
+    expect(calls[0]).toEqual(['tabs.setZoom', [2147483647, 2, extra]])
+    expect(calls[1]![1][0]).toEqual({ ...injection, target: { tabId: 2147483647, frameIds: [0] } })
+  })
+
+  it('scripting not in its manifest, but given by Electron: wrapped all the same (r2, N1)', async () => {
+    delete (globalThis as Loose).chrome
+    const apis = electronApis(calls) as unknown as { runtime: Loose }
+    apis.runtime.getManifest = () => ({ manifest_version: 3, permissions: [] })
+    ;(globalThis as Loose).chrome = apis
+    injectIntoExtension(ID)
+    chrome = (globalThis as Loose).chrome as Chrome
+    await Promise.resolve(chrome.scripting.executeScript({ target: { tabId: AGENT }, func: () => 1 })).catch(() => undefined)
+    expect(ran()).toBe(false)
+    expect(calls.map(([, [given]]) => (given as Injection).target!.tabId)).toEqual([2147483647])
   })
 
   it('main can’t be asked: a no', async () => {

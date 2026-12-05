@@ -41,4 +41,12 @@ describe('which pages are an agent’s', () => {
     if (marked) pages.mark(agents);
     expect(pages.has(agents, () => now)).toBe(agent);
   });
+
+  it('browser.ts marks an agent’s tab’s page as it’s made, and asks AgentPages for it (r2, N1)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(new URL('../../src/main/browser.ts', import.meta.url), 'utf8');
+    const made = source.slice(source.indexOf('onContentsCreated: (contents, nodeId) => {'));
+    expect(made.slice(0, made.indexOf('else')), 'marked in onContentsCreated, for an agent’s node').toMatch(/if \(this\.isAgentNode\(nodeId\)\) \{\s*this\.agentPages\.mark\(contents\);/);
+    expect(source, 'the extensions’ agentPage is AgentPages’ answer').toMatch(/agentPage: \(contents\) =>\s*this\.agentPages\.has\(contents, /);
+  });
 });

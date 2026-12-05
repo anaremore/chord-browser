@@ -220,11 +220,10 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     define(value, key, { __proto__: null, ...d, value: said(d.value, tabId) } as PropertyDescriptor)
     return true
   }
-  /** What Electron said of the ID no page has, said of `tabId`. */
+  /** What Electron said of the ID no page has, said of `tabId`: its message (its stack is left as it is). */
   const putBack = (value: unknown, tabId: unknown): unknown => {
     if (typeof value !== 'object' || value === null) return value
     putBackIn(value, 'message', tabId)
-    putBackIn(value, 'stack', tabId)
     return value
   }
   /** A callback that, called with `chrome.runtime.lastError` set, finds it as it would be for `tabId`: Electron's own, its message put back. */
@@ -255,6 +254,20 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       return result
     }
   }
+  /**
+   * The arguments as given from `from` on, after `first`; for a no (`refused`), the last one's callback finds `lastError`
+   * said of `tabId`. Made with nothing an array's prototype can step into.
+   */
+  const instead = (first: unknown, args: unknown[], from: number, refused: boolean, tabId?: unknown): unknown[] => {
+    const out: unknown[] = []
+    define(out, 0, { __proto__: null, value: first, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+    const last = args.length - 1
+    for (let i = from; i <= last; i++) {
+      const value = refused && i === last ? calledBackFor(args[i], tabId) : args[i]
+      define(out, i - from + 1, { __proto__: null, value, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+    }
+    return out
+  }
   const decided = (tabId: unknown, yes: () => unknown, no: () => unknown): unknown => {
     const now = electron.scriptableNow(tabId)
     if (now === true) return yes()
@@ -271,23 +284,23 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   }
   const guardedInjection = (native: unknown, owner: unknown): any => {
     if (typeof native !== 'function') return native
-    return (injection: unknown, ...rest: unknown[]) => {
-      if (typeof injection !== 'object' || injection === null) return apply(native, owner, [injection, ...rest])
+    return (...args: unknown[]) => {
+      const injection = args[0]
+      if (typeof injection !== 'object' || injection === null) return apply(native, owner, args)
       // Each is read once.
       const given = injection as Record<string, unknown>
       const target = given.target
-      if (typeof target !== 'object' || target === null) return apply(native, owner, [{ ...given, target }, ...rest])
+      if (typeof target !== 'object' || target === null) return apply(native, owner, instead({ ...given, target }, args, 1, false))
       const tabId = (target as Record<string, unknown>).tabId
       const copy = (id: unknown) => {
         const to: Record<string, unknown> = { ...(target as Record<string, unknown>), tabId: id }
         if (id === undefined) delete to.tabId
         return { ...given, target: to }
       }
-      const callback = rest[0]
       return decided(
         tabId,
-        () => apply(native, owner, [copy(tabId), ...rest]),
-        () => apply(native, owner, [copy(NO_PAGE), calledBackFor(callback, tabId)]),
+        () => apply(native, owner, instead(copy(tabId), args, 1, false)),
+        () => apply(native, owner, instead(copy(NO_PAGE), args, 1, true, tabId)),
       )
     }
   }
@@ -297,14 +310,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     return (...args: unknown[]) => {
       const tabId = args[0]
       if (typeof tabId !== 'number') return apply(native, owner, args)
-      // Made with nothing an array's prototype can step into.
-      const instead: unknown[] = []
-      const last = args.length - 1
-      for (let i = 0; i <= last; i++) {
-        const value = i === 0 ? NO_PAGE : i === last ? calledBackFor(args[i], tabId) : args[i]
-        define(instead, i, { __proto__: null, value, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
-      }
-      return decided(tabId, () => apply(native, owner, args), () => apply(native, owner, instead))
+      return decided(tabId, () => apply(native, owner, args), () => apply(native, owner, instead(NO_PAGE, args, 1, true, tabId)))
     }
   }
 
