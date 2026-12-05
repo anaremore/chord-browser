@@ -47,11 +47,12 @@ describe('the toolbar’s extension popup and an extension that’s stuck (#836)
     const changed = vi.fn();
     const toast = vi.fn();
     const extensions = new Extensions({ profileSession: () => ({}), nodeFor: () => 'n1', dispatch: vi.fn(), state: () => state, changed, toast } as never);
-    const host = { get: () => ({}), loadedFrom: () => '/x', isAgain: () => false, load: vi.fn(load), unload: vi.fn(), wasEnded: () => true, freeIfStuck: vi.fn((_id: string, _came: () => boolean, loadAgain: () => Promise<boolean>) => loadAgain()) };
-    const inner = { windowForBase: () => ({ id: 'w1' }), host: () => host, sync: vi.fn(), finishInstall: vi.fn(async () => undefined), holdForScripts: vi.fn((_host: unknown, there: Promise<void>) => void there.then(() => held.push('over'))) };
+    const loads = { count: 0, here: true, quitting: false };
+    const host = { get: () => (loads.here ? {} : null), get quitting() { return loads.quitting; }, loadOver: () => { const at = loads.count; return () => loads.count !== at; }, againOnceBack: vi.fn(), loadedFrom: () => (state.extensions as Record<string, { path: string }>)['default:x']?.path ?? null, isAgain: () => false, load: vi.fn(load), unload: vi.fn(), wasEnded: () => true, freeIfStuck: vi.fn((_id: string, _came: () => boolean, loadAgain: () => Promise<boolean>) => loadAgain()) };
+    const inner = { reconcile: vi.fn(), windowForBase: () => ({ id: 'w1' }), host: () => host, sync: vi.fn(), finishInstall: vi.fn(async () => undefined), holdForScripts: vi.fn((_host: unknown, there: Promise<void>) => void there.then(() => held.push('over'))) };
     Object.assign(extensions, inner);
     (extensions as unknown as { callbacks(p: string): { openPopup(o: object): void } }).callbacks('default').openPopup({ extensionId: 'x', tab: { session: {} }, window: {}, url: 'chrome-extension://x/popup.html' });
-    return { extensions, options: made[0]!, host, changed, toast, sync: inner.sync, hold: inner.holdForScripts, held };
+    return { extensions, state, loads, options: made[0]!, host, changed, toast, sync: inner.sync, hold: inner.holdForScripts, held };
   }
 
   it('loaded again: it says so, and what’s shown of extensions follows', async () => {
@@ -79,18 +80,56 @@ describe('the toolbar’s extension popup and an extension that’s stuck (#836)
     error.mockRestore();
   });
 
-  it('as it’s being updated: loaded again in its turn, once the update’s is over (#879)', async () => {
-    const t = popup();
+  /** A turn of the extension's under way, as an update's is; `then` is what it does as it ends. */
+  function turnUnderWay(t: ReturnType<typeof popup>, then: () => void = () => undefined) {
     const turns = (t.extensions as unknown as { turns: { run(key: string, turn: () => Promise<unknown>): Promise<unknown> } }).turns;
     let over: () => void = () => undefined;
-    const update = turns.run('default:x', () => new Promise<void>((resolve) => (over = resolve)));
+    const turn = turns.run('default:x', () => new Promise<void>((resolve) => (over = resolve)).then(then));
+    return async () => {
+      over();
+      await turn;
+    };
+  }
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  type Entry = { path: string };
+
+  it('as it’s being updated: loaded again in its turn, from where the update put it (#879)', async () => {
+    const t = popup();
+    const end = turnUnderWay(t, () => void ((t.state.extensions as Record<string, Entry>)['default:x']!.path = '/x-2'));
     const freed = t.options.freeIfStuck(() => false);
-    await Promise.resolve();
+    await flush();
     expect(t.host.unload, 'not while the update’s turn is under way').not.toHaveBeenCalled();
-    over();
-    await update;
+    expect(t.hold, 'pages aren’t held for it before its turn').not.toHaveBeenCalled();
+    await end();
     expect(await freed).toBe(true);
-    expect(t.host.load).toHaveBeenCalledWith('/x', 'x');
+    expect(t.host.load).toHaveBeenCalledWith('/x-2', 'x');
+    expect(t.held).toEqual(['over']);
+  });
+
+  it('the update loaded it again meanwhile: that’s it, and it isn’t loaded again', async () => {
+    const t = popup();
+    const end = turnUnderWay(t, () => void t.loads.count++);
+    const freed = t.options.freeIfStuck(() => false);
+    await end();
+    expect(await freed).toBe(true);
+    expect(t.host.unload).not.toHaveBeenCalled();
+    expect(t.host.load).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['removed in the turn before', (t: ReturnType<typeof popup>) => void delete (t.state.extensions as Record<string, unknown>)['default:x']],
+    ['out by itself (loading itself again)', (t: ReturnType<typeof popup>) => void (t.loads.here = false)],
+    ['Chord is quitting by its turn', (t: ReturnType<typeof popup>) => void (t.loads.quitting = true)],
+  ])('%s: not loaded again, and nothing’s touched', async (_why, how) => {
+    const t = popup();
+    const end = turnUnderWay(t, () => how(t));
+    const freed = t.options.freeIfStuck(() => false);
+    await end();
+    expect(await freed).toBe(false);
+    expect(t.host.unload).not.toHaveBeenCalled();
+    expect(t.host.load).not.toHaveBeenCalled();
+    expect(t.host.againOnceBack, 'that’s for a route that changed').not.toHaveBeenCalled();
+    expect(t.sync).toHaveBeenCalled();
   });
 
   it('the note has the extension’s name, or says what it is', () => {

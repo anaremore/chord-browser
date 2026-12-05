@@ -119,7 +119,7 @@ describe('a stuck extension', () => {
     expect(t.loadAgain).toHaveBeenCalledOnce();
   });
 
-  it('not loaded again (an update under way, removed, or it wouldn’t): its page isn’t asked for', async () => {
+  it('not loaded again (its turn didn’t come in 30 s, removed, or it wouldn’t): its page isn’t asked for', async () => {
     const t = host({ starts: () => Promise.reject(new Error('Failed to start service worker.')) });
     t.loadAgain.mockResolvedValue(false);
     const was = t.look();

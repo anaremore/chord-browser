@@ -509,14 +509,14 @@ export class ExtensionHost {
       let now = loadOver;
       // What waits for its worker (its install step) never waits longer than a load's own start would.
       if (started !== false) this.workers.set(id, within(start, WORKER_WAIT_MS).then((ran) => ran ?? false));
-      // Not loaded again (an update is under way, or it's gone, or it wouldn't): there's nothing to ask a page of.
+      // Not loaded again (its turn didn't come in 30 s, or it's gone, or it wouldn't): there's nothing to ask a page of.
       else if (!(await waited(loadAgain(), LOAD_AGAIN_MS, () => this.pages.isClosed))) return false;
       else {
         now = this.loadOver(id);
         await waited(Promise.resolve(this.workers.get(id)), 3_000, () => this.pages.isClosed || now());
       }
       // Taken out meanwhile (an update, a removal): its page is that load's to ask for.
-      if (now() || !this.session.extensions.getExtension(id)) return false;
+      if (now() || !this.get(id)) return false;
     } finally {
       page.close();
     }
@@ -675,5 +675,10 @@ export class ExtensionHost {
   /** Quitting: no page of an extension's is left open for Electron's teardown. */
   closePages(): void {
     this.pages.close();
+  }
+
+  /** Whether Chord is quitting: its extensions' pages are closed, and none is opened. */
+  get quitting(): boolean {
+    return this.pages.isClosed;
   }
 }

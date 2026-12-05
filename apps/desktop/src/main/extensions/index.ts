@@ -432,15 +432,26 @@ export class Extensions {
             const host = this.host(profileId, false);
             if (!host) return false;
             return host.freeIfStuck(extensionId, came, async () => {
-              // Pages that load meanwhile wait for its scripts, as when a session's are all loaded again (restartIn).
-              let there: () => void = () => undefined;
-              this.holdForScripts(host, new Promise((resolve) => (there = resolve)));
+              const key = extensionKey(profileId, extensionId);
+              const loadedSince = host.loadOver(extensionId);
               try {
-                const key = extensionKey(profileId, extensionId);
                 // In its turn: an install, an update or a load of it under way goes first, and this one looks at what's there then.
-                return await this.turns.run(key, () => this.loadAgain(host, key, 'after it was stuck'));
+                return await this.turns.run(key, async () => {
+                  // Chord is quitting by now: nothing's touched.
+                  if (host.quitting) return false;
+                  // Loaded again meanwhile (an update, say): that load is in a new process already.
+                  if (loadedSince()) return Boolean(host.get(extensionId));
+                  // Pages that load meanwhile wait for its scripts, as when a session's are all loaded again (restartIn). From its own
+                  // turn only: the wait for one before it would use up the hold, and pages would then load as it's taken out.
+                  let there: () => void = () => undefined;
+                  this.holdForScripts(host, new Promise((resolve) => (there = resolve)));
+                  try {
+                    return await this.loadAgain(host, key, 'after it was stuck', false);
+                  } finally {
+                    there();
+                  }
+                });
               } finally {
-                there();
                 this.sync();
                 this.deps.changed();
               }
@@ -782,14 +793,17 @@ export class Extensions {
     this.deps.changed();
   }
 
-  /** A turn that takes an extension out and loads it again, so nothing of it runs from before. Whether it's there by this. */
-  private async loadAgain(host: ExtensionHost, key: string, why: string): Promise<boolean> {
+  /**
+   * A turn that takes an extension out and loads it again, so nothing of it runs from before. Whether it's there by this.
+   * `forRoute`: for its session's proxy or route, which one that's out by itself now takes once it's back.
+   */
+  private async loadAgain(host: ExtensionHost, key: string, why: string, forRoute = true): Promise<boolean> {
     // As it is when its turn comes: an install, an update or a removal may have come since (Opus's round 3 on #331).
     const e = this.deps.state().extensions[key];
     if (!e) return false;
     // Loading itself again now: that began before, and doesn't wait for the route. It's this one's turn once it's in (loadedItself).
     if (!host.get(e.id)) {
-      host.againOnceBack(e.id);
+      if (forRoute) host.againOnceBack(e.id);
       return false;
     }
     host.unload(e.id);
