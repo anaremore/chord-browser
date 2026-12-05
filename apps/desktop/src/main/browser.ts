@@ -3709,7 +3709,14 @@ export class Browser {
    */
   reroutePages(ses: Session): void {
     ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} reroutePages ${ses.storagePath ?? 'mem'}`);
-    this.closePagesIn(ses, { keep: (contents) => this.tabs.loadWaiting(contents), background: true });
+    this.closePagesIn(ses, {
+      keep: (contents) => {
+        const kept = this.tabs.loadWaiting(contents);
+        ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} reroute ${contents.getURL()} kept=${kept}`);
+        return kept;
+      },
+      background: true,
+    });
   }
 
   /**

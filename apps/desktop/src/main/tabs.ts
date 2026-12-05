@@ -555,6 +555,7 @@ export class TabManager {
       const asked = this.deps.proxyReady(contents.session);
       const pending = asked === failed ? null : asked;
       if (pending) {
+        ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} gate waits ${contents.getURL()} restore=${restore} from ${(new Error().stack ?? '').split('\n').slice(2, 7).map((l) => l.trim().replace(/^at /, '').split(' (')[0]).join(' < ')}`);
         this.waiting.add(contents);
         if (!firstLoadPending(contents)) {
           this.waitMarked.add(contents);
