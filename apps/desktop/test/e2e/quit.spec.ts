@@ -86,8 +86,18 @@ async function popup(app: ElectronApplication, shell: Page): Promise<Page> {
   return page;
 }
 async function ownWindow(app: ElectronApplication, shell: Page): Promise<Page> {
-  const from = await popup(app, shell);
-  await from.evaluate(() => void (globalThis as unknown as Chrome).chrome.windows.create({ url: 'own.html', type: 'popup', width: 420, height: 320 })).catch(() => undefined);
+  const came = () => app.windows().some((p) => !p.isClosed() && p.url().endsWith('/own.html'));
+  // Asked from its popup, which closes as something else takes the focus (#413): it can go before it's asked, or as it is, and
+  // nothing comes. Then asked again from a fresh one (#919). Its window taking the focus can close it before it answers, too.
+  let said: unknown = null;
+  await expect(async () => {
+    if (came()) return;
+    const from = await popup(app, shell);
+    said = await from
+      .evaluate(() => (globalThis as unknown as Chrome).chrome.windows.create({ url: 'own.html', type: 'popup', width: 420, height: 320 }).then(() => null))
+      .catch((error: unknown) => error);
+    await expect.poll(came, { timeout: 5_000, message: `its own window; windows.create said ${String(said)}` }).toBe(true);
+  }).toPass({ timeout: 45_000 });
   const page = await pageWhere(app, (url) => url.endsWith('/own.html'));
   await page.waitForLoadState();
   // A page you haven't used keeps nothing.
