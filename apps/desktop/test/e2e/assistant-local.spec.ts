@@ -22,7 +22,8 @@ interface Asked {
   model: string;
   messages: { role: string; content: string }[];
   tools?: { function: { name: string } }[];
-  options?: { num_ctx: number };
+  options?: { num_ctx: number; num_predict?: number };
+  stream?: boolean;
 }
 
 /**
@@ -33,6 +34,8 @@ interface Asked {
 class FakeOllama {
   readonly paths: string[] = [];
   readonly asked: Asked[] = [];
+  /** What Chord had counted first (one token of an answer, not streamed), as Ollama counts: about a token for four bytes. */
+  readonly counted: Asked[] = [];
   /** Every name a request gave a model by. */
   readonly names = new Set<string>();
   stopped = 0;
@@ -87,6 +90,10 @@ class FakeOllama {
           return;
         }
         if (req.url === '/api/show') return res.end(JSON.stringify({ capabilities: body.model === 'reader:4b' ? ['completion', 'tools', 'thinking'] : ['completion'], model_info: { 'x.context_length': 131_072 } }));
+        if (body.stream === false && body.options?.num_predict === 1) {
+          this.counted.push(body);
+          return res.end(JSON.stringify({ done: true, done_reason: 'length', prompt_eval_count: Math.ceil(Buffer.byteLength(JSON.stringify([body.messages, body.tools])) / 4) }));
+        }
         this.asked.push(body);
         this.answer(res, body);
       });
@@ -352,6 +359,8 @@ test('A long page that Chord reads in parts is one read in the chat (#819)', asy
     await send(panel, 'What is a chord?');
     await expect(panel.getByText('A chord is three notes, says reader:4b.')).toBeVisible();
     expect(ollama.asked.at(-1)!.messages.at(-1)!.content).toContain('The very last words.');
+    // More bytes than the model's tokens: Ollama counted it first (#860), and then all of it went.
+    expect(ollama.counted.length).toBeGreaterThan(0);
     await expect(panel.getByText('Read “Long”', { exact: true })).toBeVisible();
     await expect(panel.getByText(/\d times/)).toHaveCount(0);
   } finally {
