@@ -7,6 +7,7 @@
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ArchiveReason, AssistantThread, ExportCounts, PersistedState, Repaired, SavedEffects, State } from '@chord/core';
+import { agreementsChecked } from '@chord/core/extension-access';
 import {
   opKey,
   opOrigin,
@@ -229,7 +230,9 @@ export class Persistence {
       return persistence.request({ type: 'open', file, prune: true });
     }, OPEN_RETRY_WAITS_MS);
     if (!response.ok) throw new Error(response.error);
-    return { persistence, saved: response.saved ?? null, navs: response.navs ?? {}, effects: response.effects ?? [], partitionMoves: response.partitionMoves ?? [], timing: response.timing ?? null, attempts };
+    // What you agreed to each extension's having is checked here, not in chord-data (agreementsChecked).
+    const saved = response.saved?.extensions ? { ...response.saved, extensions: agreementsChecked(response.saved.extensions) } : (response.saved ?? null);
+    return { persistence, saved, navs: response.navs ?? {}, effects: response.effects ?? [], partitionMoves: response.partitionMoves ?? [], timing: response.timing ?? null, attempts };
   }
 
   private spawn(): void {

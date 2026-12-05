@@ -20,10 +20,12 @@ class FakeChild extends EventEmitter {
   readonly writes: WriteOp[][] = [];
   readonly events: HistoryEvent[][] = [];
   answer: (request: { type: string; ops?: WriteOp[]; events?: HistoryEvent[] }) => Answer = () => ({ ok: true });
+  /** What it read of the profile, for \`open\`. */
+  saved: unknown = null;
   postMessage(message: { id: number; type: string; ops?: WriteOp[]; events?: HistoryEvent[] }): void {
     if (message.type === 'write' && message.ops && message.ops.length > 0) this.writes.push(message.ops);
     if (message.type === 'write' && message.events && message.events.length > 0) this.events.push(message.events);
-    const reply = message.type === 'open' ? { ok: true, saved: null, navs: {}, effects: [] } : message.type === 'search' ? { ok: true, search: { history: [], choices: [], archive: [] } } : this.answer(message);
+    const reply = message.type === 'open' ? { ok: true, saved: this.saved, navs: {}, effects: [] } : message.type === 'search' ? { ok: true, search: { history: [], choices: [], archive: [] } } : this.answer(message);
     queueMicrotask(() => this.emit('message', { id: message.id, ...reply }));
   }
   kill(): void {}
@@ -345,5 +347,22 @@ describe('chord-data respawned (security review)', () => {
     expect(again.kill).toHaveBeenCalledTimes(killed ? 1 : 0);
     // A refused or lost open is followed by one more chord-data, whose open works.
     expect(respawned).toBe(1);
+  });
+});
+
+describe('what chord-data read', () => {
+  it('what you agreed to each extension’s having is checked in main as it comes (#591): chord-data needn’t hold the Public Suffix List', async () => {
+    const ext = { id: 'a'.repeat(32), profileId: 'default', name: 'X', version: '1.0', source: 'store', path: '/a', notifiedVersion: '1.0', pinned: true, installedAt: 1, updatedAt: 1 };
+    child.saved = { chords: [], extensions: [ext, { ...ext, id: 'b'.repeat(32), access: null }, { ...ext, id: 'c'.repeat(32), access: { agreed: { sites: ['https://a.example/path', 'https://b.example/*'] } } }] };
+    const { saved } = await Persistence.open('/profile/chord.db');
+    const nothing = { v: 1, agreed: { sites: [], unread: [], permissions: [], devtools: false } };
+    expect(saved?.extensions).toEqual([ext, { ...ext, id: 'b'.repeat(32), access: nothing }, { ...ext, id: 'c'.repeat(32), access: { ...nothing, agreed: { ...nothing.agreed, sites: ['https://b.example/*'] } } }]);
+  });
+
+  it('nothing saved, or no extensions: as it came', async () => {
+    expect((await Persistence.open('/profile/chord.db')).saved).toBeNull();
+    child = new FakeChild();
+    child.saved = { chords: [] };
+    expect((await Persistence.open('/profile/chord.db')).saved).toEqual({ chords: [] });
   });
 });

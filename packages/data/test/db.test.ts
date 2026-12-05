@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { apply, restoreState, seedState, nodeOf, nodeList, nodeIds, type Command, type Context, type ProxySettings, type State, type TabNode } from '@chord/core';
+import { agreementsChecked } from '@chord/core/extension-access';
 import { ChordDatabase, errorPasses } from '../src/db';
 import { MIGRATIONS } from '../src/migrations';
 import { oldDatabase } from './old-version';
@@ -615,7 +616,8 @@ describe('chord-data', () => {
 
     const db = new ChordDatabase(file);
     expect(db.version).toBe(MIGRATIONS.length);
-    const extensions = db.load()!.extensions!;
+    // As main has them (agreementsChecked).
+    const extensions = agreementsChecked(db.load()!.extensions!);
     const was = { profileId: 'default', source: 'store', installedAt: 1000, updatedAt: 2000 };
     expect(extensions).toEqual([
       { ...was, access: BEFORE, id: 'a'.repeat(32), name: 'Only rules', version: '1.0', path: '/extensions/a', notifiedVersion: '1.0', pinned: true },
@@ -650,7 +652,7 @@ describe('chord-data', () => {
     again.close();
   });
 
-  it('what you agreed to (#591): a row without it has none, and what can’t be read wasn’t agreed to', () => {
+  it('what you agreed to (#591): a row without it has none, and what can’t be read wasn’t agreed to, once main checks it', () => {
     const was = { profileId: 'default', name: 'X', version: '1.0', source: 'store' as const, path: '/a', notifiedVersion: '1.0', pinned: true, installedAt: 1, updatedAt: 1 };
     const [none, junk, odd] = ['a', 'b', 'c'].map((c) => c.repeat(32)) as [string, string, string];
     const db = new ChordDatabase(file);
@@ -662,7 +664,10 @@ describe('chord-data', () => {
     raw.close();
     const again = new ChordDatabase(file);
     const nothing = { v: 1, agreed: { sites: [], unread: [], permissions: [], devtools: false } };
-    expect(again.load()!.extensions).toEqual([{ ...was, id: none }, { ...was, id: junk, access: nothing }, { ...was, id: odd, access: { ...nothing, agreed: { ...nothing.agreed, sites: ['https://b.example/*'] } } }]);
+    const saved = again.load()!.extensions!;
+    // As it was saved: main checks it as it comes in, not chord-data.
+    expect(saved).toEqual([{ ...was, id: none }, { ...was, id: junk, access: null }, { ...was, id: odd, access: { agreed: { sites: ['https://a.example/path', 'https://b.example/*'] } } }]);
+    expect(agreementsChecked(saved)).toEqual([{ ...was, id: none }, { ...was, id: junk, access: nothing }, { ...was, id: odd, access: { ...nothing, agreed: { ...nothing.agreed, sites: ['https://b.example/*'] } } }]);
     again.close();
   });
 
@@ -683,7 +688,8 @@ describe('chord-data', () => {
     expect(db.version).toBe(MIGRATIONS.length);
     const saved = db.load()!;
     expect(saved.chords.map((c) => c.name)).toEqual(['Personal']);
-    expect(saved.extensions).toEqual([
+    // As main has them (agreementsChecked).
+    expect(agreementsChecked(saved.extensions!)).toEqual([
       {
         id: 'cjpalhdlnbpafiamejdnhcphjbkeiagm',
         profileId: 'default',

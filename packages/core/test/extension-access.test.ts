@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accessLines, accessOf, agreedNow, agreedTo, cleaned, extensionName, heldLines, heldUpdate, isALot, isNews, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, savedAgreement, together, toldOf, writePattern, type ExtensionAccess, type ExtensionAgreement } from '../src/extension-access';
+import { accessLines, accessOf, agreedNow, agreementsChecked, agreedTo, cleaned, extensionName, heldLines, heldUpdate, isALot, isNews, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, savedAgreement, together, toldOf, writePattern, type ExtensionAccess, type ExtensionAgreement } from '../src/extension-access';
 import { NAMES } from '../src/extension-permissions';
 import { hasOthersUnder } from '../src/public-suffix';
 import listed from '../src/extension-permission-names.json';
@@ -277,6 +277,8 @@ describe('an update that asks for more (F)', () => {
     expect(savedAgreement(JSON.parse(JSON.stringify(access)))).toEqual(access);
     expect(savedAgreement({ ...access, v: 2, allowed: ['x'], agreed: { ...agreed, new: 1 }, held: { ...access.held, new: 1 } })).toEqual(access);
     expect(savedAgreement({ v: 1, before: true })).toEqual({ ...agreedTo(NONE), before: true });
+    // Each of a list, as main checks chord-data's rows: one without any is as it was.
+    expect(agreementsChecked([{ id: 'a' }, { id: 'b', access: { v: 1, before: true } }, { id: 'c', access: 3 }])).toEqual([{ id: 'a' }, { id: 'b', access: { ...agreedTo(NONE), before: true } }, { id: 'c', access: agreedTo(NONE) }]);
   });
   it.each<[string, unknown, ExtensionAccess]>([
     ['none', null, NONE],

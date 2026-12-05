@@ -247,6 +247,14 @@ export function savedAgreement(value: unknown): ExtensionAgreement {
   };
 }
 
+/**
+ * Each extension's agreement as saved, checked (savedAgreement). Main does this as chord-data's rows come in: the check needs the
+ * Public Suffix List, which main has loaded anyway, and chord-data would hold for nothing.
+ */
+export function agreementsChecked<E extends { access?: unknown }>(extensions: readonly E[]): E[] {
+  return extensions.map((e) => (e.access === undefined ? e : { ...e, access: savedAgreement(e.access) }));
+}
+
 /** The update to hold, if this one asks for more than you agreed to; null to install it. `allowed`: what a card showed, and you said yes to. */
 export function heldUpdate(access: ExtensionAgreement, version: string, asks: ExtensionAccess, allowed: ExtensionAccess | null, now: number): HeldUpdate | null {
   if (isNothing(moreThan(allowed ? together(access.agreed, allowed) : access.agreed, asks))) return null;

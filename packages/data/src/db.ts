@@ -43,7 +43,6 @@ import {
   type SitePermissions,
   type WindowModel,
 } from '@chord/core';
-import { savedAgreement } from '@chord/core/extension-access';
 import type { ArchiveEntry, ArchivePage, HistoryEvent, NavState, SearchResult, WriteOp } from './index';
 import { runAssistant, threadOf, type AssistantOp, type AssistantResult } from './assistant';
 import { exportCounts } from './export';
@@ -182,9 +181,12 @@ function rulesetsOf(value: Row[string]): Pick<InstalledExtension, 'rulesets'> {
   return r && typeof r.version === 'string' && Array.isArray(r.owed) ? { rulesets: r } : {};
 }
 
-/** An extension's `access` column (#591): what can't be read of it wasn't agreed to, and with none, nothing was. */
+/**
+ * An extension's `access` column (#591), as it was saved: main checks it as it comes in (agreementsChecked), and what can't be read of
+ * it wasn't agreed to. Not here: the check needs the Public Suffix List, which chord-data would hold for nothing (perf.spec's memory).
+ */
 function accessOfRow(value: Row[string]): Pick<InstalledExtension, 'access'> {
-  return value === null || value === undefined ? {} : { access: savedAgreement(parseJson<unknown>(value, null)) };
+  return value === null || value === undefined ? {} : { access: parseJson<unknown>(value, null) as InstalledExtension['access'] };
 }
 
 export class ChordDatabase {
