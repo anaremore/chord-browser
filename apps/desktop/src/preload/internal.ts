@@ -24,6 +24,7 @@ const api: SettingsApi = {
     sitePermission: (origin, permission, decision) => invoke('settings:sitePermission', { origin, permission, decision }),
     neverSite: (site, on) => invoke('settings:neverSite', { site, on }),
     forgetSite: (origin) => invoke('settings:forgetSite', { origin }),
+    forgetAppLink: (origin, kind) => invoke('settings:forgetAppLink', { origin, kind }),
     linkRoute: (host, chordId) => invoke('settings:linkRoute', { host, chordId }),
     defaultBrowser: () => invoke('settings:defaultBrowser'),
     assistant: (request) => invoke('settings:assistant', request),

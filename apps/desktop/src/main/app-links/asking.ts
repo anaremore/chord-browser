@@ -13,7 +13,8 @@
  * - ***Not now*** keeps that program quiet for the document, whatever the kind of link and whichever site it's sent through.
  *   *No app opens this link* comes once in a document.
  *
- * *Always* (slice 6) isn't here.
+ * - ***Always*** (#899): a link a site's *Always* is for takes its ask and waits for the tab as a card does, but nothing is drawn.
+ *   When it's due (`due`) broker.ts checks it all again and opens it, or makes it a card (`ask`).
  */
 import type { AppLink } from './address';
 import type { Asker } from './asker';
@@ -41,12 +42,16 @@ interface Waiting extends Card {
   link: AppLink;
   /** Since when it's been on screen, or waited for that. */
   since: number;
+  /** A site's *Always* is for it: no card, it's opened once it's due. */
+  auto: boolean;
 }
 
 /** What a yes opens, and the program the person saw. */
 export interface Yes {
   link: AppLink;
   program: string;
+  /** Who asked; null for an address the person entered. */
+  asker: Asker | null;
 }
 
 /** A link whose program is being looked up. */
@@ -67,6 +72,8 @@ interface Tab {
   pending: Pending | null;
   waiting: Waiting | null;
   onScreen: boolean;
+  /** Counts the documents and the person's own goings: one opened with no card is for the one it was asked in. */
+  doc: number;
 }
 
 export class Asking<Id> {
@@ -83,7 +90,7 @@ export class Asking<Id> {
   opened(id: Id, by?: Id | null): void {
     if (this.tabs.has(id)) return;
     const ask = by === undefined ? { left: true } : ((by !== null && this.tabs.get(by)?.ask) || { left: false });
-    this.tabs.set(id, { ask, gestureAt: null, quiet: new Set(), programs: new Map(), pending: null, waiting: null, onScreen: false });
+    this.tabs.set(id, { ask, gestureAt: null, quiet: new Set(), programs: new Map(), pending: null, waiting: null, onScreen: false, doc: 0 });
   }
 
   closed(id: Id): void {
@@ -106,6 +113,7 @@ export class Asking<Id> {
   committed(id: Id): void {
     const tab = this.tabs.get(id);
     if (!tab) return;
+    tab.doc++;
     tab.gestureAt = null;
     tab.quiet.clear();
     tab.programs.clear();
@@ -116,7 +124,14 @@ export class Asking<Id> {
   /** The person went elsewhere in the tab (an address, a bookmark, back): the card goes, theirs too. */
   left(id: Id): void {
     const tab = this.tabs.get(id);
-    if (tab) tab.pending = tab.waiting = null;
+    if (!tab) return;
+    tab.doc++;
+    tab.pending = tab.waiting = null;
+  }
+
+  /** Which document the tab has, as `doc` counts them; null for one that isn't known. */
+  docOf(id: Id): number | null {
+    return this.tabs.get(id)?.doc ?? null;
   }
 
   /** The tab came on screen, or went off it (its window minimized too). */
@@ -157,8 +172,11 @@ export class Asking<Id> {
     return tab ? (tab.pending = { link, asker: null }) : null;
   }
 
-  /** The program for what was asked was looked up (null or no name: there's none). A card, unless something came over it. Whether there is one. */
-  found(id: Id, pending: Pending, name: string | null): boolean {
+  /**
+   * The program for what was asked was looked up (null or no name: there's none). A card, unless something came over it; or with
+   * `auto`, one that a site's *Always* is for, which opens with none once it's due. Whether there is one.
+   */
+  found(id: Id, pending: Pending, name: string | null, auto = false): boolean {
     const tab = this.tabs.get(id);
     if (!tab || tab.pending !== pending) return false;
     tab.pending = null;
@@ -171,7 +189,7 @@ export class Asking<Id> {
       // Once in a document: said, whatever is answered.
       if (program === null) tab.quiet.add(null);
     }
-    tab.waiting = { id: this.nextId++, kind: link.kind, program, asker, link, since: this.now() };
+    tab.waiting = { id: this.nextId++, kind: link.kind, program, asker, link, since: this.now(), auto: auto && program !== null && asker !== null };
     return true;
   }
 
@@ -184,11 +202,34 @@ export class Asking<Id> {
     return true;
   }
 
-  /** The card to show over a tab, if it has one and is on screen. */
+  /** The card to show over a tab, if it has one and is on screen. Never one that a site's *Always* is for. */
   card(id: Id): Card | null {
     const tab = this.tabs.get(id);
     const waiting = tab?.onScreen ? this.waitingIn(tab) : null;
-    return waiting ? { id: waiting.id, kind: waiting.kind, program: waiting.program, asker: waiting.asker } : null;
+    return waiting && !waiting.auto ? { id: waiting.id, kind: waiting.kind, program: waiting.program, asker: waiting.asker } : null;
+  }
+
+  /** One that a site's *Always* is for, on screen now: taken, to be checked again and opened (or made a card, `ask`). */
+  due(id: Id): (Yes & { id: number }) | null {
+    const tab = this.tabs.get(id);
+    const waiting = tab?.onScreen ? this.waitingIn(tab) : null;
+    if (!waiting?.auto || waiting.program === null) return null;
+    waiting.auto = false;
+    tab!.waiting = null;
+    return { id: waiting.id, link: waiting.link, program: waiting.program, asker: waiting.asker };
+  }
+
+  /** What `due` gave, a card after all: its *Always* didn't hold when it was checked again. It's the tab's card, as if just shown. */
+  ask(id: Id, due: Yes & { id: number }): void {
+    const tab = this.tabs.get(id);
+    if (!tab || tab.waiting) return;
+    tab.waiting = { id: due.id, kind: due.link.kind, program: due.program, asker: due.asker, link: due.link, since: this.now(), auto: false };
+  }
+
+  /** The card changed under the pointer (its *Always* box came): its buttons are dead again for a moment. */
+  rearm(id: Id, cardId: number): void {
+    const tab = this.tabs.get(id);
+    if (tab?.waiting?.id === cardId && !tab.waiting.auto) tab.waiting.since = this.now();
   }
 
   /**
@@ -200,7 +241,7 @@ export class Asking<Id> {
     if (!tab?.waiting || this.card(id)?.id !== cardId || this.now() - tab.waiting.since < DEAD_MS) return null;
     const { link, program, asker } = tab.waiting;
     tab.waiting = null;
-    if (yes && program !== null) return { link, program };
+    if (yes && program !== null) return { link, program, asker };
     if (asker) tab.quiet.add(program);
     return null;
   }

@@ -39,13 +39,13 @@ const FILTER_FROM = 6;
 
 export function SitesSection({ snapshot }: { snapshot: SettingsSnapshot }) {
   const [filter, setFilter] = useState('');
-  const sites = useMemo(
-    () =>
-      Object.entries(snapshot.sitePermissions)
-        .map(([origin, decisions]) => ({ origin, name: shownOrigin(origin), decisions }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    [snapshot.sitePermissions],
-  );
+  const sites = useMemo(() => {
+    // A site with *Always* for a link and nothing else shows up too (#899).
+    const origins = new Set([...Object.keys(snapshot.sitePermissions), ...snapshot.appLinksAlways.map((a) => a.origin)]);
+    return [...origins]
+      .map((origin) => ({ origin, name: shownOrigin(origin), decisions: snapshot.sitePermissions[origin] ?? {}, apps: snapshot.appLinksAlways.filter((a) => a.origin === origin) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [snapshot.sitePermissions, snapshot.appLinksAlways]);
   const query = filter.trim().toLowerCase();
   const shown = query ? sites.filter((s) => s.name.toLowerCase().includes(query)) : sites;
   return (
@@ -65,9 +65,11 @@ export function SitesSection({ snapshot }: { snapshot: SettingsSnapshot }) {
             <section key={site.origin} aria-label={site.name}>
               <h2 className={`${styles.groupTitle} ${local.siteTitle}`}>
                 <span className={local.siteName}>{site.name}</span>
-                <button type="button" className={local.forget} onClick={() => void api.settings.forgetSite(site.origin)}>
-                  Forget
-                </button>
+                {Object.keys(site.decisions).length > 0 && (
+                  <button type="button" className={local.forget} onClick={() => void api.settings.forgetSite(site.origin)}>
+                    Forget
+                  </button>
+                )}
               </h2>
               <div className={styles.group}>
                 {PERMISSIONS.filter((p) => site.decisions[p]).map((permission) => (
@@ -81,6 +83,18 @@ export function SitesSection({ snapshot }: { snapshot: SettingsSnapshot }) {
                         options={ANSWERS}
                         onChange={(answer) => void api.settings.sitePermission(site.origin, permission, answer === 'ask' ? null : answer)}
                       />
+                    }
+                  />
+                ))}
+                {site.apps.map((app) => (
+                  <Row
+                    key={`app:${app.kind}`}
+                    label={`Opens ${app.program} links`}
+                    description={`“${app.kind}” links open ${app.program} without asking.`}
+                    control={
+                      <button type="button" className={local.forget} aria-label={`Remove: ${site.name} opens ${app.program} links`} onClick={() => void api.settings.forgetAppLink(app.origin, app.kind)}>
+                        Remove
+                      </button>
                     }
                   />
                 ))}

@@ -4,9 +4,9 @@ import type { AppLink } from '../../src/main/app-links/address';
 import type { Asker } from '../../src/main/app-links/asker';
 import { Asking, DEAD_MS, GESTURE_MS, KINDS_KEPT, WAIT_MS } from '../../src/main/app-links/asking';
 
-const A: Asker = { origin: 'https://a.example', secure: true };
+const A: Asker = { origin: 'https://a.example', secure: true, oneSite: true };
 const B: Asker = { ...A, origin: 'https://b.example' };
-const PLAIN: Asker = { origin: 'http://a.example', secure: false };
+const PLAIN: Asker = { origin: 'http://a.example', secure: false, oneSite: true };
 const ZOOM = { kind: 'zoommtg', address: 'zoommtg:join' };
 const ZOOM_TOO = { kind: 'zoomus', address: 'zoomus:join' };
 const MAIL = { kind: 'mailto', address: 'mailto:a@example.com' };
@@ -36,7 +36,7 @@ const no = (id = 't') => ((now += DEAD_MS), asking.answer(id, asking.card(id)!.i
 it('a join page: asked once with no click, and opened by the person’s yes alone', () => {
   expect(ask('t')).toBe(true);
   expect(asking.card('t')).toEqual({ id: 1, kind: 'zoommtg', program: 'Zoom', asker: A });
-  expect(yes()).toEqual({ link: ZOOM, program: 'Zoom' });
+  expect(yes()).toEqual({ link: ZOOM, program: 'Zoom', asker: A });
   expect(asking.card('t')).toBeNull();
   // Not again by itself, whatever it does; nor is anything looked up for it.
   expect(asking.request('t', MAIL, A)).toBeNull();

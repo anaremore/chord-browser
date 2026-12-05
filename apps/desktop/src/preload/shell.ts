@@ -65,6 +65,7 @@ const api: ShellApi = {
   share: { stop: (nodeId) => invoke('share:stop', { nodeId }) },
   tab: { reload: (nodeId) => invoke('tab:reload', { nodeId }) },
   passwords: { reopen: (nodeId) => invoke('passwords:reopenCard', { nodeId }), revert: (id) => invoke('passwords:revert', { id }) },
+  appLink: { toast: (token) => invoke('appLink:toast', { token }) },
   player: { act: (nodeId, action) => invoke('player:do', { nodeId, action }), view: () => invoke('player:view'), onState: (listener) => subscribe('player:state', listener) },
   media: {
     view: () => invoke('media:view'),

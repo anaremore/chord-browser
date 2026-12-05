@@ -163,8 +163,10 @@ const appLinkAsks = ({ program, site }: AppLinkPrompt): string =>
 
 /** A link that opens another program (#712): whose it is and what would open, or that nothing does. */
 function AppLinkCard({ prompt }: { prompt: AppLinkPrompt }) {
-  const { program, site, kind } = prompt;
-  const respond = (open: boolean) => void api.appLink.respond(prompt.id, open);
+  const { program, site, kind, always } = prompt;
+  // Off at first (S22): *Always* is the person's own choice, made here.
+  const [keep, setKeep] = useState(false);
+  const respond = (open: boolean) => void api.appLink.respond(prompt.id, open, open && keep && always !== null && always !== 'waiting');
   if (program === null)
     return (
       <div className={styles.card} role="alertdialog" aria-label={appLinkAsks(prompt)}>
@@ -212,6 +214,20 @@ function AppLinkCard({ prompt }: { prompt: AppLinkPrompt }) {
           </p>
         </div>
       </div>
+      {always === 'waiting' ? (
+        // The box may still come: its room is kept, so the buttons don't move under a click (#899).
+        <div className={`${styles.shareAudio} ${styles.appLinkAlwaysRoom}`} aria-hidden>
+          <input type="checkbox" disabled tabIndex={-1} />
+          Always
+        </div>
+      ) : (
+        always !== null && (
+          <label className={styles.shareAudio}>
+            <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+            <bdi>{always}</bdi>
+          </label>
+        )
+      )}
       <div className={styles.actions}>
         <button type="button" className={styles.secondary} onClick={() => respond(false)}>
           Not now

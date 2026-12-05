@@ -114,7 +114,7 @@ it('whatever the order, nothing is opened without the person’s yes to it, and 
           const origin = rng.pick(SITES);
           const secure = origin.startsWith('https:');
           const link = { kind, address: `${kind}:${++asks}` };
-          const pending = asking.request(id, link, { origin, secure });
+          const pending = asking.request(id, link, { origin, secure, oneSite: true });
           sim.log(`${step} ${id} asks ${link.address} of ${origin}: ${pending ? 'looked up' : 'no'}`);
           if (!pending) break;
           invariant(!tab.grant.used, 'begun only with an ask there');

@@ -119,7 +119,7 @@ describe('who asked (B)', () => {
   const A = 'https://a.example';
   const B = 'https://b.example';
   const from = (more: Partial<Navigation>): Navigation => ({ by: A, page: A, main: true, through: [], ...more });
-  const own = { origin: A, secure: true };
+  const own = { origin: A, secure: true, oneSite: true };
 
   // The rows of evidence.md's *Each way in* and *Someone else sends the page*.
   it.each<[string, Navigation, ReturnType<typeof askerOf>]>([
@@ -136,9 +136,9 @@ describe('who asked (B)', () => {
     ['another tab, of B, sends this one', from({ by: B }), null],
     ['nobody there any more, or Chord’s own load', from({ by: null }), null],
     ['Chord’s own load of B, which redirects', from({ by: null, through: [`${B}/to`] }), null],
-    ['A to B, which redirects: B’s', from({ through: [`${B}/to?u=x`] }), { origin: B, secure: true }],
-    ['A to A to B, which redirects: B’s', from({ through: [`${A}/to`, `${B}/to`] }), { origin: B, secure: true }],
-    ['A to B to A, which redirects: A’s', from({ through: [`${B}/to`, `${A}/to`] }), { origin: A, secure: true }],
+    ['A to B, which redirects: B’s, and not one site', from({ through: [`${B}/to?u=x`] }), { origin: B, secure: true, oneSite: false }],
+    ['A to A to B, which redirects: B’s, and not one site', from({ through: [`${A}/to`, `${B}/to`] }), { origin: B, secure: true, oneSite: false }],
+    ['A to B to A, which redirects: A’s, and not one site', from({ through: [`${B}/to`, `${A}/to`] }), { origin: A, secure: true, oneSite: false }],
     ['A’s own redirect', from({ through: [`${A}/join`] }), own],
     ['a frame of A’s whose address is B’s, which redirects', from({ main: false, through: [`${B}/to`] }), null],
     ['a frame of A’s through A’s own redirect', from({ main: false, through: [`${A}/to`] }), own],
