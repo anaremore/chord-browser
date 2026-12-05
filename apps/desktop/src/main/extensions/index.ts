@@ -111,8 +111,10 @@ export interface ExtensionsDeps {
   liveTabs(): Iterable<[NodeId, WebContents]>;
   /**
    * An outside agent's tab (S18): never one extensions' chrome.tabs lists or is told is shown (the owner,
-   * 2026-11-23). Their content scripts still run there: Electron injects them for the whole profile session, which an
-   * agent's tab shares for the chord's sign-ins (a stated limit; Settings → Agents says so).
+   * 2026-11-23). Their content scripts still run there, those in their manifests and those they register as they run
+   * (`chrome.scripting.registerContentScripts`): Electron injects them for the whole profile session, which an agent's
+   * tab shares for the chord's sign-ins (a stated limit; Settings → Agents says "your extensions still run in agents'
+   * tabs").
    */
   agentPage?(contents: WebContents): boolean;
   ensureTab(nodeId: NodeId): WebContents | undefined;

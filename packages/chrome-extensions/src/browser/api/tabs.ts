@@ -149,12 +149,15 @@ export class TabsAPI {
     return this.ctx.permissions.tabFor(event.extension.id, this.getTabDetails(tab)!)
   }
 
-  /** Chord (#920): false for a page that's no tab to extensions. Any other ID is Electron's to answer, as before. */
+  /**
+   * Chord (#920, #921 r3): true only for a page there is now that's not hidden from extensions. Anything else (an agent's
+   * page, no page at all, not a whole number) is a no, which the extension's world answers as Electron does for a tab
+   * that doesn't exist.
+   */
   private scriptable(_event: ExtensionEvent, tabId: unknown): boolean {
-    // As Electron reads one (#921 r1, N3).
-    if (!Number.isInteger(tabId)) return true
+    if (!Number.isInteger(tabId)) return false
     const contents = webContents.fromId(tabId as number)
-    return !(contents && !contents.isDestroyed() && this.ctx.store.impl.hiddenTab?.(contents))
+    return Boolean(contents && !contents.isDestroyed() && !this.ctx.store.impl.hiddenTab?.(contents))
   }
 
   private get(event: ExtensionEvent, tabId: number) {

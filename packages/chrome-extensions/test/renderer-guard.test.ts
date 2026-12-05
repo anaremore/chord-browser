@@ -8,11 +8,12 @@ const YOURS = 2
 const ID = 'a'.repeat(32)
 /** Every tab ID Electron's stand-in was given: a Set, which nothing on Array.prototype steps into. */
 const given = new Set<unknown>()
-const asked = vi.hoisted(() => ({ now: [] as unknown[], later: [] as unknown[], sendSyncThrows: false, yes: true as unknown, laterRejects: false }))
+const asked = vi.hoisted(() => ({ now: [] as unknown[], later: [] as unknown[], sendSyncThrows: false, yes: true as unknown, laterRejects: false, onAsk: undefined as undefined | (() => void) }))
 vi.mock('electron', () => ({
   ipcRenderer: {
     sendSync: (_channel: string, _id: string, tabId: unknown) => {
       asked.now.push(tabId)
+      asked.onAsk?.()
       if (asked.sendSyncThrows) throw new Error('No answer')
       return tabId !== AGENT ? asked.yes : false
     },
@@ -64,6 +65,8 @@ function electronApis(calls: Calls) {
     Error.stackTraceLimit = 0
     const error = new Error(message)
     Error.stackTraceLimit = limit
+    // Formatted now, as Electron's are (measured: a no's stack still says the ID no page has).
+    void error.stack
     return error
   }
   const injection =
@@ -116,7 +119,7 @@ function inject() {
   Object.defineProperty = ((o: object, key: PropertyKey, d: PropertyDescriptor) => {
     if (o === globalThis && (key === 'chrome' || key === 'browser')) {
       pinned[key] = d
-      return define(o, key, { ...d, configurable: true, writable: true })
+      return define(o, key, 'get' in d || 'set' in d ? { ...d, configurable: true } : { ...d, configurable: true, writable: true })
     }
     return define(o, key, d)
   }) as typeof Object.defineProperty
@@ -166,8 +169,9 @@ async function outcome(call: (callback?: (...results: unknown[]) => void) => unk
   return { came, told }
 }
 const shape = (e: unknown) => {
-  const { name, message, stack } = (e ?? {}) as Error
-  return { name, message, stack, own: Object.getOwnPropertyNames(e ?? {}) }
+  // Its stack is Electron's as it was (r3, N4): not compared.
+  const { name, message } = (e ?? {}) as Error
+  return { name, message, own: Object.getOwnPropertyNames(e ?? {}) }
 }
 
 /** Each of Electron's calls that finds a page by its ID, with a tab's ID. */
@@ -361,8 +365,93 @@ describe('what the extension’s own script can change first', () => {
     }
   })
 
-  it('the global chrome is kept as made: not writable, not configurable (r2, Fable’s S1)', () => {
-    expect(pinned['chrome']).toMatchObject({ value: chrome, writable: false, configurable: false })
+  it('the global chrome is kept as made: not configurable, and what a script assigns leaves it this one (r2 S1, r3 S2)', () => {
+    const d = pinned['chrome']!
+    expect(d.configurable).toBe(false)
+    expect(d.get!()).toBe(chrome)
+    expect(() => d.set!({})).not.toThrow()
+    expect(d.get!()).toBe(chrome)
+  })
+
+  it('a browser beside chrome is the extension’s own: not kept (r3, S2)', () => {
+    delete (globalThis as Loose).chrome
+    ;(globalThis as Loose).chrome = electronApis(calls)
+    ;(globalThis as Loose).browser = {}
+    delete pinned['browser']
+    inject()
+    expect(pinned['browser']?.configurable).not.toBe(false)
+    expect(Object.getOwnPropertyDescriptor(globalThis, 'browser')?.configurable).toBe(true)
+  })
+
+  it('in a worker, main’s later answer something other than true: a no (r3, N4)', async () => {
+    Object.defineProperty(process, 'type', { value: 'service-worker', configurable: true })
+    try {
+      ;(globalThis as Loose).chrome = electronApis(calls)
+      inject()
+      chrome = (globalThis as Loose).chrome as Chrome
+      asked.yes = 'true'
+      await Promise.resolve(chrome.scripting.executeScript({ target: { tabId: YOURS }, func: () => 1 })).catch(() => undefined)
+      expect(calls.map(([, [given]]) => (given as Injection).target!.tabId)).toEqual([2147483647])
+    } finally {
+      delete (process as Loose).type
+    }
+  })
+
+  it('where it is, read once: a frame’s bridge asks at once even if process.type changes later (r3, N5)', async () => {
+    Object.defineProperty(process, 'type', { value: 'service-worker', configurable: true })
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: YOURS }, func: () => 1 })
+      expect([asked.now, asked.later]).toEqual([[YOURS], []])
+    } finally {
+      delete (process as Loose).type
+    }
+  })
+
+  it('everything of the call is read before main is asked: nothing of the extension’s runs between (r3, B1)', async () => {
+    const order: string[] = []
+    asked.onAsk = () => order.push('ask')
+    try {
+      const injection = { target: { tabId: YOURS }, get func() { order.push('func'); return () => 1 } }
+      await chrome.scripting.executeScript(injection)
+      const details = { get code() { order.push('code'); return '1' } }
+      await chrome.tabs.executeScript(YOURS, details)
+    } finally {
+      asked.onAsk = undefined
+    }
+    expect(order).toEqual(['func', 'ask', 'code', 'ask'])
+    // What Electron got is a copy: values, no getters of the extension's.
+    const [, [given]] = calls[0]!
+    expect(Object.getOwnPropertyDescriptor(given as object, 'func')).toHaveProperty('value')
+    const [, [, details]] = calls[1]!
+    expect(Object.getOwnPropertyDescriptor(details as object, 'code')).toEqual({ value: '1', writable: true, enumerable: true, configurable: true })
+  })
+
+  it('an injection or target given as a function: read as an object, and asked of main (r3, N1)', async () => {
+    const target = Object.assign(() => undefined, { tabId: AGENT })
+    await Promise.resolve(chrome.scripting.executeScript({ target, func: () => 1 } as never)).catch(() => undefined)
+    expect(asked.now).toContain(AGENT)
+    expect(ran()).toBe(false)
+  })
+
+  it('an undefined userScripts, or no scripting, stays nothing (r3, N2)', () => {
+    delete (globalThis as Loose).chrome
+    const apis = electronApis(calls) as unknown as Loose
+    apis.userScripts = undefined
+    delete apis.scripting
+    apis.runtime = { ...(apis.runtime as Loose), getManifest: () => ({ manifest_version: 3, permissions: [] }) }
+    ;(globalThis as Loose).chrome = apis
+    inject()
+    const c = (globalThis as Loose).chrome as Loose
+    for (const name of ['userScripts', 'scripting']) {
+      expect(Object.getOwnPropertyDescriptor(c, name), name).toMatchObject({ value: undefined, configurable: false })
+      expect(() => Object.defineProperty(c, name, { value: {} }), name).toThrow(TypeError)
+    }
+  })
+
+  it('a no leaves Electron’s error’s stack as it is; only its message says the ID asked about (r3, N4)', async () => {
+    const error = await chrome.scripting.executeScript({ target: { tabId: AGENT }, func: () => 1 }).then(() => null, (e: Error) => e)
+    expect(error!.message).toBe(`No tab with id: ${AGENT}`)
+    expect(Object.getOwnPropertyDescriptor(error!, 'stack')?.value ?? error!.stack).not.toContain(String(AGENT))
   })
 
   it('main can’t be asked: a no', async () => {

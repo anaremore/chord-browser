@@ -1,5 +1,5 @@
-// Chord (#920): what an extension's world asks before Electron's scripting runs in a tab. A page that's no tab to extensions (an
-// agent's) is a no; any other ID is Electron's to answer, as before.
+// Chord (#920, #921 r3): what an extension's world asks before Electron's scripting runs in a tab. A yes only for a page
+// there is now that's not hidden from extensions; anything else is a no, answered as Electron does for a missing tab.
 import { EventEmitter } from 'node:events'
 import { expect, it, vi } from 'vitest'
 
@@ -36,11 +36,11 @@ const session = () => Object.assign(new EventEmitter(), {
 it.each<[string, unknown, boolean]>([
   ['your tab', 1, true],
   ['an agent’s tab', 2, false],
-  ['an agent’s tab that has gone', 3, true],
-  ['no page at all', 99, true],
-  ['not a number', '2', true],
-  ['a fraction of an agent’s ID: Electron’s own check refuses it', 2.5, true],
-  ['NaN', Number.NaN, true],
+  ['an agent’s tab that has gone', 3, false],
+  ['no page at all (B1: none to find now, so none later)', 99, false],
+  ['not a number', '2', false],
+  ['a fraction of an agent’s ID', 2.5, false],
+  ['NaN', Number.NaN, false],
 ])('%s', (_what, tabId, scriptable) => {
   pages.set(1, { isDestroyed: () => false, agent: false })
   pages.set(2, { isDestroyed: () => false, agent: true })
@@ -50,8 +50,9 @@ it.each<[string, unknown, boolean]>([
   expect(tabs.scriptable({}, tabId)).toBe(scriptable)
 })
 
-it('with no say from the app, every ID is Electron’s', () => {
+it('with no say from the app, every page there is', () => {
   pages.set(2, { isDestroyed: () => false, agent: true })
   const library = new ElectronChromeExtensions({ license: 'GPL-3.0', session: session() as never, preloadPath: import.meta.filename })
-  expect((library as unknown as { api: { tabs: { scriptable(event: unknown, tabId: unknown): boolean } } }).api.tabs.scriptable({}, 2)).toBe(true)
+  const tabs = (library as unknown as { api: { tabs: { scriptable(event: unknown, tabId: unknown): boolean } } }).api.tabs
+  expect([tabs.scriptable({}, 2), tabs.scriptable({}, 99)]).toEqual([true, false])
 })

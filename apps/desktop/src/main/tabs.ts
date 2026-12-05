@@ -1588,6 +1588,8 @@ export class TabManager {
     // A link to another program (#712), with a size or not: no window and no tab, whatever comes of it.
     // By the page that asks: a floating page's and a popup's are refused, with a size too (Electron would show an empty window).
     if (from && handedOver(url, from.session)) return from === opener ? this.programLink(opener, url) : { action: 'deny' };
+    // An extension's own page in a window that keeps its opener: never (#921 r3), as from its popup and its other pages.
+    if (/^chrome-extension:/i.test(url)) return { action: 'deny' };
     if (!intent && disposition === 'new-window' && features) {
       return {
         action: 'allow',

@@ -284,25 +284,50 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       })
     })
   }
+  /** An object or a function: what Electron reads properties of. */
+  const readable = (value: unknown): value is Record<string, unknown> =>
+    (typeof value === 'object' && value !== null) || typeof value === 'function'
+  /**
+   * The arguments as given, each object among them copied before main is asked (#921 r3, B1): nothing of the extension's
+   * runs between the answer and Electron's call. A function, which Electron reads as an object, is copied as one (N1).
+   */
+  const copied = (args: unknown[], from: number): unknown[] => {
+    const out: unknown[] = []
+    for (let i = from; i < args.length; i++) {
+      const value = args[i]
+      define(out, i, { __proto__: null, value: readable(value) && typeof value !== 'function' ? { ...value } : value, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+    }
+    return out
+  }
   const guardedInjection = (native: unknown, owner: unknown): any => {
     if (typeof native !== 'function') return native
     return (...args: unknown[]) => {
-      const injection = args[0]
-      if (typeof injection !== 'object' || injection === null) return apply(native, owner, args)
-      // Each is read once.
-      const given = injection as Record<string, unknown>
+      const given = args[0]
+      if (!readable(given)) return apply(native, owner, args)
+      // Each is read once, and all of it before main is asked (B1).
       const target = given.target
-      if (typeof target !== 'object' || target === null) return apply(native, owner, instead({ ...given, target }, args, 1, false))
-      const tabId = (target as Record<string, unknown>).tabId
-      const copy = (id: unknown) => {
-        const to: Record<string, unknown> = { ...(target as Record<string, unknown>), tabId: id }
-        if (id === undefined) delete to.tabId
-        return { ...given, target: to }
+      const base = { ...given }
+      if (!readable(target)) {
+        define(base, 'target', { __proto__: null, value: target, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+        return apply(native, owner, instead(base, copied(args, 1), 1, false))
       }
+      const tabId = target.tabId
+      const to = { ...target }
+      const rest = copied(args, 1)
+      const copy = (id: unknown) => {
+        const t: Record<string, unknown> = { ...to }
+        define(t, 'tabId', { __proto__: null, value: id, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+        if (id === undefined) delete t.tabId
+        const out: Record<string, unknown> = { ...base }
+        define(out, 'target', { __proto__: null, value: t, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+        return out
+      }
+      // Not a whole number: no page's, and Electron's own checks refuse it.
+      if (!Number.isInteger(tabId)) return apply(native, owner, instead(copy(tabId), rest, 1, false))
       return decided(
         tabId,
-        () => apply(native, owner, instead(copy(tabId), args, 1, false)),
-        () => apply(native, owner, instead(copy(NO_PAGE), args, 1, true, tabId)),
+        () => apply(native, owner, instead(copy(tabId), rest, 1, false)),
+        () => apply(native, owner, instead(copy(NO_PAGE), rest, 1, true, tabId)),
       )
     }
   }
@@ -312,7 +337,11 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     return (...args: unknown[]) => {
       const tabId = args[0]
       if (typeof tabId !== 'number') return apply(native, owner, args)
-      return decided(tabId, () => apply(native, owner, args), () => apply(native, owner, instead(NO_PAGE, args, 1, true, tabId)))
+      // Its details copied before main is asked (B1).
+      const own = copied(args, 1)
+      define(own, 0, { __proto__: null, value: tabId, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+      if (!Number.isInteger(tabId)) return apply(native, owner, own)
+      return decided(tabId, () => apply(native, owner, own), () => apply(native, owner, instead(NO_PAGE, own, 1, true, tabId)))
     }
   }
 
@@ -964,19 +993,30 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     const apiName: keyof typeof chrome = key
     const baseApi = chrome[apiName] as any
     const definition = apiDefinitions[apiName]!
+    // Chord (#921 r1, r3): these three stay as they're made here, whatever loads later; one there isn't stays nothing.
+    const kept = !isContentScript && (apiName === 'scripting' || apiName === 'tabs' || apiName === 'userScripts')
+    const keep = (value: unknown) =>
+      Object.defineProperty(chrome, apiName, { value, enumerable: value !== undefined, writable: false, configurable: false })
 
     // Allow APIs to opt-out of being available in this context.
-    if (definition.shouldInject && !definition.shouldInject()) return
+    if (definition.shouldInject && !definition.shouldInject()) {
+      if (kept) keep(undefined)
+      return
+    }
 
     const injectedApi = definition.factory(baseApi)
 
     // Factories can patch native-backed APIs in place to preserve identity.
-    if (baseApi && injectedApi === baseApi) return
+    if (baseApi && injectedApi === baseApi) {
+      if (kept) keep(baseApi)
+      return
+    }
     // Chord: nothing to put there.
-    if (injectedApi === undefined) return
+    if (injectedApi === undefined) {
+      if (kept) keep(undefined)
+      return
+    }
 
-    // Chord (#921 r1): these three stay as they're made here, whatever loads later.
-    const kept = apiName === 'scripting' || apiName === 'tabs' || apiName === 'userScripts'
     Object.defineProperty(chrome, apiName, {
       value: injectedApi,
       enumerable: true,
@@ -993,17 +1033,22 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     })
   }
 
-  // Chord (#921 r2): in an extension's pages and workers, the global `chrome` (and `browser`) stays this object, as
-  // `scripting`, `tabs` and `userScripts` stay on it.
+  // Chord (#921 r2, r3): in an extension's pages and workers, the global `chrome` stays this object, as `scripting`, `tabs`
+  // and `userScripts` stay on it. A getter, and a setter that keeps it: what a script assigns (`window.chrome =
+  // window.chrome || {}`, strict or not) is taken without an error, and `chrome` is still this one. `browser` is the
+  // extension's own (Electron has none; a polyfill puts one there).
   if (!isContentScript) {
-    for (const name of ['chrome', 'browser'] as const) {
-      const d = Object.getOwnPropertyDescriptor(globalThis, name)
-      if (name === 'browser' && !d) continue
-      try {
-        Object.defineProperty(globalThis, name, { value: chrome, enumerable: d?.enumerable ?? true, writable: false, configurable: false })
-      } catch (error) {
-        console.error(`Keeping ${name} failed`, error)
-      }
+    const kept = chrome
+    const d = Object.getOwnPropertyDescriptor(globalThis, 'chrome')
+    try {
+      Object.defineProperty(globalThis, 'chrome', {
+        get: () => kept,
+        set: () => {},
+        enumerable: d?.enumerable ?? true,
+        configurable: false,
+      })
+    } catch (error) {
+      console.error('Keeping chrome failed', error)
     }
   }
 
