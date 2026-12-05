@@ -271,22 +271,31 @@ export function canGive(own: Manifest, asked: Given): boolean {
 }
 
 /**
- * The sites it requires: its host permissions, and its content scripts' sites, which give its worker as much (`fetch` with your cookies, measured in #732).
- * So a site of either is its own, and can't be taken back (#855 r1, B1).
+ * Every site it can't be kept out of: its host permissions, and its content scripts' sites, where its scripts read and change the pages with your
+ * cookies (#732's measurement). A script's site isn't a host permission, though: no cookies API there, nor `insertCSS`, a tab's address or
+ * `permissions.contains` (Chromium's, and canReach in permissions.ts).
  */
 const requiredSites = (own: Manifest): SitePattern[] => read(requiredAccess(own).sites);
 
-/** What of it an update keeps: what the new version still lists as optional. What it requires now is agreed to with the rest of it. */
+/**
+ * What of it an update keeps, and what it has already as you give it: what the new version still lists as optional, and doesn't have by its own host
+ * permissions or permissions. A site its scripts run in is kept: that isn't a host permission (#855 r2, B2). So a given site stays given until a version
+ * lists it among its host permissions, whatever its scripts do meanwhile, and goes with a version that doesn't list it as optional, as anything given does.
+ * What it requires now is agreed to with the rest of it.
+ */
 export function stillGiven(own: Manifest, given: Given): Given {
-  const required = requiredSites(own);
+  const hosts = sitesOf(own['host_permissions']);
   const names = permissionNames(own['permissions']);
   return {
-    sites: given.sites.filter((site) => canGive(own, { sites: [site], permissions: [] }) && !coveredBy(required, parsePattern(site) as SitePattern)),
+    sites: given.sites.filter((site) => canGive(own, { sites: [site], permissions: [] }) && !coveredBy(hosts, parsePattern(site) as SitePattern)),
     permissions: given.permissions.filter((name) => canGive(own, { sites: [], permissions: [name] }) && !names.includes(name)),
   };
 }
 
-/** Whether it requires any of these by itself, so it can't be without them. A site its scripts run in too: that gives as much as the site itself. */
+/**
+ * Whether it requires any of these by itself, so it isn't without them once they're taken back. A site its scripts run in too: they read and change its
+ * pages all the same (#855 r1, B1).
+ */
 export function requiresAny(own: Manifest, what: Given): boolean {
   const required = requiredSites(own);
   const names = permissionNames(own['permissions']);

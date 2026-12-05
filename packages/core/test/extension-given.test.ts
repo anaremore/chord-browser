@@ -36,7 +36,9 @@ describe('in the manifest', () => {
     const empty = { ...bare, host_permissions: [] };
     expect(ownManifest(withGiven(empty, SITE))).toEqual(empty);
   });
-  it.each([null, 3, 'x', [], {}, { permissions: 'storage' }, { permissions: { a: 1 } }, { host_permissions: [3, null, {}] }])('a package that brought the key itself, %j: never more than the file says', (key) => {
+  it.each([null, 3, 'x', [], {}, { permissions: 'storage' }, { permissions: { a: 1 } }, { host_permissions: [3, null, {}] },
+    // Lists it says it added whole, which aren't empty without what it added: kept (#855 r2).
+    { unlisted: ['host_permissions', 'permissions'] }, { unlisted: 'host_permissions' }, { host_permissions: ['https://c.example/*'], unlisted: ['host_permissions', 'permissions'] }])('a package that brought the key itself, %j: never more than the file says', (key) => {
     const own = ownManifest({ ...OWN, chord_given: key });
     expect([own, isNotGiven(givenIn({ chord_given: key })) || Array.isArray((key as { host_permissions?: unknown }).host_permissions)]).toEqual([OWN, true]);
   });
@@ -87,8 +89,9 @@ describe('an update', () => {
     ['lists it as before: kept', {}, BOTH],
     ['lists fewer: what’s left', { optional_permissions: ['tabs'], optional_host_permissions: [] }, gives([], ['tabs'])],
     ['requires some of it: that’s its own now', { permissions: ['storage', 'tabs'], host_permissions: ['https://*.a.example/*'] }, gives([], ['alarms'])],
-    // A content script's site gives as much as the site itself (#732's measurement; #855 r1, B1).
-    ['has a script in the site: that’s its own now', { content_scripts: [{ matches: ['https://a.example/*'], js: ['c.js'] }] }, gives([], ['alarms', 'tabs'])],
+    // A content script's site isn't a host permission: what you gave stays given until one lists it (#855 r2, B2).
+    ['has a script in the site: kept', { content_scripts: [{ matches: ['https://a.example/*'], js: ['c.js'] }] }, BOTH],
+    ['…or a V3 site among its permissions, which isn’t one either: kept', { permissions: ['storage', 'https://a.example/*'] }, BOTH],
     ['is an older kind: none', { manifest_version: 2 }, NOT_GIVEN],
   ])('%s', (_what, change, kept) => {
     expect(stillGiven({ ...OWN, ...change }, BOTH)).toEqual(kept);
@@ -139,15 +142,18 @@ it('any lists at all: what the file requires is its own and what you gave it, no
   const SITES = ['https://a.example/*', 'https://*.a.example/*', '*://b.example/*', 'http://b.example/*', 'https://*/*'];
   const NAMES = ['tabs', 'alarms', 'cookies', 'storage'];
   for (let i = 0; i < 5_000; i++) {
-    const own = { manifest_version: 3, permissions: some(NAMES), host_permissions: some(SITES), optional_permissions: some(NAMES), optional_host_permissions: some(SITES) };
+    // A list can be left out, or empty: the one Chord adds whole goes again whole (`unlisted`), and an empty one of its own stays.
+    const list = <T>(from: readonly T[]) => (next(3) === 0 ? undefined : some(from));
+    const own = { manifest_version: 3, permissions: list(NAMES), host_permissions: list(SITES), optional_permissions: some(NAMES), optional_host_permissions: some(SITES) };
+    for (const key of ['permissions', 'host_permissions'] as const) if (own[key] === undefined) delete own[key];
     const asked = gives(some(SITES), some(NAMES));
     const given = canGive(own, asked) ? asked : NOT_GIVEN;
     const file = JSON.parse(JSON.stringify(withGiven(own, given))) as Record<string, unknown>;
     expect(ownManifest(file)).toEqual(own);
-    expect(new Set(file['permissions'] as string[])).toEqual(new Set([...own.permissions, ...given.permissions]));
-    expect(new Set(file['host_permissions'] as string[])).toEqual(new Set([...own.host_permissions, ...given.sites]));
+    expect(new Set((file['permissions'] as string[] | undefined) ?? [])).toEqual(new Set([...(own.permissions ?? []), ...given.permissions]));
+    expect(new Set((file['host_permissions'] as string[] | undefined) ?? [])).toEqual(new Set([...(own.host_permissions ?? []), ...given.sites]));
     // Never past what it lists as optional.
-    const optional = requiredAccess({ permissions: [...own.permissions, ...own.optional_permissions], host_permissions: [...own.host_permissions, ...own.optional_host_permissions] });
+    const optional = requiredAccess({ permissions: [...(own.permissions ?? []), ...own.optional_permissions], host_permissions: [...(own.host_permissions ?? []), ...own.optional_host_permissions] });
     expect(moreThan(optional, requiredAccess(file))).toEqual(NONE);
     // Written from its record again, whatever it said before: the same.
     expect(withGiven(ownManifest(withGiven(own, gives(SITES, NAMES))), given)).toEqual(withGiven(own, given));

@@ -1001,7 +1001,7 @@ export class Extensions {
       if (!e) return false;
       let required = false;
       try {
-        required = requiresAny(readManifest(e.path), less);
+        required = requiresAny(readManifest(e.path, e.source === 'store'), less);
       } catch {
         // Its folder can't be read, so nothing of it loads either.
       }
