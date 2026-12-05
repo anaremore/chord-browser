@@ -11,7 +11,7 @@ describe('presenting', () => {
   it('the toast that waited comes as it ends, with the window in front all along: not as it begins', () => {
     const told = vi.fn();
     const state = { presenting: null as object | null, settings: { presentingHidesSidebar: true }, windows: {} };
-    const self = Object.assign(Object.create(Browser.prototype) as object, { store: { state }, presentingOn: false, applyAppMenu: () => undefined, windows: new Map(), collapsedForPresenting: new Set(), extensions: { held: { tell: told } } });
+    const self = Object.assign(Object.create(Browser.prototype) as object, { store: { state }, presentingOn: false, applyAppMenu: () => undefined, windows: new Map(), collapsedForPresenting: new Set(), extensions: { held: { tell: told } }, updatePrompt: { presenting: () => undefined } });
     const changed = (on: boolean) => {
       state.presenting = on ? {} : null;
       (Browser.prototype as unknown as { presentingChanged(on: boolean): void }).presentingChanged.call(self, on);
