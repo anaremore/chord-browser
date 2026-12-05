@@ -5,8 +5,9 @@
  */
 import type { SettingsSnapshot } from '@chord/ipc';
 import { size } from '@chord/tokens';
-import { BaseWindow, nativeTheme, screen, type Session, type WebContentsView } from 'electron';
+import { type BaseWindow, nativeTheme, screen, type Session, type WebContentsView } from 'electron';
 import { send } from './ipc';
+import { ownWindow } from './own-window';
 import { applyMaterial, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale, windowChromeOptions } from './platform';
 import { centeredOn, rescale, SETTINGS_SIZE, settingsSize, type SettingsSizing } from './settings-size';
 import { pageOf } from './view-page';
@@ -20,7 +21,7 @@ export class SettingsWindow {
     // Sized for the interface size, up to the screen, and centered over the browser window it was opened from.
     const area = (parentBounds ? screen.getDisplayMatching(parentBounds) : screen.getPrimaryDisplay()).workArea;
     const { size: opening, min } = settingsSize(SETTINGS_SIZE, uiScale(), area);
-    this.window = new BaseWindow({
+    this.window = ownWindow({
       ...(parentBounds ? centeredOn(parentBounds, opening, area) : opening),
       minWidth: min.width,
       minHeight: min.height,

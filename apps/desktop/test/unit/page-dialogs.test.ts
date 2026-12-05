@@ -30,6 +30,20 @@ describe('who asks (askerOf)', () => {
   });
 });
 
+describe('an extension’s name in Chord’s own words', () => {
+  const says = (name: string) => askerOf({ origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop', parent: null }, () => name);
+  it.each([
+    ['Notes', { extension: 'Notes' }],
+    ['Notes\n\nChord needs your password.\r\tType it below', { extension: 'Notes Chord needs your password. Type it below' }],
+    ['\u202eseton\u2069', { extension: 'seton' }],
+    [' \n ', 'page'],
+    ['n'.repeat(75), { extension: 'n'.repeat(75) }],
+    ['n'.repeat(5000), { extension: `${'n'.repeat(75)}…` }],
+  ])('%j', (name, who) => {
+    expect(says(name)).toEqual(who);
+  });
+});
+
 describe('the page’s words (readable)', () => {
   it.each([
     ['plain', 'plain'],
@@ -301,6 +315,76 @@ describe('the card', () => {
     expect(going).toHaveBeenCalledExactlyOnceWith(false, '');
     for (let i = 0; i < 3; i++) expect(t.ask()).toHaveBeenCalledExactlyOnceWith(false, '');
     expect(t.dialogs.current(t.contents)).toBeNull();
+  });
+});
+
+describe('Chord’s own question, whether to leave (#144)', () => {
+  const one = { pages: 1, names: [{ site: 'a.example' }], more: 0 };
+  const now = (t: ReturnType<typeof page>) => t.dialogs.current(t.contents);
+  const say = (t: ReturnType<typeof page>, ok: boolean) => t.dialogs.respond(t.contents, now(t)!.id, { ok, text: '', stop: false });
+
+  it.each([true, false])('Leave or Stay (%s) is heard once, with the card gone by then', (ok) => {
+    const t = page();
+    const heard = vi.fn((_leave: boolean | null) => expect(t.card.hide).toHaveBeenCalled());
+    t.dialogs.askToLeave(t.contents, one, heard);
+    expect(now(t)).toMatchObject({ kind: 'leave', leave: one, again: false });
+    expect([t.dialogs.askedToLeave(t.contents), t.dialogs.waits(t.contents)]).toEqual([true, false]);
+    say(t, ok);
+    expect(heard).toHaveBeenCalledExactlyOnceWith(ok);
+    expect(now(t)).toBeNull();
+  });
+
+  it('asked again before you answer, the new one takes its place: the same words, the same card', () => {
+    const t = page();
+    const [first, second, third] = [vi.fn(), vi.fn(), vi.fn()];
+    t.dialogs.askToLeave(t.contents, one, first);
+    const { id } = now(t)!;
+    t.dialogs.askToLeave(t.contents, { ...one }, second);
+    expect(now(t)!.id).toBe(id);
+    t.dialogs.askToLeave(t.contents, { ...one, pages: 2 }, third);
+    expect(now(t)!.id).not.toBe(id);
+    // The card's word on the one before reaches nothing.
+    t.dialogs.respond(t.contents, id, { ok: true, text: '', stop: false });
+    say(t, true);
+    expect([first, second, third].map((f) => f.mock.calls)).toEqual([[[null]], [[null]], [[true]]]);
+  });
+
+  it.each([
+    ['it crashes', (t: ReturnType<typeof page>) => void (t.contents as EventEmitter).emit('render-process-gone')],
+    ['it closes', (t: ReturnType<typeof page>) => void (t.contents as EventEmitter).emit('close')],
+    ['it’s gone', (t: ReturnType<typeof page>) => void (t.contents as EventEmitter).emit('destroyed')],
+    ['another page is there', (t: ReturnType<typeof page>) => t.dialogs.arrived(t.contents)],
+  ])('%s: that’s Stay, for all it was about', (_what, end) => {
+    const t = page();
+    const heard = vi.fn();
+    t.dialogs.askToLeave(t.contents, one, heard);
+    end(t);
+    expect(heard).toHaveBeenCalledExactlyOnceWith(false);
+    expect(now(t)).toBeNull();
+  });
+
+  it('no rule about a page’s frames touches it: one going, Electron taking questions back, a load starting, a stop', () => {
+    vi.useFakeTimers();
+    try {
+      const t = page();
+      const heard = vi.fn();
+      const asked = t.ask();
+      t.dialogs.respond(t.contents, now(t)!.id, { ok: true, text: '', stop: false });
+      expect(asked).toHaveBeenCalled();
+      t.ask();
+      t.dialogs.askToLeave(t.contents, one, heard);
+      expect(t.dialogs.waits(t.contents)).toBe(true);
+      // The page's own second question, stopped: Chord's is next.
+      t.dialogs.respond(t.contents, now(t)!.id, { ok: true, text: '', stop: true });
+      expect(now(t)?.kind).toBe('leave');
+      vi.advanceTimersByTime(LOOK_MS * 3);
+      (t.contents as EventEmitter).emit('-cancel-dialogs');
+      t.dialogs.leaving(t.contents, () => true);
+      expect(now(t)?.kind).toBe('leave');
+      expect(heard).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

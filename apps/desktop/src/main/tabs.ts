@@ -165,7 +165,7 @@ setReachGroup(relatedGroup);
  * A page of `contents`' group (relatedGroup: two hops too, #607) that the assistant's click is setting things off in;
  * none at all with no lease on (cheap, before any walk). Never `contents` itself.
  */
-export function relatedCatching(contents: WebContents): WebContents | null {
+function relatedCatching(contents: WebContents): WebContents | null {
   if (!anyUserLease()) return null;
   return relatedGroup(contents).find((page) => userTabCatching(page)) ?? null;
 }
@@ -352,7 +352,7 @@ function guestView(guest: WebContents): WebContentsView {
   });
 }
 /** #598's look at an adopted popup's page: #68's probe (frames.ts), in a world of its own. */
-export const SANDBOX_WORLD = 4450;
+const SANDBOX_WORLD = 4450;
 /** What a look that got no answer in time gives: pending still while the page loads, a mark once it's stopped. */
 const NO_ANSWER = Symbol('no answer');
 /**
@@ -366,7 +366,7 @@ const NO_ANSWER = Symbol('no answer');
  * sandbox, `javascript: false`, and Trusted Types, from this world (the preload's world can't tell: it said scripts
  * ran with JavaScript off). Each part its own try: one that throws is unknown, never the others.
  */
-export const SANDBOX_LOOK = `(() => {
+const SANDBOX_LOOK = `(() => {
   let domain, opaque, scripts, web;
   try { document.domain = ''; domain = 'no throw'; } catch (e) { try { domain = String(e && e.message); } catch {} }
   try { opaque = self.origin === 'null'; } catch {}
@@ -374,14 +374,14 @@ export const SANDBOX_LOOK = `(() => {
   try { web = location.protocol === 'http:' || location.protocol === 'https:'; } catch {}
   return { domain, opaque, scripts, web };
 })()`;
-export const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
+const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
 /** Chromium's answer for a sandboxed page (#601 PR 2: a remade page must give this one, word for word). */
-export const SANDBOXED_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
+const SANDBOXED_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
 const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
 const LINK_GESTURE_MS = 1500;
 
-export type PopupRefusal = 'chord' | 'signins' | 'nowhere' | 'flood';
+type PopupRefusal = 'chord' | 'signins' | 'nowhere' | 'flood';
 
 export interface TabManagerDeps {
   state(): State;
@@ -445,6 +445,8 @@ export interface TabManagerDeps {
   onProgramLink?(contents: WebContents, url: string, by: WebFrameMain | null): void;
   /** A navigation asked of a tab waits for its session (Safe Browsing's guard: Neon's NSF1b, round 1 of #323). */
   navigationQueued?(contents: WebContents): void;
+  /** Chord calls this load now; `again` is the same once more, should the page have unsaved changes (#144, leave-guard.ts). */
+  moving?(contents: WebContents, again: () => void, yours: boolean): void;
 }
 
 /** What an agent's tab held or refused: a page dialog, a file picker, a popup or new tab, a download. */
@@ -607,6 +609,7 @@ export class TabManager {
   load(contents: WebContents, url: string, yours = false): void {
     this.queueLoad(contents, () => {
       if (yours) yourLoadStarts(contents);
+      this.deps.moving?.(contents, () => this.load(contents, url, yours), yours);
       this.start(contents, url);
     });
   }
@@ -698,6 +701,7 @@ export class TabManager {
     this.queueLoad(contents, () => {
       // GHSA-282j: your Reload, as Chord calls it (never a crash's: frame-sends.ts' yourLoadStarts).
       if (options.yours) yourLoadStarts(contents);
+      this.deps.moving?.(contents, () => this.reload(contents, options), Boolean(options.yours));
       return options.ignoreCache ? contents.reloadIgnoringCache() : contents.reload();
     });
   }
@@ -742,6 +746,7 @@ export class TabManager {
         return;
       }
       if (yours) yourLoadStarts(contents);
+      this.deps.moving?.(contents, () => this.go(contents, way, yours), yours);
       if (way === 'back') contents.navigationHistory.goBack();
       else contents.navigationHistory.goForward();
     });
@@ -1446,26 +1451,37 @@ export class TabManager {
     // Peek (DESIGN.md §8.5): following a link in a pinned tab to another site opens it in Peek, so
     // the pinned page stays put. Only links you follow: a page redirecting itself (sign-in flows)
     // navigates as usual, so a navigation counts only just after a click or Enter in the page.
-    let gestureAt = 0;
-    let gesturePoint: { x: number; y: number } | null = null;
+    const gesture: { at: number; point: { x: number; y: number } | null } = { at: 0, point: null };
+    this.linkGestures.set(contents, gesture);
     contents.on('input-event', (_event, input) => {
       // Only your hands: a click Chord sends for the assistant never opens Peek (S18 M2e-2b; Neon's B5).
       if (isAgentInput(contents)) return;
       if (input.type === 'mouseDown' || input.type === 'mouseUp') {
-        gestureAt = Date.now();
+        gesture.at = Date.now();
         const mouse = input as Electron.MouseInputEvent;
-        gesturePoint = { x: mouse.x, y: mouse.y };
+        gesture.point = { x: mouse.x, y: mouse.y };
       } else if (input.type === 'keyDown' && (input as Electron.KeyboardInputEvent).keyCode === 'Enter') {
-        gestureAt = Date.now();
-        gesturePoint = null;
+        gesture.at = Date.now();
+        gesture.point = null;
       }
     });
     contents.on('will-navigate', (event) => {
-      if (!event.isMainFrame || event.isSameDocument || !this.leadsToPeek(nodeId, contents, event.url)) return;
-      if (Date.now() - gestureAt > LINK_GESTURE_MS) return;
-      event.preventDefault();
-      this.deps.onPeek(nodeId, event.url, gesturePoint);
+      if (event.isMainFrame && !event.isSameDocument && this.peekInstead(nodeId, contents, event.url, Date.now())) event.preventDefault();
     });
+  }
+
+  /** Your last click, or Enter, in each page: what makes a link one you follow. */
+  private readonly linkGestures = new WeakMap<WebContents, { at: number; point: { x: number; y: number } | null }>();
+
+  /**
+   * A link followed at `at` opens in Peek, with the pinned page where it was. Asked as the page would go (`will-navigate`),
+   * or before, when it has unsaved changes and so isn't going yet (#144, leave-guard.ts).
+   */
+  peekInstead(nodeId: NodeId, contents: WebContents, url: string, at: number): boolean {
+    const gesture = this.linkGestures.get(contents);
+    if (!gesture || at - gesture.at > LINK_GESTURE_MS || !this.leadsToPeek(nodeId, contents, url)) return false;
+    this.deps.onPeek(nodeId, url, gesture.point);
+    return true;
   }
 
   /**

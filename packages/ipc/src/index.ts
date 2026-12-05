@@ -972,10 +972,24 @@ export interface PasswordSaveCard {
 /** The longest text a page's `prompt` can get back: what Chromium lets a page send the other way, and some. */
 export const DIALOG_TEXT_MAX = 100_000;
 
-/** What a page asks (#240): its `alert`, `confirm` or `prompt`, in Chord's own card over it. */
+/** The pages that would be left, with changes that may not be saved (#144). */
+export interface LeavingPages {
+  /** How many. */
+  pages: number;
+  /** The first of where they are, each once: a site's host (with its port), or an extension's name, which may read like one. */
+  names: ({ site: string } | { extension: string })[];
+  /** Further places, those with no name counted as one. */
+  more: number;
+}
+
+/**
+ * What the card over a page asks: its `alert`, `confirm` or `prompt` (#240), or Chord's own question, whether to leave it
+ * (#144: the rest is empty then).
+ */
 export interface PageDialog {
   id: number;
-  kind: 'alert' | 'confirm' | 'prompt';
+  kind: 'alert' | 'confirm' | 'prompt' | 'leave';
+  leave?: LeavingPages;
   /**
    * Who asks, as main sees the frame it came from, never as the page says: a site's host (with its port), an
    * extension's name, the page itself when it has no site (a file), or a part of the page with none (a sandboxed frame).
@@ -2230,7 +2244,7 @@ export const invokeChannels = {
   'dialog:state': { roles: ['dialog'], request: z.void(), response: z.custom<PageDialogState>() },
   /** This question is drawn: main shows the card, which takes the keyboard if the page had it. */
   'dialog:drawn': { roles: ['dialog'], request: z.strictObject({ id: z.number().int().min(1) }), response: z.void() },
-  /** OK (`ok`, with what was typed for a `prompt`) or Cancel; `stop`: no more from this page until it loads again. */
+  /** OK or Leave (`ok`, with what was typed for a `prompt`), or Cancel or Stay; `stop`: no more from this page until it loads again. */
   'dialog:answer': {
     roles: ['dialog'],
     request: z.strictObject({ id: z.number().int().min(1), ok: z.boolean(), text: z.string().max(DIALOG_TEXT_MAX), stop: z.boolean() }),

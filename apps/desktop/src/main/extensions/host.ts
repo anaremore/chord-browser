@@ -77,7 +77,7 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T | undefine
  * The wait before try `attempt + 1`: 250 ms, doubling, at most 2 s (round 2 of #541, SF-A: so a worker startable late in
  * the wait is still reached), never past `deadline` (round 1, N5), and never keeping the process up. Both loops below.
  */
-export function backoff(attempt: number, deadline: number): Promise<void> {
+function backoff(attempt: number, deadline: number): Promise<void> {
   const ms = Math.max(0, Math.min(250 * 2 ** attempt, 2000, deadline - Date.now()));
   return new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.());
 }

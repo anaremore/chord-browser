@@ -83,6 +83,15 @@ describe('the release commit’s edits', () => {
     expect(check(files(repo), current)).toEqual([]);
   });
 
+  it('the check wants one date: the metainfo’s and the notes heading’s match', () => {
+    const pkg = '{ "version": "0.17.0" }';
+    const xml = (date: string) => `<releases>\n  <release version="0.17.0"${date} type="development">\n  <release version="0.16.0" date="2026-11-30">\n</releases>`;
+    const md = '## 0.17.0 · preview · 2026-12-04\n\n- Notes.\n\n## 0.16.0 · preview · 2026-11-30\n';
+    expect(check({ pkg, xml: xml(' date="2026-12-04"'), md }, '0.17.0')).toEqual([]);
+    expect(check({ pkg, xml: xml(' date="2026-12-02"'), md }, '0.17.0')).toEqual([`${METAINFO} dates 0.17.0 2026-12-02, and ${NOTES} 2026-12-04: they must match`]);
+    expect(check({ pkg, xml: xml(''), md }, '0.17.0')).toEqual([`${METAINFO} dates 0.17.0 nothing, and ${NOTES} 2026-12-04: they must match`]);
+  });
+
   it('picks a version for itself that the files don’t name yet, even with a later patch’s notes already in', () => {
     const pkg = '{ "version": "0.14.0" }';
     const xml = '<releases>\n  <release version="0.14.1" date="d"/>\n  <release version="0.14.0" date="d"/>\n</releases>';

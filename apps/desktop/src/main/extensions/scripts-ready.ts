@@ -21,7 +21,7 @@ import { join } from 'node:path';
  * Past this, the pages load as they would have: a very slow disk. Measured with two extensions of 20 MB each: about 180 ms, and
  * up to 1.8 s with a third of one CPU (where 1 s ran out 9 times in 12, and the registered scripts were missing each time).
  */
-export const LIMIT_MS = 3000;
+const LIMIT_MS = 3000;
 /** Under a file, so never a folder: what's "loaded" to wait a turn. */
 const NOWHERE = join(process.execPath, 'nothing');
 
