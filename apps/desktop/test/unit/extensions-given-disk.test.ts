@@ -1,5 +1,5 @@
 /** How a manifest takes another's place (main/extensions/given.ts): whole, on the disk first, and again if another program has it open for a moment. */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type * as FsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -44,6 +44,12 @@ it('both are on the disk before anything’s replaced, and neither way needs mor
   expect(file()).toMatchObject({ permissions: ['tabs'] });
   await staged.undo();
   expect([disk.log, file()]).toEqual([['manifest.json.chord-next to manifest.json', 'manifest.json.chord-was to manifest.json'], OWN]);
+});
+
+it('not put after all: the manifest stays, and nothing’s left beside it (#855 r1, N1)', async () => {
+  const staged = (await stageGiven(dir, TABS))!;
+  await staged.drop();
+  expect([readdirSync(dir), file()]).toEqual([['manifest.json'], OWN]);
 });
 
 it('before a load: the same, with nothing to undo', async () => {

@@ -935,7 +935,11 @@ export class Extensions {
         console.error(`What ${e.name} (${e.id}) was to be given couldn't be written:`, error);
         return false;
       }
-      if (!this.stillCurrent(e) || !host.get(id)) return false;
+      if (!this.stillCurrent(e) || !host.get(id)) {
+        // Not put: nothing of it is left beside the manifest (#855 r1, N1).
+        await staged?.drop();
+        return false;
+      }
       host.unload(id);
       try {
         await staged?.put();
@@ -1617,7 +1621,8 @@ export class Extensions {
     // it won't load, it's updated all the same.
     let loadedHere = false;
     if (!host.get(e.id) && folderHasRulesets(e.path)) {
-      loadedHere = await this.loadRecorded(host, asked).then(
+      // The record as it is now, not as the update began: what was taken back meanwhile isn't put back (#855 r1, S1).
+      loadedHere = await this.loadRecorded(host, this.deps.state().extensions[extensionKey(e.profileId, e.id)]!).then(
         () => true,
         () => false,
       );
@@ -1675,7 +1680,8 @@ export class Extensions {
       // Back to the version that worked, with exactly what it had on (`restore`).
       await this.removeFolder(path);
       if (this.stillCurrent(e)) {
-        await this.loadRecorded(host, asked).catch(() => undefined);
+        // As it's recorded now: a take-back during the update's waits stays taken back (#855 r1, S1).
+        await this.loadRecorded(host, this.deps.state().extensions[extensionKey(e.profileId, e.id)]!).catch(() => undefined);
         const back = this.deps.state().extensions[extensionKey(e.profileId, e.id)];
         if (back) void this.finishInstall(back);
         // Removed as it came back.

@@ -64,6 +64,8 @@ export interface Staged {
   undo(): Promise<void>;
   /** It stays. */
   keep(): Promise<void>;
+  /** Not put after all: the manifest there stays as it is, and neither is left beside it. */
+  drop(): Promise<void>;
 }
 
 /** The manifest with `given`, and the one that's there now, both on the disk. Null: nothing to change. */
@@ -73,7 +75,12 @@ export async function stageGiven(dir: string, given: Given): Promise<Staged | nu
   const [file, was, staged] = ['manifest.json', WAS, NEXT].map((name) => join(dir, name)) as [string, string, string];
   await written(was, readFileSync(file, 'utf8'));
   await written(staged, next.text);
-  return { put: () => replace(staged, file), undo: () => replace(was, file), keep: () => rm(was, { force: true }).catch(() => undefined) };
+  return {
+    put: () => replace(staged, file),
+    undo: () => replace(was, file),
+    keep: () => rm(was, { force: true }).catch(() => undefined),
+    drop: () => Promise.all([was, staged].map((path) => rm(path, { force: true }).catch(() => undefined))).then(() => undefined),
+  };
 }
 
 /**

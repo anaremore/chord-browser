@@ -594,6 +594,20 @@ describe('an update', () => {
     expect([t.record()!.version, t.record()!.access!.given, t.has()]).toEqual(['2.0', A, [...OWN_HAS, 'https://a.example/*']]);
   });
 
+  it('…and the new one won’t load: the one that worked comes back without it too (Opus’s S1 on #855 r1)', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    t.next = V2;
+    t.wontLoad = (m) => {
+      if (m['version'] !== '2.0') return false;
+      t.state.extensions = { [KEY]: { ...t.record()!, access: { ...t.record()!.access!, given: A } } };
+      t.wontLoad = () => false;
+      return true;
+    };
+    await t.extensions.checkForUpdates();
+    expect([t.record()!.version, t.record()!.access!.given, t.has()]).toEqual(['1.0', A, [...OWN_HAS, 'https://a.example/*']]);
+  });
+
   it('that’s held, and you give all it asks for while its card is up: the card goes, and the next check puts the update in (Opus’s N3 on #855)', async () => {
     const t = await chord();
     t.next = { ...V2, host_permissions: [...OWN.host_permissions, ...A.sites] };

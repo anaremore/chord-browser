@@ -30,7 +30,11 @@ describe('in the manifest', () => {
     const bare = { manifest_version: 3, permissions: [{ system: ['storage'] }], optional_host_permissions: ['https://*/*'] };
     const file = withGiven(bare, SITE);
     expect(file).toMatchObject({ permissions: bare.permissions, host_permissions: ['https://a.example/*'] });
-    expect(ownManifest(file)).toEqual({ ...bare, host_permissions: [] });
+    // A list it didn't have isn't left there empty, nor one it had taken out (#855 r1, N2).
+    expect(ownManifest(file)).toEqual(bare);
+    expect(withGiven(ownManifest(file), NOT_GIVEN)).toEqual(bare);
+    const empty = { ...bare, host_permissions: [] };
+    expect(ownManifest(withGiven(empty, SITE))).toEqual(empty);
   });
   it.each([null, 3, 'x', [], {}, { permissions: 'storage' }, { permissions: { a: 1 } }, { host_permissions: [3, null, {}] }])('a package that brought the key itself, %j: never more than the file says', (key) => {
     const own = ownManifest({ ...OWN, chord_given: key });

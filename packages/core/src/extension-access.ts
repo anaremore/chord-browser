@@ -205,6 +205,8 @@ type Manifest = Readonly<Record<string, unknown>>;
  * What Chord put in a manifest is in the file too, under `GIVEN_KEY`, as the lists it's in. So what's the extension's own is known from the file, whatever the
  * record says. A package can't bring that key (the unpacker takes it out), and in a folder from before that it's only ever read as less.
  */
+/** In GIVEN_KEY: the lists Chord put in whole, which the extension's own manifest doesn't have. */
+const UNLISTED = 'unlisted';
 const LISTS = [
   ['host_permissions', 'sites'],
   ['permissions', 'permissions'],
@@ -221,7 +223,14 @@ export function ownManifest(file: Manifest): Record<string, unknown> {
   const own: Record<string, unknown> = { ...file };
   delete own[GIVEN_KEY];
   const given = givenIn(file);
-  for (const [list, of] of LISTS) if (given[of].length > 0 && Array.isArray(own[list])) own[list] = (own[list] as unknown[]).filter((v) => typeof v !== 'string' || !given[of].includes(v));
+  // The lists it didn't have at all: with none of it given any more, they aren't left there empty (#855 r1, N2).
+  const unlisted = strings((typeof file[GIVEN_KEY] === 'object' && file[GIVEN_KEY] !== null ? (file[GIVEN_KEY] as Record<string, unknown>) : {})[UNLISTED]);
+  for (const [list, of] of LISTS) {
+    if (!Array.isArray(own[list])) continue;
+    const left = given[of].length > 0 ? (own[list] as unknown[]).filter((v) => typeof v !== 'string' || !given[of].includes(v)) : (own[list] as unknown[]);
+    if (left.length === 0 && unlisted.includes(list)) delete own[list];
+    else own[list] = left;
+  }
   return own;
 }
 
@@ -233,7 +242,12 @@ export function withGiven(own: Manifest, given: Given): Record<string, unknown> 
     return more.length > 0 ? [{ list, has, more }] : [];
   });
   if (added.length === 0) return { ...own };
-  return { ...own, ...Object.fromEntries(added.map(({ list, has, more }) => [list, [...has, ...more]])), [GIVEN_KEY]: Object.fromEntries(added.map(({ list, more }) => [list, more])) };
+  const unlisted = added.filter(({ list }) => !Array.isArray(own[list])).map(({ list }) => list);
+  return {
+    ...own,
+    ...Object.fromEntries(added.map(({ list, has, more }) => [list, [...has, ...more]])),
+    [GIVEN_KEY]: { ...Object.fromEntries(added.map(({ list, more }) => [list, more])), ...(unlisted.length > 0 ? { [UNLISTED]: unlisted } : {}) },
+  };
 }
 
 const sitesOf = (value: unknown): SitePattern[] =>
