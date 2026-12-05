@@ -21,13 +21,16 @@
 import { hostOf, type DevtoolsPlace, type DevtoolsSettings, type NodeId } from '@chord/core';
 import type { DevtoolsBar } from '@chord/ipc';
 import { frameRadius, size } from '@chord/tokens';
-import { BaseWindow, nativeTheme, screen, WebContentsView, type Rectangle, type Session, type WebContents } from 'electron';
+import { type BaseWindow, nativeTheme, screen, WebContentsView, type Rectangle, type Session, type WebContents } from 'electron';
 import { isAgentInput } from './control/input';
 import { send } from './ipc';
+import { ownWindow } from './own-window';
 import { backgroundHex, miniWindowChromeOptions, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale } from './platform';
 import { createUiView } from './window';
 
 export interface DevtoolsDeps {
+  /** Chord quits: no window opens any more (quit.ts). */
+  quitting?(): boolean;
   /** The tab's page, if it has one. */
   page(nodeId: NodeId): WebContents | undefined;
   /** The session the tab's DevTools load in: Chord's own for them, or a private window's in-memory one. */
@@ -94,7 +97,7 @@ class DevtoolsWindow {
     onToggle: () => void,
   ) {
     const near = deps.nearBounds(entry.nodeId);
-    this.window = new BaseWindow({
+    this.window = ownWindow({
       ...WINDOW_SIZE,
       ...this.position(near),
       minWidth: 480,
@@ -193,6 +196,11 @@ export class DevTools {
     return this.open.get(nodeId)?.place ?? null;
   }
 
+  /** The window of their own a tab's DevTools are in, if they're in one. */
+  windowOf(nodeId: NodeId): BaseWindow | null {
+    return this.open.get(nodeId)?.window?.window ?? null;
+  }
+
   /** A tab's DevTools while they're docked: the window lays them out beside its page. */
   dockedView(nodeId: NodeId): WebContentsView | null {
     const entry = this.open.get(nodeId);
@@ -230,6 +238,7 @@ export class DevTools {
       this.focus(existing);
       return true;
     }
+    if (place === 'window' && this.deps.quitting?.()) return false;
     const page = this.deps.page(nodeId);
     if (!page || page.isDestroyed()) return false;
     // Electron's own DevTools (opened while the page was Peek's): DevTools can only show in one place.
@@ -275,6 +284,7 @@ export class DevTools {
 
   /** Into a window of their own, as they are (nothing reloads); the next ones open there too. */
   popOut(nodeId: NodeId): void {
+    if (this.deps.quitting?.()) return;
     const entry = this.open.get(nodeId);
     if (!entry || entry.place === 'window') return;
     entry.place = 'window';

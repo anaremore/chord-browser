@@ -6,6 +6,7 @@
  */
 import { emptyNodes, type NodeBuckets } from './nodes';
 import { DEFAULT_DEVTOOLS, type DevtoolsPlace, type DevtoolsSettings } from './devtools';
+import type { ExtensionAgreement } from './extension-access';
 import type { AssistantKeep, AssistantProvider, AssistantScope } from './assistant';
 import type { DictationKind } from './dictation';
 import type { ImportRecord } from './import';
@@ -409,6 +410,8 @@ export interface InstalledExtension {
    * - `unasked`: update checks in a row that couldn't find out what's on, and left the update for the next.
    */
   rulesets?: { version: string; owed: string[]; restore?: string[]; unasked?: number };
+  /** What you agreed to its having, and an update that waits for you (#591; extension-access.ts). With none, nothing. */
+  access?: ExtensionAgreement;
   /** Its button shows in the sidebar's extensions shelf (or the title bar); every install starts pinned. */
   pinned: boolean;
   installedAt: number;

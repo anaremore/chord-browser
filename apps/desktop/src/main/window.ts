@@ -21,6 +21,7 @@ import { FrameSnapshots, offscreen } from './frame-snapshot';
 import { registerCaller, send } from './ipc';
 import { epochNow, markLaunch } from './perf';
 import { atLeastTall, browserMinSize, keptInside } from './bounds';
+import { ownWindow } from './own-window';
 import { applyMaterial, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale, windowChromeOptions } from './platform';
 import { lockToOrigins } from './security';
 import { originOf } from './urls';
@@ -360,7 +361,7 @@ export class AppWindow {
     const min = browserMinSize(uiScale(), area);
     // A size saved at a smaller interface size grows to this one's smallest.
     const saved = bounds && atLeastTall(bounds, min.height, area);
-    this.window = new BaseWindow({
+    this.window = ownWindow({
       ...(saved ? { x: saved.x, y: saved.y, width: saved.width, height: saved.height } : { width: 1280, height: 820 }),
       minWidth: min.width,
       minHeight: min.height,
@@ -1340,12 +1341,15 @@ export class AppWindow {
 
   /**
    * Whether a card over this page may take the keyboard (#240): this window is in front, the page is the one you're on,
-   * and you aren't typing anywhere else in it (the sidebar, the command bar, another pane, a card of Chord's).
+   * and you aren't typing anywhere else in it (the sidebar, the command bar, another pane, a card of Chord's, an extension's popup).
    */
   givesKeysTo(contents: WebContents): boolean {
     if (this.window.isDestroyed() || BaseWindow.getFocusedWindow?.() !== this.window) return false;
     if (contents !== (this.peekOnScreen ? this.peekContents : this.activeTabContents) || (this.overlayVisible && !this.peekOnScreen)) return false;
     const now = webContents.getFocusedWebContents();
+    // You're in an extension's popup, or in the card over it: it goes if the keyboard does (#750).
+    const popup = pageOf(this.floating?.view);
+    if (now && popup && (now === popup || now === pageOf(this.cardOver?.(popup)))) return false;
     return !now || now === contents || !(this.shownHere(now) || (now === pageOf(this.popover) && this.popover.getVisible()));
   }
 
@@ -1838,6 +1842,10 @@ export class AppWindow {
       const card = contents ? this.cardOver?.(contents) : null;
       return card && pageOf(card) ? [{ page, card, corners: page === peek ? radius.lg : frameRadius[platform] }] : [];
     });
+    // An extension's popup, over the pages.
+    const popup = this.floating?.view;
+    const asking = popup && pageOf(popup) ? this.cardOver(popup.webContents) : null;
+    if (popup && asking && pageOf(asking)) next.push({ page: popup, card: asking, corners: radius.md });
     if (next.length === 0 && this.cardsOn.length === 0) return;
     const root = this.window.contentView;
     for (const card of this.cardsOn) if (!next.some((n) => n.card === card)) takeCardOff(root, card);

@@ -11,15 +11,18 @@
 import { hostOf, uuidv7, type ChordId, type NodeId, type State } from '@chord/core';
 import type { MiniState, Rect } from '@chord/ipc';
 import { size } from '@chord/tokens';
-import { BaseWindow, clipboard, Menu, nativeTheme, screen, type Session, type WebContents, type WebContentsView } from 'electron';
+import { type BaseWindow, clipboard, Menu, nativeTheme, screen, type Session, type WebContents, type WebContentsView } from 'electron';
 import { send } from './ipc';
 import { atLeastWide, miniMinSize } from './bounds';
+import { ownWindow } from './own-window';
 import { miniWindowChromeOptions, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale } from './platform';
 import type { TabManager } from './tabs';
 import { pageOf } from './view-page';
 import { createUiView, putCardOn, takeCardOff } from './window';
 
 export interface MiniDeps {
+  /** Chord quits: no window opens any more (quit.ts). */
+  quitting?(): boolean;
   state(): State;
   tabs: TabManager;
   uiSession: Session;
@@ -35,6 +38,8 @@ export interface MiniDeps {
   rememberSize(width: number, height: number): void;
   /** The card over a page that asks something (#240), while it shows. */
   cardOver(page: WebContents): WebContentsView | null;
+  /** Whether its page may close now; if not, it's asked first, and `again` closes the window (#144). */
+  mayClose(page: WebContents, again: () => void): boolean;
   /** Keys and right-click for the bar, as Chord's other views have. */
   wire(bar: WebContents): void;
   /** Whether a mini window is `showing` may have changed: shown, hidden, minimized, restored, its page's full screen (#904). */
@@ -75,7 +80,7 @@ class MiniWindow {
     const min = miniMinSize(uiScale(), screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea);
     const width = Math.max(remembered?.width ?? size.miniWidth, min.width);
     const height = remembered?.height ?? size.miniHeight;
-    this.window = new BaseWindow({
+    this.window = ownWindow({
       width,
       height,
       ...this.position(width, height, index),
@@ -126,6 +131,10 @@ class MiniWindow {
     // minimizing and restoring, and its coming to the front.
     for (const event of ['show', 'hide', 'minimize', 'restore'] as const) this.window.on(event as 'show', () => deps.shownChanged());
     this.window.on('focus', () => deps.focused(nodeId));
+    this.window.on('close', (event) => {
+      const open = this.promoted ? undefined : pageOf(this.page);
+      if (open && !deps.mayClose(open, () => void (this.window.isDestroyed() || this.window.close()))) event.preventDefault();
+    });
     this.window.on('closed', () => {
       stopScale();
       nativeTheme.off('updated', onTheme);
@@ -249,6 +258,7 @@ export class MiniWindows {
 
   /** Open a link from another app in a mini window of its own. */
   show(url: string): void {
+    if (this.deps.quitting?.()) return;
     this.make(url);
   }
 
@@ -259,7 +269,7 @@ export class MiniWindows {
    */
   showGuest(fromNodeId: NodeId, url: string, guest: WebContents): boolean {
     const from = this.open.get(fromNodeId);
-    if (!from || from.promoted || from.page.webContents?.session !== guest.session) return false;
+    if (this.deps.quitting?.() || !from || from.promoted || from.page.webContents?.session !== guest.session) return false;
     const mini = this.make(url, { guest, target: from.target });
     // Its page closes itself (window.close), or Chromium closes it: the window goes with it (as Peek's, #606 SF8).
     const gone = () => {
@@ -333,6 +343,12 @@ export class MiniWindows {
     return gone;
   }
 
+  /** The page of the mini window that is this OS window. */
+  contentsIn(window: BaseWindow): WebContents | undefined {
+    for (const mini of this.open.values()) if (mini.window === window && !mini.promoted) return pageOf(mini.page);
+    return undefined;
+  }
+
   /** The OS window of the mini window this contents is in. */
   windowFor(contents: WebContents): BaseWindow | undefined {
     return this.forContents(contents)?.window;
@@ -348,6 +364,9 @@ export class MiniWindows {
     const target = chordId ?? mini?.target;
     const page = pageOf(mini?.page);
     if (!mini || !target || !page || mini.promoted) return;
+    // With other sign-ins it opens afresh there, and this page goes: with unsaved changes, it's asked first (#144).
+    const signIns = this.deps.state().chords[target];
+    if (signIns && this.deps.sessionFor(target) !== page.session && !this.deps.mayClose(page, () => this.promote(contents, target))) return;
     mini.promoted = true;
     // Out of the mini window first: a view has one parent, and the tab's window takes it next.
     mini.placeCard();
@@ -385,10 +404,6 @@ export class MiniWindows {
     const page = pageOf(mini.page);
     if (!page) return false;
     switch (action) {
-      case 'tab.close':
-      case 'window.close':
-        mini.window.close();
-        return true;
       // Through the tab manager's, as a tab's are (#300): a load waiting for its session is dropped first, and these wait
       // for it too; Back and Forward look again once it's ready.
       case 'nav.back':

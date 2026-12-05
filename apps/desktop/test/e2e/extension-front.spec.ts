@@ -154,7 +154,9 @@ test('adding your first extension leaves the tab you’re on in front', async ()
       await pageAt(app, (url) => url === `${origin}/${name}`);
     }
     await staysInFront(app, '/first');
-    await shell.evaluate((store) => (window as unknown as { chord: { extensions: { install(id: string): Promise<unknown> } } }).chord.extensions.install(store), id);
+    await shell.evaluate((store) => void (window as unknown as { chord: { extensions: { install(id: string): Promise<unknown> } } }).chord.extensions.install(store), id);
+    const card = (await pageAt(app, (url) => url.includes('popover') && !url.endsWith('#menu'))).getByRole('alertdialog', { name: /^Add Tab Keeper/ });
+    await card.getByRole('button', { name: 'Add', exact: true }).click({ timeout: 20_000 });
     await expect(shell.locator('[data-placement="sidebar"]').getByRole('button', { name: 'Tab Keeper', exact: true })).toBeVisible({ timeout: 20_000 });
     await staysInFront(app, '/first');
   } finally {
