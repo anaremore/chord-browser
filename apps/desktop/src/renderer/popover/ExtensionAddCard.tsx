@@ -52,7 +52,7 @@ export function ExtensionAddCard({ card }: { card: Card }) {
       )}
       {/* Each where it always is. The filled one is adding it, unless that's a lot. */}
       <div className={styles.actions}>
-        <button type="button" className={card.lot ? styles.primary : styles.secondary} onClick={() => respond('cancel')}>
+        <button type="button" className={card.lot ? styles.primary : styles.secondary} data-cancel onClick={() => respond('cancel')}>
           Cancel
         </button>
         <button type="button" className={card.lot ? styles.secondary : styles.primary} onClick={() => respond('add')}>
