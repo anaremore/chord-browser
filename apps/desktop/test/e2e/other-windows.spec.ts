@@ -33,7 +33,7 @@ const zoomsSaved = (shell: Page) =>
  * The app menu's item, clicked as the menu itself would with this window in front: a mini window, the window of the page
  * at `…`, or none of Chord's (macOS with every window minimized, or a folder or print dialog in front).
  */
-const clickMenu = (app: ElectronApplication, label: RegExp, front: 'none' | 'mini' | `http${string}`) =>
+const clickMenu = (app: ElectronApplication, label: RegExp, front: string) =>
   app.evaluate(
     ({ Menu, BaseWindow, BrowserWindow }, [source, front]) => {
       const find = (items: Electron.MenuItem[]): Electron.MenuItem | undefined => {
@@ -51,7 +51,11 @@ const clickMenu = (app: ElectronApplication, label: RegExp, front: 'none' | 'min
           ? BaseWindow.getAllWindows().find((w) => !/^(Chord|Settings)/.test(w.getTitle()) && w.isVisible())
           : front === 'none'
             ? undefined
-            : BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === front);
+            : BaseWindow.getAllWindows().find(
+                (w) =>
+                  (w instanceof BrowserWindow && w.webContents.getURL().startsWith(front!)) ||
+                  w.contentView.children.some((v) => (v as Electron.WebContentsView).webContents?.getURL().startsWith(front!)),
+              );
       if (front !== 'none' && !window) throw new Error(`no window ${front}`);
       const real = BaseWindow.getFocusedWindow;
       if (front === 'none') BaseWindow.getFocusedWindow = () => null;
@@ -95,6 +99,14 @@ const windows = (app: ElectronApplication) =>
     };
   });
 
+/**
+ * A page-first key (one that goes by the menu), pressed in the window at `front`. Synthetic keys (sendInputEvent) never
+ * reach macOS' app menu, as real keys do, so there its item is clicked as the key would, with that window in front;
+ * elsewhere it's the key. Reserved keys are Chord's own look at the key, on every platform: pressReal.
+ */
+const menuKey = (app: ElectronApplication, at: string, front: string, key: string, mods: readonly string[], label: RegExp) =>
+  mac ? clickMenu(app, label, front) : pressReal(app, at, key, [...mods]);
+
 const zoomOf = (app: ElectronApplication, start: string) => app.evaluate(({ webContents }, url) => Number(webContents.getAllWebContents().find((c) => c.getURL().startsWith(url))!.getZoomFactor().toFixed(2)), start);
 
 /** A browser window with two tabs, the second in front. */
@@ -122,33 +134,34 @@ test('in Settings, Close tab closes Settings; nothing pressed there touches the 
     await settings();
     const before = await windows(app);
     const send = (key: string, mods: string[]) => pressReal(app, 'chord://settings', key, mods);
+    const menu = (key: string, mods: readonly string[], label: RegExp) => menuKey(app, 'chord://settings', 'chord://settings', key, mods, label);
     // Page-first keys go by the menu, reserved ones by Chord's own look at them: one pass over both.
-    for (const [key, mods] of [
-      ['d', [mod]],
-      mute,
-      ['f', [mod]],
-      viewSource,
+    for (const [key, mods, label] of [
+      ['d', [mod], /^pin or unpin tab$/],
+      [...mute, /^mute or unmute tab$/],
+      ['f', [mod], /^find…$/],
+      [...viewSource, /^view page source$/],
       ['t', [mod, 'shift']],
       developerTools,
       ['2', [mod, 'shift']],
       ['\\', [mod, 'shift']],
     ] as const) {
-      await send(key, [...mods]);
+      await (label ? menu(key, mods, label) : send(key, [...mods]));
       await shell.waitForTimeout(400);
     }
     // Presenting mode is the app's own: on, and off again.
-    await send('p', [mod, 'shift']);
+    await menu('p', [mod, 'shift'], /^presenting mode$/);
     await expect.poll(() => presenting(shell)).toBe(true);
-    await send('p', [mod, 'shift']);
+    await menu('p', [mod, 'shift'], /^presenting mode$/);
     await expect.poll(() => presenting(shell)).toBe(false);
     expect(await tabs(shell)).toEqual(['/ today', '/two today']);
     expect(await windows(app)).toEqual(before);
 
     // Zoom is Settings' own.
-    await send('=', [mod]);
+    await menu('=', [mod], /^zoom in$/);
     await expect.poll(() => zoomOf(app, 'chord://settings')).toBe(1.1);
     expect((await windows(app)).zooms).toEqual(before.zooms);
-    await send('0', [mod]);
+    await menu('0', [mod], /^actual size$/);
     await expect.poll(() => zoomOf(app, 'chord://settings')).toBe(1);
 
     for (const [key, mods] of [
@@ -183,11 +196,16 @@ test('in a mini window, its keys act on its page and never on the tab behind', a
     await shell.waitForTimeout(800);
     const before = await windows(app);
     const send = (key: string, mods: string[]) => pressReal(app, `${site.other}/other`, key, mods);
-    for (const [key, mods] of [['d', [mod]], mute, ['f', [mod]]] as const) {
-      await send(key, [...mods]);
+    const menu = (key: string, mods: readonly string[], label: RegExp) => menuKey(app, `${site.other}/other`, 'mini', key, mods, label);
+    for (const [key, mods, label] of [
+      ['d', [mod], /^pin or unpin tab$/],
+      [...mute, /^mute or unmute tab$/],
+      ['f', [mod], /^find…$/],
+    ] as const) {
+      await menu(key, mods, label);
       await shell.waitForTimeout(400);
     }
-    await send('=', [mod]);
+    await menu('=', [mod], /^zoom in$/);
     await expect.poll(() => zoomOf(app, `${site.other}/other`)).toBe(1.1);
     expect(await tabs(shell)).toEqual(['/ today', '/two today']);
     expect(await windows(app)).toEqual(before);
@@ -227,10 +245,13 @@ test('in an extension’s own window, Close tab closes that window', async () =>
         }, url),
       )
       .toBe(true);
-    await pressReal(app, url, '=', [mod]);
+    await menuKey(app, url, url, '=', [mod], /^zoom in$/);
     await expect.poll(() => zoomOf(app, url)).toBe(1.1);
-    for (const [key, mods] of [['d', [mod]], mute] as const) {
-      await pressReal(app, url, key, [...mods]);
+    for (const [key, mods, label] of [
+      ['d', [mod], /^pin or unpin tab$/],
+      [...mute, /^mute or unmute tab$/],
+    ] as const) {
+      await menuKey(app, url, url, key, mods, label);
       await shell.waitForTimeout(400);
     }
     expect(await tabs(shell)).toEqual(['/ today', '/two today']);
@@ -313,7 +334,7 @@ test('a private page’s own window: zoomed, its site isn’t written down; Clos
     await own.waitForLoadState();
     await shell.waitForTimeout(600);
     const before = await windows(app);
-    const url = own.url() as `http${string}`;
+    const url = own.url();
     // By the menu, as ⌘= does on macOS: on Windows and Linux such a window has none, and no key for it.
     await clickMenu(app, /^zoom in$/, url);
     await expect.poll(() => zoomOf(app, url)).toBeGreaterThan(1);
