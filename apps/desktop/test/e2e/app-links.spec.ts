@@ -10,6 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { clickLink, isOverlay, runAction } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 import { systemPointer, systemPointerAvailable } from './system-pointer';
 import { installTestProgram, KIND as OPENS, type TestProgram } from './test-program';
@@ -34,6 +35,8 @@ test.beforeAll(async () => {
       '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><a id="blank" target="_blank" rel="noreferrer" href="${OPENS}:blank">blank</a><button id="sized" onclick="window.open('${OPENS}:sized', 'n', 'width=200,height=200')">sized</button><a id="mail" href="mailto:a@example.com?subject=Hi,attachment=/etc/passwd&attach=/etc/passwd">mail</a><button id="where" onclick="navigator.geolocation.getCurrentPosition(() => {}, () => {})">where</button><button id="full" onclick="document.documentElement.requestFullscreen()">full</button>`,
       '/opens': `<title>Opens</title><button id="open" onclick="window.open('/join'); setTimeout(() => { location.href = '${OPENS}:opener'; }, 1500)">open</button>`,
       '/frames': `<title>Frames</title><iframe src="${other}/frame"></iframe>`,
+      '/pin': `<title>Pin</title><a id="away" href="${other}/peek" style="display:block;padding:40px">away</a>`,
+      '/peek': `<title>Peek</title><button id="again">Join</button><script>const go = () => { location.href = '${OPENS}:peek'; }; go(); again.onclick = go;</script>`,
       '/frame': `<a id="own" href="${OPENS}:frame">own</a><br><a id="top" target="_top" href="${OPENS}:top">top</a><br><a id="blank" target="_blank" href="${OPENS}:blank">blank</a>`,
     };
     // A navigation that never commits, and one that never ends.
@@ -548,6 +551,36 @@ test('no app for a link; a card that goes with its page and waits for its tab; a
     await card.page().waitForTimeout(MEANT_MS);
     await card.getByRole('button', { name: `Open ${program.name}` }).click();
     await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:typed`]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Peek (#904): its page asks over Peek, sharing the click that opened it; a yes opens the app, and the tab under it has no card', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/pin');
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    await pageWhere(app, (url) => url === `${origin}/pin`);
+    await runAction(shell, 'tab.pin');
+    await expect(shell.getByRole('tree', { name: 'Pinned', exact: true })).toContainText('Pin');
+    // Your click: a pinned tab's link to another site opens in Peek, and that click is Peek's page's one ask.
+    await clickLink(app, `${origin}/pin`, '#away');
+    const peek = overlay.getByRole('dialog', { name: /^Peek/ });
+    await expect(peek).toBeVisible();
+    const card = await cardsIn(app);
+    await expect(card).toContainText(`Open ${program.name}?`);
+    await expect(card).toContainText(`${new URL(other).host} wants to open this app.`);
+    await card.page().waitForTimeout(MEANT_MS);
+    const before = program.got().length;
+    await card.getByRole('button', { name: `Open ${program.name}` }).click();
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:peek`]);
+    // Peek closed: nothing waits over the tab, and Peek's page asks nothing more by itself.
+    await overlay.keyboard.press('Escape');
+    await expect(peek).toBeHidden();
+    await card.page().waitForTimeout(NONE_MS);
+    await expect(card).toHaveCount(0);
+    expect(program.got().length).toBe(before + 1);
   } finally {
     await app.close();
   }
