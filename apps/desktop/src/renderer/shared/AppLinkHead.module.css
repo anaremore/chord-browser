@@ -34,6 +34,15 @@
   font: var(--text-body);
 }
 
+/* The system's text, as long as it likes: the button stays in the card. */
+.name {
+  display: block;
+  overflow: hidden;
+  max-inline-size: 12em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .host {
   font: var(--text-label);
   overflow-wrap: anywhere;

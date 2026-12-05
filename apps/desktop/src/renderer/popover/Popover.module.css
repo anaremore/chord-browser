@@ -214,15 +214,6 @@
   padding: var(--space-4) var(--space-4) 0;
 }
 
-/* The system's text, as long as it likes: the button stays in the card. */
-.appLinkName {
-  display: block;
-  overflow: hidden;
-  max-inline-size: 12em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .actions {
   display: flex;
   gap: var(--space-2);

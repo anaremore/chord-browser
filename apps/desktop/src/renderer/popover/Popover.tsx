@@ -49,7 +49,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react';
-import { AppLinkHead, appLinkAsks } from '../shared/AppLinkHead';
+import { AppLinkHead, AppLinkOpenLabel, appLinkAsks } from '../shared/AppLinkHead';
 import { AgentCardBody } from '../shared/AgentCard';
 import { Favicon } from '../shared/Favicon';
 import { EMPTY_PASSPHRASE, PassphraseStep, passphraseReady, type PassphraseValue } from '../shared/PassphraseStep';
@@ -176,9 +176,7 @@ function AppLinkCard({ prompt }: { prompt: AppLinkPrompt }) {
               Not now
             </button>
             <button type="button" className={styles.primary} onClick={() => respond(true)}>
-              <span className={styles.appLinkName}>
-                Open <bdi>{program}</bdi>
-              </span>
+              <AppLinkOpenLabel program={program} />
             </button>
           </>
         )}

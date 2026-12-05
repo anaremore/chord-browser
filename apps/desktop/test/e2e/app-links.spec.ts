@@ -649,6 +649,22 @@ test('a mini window (#904): its page asks in the mini window’s own card, never
     await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:peek`]);
     // Answered: its card goes, view and all.
     await expect.poll(() => app.windows().filter((p) => !p.isClosed() && isCard(p.url())).length).toBe(0);
+
+    // Your click asks again; with the card up (it has the keyboard), ⌘W / Ctrl+W closes the mini window, as in its page
+    // (Neon's S1 on #911). The card goes with it, and nothing opens.
+    await clickLink(app, `${other}/peek`, '#again');
+    const again = await miniAppCard(app);
+    await again.page().waitForTimeout(MEANT_MS);
+    // To the card's own page, as the keyboard would: Chord's shortcuts are heard before a page gets the key.
+    await app.evaluate(({ webContents }, mac) => {
+      const cards = webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL().startsWith('chord://dialog'));
+      const card = cards.find((w) => w.isFocused()) ?? cards[0]!;
+      card.sendInputEvent({ type: 'keyDown', keyCode: 'W', modifiers: [mac ? 'meta' : 'control'] });
+    }, process.platform === 'darwin');
+    await expect.poll(() => app.windows().some((p) => !p.isClosed() && p.url() === `${other}/peek`)).toBe(false);
+    await noMiniAppCard(app);
+    await again.page().waitForTimeout(NONE_MS).catch(() => undefined);
+    expect(program.got().length).toBe(before + 1);
   } finally {
     await app.close();
   }
@@ -718,10 +734,14 @@ test('a mini window (#904): a page’s own question and the app-link card never 
     await fullScreen(false);
     card = await miniAppCard(app);
 
-    await card.page().waitForTimeout(MEANT_MS);
+    // Not now, from its keys: Escape. The card goes, and nothing opens.
     const before = program.got().length;
-    await card.getByRole('button', { name: `Open ${program.name}` }).click();
-    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:alert`]);
+    await card.page().waitForTimeout(MEANT_MS);
+    // The card answers on the key's way down and goes: its key up may find it gone.
+    await card.page().keyboard.press('Escape').catch(() => undefined);
+    await noMiniAppCard(app);
+    await card.page().waitForTimeout(NONE_MS).catch(() => undefined);
+    expect(program.got().length).toBe(before);
   } finally {
     await app.close();
   }

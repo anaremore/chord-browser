@@ -2331,7 +2331,8 @@ export class Browser {
   /** Run an action for the window that owns this contents (keys, the shell's buttons, the command bar). */
   run(action: ActionId, from: WebContents): boolean {
     // A key in the card over a page that asks (#240) acts for that page: closing its tab, switching, reloading.
-    const contents = this.dialogCards.pageOf(from) ?? from;
+    // A card's keys are its page's: a page question's, or a mini window's app-link card's (#904, Neon's S1 on #911).
+    const contents = this.dialogCards.pageOf(from) ?? this.appLinkCards.pageOf(from) ?? from;
     // A key in a tab's developer tools (or their window's bar) acts for that tab.
     const devtoolsOf = this.devtools.nodeOf(contents);
     if (devtoolsOf) return this.runInDevtools(action, devtoolsOf, contents);

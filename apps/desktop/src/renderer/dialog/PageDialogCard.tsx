@@ -8,7 +8,7 @@ import { DIALOG_TEXT_MAX } from '@chord/ipc';
 import { durations } from '@chord/tokens';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { PromptKeys } from '../popover/prompt-keys';
-import { AppLinkHead } from '../shared/AppLinkHead';
+import { AppLinkHead, AppLinkOpenLabel } from '../shared/AppLinkHead';
 import { useLive, type Live } from '../shared/live';
 import { chordStyle, useRootColorScheme } from '../shared/theme';
 import { api } from './api';
@@ -209,7 +209,7 @@ function AppLinkCard({ prompt, shown }: { prompt: AppLinkPrompt; shown: number }
               Not now
             </button>
             <button type="button" className={styles.primary} aria-disabled={!armed || undefined} onClick={() => answer(true)}>
-              Open <bdi>{program}</bdi>
+              <AppLinkOpenLabel program={program} />
             </button>
           </>
         )}

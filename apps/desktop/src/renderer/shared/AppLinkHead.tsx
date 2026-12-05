@@ -55,3 +55,12 @@ export function AppLinkHead({ prompt, className, ids }: { prompt: AppLinkPrompt;
     </div>
   );
 }
+
+/** The card's yes: *Open Zoom*, the app's name cut short with an ellipsis if it's long, in the popover's card and a mini window's. */
+export function AppLinkOpenLabel({ program }: { program: string }) {
+  return (
+    <span className={styles.name}>
+      Open <bdi>{program}</bdi>
+    </span>
+  );
+}
