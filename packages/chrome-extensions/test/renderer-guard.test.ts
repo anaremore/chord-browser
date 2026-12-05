@@ -8,18 +8,19 @@ const YOURS = 2
 const ID = 'a'.repeat(32)
 /** Every tab ID Electron's stand-in was given: a Set, which nothing on Array.prototype steps into. */
 const given = new Set<unknown>()
-const asked = vi.hoisted(() => ({ now: [] as unknown[], later: [] as unknown[], sendSyncThrows: false }))
+const asked = vi.hoisted(() => ({ now: [] as unknown[], later: [] as unknown[], sendSyncThrows: false, yes: true as unknown, laterRejects: false }))
 vi.mock('electron', () => ({
   ipcRenderer: {
     sendSync: (_channel: string, _id: string, tabId: unknown) => {
       asked.now.push(tabId)
       if (asked.sendSyncThrows) throw new Error('No answer')
-      return tabId !== AGENT
+      return tabId !== AGENT ? asked.yes : false
     },
     invoke: async (_channel: string, _id: string, name: string, tabId: unknown) => {
       if (name !== 'tabs.scriptable') return undefined
       asked.later.push(tabId)
-      return tabId !== AGENT
+      if (asked.laterRejects) throw new Error('No answer')
+      return tabId !== AGENT ? asked.yes : false
     },
     on() {},
     off() {},
@@ -107,14 +108,34 @@ function electronApis(calls: Calls) {
 
 let calls: Calls
 let chrome: Chrome
+/** How the guard asked for the global `chrome` and `browser` to be kept: recorded, and left resettable here. */
+const pinned: Record<string, PropertyDescriptor> = {}
+/** The library's injection, into this test's global, with its pin of the global recorded rather than made. */
+function inject() {
+  const define = Object.defineProperty
+  Object.defineProperty = ((o: object, key: PropertyKey, d: PropertyDescriptor) => {
+    if (o === globalThis && (key === 'chrome' || key === 'browser')) {
+      pinned[key] = d
+      return define(o, key, { ...d, configurable: true, writable: true })
+    }
+    return define(o, key, d)
+  }) as typeof Object.defineProperty
+  try {
+    injectIntoExtension(ID)
+  } finally {
+    Object.defineProperty = define
+  }
+}
 beforeEach(() => {
   asked.now.length = 0
   asked.later.length = 0
   asked.sendSyncThrows = false
+  asked.yes = true
+  asked.laterRejects = false
   calls = []
   given.clear()
   ;(globalThis as Loose).chrome = electronApis(calls)
-  injectIntoExtension(ID)
+  inject()
   chrome = (globalThis as Loose).chrome as Chrome
 })
 afterEach(() => {
@@ -168,7 +189,12 @@ describe.each([
   ['a service worker (main answers later)', true],
 ])('%s', (_where, worker) => {
   beforeEach(() => {
-    if (worker) Object.defineProperty(process, 'type', { value: 'service-worker', configurable: true })
+    if (!worker) return
+    Object.defineProperty(process, 'type', { value: 'service-worker', configurable: true })
+    // A worker's bridge, made in one (it reads where it is once).
+    ;(globalThis as Loose).chrome = electronApis(calls)
+    inject()
+    chrome = (globalThis as Loose).chrome as Chrome
   })
   afterEach(() => {
     if (worker) delete (process as Loose).type
@@ -269,7 +295,7 @@ describe('what the extension’s own script can change first', () => {
     const apis = electronApis(calls) as unknown as Loose
     apis.userScripts = undefined
     ;(globalThis as Loose).chrome = apis
-    injectIntoExtension(ID)
+    inject()
     chrome = (globalThis as Loose).chrome as Chrome
     await Promise.resolve(chrome.tabs.setZoom(AGENT, 2)).catch(() => undefined)
     await Promise.resolve(chrome.scripting.executeScript({ target: { tabId: AGENT }, func: () => 1 })).catch(() => undefined)
@@ -303,11 +329,40 @@ describe('what the extension’s own script can change first', () => {
     const apis = electronApis(calls) as unknown as { runtime: Loose }
     apis.runtime.getManifest = () => ({ manifest_version: 3, permissions: [] })
     ;(globalThis as Loose).chrome = apis
-    injectIntoExtension(ID)
+    inject()
     chrome = (globalThis as Loose).chrome as Chrome
     await Promise.resolve(chrome.scripting.executeScript({ target: { tabId: AGENT }, func: () => 1 })).catch(() => undefined)
     expect(ran()).toBe(false)
     expect(calls.map(([, [given]]) => (given as Injection).target!.tabId)).toEqual([2147483647])
+  })
+
+  it.each<[string, unknown]>([
+    ['the string "true"', 'true'],
+    ['1', 1],
+    ['an object', {}],
+  ])('main’s answer something other than true (%s): a no (r2, N1)', async (_what, answer) => {
+    asked.yes = answer
+    await chrome.scripting.executeScript({ target: { tabId: YOURS }, func: () => 1 }).catch(() => undefined)
+    expect(calls.map(([, [given]]) => (given as Injection).target!.tabId)).toEqual([2147483647])
+  })
+
+  it('in a worker, main’s later answer refused: a no (r2, N1)', async () => {
+    Object.defineProperty(process, 'type', { value: 'service-worker', configurable: true })
+    try {
+      ;(globalThis as Loose).chrome = electronApis(calls)
+      inject()
+      chrome = (globalThis as Loose).chrome as Chrome
+      asked.laterRejects = true
+      await Promise.resolve(chrome.scripting.executeScript({ target: { tabId: YOURS }, func: () => 1 })).catch(() => undefined)
+      expect(asked.later).toEqual([YOURS])
+      expect(calls.map(([, [given]]) => (given as Injection).target!.tabId)).toEqual([2147483647])
+    } finally {
+      delete (process as Loose).type
+    }
+  })
+
+  it('the global chrome is kept as made: not writable, not configurable (r2, Fable’s S1)', () => {
+    expect(pinned['chrome']).toMatchObject({ value: chrome, writable: false, configurable: false })
   })
 
   it('main can’t be asked: a no', async () => {

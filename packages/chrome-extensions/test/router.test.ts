@@ -297,3 +297,44 @@ describe('storage.session in content scripts', () => {
     expect(site.sent).toEqual([])
   })
 })
+
+// Chord (#921 r2, Fable's S5): a frame's synchronous ask, whether a tab's ID may be scripted. Main's answer is true only
+// where its handler said true, for the sender's own extension; anything else is a no.
+describe('crx-scriptable', () => {
+  const ask = async (event: unknown, claimed: unknown, tabId: unknown) => {
+    const e = event as { returnValue?: unknown }
+    delete e.returnValue
+    ipc.on['crx-scriptable']!(e, claimed, tabId)
+    await new Promise((r) => setTimeout(r, 0))
+    return e.returnValue
+  }
+  let answer: (tabId: unknown) => unknown
+  beforeEach(() => {
+    answer = (tabId) => tabId !== 9
+    router.apiHandler()('tabs.scriptable', (_event, tabId) => answer(tabId), { permission: 'none' })
+  })
+
+  it.each<[string, (tabId: unknown) => unknown, unknown]>([
+    ['its handler says true', () => true, true],
+    ['its handler says no', () => false, false],
+    ['its handler says something other than true', () => 'true', false],
+    ['its handler throws', () => { throw new Error('gone') }, false],
+  ])('%s', async (_what, handler, said) => {
+    answer = handler
+    expect(await ask(extensionPage(A).event, A, 2)).toBe(said)
+  })
+
+  it('a sender that says it’s another extension: no', async () => {
+    expect(await ask(extensionPage(A).event, B, 2)).toBe(false)
+  })
+
+  it('a website: no', async () => {
+    expect(await ask(page('https://a.test/').event, A, 2)).toBe(false)
+  })
+
+  it('a session the router doesn’t serve: no', async () => {
+    const elsewhere = extensionPage(A)
+    ;(elsewhere.contents as unknown as { session: unknown }).session = new EventEmitter()
+    expect(await ask(elsewhere.event, A, 2)).toBe(false)
+  })
+})

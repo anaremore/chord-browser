@@ -18,6 +18,8 @@ type ConnectNativeCallback = (connectionId: string, send: (message: any) => void
  * on whose a message is (src/browser/sender.ts); this keeps it out of an extension's hands too.
  */
 const bridgeFor = (extensionId: string) => {
+  // Read once, as the bridge is made (#921 r2, N4).
+  const inWorker = process.type === 'service-worker'
   const invoke = async (fnName: string, args: any[]) => {
     if (process.env.NODE_ENV === 'development') {
       console.log(fnName, args)
@@ -82,7 +84,7 @@ const bridgeFor = (extensionId: string) => {
      * wait that way: undefined, and `scriptableLater` gives it to a function of the world's.
      */
     scriptableNow: (tabId: unknown): boolean | undefined => {
-      if (process.type === 'service-worker') return undefined
+      if (inWorker) return undefined
       try {
         return ipcRenderer.sendSync('crx-scriptable', extensionId, tabId) === true
       } catch {
@@ -178,9 +180,9 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   /**
    * Chord (#920, #921 r1): Electron's own APIs that find a page by its ID find any page in the session (measured: scripting's
    * three, tabs.executeScript, the zoom four). One that's no tab to extensions (an agent's, which no list has) is asked of
-   * main first. For a yes, Electron's call is made as it was asked. For a no, Electron's call is made all the same, with an
-   * ID no page has, and its ID is put back in what Electron says: its checks, its words, its errors and its callback are
-   * Electron's own, as for a tab that doesn't exist (S2, N1).
+   * main first. For a yes, Electron's call is made as it was asked. For a no, Electron's call is made all the same, with
+   * every argument as given but the ID, which is one no page has, and the ID asked about is put back in its error's message
+   * and in `lastError`'s: its checks, its words and its callback are Electron's own, as for a tab that doesn't exist.
    * Main's answer is a plain true or false (B1), and the tab's ID is read once: that's the ID Electron gets, as an own
    * property of a copy (N2). In a service worker the answer comes later, so there the call returns a promise for what
    * Electron's would have given, and an error it throws as it's called is that promise's.
@@ -973,8 +975,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     // Chord: nothing to put there.
     if (injectedApi === undefined) return
 
-    // Chord (#921 r1): these three stay as they're made here. Electron can put its own API objects on `chrome` again after
-    // this has run (measured: a service worker's `scripting`, as another extension loads), and its own would find any page.
+    // Chord (#921 r1): these three stay as they're made here, whatever loads later.
     const kept = apiName === 'scripting' || apiName === 'tabs' || apiName === 'userScripts'
     Object.defineProperty(chrome, apiName, {
       value: injectedApi,
@@ -990,6 +991,20 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       enumerable: true,
       configurable: true,
     })
+  }
+
+  // Chord (#921 r2): in an extension's pages and workers, the global `chrome` (and `browser`) stays this object, as
+  // `scripting`, `tabs` and `userScripts` stay on it.
+  if (!isContentScript) {
+    for (const name of ['chrome', 'browser'] as const) {
+      const d = Object.getOwnPropertyDescriptor(globalThis, name)
+      if (name === 'browser' && !d) continue
+      try {
+        Object.defineProperty(globalThis, name, { value: chrome, enumerable: d?.enumerable ?? true, writable: false, configurable: false })
+      } catch (error) {
+        console.error(`Keeping ${name} failed`, error)
+      }
+    }
   }
 
   // Do not freeze `chrome`: Electron may need to materialize native APIs
