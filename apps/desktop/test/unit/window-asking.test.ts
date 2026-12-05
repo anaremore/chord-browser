@@ -902,7 +902,12 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     expect(keys.now).not.toBeNull();
   });
 
-  it('a window that starts behind another: the shell takes the keyboard as it loads, and the page has it once the window comes in front', () => {
+  it.each([
+    ['nothing else', (): void => undefined, 'page'],
+    ['the OS giving the shell the focus it had, as the window comes in front', (shell: SimView): void => void shell.page.emit('focus'), 'page'],
+    ['a press in the sidebar first', (shell: SimView): void => void reaches(shell.page, 'mouse'), 'shell'],
+    ['typing in the sidebar first', (shell: SimView): void => void reaches(shell.page, { key: 'a' }), 'shell'],
+  ] as const)('a window that starts behind another: the shell takes the keyboard as it loads; then, with %s, the window comes in front', (_what, then, after) => {
     behind();
     FakeWindow.opensBehind = true;
     const w = new AppWindow({ id: 'w2' as WindowId, uiSession: {} as Session, bounds: null, sidebar: 'docked', sidebarWidth: 240, onBounds: vi.fn(), presenting: () => false, leftBoxes: undefined });
@@ -919,10 +924,13 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     settled();
     expect(keys.asked).toBe(0);
     expect(keys.now).toBe(shell.page);
-    FakeWindow.focused = window;
-    window.emit('focus');
+    const inFrontNow = () => ((FakeWindow.focused = window), window.emit('focus'));
+    // A press brings the window in front first; the OS's focus comes as it does.
+    if (after === 'shell') then(shell);
+    inFrontNow();
+    if (after === 'page') then(shell);
     settled();
-    expect(keys.now).toBe(tab.page);
+    expect(keys.now).toBe(after === 'page' ? tab.page : shell.page);
   });
 
   it('back in front after it has been: where you were, not where it was told meanwhile', () => {

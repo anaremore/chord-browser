@@ -471,12 +471,13 @@ export class AppWindow extends WindowKeyboard {
     );
     // A press or typing in the shell or the command bar puts the keyboard there. So does the shell taking the focus when
     // Chord didn't give it and nothing is being shown or hidden: a screen reader or a finger sends no press Chord hears.
-    // Not as it loads, which is Chromium's. The command bar's focus alone only leaves the floating views.
+    // Not as it loads, which is Chromium's, nor before the window has first been in front: the OS gives it back the focus
+    // it took as it loaded, as the window comes in front (#848). The command bar's focus alone only leaves the floating views.
     for (const view of [this.shell, this.overlay]) {
       const contents = pageOf(view);
       contents?.on('focus', () => {
         if (this.settling || this.changing > 0) return;
-        if (view === this.shell && !contents.isLoading()) {
+        if (view === this.shell && !contents.isLoading() && this.wasInFront) {
           this.leaveCards();
           this.choose(contents);
         }

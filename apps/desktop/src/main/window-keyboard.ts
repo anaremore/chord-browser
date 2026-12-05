@@ -65,7 +65,7 @@ export abstract class WindowKeyboard {
    */
   protected readonly chosen: WebContents[] = [];
   /** It has been in front: the keyboard has been settled there once. */
-  private wasInFront = false;
+  protected wasInFront = false;
   /** What the change under way sends it to: there if it can be, as the change ends. Nothing is owed after. */
   protected named: WebContents[] = [];
   /** The boxes in the popover that ask for the keyboard, and which you've left. */
@@ -285,7 +285,7 @@ export abstract class WindowKeyboard {
       if (!this.wasInFront) this.named = named;
       return;
     }
-    // Kept from before it was in front, it counts only if you've put the keyboard nowhere since.
+    // Kept from before it was in front, it counts only if you've put the keyboard nowhere since: a press or typing (window.ts).
     if (!this.wasInFront && named[0] !== this.chosen[0]) named = [];
     this.wasInFront = true;
     this.slidIn = false;
