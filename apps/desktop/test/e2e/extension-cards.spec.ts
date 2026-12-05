@@ -62,11 +62,29 @@ const end = async (app: ElectronApplication) => {
   await closed;
 };
 
+/**
+ * Its window in front, as a hand's click on the button puts it: Playwright's click doesn't, and a popup asked for while another of
+ * Chord's windows is in front never shows (#413).
+ */
+const toFront = (app: ElectronApplication, shell: Page) =>
+  expect
+    .poll(() =>
+      app.evaluate(({ BaseWindow }, url) => {
+        const own = BaseWindow.getAllWindows().find((w) => w.contentView.children.some((v) => (v as { webContents?: { getURL(): string } }).webContents?.getURL() === url));
+        // The window manager brings it a moment later (X11).
+        if (own && !own.isFocused()) own.focus();
+        return own?.isFocused() ?? false;
+      }, shell.url()),
+    )
+    .toBe(true);
 const button = (shell: Page) => shell.locator('[data-placement="sidebar"]').getByRole('button', { name: 'Asker' });
 async function popup(app: ElectronApplication, shell: Page): Promise<Page> {
   // (Pressed while it's open, or right after it closed for a click elsewhere, its button only closes it.)
   await expect(async () => {
-    if (!at(app, '/popup.html')) await button(shell).click({ timeout: 5000 });
+    if (!at(app, '/popup.html')) {
+      await toFront(app, shell);
+      await button(shell).click({ timeout: 5000 });
+    }
     await expect.poll(() => Boolean(at(app, '/popup.html')), { timeout: 3000 }).toBe(true);
   }).toPass({ timeout: 30_000 });
   const page = at(app, '/popup.html')!;
