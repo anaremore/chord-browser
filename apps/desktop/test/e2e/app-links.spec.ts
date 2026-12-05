@@ -603,7 +603,8 @@ test('Peek (#904): its page’s links that want a new tab or a window ask over P
     await clickLink(app, `${origin}/pin-new`, '#away');
     await expect(overlay.getByRole('dialog', { name: /^Peek/ })).toBeVisible();
     const page = await pageWhere(app, (url) => url === `${other}/peek-new`);
-    // Peek takes no click while it grows open (measured: the first one is lost): clicked somewhere harmless until one lands.
+    // Peek's page goes into its card once the card has grown open (window.ts' openPeek: 200 ms; it isn't on screen before, so nobody
+    // can click it): a click sent to it before then reaches no window. Clicked somewhere harmless until one lands.
     await expect
       .poll(async () => {
         await clickLink(app, `${other}/peek-new`, '#ready');
