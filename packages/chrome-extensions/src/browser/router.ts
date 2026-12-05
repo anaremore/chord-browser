@@ -1,4 +1,4 @@
-// Modified by Chord contributors, 2026-10-22: queueAndSendEvent() waits for the target extension's listener. 2026-12-03: who a message is from comes from its sender, every handler and event says what it needs, and listeners are a document's own. See CHORD-CHANGES.md in this package.
+// Modified by Chord contributors, 2026-12-05: crx-scriptable, a frame's synchronous ask (#921). 2026-10-22: queueAndSendEvent() waits for the target extension's listener. 2026-12-03: who a message is from comes from its sender, every handler and event says what it needs, and listeners are a document's own. See CHORD-CHANGES.md in this package.
 import { app, ipcMain, Session } from 'electron'
 import debug from 'debug'
 import { EventEmitter } from 'node:events'
@@ -61,6 +61,7 @@ class RoutingDelegate {
     ipcMain.handle('crx-msg', this.onRouterMessage)
     ipcMain.on('crx-add-listener', this.onAddListener)
     ipcMain.on('crx-remove-listener', this.onRemoveListener)
+    ipcMain.on('crx-scriptable', this.onScriptable)
   }
 
   addObserver(observer: RoutingDelegateObserver) {
@@ -100,6 +101,23 @@ class RoutingDelegate {
     if (!observer) throw new Error('Not an extension')
     d(`received '${handlerName}'`, args)
     return observer.onExtensionMessage(event, from, claimedId, handlerName, ...args)
+  }
+
+  /**
+   * Chord (#921 r1): `tabs.scriptable`, asked by a frame that waits for it (renderer/index.ts' `scriptableNow`). Its answer
+   * is true or false, and false for anything refused or failed.
+   */
+  private onScriptable = (event: Electron.IpcMainEvent, claimedId: unknown, tabId: unknown) => {
+    const from = senderOf(event as SenderEvent)
+    const observer = from && this.sessionMap.get(getSessionFromEvent(event))
+    if (!observer) {
+      event.returnValue = false
+      return
+    }
+    observer.onExtensionMessage(event as unknown as IpcInvokeEvent, from, claimedId, 'tabs.scriptable', tabId).then(
+      (ok) => void (event.returnValue = ok === true),
+      () => void (event.returnValue = false),
+    )
   }
 
   // Chord: these have no answer, so one that's refused is ignored: thrown here, it would be an error in main.

@@ -151,8 +151,9 @@ export class TabsAPI {
 
   /** Chord (#920): false for a page that's no tab to extensions. Any other ID is Electron's to answer, as before. */
   private scriptable(_event: ExtensionEvent, tabId: unknown): boolean {
-    if (typeof tabId !== 'number') return true
-    const contents = webContents.fromId(tabId)
+    // As Electron reads one (#921 r1, N3).
+    if (!Number.isInteger(tabId)) return true
+    const contents = webContents.fromId(tabId as number)
     return !(contents && !contents.isDestroyed() && this.ctx.store.impl.hiddenTab?.(contents))
   }
 
