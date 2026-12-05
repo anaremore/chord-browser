@@ -2310,7 +2310,9 @@ export class Browser {
     // A popup's own window stays as it is when its sign-ins' proxy changes.
     const profileOf = (page: WebContents) => (this.ownWindows.has(page) ? undefined : this.options.adBlocking.profileOf(page));
     const pages = used.map((page): UsedPage<WebContents> => ({ page, nodeId: this.tabs.nodeFor(page), peekOf: peeks.get(page), profileId: profileOf(page) }));
-    return this.leaveGuard.free(closedBy(this.store.state, commands, pages, () => uuidv7()), again, from, stayed);
+    const closed = closedBy(this.store.state, commands, pages, () => uuidv7());
+    ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} closedBy ${commands.map((c) => c.t).join(',')}: ${closed.length} of ${pages.length} [${pages.map((p) => `${p.page.getURL()}@${p.profileId}`).join(' ')}]`);
+    return this.leaveGuard.free(closed, again, from, stayed);
   }
 
   /** Whether a window may close: its Peek goes with it, a private one's tabs, and with the last one (but on macOS) everything. */
@@ -3642,11 +3644,14 @@ export class Browser {
    */
   setChordProxy(chordId: string, proxy: ProxySettings | null, w = this.lastNormalWindow()): void {
     const chord = this.store.state.chords[chordId];
+    ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} setChordProxy ${JSON.stringify(proxy)} has=${JSON.stringify(chord?.proxy ?? null)} profile=${chord?.profileId} same=${Boolean(chord && sameProxy(chord.proxy, proxy))}`);
     if (!chord || chord.private || sameProxy(chord.proxy, proxy)) return;
     const previous = { proxy: chord.proxy ?? null, profileId: chord.profileId };
     const separate = proxy !== null && chord.profileId === DEFAULT_PROFILE;
     const change: Command = { t: 'chord.proxy', chordId, proxy, ...(separate ? { profileId: uuidv7() } : {}) };
-    if (!this.mayDo([change], () => this.setChordProxy(chordId, proxy, w), w)) return;
+    const may = this.mayDo([change], () => this.setChordProxy(chordId, proxy, w), w);
+    ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} mayDo=${may} separate=${separate}`);
+    if (!may) return;
     const sharedBefore = this.agentShares?.() ?? new Map();
     this.store.dispatch(change);
     const now = this.store.state.chords[chordId];
@@ -3687,6 +3692,7 @@ export class Browser {
    * before the failure could otherwise still send around the proxy. What was typed in it, and its scroll, may be lost.
    */
   holdPages(ses: Session): void {
+    ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} holdPages ${ses.storagePath ?? 'mem'}`);
     this.closePagesIn(ses);
   }
 
@@ -3702,6 +3708,7 @@ export class Browser {
    * What was typed in a page, and its scroll, may be lost.
    */
   reroutePages(ses: Session): void {
+    ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} reroutePages ${ses.storagePath ?? 'mem'}`);
     this.closePagesIn(ses, { keep: (contents) => this.tabs.loadWaiting(contents), background: true });
   }
 

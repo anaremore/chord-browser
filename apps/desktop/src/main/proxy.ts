@@ -387,6 +387,7 @@ export class Proxies {
       this.attempt(ses, tracked);
       return;
     }
+    ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} proxy want ${String(tracked.owner)} ${key} (was ${tracked.wanted}, applied ${tracked.applied}, route ${tracked.route})`);
     tracked.wanted = key;
     tracked.answered = false;
     tracked.tries = 0;
@@ -461,12 +462,14 @@ export class Proxies {
         const moved = tracked.moved || (before !== null && before !== key);
         tracked.route = key;
         tracked.moved = false;
+        ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} proxy took ${String(tracked.owner)} ${key} before=${before} moved=${moved}`);
         if (before !== null && moved && !this.stopped) this.deps?.rerouted?.(ses);
       },
       (error: unknown) => {
         if (tracked.attempt === attempt) tracked.attempt = null;
         // Not wanted any more, forgotten, or quitting (a try stopped mid-ask: #464 r2, Opus's nit): nothing to say.
         if (key !== tracked.wanted || this.sessions.get(ses) !== tracked || this.stopped) return;
+        ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} proxy failed ${String(tracked.owner)} ${key}: ${String(error)}`);
         console.error('Setting a proxy failed:', error);
         this.settle(ses, tracked, error instanceof Error ? error.message : String(error));
         // One timer at a time: a try started meanwhile (Settings, a sync) never forks a second chain (Opus's SF1 on #331).

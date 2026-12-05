@@ -519,6 +519,8 @@ test('closing: its tab, Clear, its chord’s sign-ins, the window, quitting; one
 test('the same for a split, a folder, a chord, a move to other sign-ins, its own sign-ins, and a proxy', async () => {
   test.setTimeout(240_000);
   const { app, shell } = await open('/next');
+  test.info().annotations.push({ type: 'measure', description: 'proxy log' });
+  const dump = async () => console.log(`[proxy-log]\n${await app.evaluate(() => ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ?? []).join('\n')).catch((e: Error) => e.message)}`);
   const url = `${origin}/edit`;
   type Api = { chord: { sidebar: { deleteFolder(id: string): Promise<void>; moveToChord(id: string, chord: string): Promise<void> }; settings: { set(s: unknown): Promise<void>; chordProxy(id: string, proxy: unknown): Promise<void> } } };
   const model = () =>
@@ -614,7 +616,11 @@ test('the same for a split, a folder, a chord, a move to other sign-ins, its own
         await leave(await leaveCard(app));
         await noCard(app);
         // Its page went: closed with its tab, or loaded again in its place (asleep till you look, behind another).
-        await expect.poll(async () => (await titleOf(app, url)) === null || (await typed(app, url).catch(() => null)) === '').toBe(true);
+        await expect.poll(async () => (await titleOf(app, url)) === null || (await typed(app, url).catch(() => null)) === '').toBe(true).catch(async (e: unknown) => {
+          await dump();
+          throw e;
+        });
+        if (what.includes('own proxy')) await dump();
         const left = await at(url);
         if (left) await dispatch(shell, { t: 'tab.close', windowId: (await where(shell)).windowId, nodeId: left.id });
         await gone(app, url);
