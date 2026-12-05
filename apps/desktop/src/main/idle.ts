@@ -4,8 +4,8 @@
  * archive, and background tabs unused for an hour go to sleep. On battery
  * they go to sleep after 15 minutes, and when the computer runs low on memory
  * (checked every 30 seconds) after 5. Tabs that are playing, using the camera or
- * microphone, sharing the screen or being shared, or in picture-in-picture
- * are left alone.
+ * microphone, sharing the screen or being shared, in picture-in-picture, or
+ * where you chose to stay for unsaved changes (#144) are left alone.
  */
 import { archiveCandidates, sleepCandidates, nodeIds, type ArchiveAfter, type Command, type LiveTab, type NodeId, type State } from '@chord/core';
 import { powerMonitor } from 'electron';
@@ -45,6 +45,8 @@ export interface IdleDeps {
   memoryLow(): boolean;
   /** The computer is running on its battery. */
   onBattery(): boolean;
+  /** You chose to stay in the tab's page for its unsaved changes (#144): known, never asked here (leave-guard.ts). */
+  unsaved?(nodeId: NodeId): boolean;
   /** An agent's tab its session runs at full speed (#358): awake, though its bar went quiet at 45 s (SF1 on #361). */
   agentFullSpeed?(nodeId: NodeId): boolean;
 }
@@ -95,7 +97,7 @@ export class IdleKeeper {
           const live = state().live[id];
           // What keptAwake names (an agent's, a count, devtools, sound, PiP, sharing), an agent's session's full speed, a page
           // playing or capturing, and a popup's tab whose sandbox a fresh page would lose (#598).
-          if (keptAwake(live) || this.deps.agentFullSpeed?.(id) || tabs.isPlaying(id) || isCapturing(id) || tabs.sandboxed?.(id)) out.add(id);
+          if (keptAwake(live) || this.deps.agentFullSpeed?.(id) || tabs.isPlaying(id) || isCapturing(id) || tabs.sandboxed?.(id) || this.deps.unsaved?.(id)) out.add(id);
         }
         return out;
       };

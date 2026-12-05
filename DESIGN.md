@@ -905,8 +905,16 @@ A page's own `alert`, `confirm` and `prompt` (#240; the owner, 2026-12-03). The 
 - **Where:** over a tab, one pane of a split (only that one is dimmed), Peek, a mini window or a popup's own window, in its chord's colors.
 - **A tab behind** waits. Its row has a dot (§7.2) until you look, as does a closed folder or split it's in, and the card is there when you do. It doesn't sleep meanwhile.
 - **Agents' tabs** ask no one (§7.17). Nor does a page while the assistant's own click is setting things off: its question is Cancel, and the chat says so.
+- **Leaving a page with unsaved changes** (#144) is Chord's own question, in the same card: *Leave this page?* / *What you changed on example.com may not be saved.*, with **Leave** and **Stay**.
+  - **Stay is the accent pill and has the keyboard.** Enter and Esc are both Stay, at once. Leave waits its moment, as OK does, and no key presses it unless you go to it. An Enter still held from the address you typed is no answer.
+  - **When:** the address bar, Reload, Back, Forward, a link, a form or the page's own script; closing the tab, its split, Peek, a mini window, a popup or a private window; Clear, deleting a folder or a chord, or moving a tab to other sign-ins; closing the last window (not on macOS), quitting, and *Restart to update*.
+  - **One card for all of them.** *Leave 3 pages?* / *What you changed on a.example, b.example and 1 more may not be saved.* It names two places at most, the page it's over first. If you can see none of them, that page comes to the front, in the window you're in if it can show it; a Peek in the way that you've used is asked about first. One with nothing unsaved gives way to the card, and doesn't come back if you stay. If no window is open that can, one opens.
+  - **Stay** changes nothing at all: no page goes, the address bar has the page's own address again, and Clear clears nothing. **Leave** does what you were doing.
+  - **Never** for a page you haven't clicked or typed in since it loaded (the shortcut that closes it doesn't count), one that says it has nothing unsaved, or one that hangs (it closes after half a second, or a little over a second if it hangs as it's asked). After Stay, a page that goes by itself can't ask again until you use it, and one from a site whose messages you stopped can't at all. What you click there asks as ever.
+  - **In a pinned tab,** a link to another site opens in Peek as ever, with nothing to ask: the pinned page stays.
+  - **A tab behind** where you chose Stay isn't put to sleep or archived. Any other is, as before, with no question: nobody is there to answer.
 - **Motion:** it comes in as other cards do (`overlay`), or at once with reduced motion.
-- **Accessibility:** an `alertdialog` named by who asks and described by the message. Where it doesn't take the keyboard, it's announced politely. A message that scrolls is a Tab stop. The row's dot is read as *waiting for your answer*.
+- **Accessibility:** an `alertdialog` named by who asks (or by Chord's question) and described by the message. Where it doesn't take the keyboard, it's announced politely. A message that scrolls is a Tab stop. The row's dot is read as *waiting for your answer*.
 
 ### 7.19 Dictation: the message box's microphone
 
