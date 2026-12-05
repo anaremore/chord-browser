@@ -93,7 +93,7 @@ import type { WebStore } from './extensions/webstore';
 import { FindInPage } from './find';
 import { send } from './ipc';
 import { PageDialogCards, placePopupCard } from './page-dialog-card';
-import { PageDialogs, startsAfresh } from './page-dialogs';
+import { PageDialogs, startsAfresh, type DialogCard } from './page-dialogs';
 import { lastGestureIn } from './popup-cap';
 import { userTabCatching } from './control/user-watch';
 import { yourLoadStarting } from './control/frame-sends';
@@ -344,6 +344,9 @@ export class Browser {
   stopAll: (() => void) | null = null;
   /** What pages of yours ask (`alert`, `confirm`, `prompt`), and the card over each (#240). */
   private readonly dialogCards: PageDialogCards;
+  /** A mini window's app-link card (#904): its own view, where its page dialogs go too. */
+  private readonly appLinkCards: PageDialogCards;
+  private readonly appLinkCardOf = new Map<NodeId, DialogCard>();
   private readonly pageDialogs: PageDialogs;
   /** A popup window's page, and the tab it's from. */
   private readonly popupOpener = new WeakMap<WebContents, NodeId>();
@@ -522,6 +525,16 @@ export class Browser {
           placement: () => undefined,
         });
       },
+    });
+    this.appLinkCards = new PageDialogCards({
+      uiSession: options.uiSession,
+      place: (contents) => this.minis.forContents(contents)?.placeCard(),
+      mayTakeKeys: (contents) => contents.isFocused(),
+      stateFor: (contents) => {
+        const nodeId = contents && this.tabs.floatingNodeFor(contents);
+        return { ...this.dialogStateFor(undefined), dialog: null, appLink: nodeId ? this.appLinks.promptFor(nodeId) : null };
+      },
+      wire: (card) => attachShortcuts(card, this.keyboard),
     });
     this.pageDialogs = new PageDialogs({
       card: (contents) => this.dialogCards.create(contents),
@@ -883,7 +896,7 @@ export class Browser {
       this.player.themeChanged();
     });
     this.minis = new MiniWindows({
-      cardOver: (page) => this.dialogCards.over(page),
+      cardOver: (page) => this.dialogCards.over(page) ?? this.appLinkCards.over(page),
       state: () => this.store.state,
       tabs: this.tabs,
       uiSession: options.uiSession,
@@ -905,15 +918,17 @@ export class Browser {
         });
       },
       rememberSize: (width, height) => this.store.dispatch({ t: 'settings.set', settings: { miniWindowSize: { width, height } } }),
+      shownChanged: () => this.syncAppLinks(),
+      focused: (nodeId) => this.appLinks.refocused(nodeId),
     });
     this.appLinks = new AppLinks({
       ...options.programs,
-      // A tab's page, or Peek's while it's open (#904): its card is over Peek. A mini window's isn't asked about yet.
+      // A tab's page, Peek's while it's open, or a mini window's (#904): each card is over its own page.
       nodeFor: (contents) => {
         const tab = this.tabs.nodeFor(contents);
         if (tab) return tab;
         const floating = this.tabs.floatingNodeFor(contents);
-        return floating && this.peeks.windowOf(floating) ? floating : undefined;
+        return floating && (this.peeks.windowOf(floating) || this.minis.has(floating)) ? floating : undefined;
       },
       agentTab: (nodeId) => this.isAgentNode(nodeId),
       tellAgent: (nodeId, kind) => this.agentHeld?.(nodeId, 'program', `the page tried to open another program (a ${kind} link); it wasn’t opened`),
@@ -2088,7 +2103,14 @@ export class Browser {
       const nodeId = this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id);
       if (nodeId && !w.inPageFullScreen && !w.window.isMinimized()) shown.add(nodeId);
     }
+    // A mini window's page, while its card can be seen (#904, Neon's B2), and not while one of the page's own questions is up: the two
+    // never show together, and the app-link card's moment starts again once the question's answered (B3).
+    for (const mini of this.minis.all()) {
+      const page = pageOf(mini.page);
+      if (mini.showing && page && !this.dialogCards.over(page)) shown.add(mini.nodeId);
+    }
     this.appLinks.onScreen(shown);
+    this.syncMiniAppLinks();
   }
 
   /**
@@ -2182,14 +2204,30 @@ export class Browser {
     this.authFocused.set(w.id, asking);
   }
 
-  /** What the card over a page shows (#240): that page's question, in its chord's colors. */
+  /** What the card over a page shows (#240): that page's question, in its chord's colors; or a mini window's app-link card (#904). */
   pageDialogState(card: WebContents): PageDialogState {
-    return this.dialogCards.stateOf(card);
+    return this.appLinkCards.pageOf(card) ? this.appLinkCards.stateOf(card) : this.dialogCards.stateOf(card);
   }
 
   pageDialogDrawn(card: WebContents, id: number): void {
+    const own = this.appLinkCards.pageOf(card);
+    if (own) {
+      const nodeId = this.tabs.floatingNodeFor(own);
+      if (!nodeId || this.appLinks.promptFor(nodeId)?.id !== id) return;
+      this.appLinkCardOf.get(nodeId)?.show();
+      // Its moment counts from now, as it's drawn, not from when it was asked for (#904, Neon's S4).
+      this.appLinks.refocused(nodeId);
+      return;
+    }
     const contents = this.dialogCards.pageOf(card);
     if (contents) this.pageDialogs.drawn(contents, id);
+  }
+
+  /** A mini window's app-link card's answer (#904): for its own page alone. */
+  answerMiniAppLink(card: WebContents, id: number, open: boolean): void {
+    const page = this.appLinkCards.pageOf(card);
+    const nodeId = page && this.tabs.floatingNodeFor(page);
+    if (nodeId && this.minis.has(nodeId)) this.appLinks.respond(nodeId, id, open);
   }
 
   /** Your answer, in that page's own card: it reaches no other page's question. */
@@ -2227,10 +2265,34 @@ export class Browser {
     if (this.pageDialogs.current(contents)) this.markAsking(contents, true);
   }
 
+  /** Each mini window's app-link card (#904): there while its page has one on screen (never under one of the page's own questions). */
+  private syncMiniAppLinks(): void {
+    const open = new Set<NodeId>();
+    for (const mini of this.minis.all()) {
+      const page = pageOf(mini.page);
+      const prompt = page && !mini.promoted && !this.dialogCards.over(page) ? this.appLinks.promptFor(mini.nodeId) : null;
+      if (!page || !prompt) continue;
+      open.add(mini.nodeId);
+      let card = this.appLinkCardOf.get(mini.nodeId);
+      if (!card) {
+        card = this.appLinkCards.create(page);
+        this.appLinkCardOf.set(mini.nodeId, card);
+      }
+      card.update();
+    }
+    for (const [nodeId, card] of this.appLinkCardOf) {
+      if (open.has(nodeId)) continue;
+      this.appLinkCardOf.delete(nodeId);
+      card.close();
+    }
+  }
+
   /** The window that shows this page has its card placed, or taken off: a Chord window's, a mini window's, a popup's own. */
   private placeDialogCard(contents: WebContents): void {
     for (const w of this.windows.values()) w.placeCards();
     this.minis.forContents(contents)?.placeCard();
+    // A mini window's page question came or went (answered, or its page moved on): its app-link card follows (#904, Neon's B3).
+    if (this.minis.forContents(contents)) this.syncAppLinks();
     const popup = this.popupOpener.has(contents) && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null;
     if (popup) placePopupCard(popup, this.dialogCards.over(contents));
   }
@@ -2245,6 +2307,7 @@ export class Browser {
       interface: state.settings.interface,
       reducedMotion: state.settings.motion.followSystem && systemInfo().prefersReducedMotion,
       dialog: contents ? this.pageDialogs.current(contents) : null,
+      appLink: null,
     };
   }
 
@@ -2268,7 +2331,8 @@ export class Browser {
   /** Run an action for the window that owns this contents (keys, the shell's buttons, the command bar). */
   run(action: ActionId, from: WebContents): boolean {
     // A key in the card over a page that asks (#240) acts for that page: closing its tab, switching, reloading.
-    const contents = this.dialogCards.pageOf(from) ?? from;
+    // A card's keys are its page's: a page question's, or a mini window's app-link card's (#904, Neon's S1 on #911).
+    const contents = this.dialogCards.pageOf(from) ?? this.appLinkCards.pageOf(from) ?? from;
     // A key in a tab's developer tools (or their window's bar) acts for that tab.
     const devtoolsOf = this.devtools.nodeOf(contents);
     if (devtoolsOf) return this.runInDevtools(action, devtoolsOf, contents);
