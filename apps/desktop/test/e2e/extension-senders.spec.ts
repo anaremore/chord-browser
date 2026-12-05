@@ -272,13 +272,15 @@ test('storage.session in content scripts: closed until its extension opens it, a
     await set('Two', `await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }); await chrome.storage.session.set({ k: 'two' });`);
     await expect.poll(() => said('changesTwo')).toEqual(['two']);
     expect(await said('changesOne')).toEqual(['after']);
-    // Loaded again (as for a proxy's change): closed, until its worker opens it again.
+    // Loaded again (as for a proxy's change): closed, until its worker opens it again. Its content script is in only two turns
+    // of Chromium's file queue after that, so the reload waits for them as Chord's pages do (extensions/scripts-ready.ts).
     const again = () =>
       app.evaluate(async (_electron, id) => {
         const { testSession: s } = globalThis as unknown as { testSession: Electron.Session };
         const { path } = s.extensions.getExtension(id!)!;
         s.extensions.removeExtension(id!);
         await s.extensions.loadExtension(path);
+        for (let i = 0; i < 2; i++) await s.extensions.loadExtension(`${process.execPath}/nothing`).catch(() => undefined);
       }, ids['One']);
     await again();
     await page.reload();
@@ -292,8 +294,10 @@ test('storage.session in content scripts: closed until its extension opens it, a
 
 test('a native host is its page’s or worker’s, and stops with it', async () => {
   test.skip(process.platform === 'win32', 'the host is a script');
+  // Its worker listens for onInstalled: one that doesn't is recorded as installed 15 s after it loads, and Chord then puts back
+  // what its record has and the session hasn't. This test takes it out behind Chord's back (#866); Remove takes its record too.
   await world(
-    { Native: { manifest: { permissions: ['nativeMessaging', 'storage'], background: { service_worker: 'sw.js' } }, files: { 'sw.js': `const port = chrome.runtime.connectNative('test.echo'); port.onMessage.addListener((m) => chrome.storage.local.set({ worker: m })); port.postMessage('from-worker');` } }, Bare: { manifest: { permissions: ['storage'] } } },
+    { Native: { manifest: { permissions: ['nativeMessaging', 'storage'], background: { service_worker: 'sw.js' } }, files: { 'sw.js': `chrome.runtime.onInstalled.addListener(() => undefined); const port = chrome.runtime.connectNative('test.echo'); port.onMessage.addListener((m) => chrome.storage.local.set({ worker: m })); port.postMessage('from-worker');` } }, Bare: { manifest: { permissions: ['storage'] } } },
     async ({ app, origin, ids, profile, inPage }) => {
       const id = ids['Native']!;
       const pids = join(profile, 'pids');

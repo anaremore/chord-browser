@@ -10,7 +10,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { fakeClaude, focusedView, isOverlay, isSettings, isShell, launch, pageWhere, pressReal, runAction, setReducedMotion, startSite, type Site } from './a11y-kit';
+import { fakeClaude, focusedView, isOverlay, isPopover, isPreview, isSettings, isShell, launch, pageWhere, pressReal, runAction, setReducedMotion, startSite, type Site } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -482,6 +482,42 @@ test('split view, keyboard only: Split with… from the command bar, move betwee
     await expect(split).toHaveCount(0);
     await expect(row(today(shell), 'First page')).toBeVisible();
     await expect(row(today(shell), 'Second page')).toBeVisible();
+  } finally {
+    await app.close();
+  }
+});
+
+test('a view of Chord’s that loads by itself never takes the keyboard: at launch, as each loads again, and in new windows (#848)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const home = `${site.origin}/`;
+    await pageWhere(app, (u) => u === home);
+    // The command bar, the popover and the preview load once the shell has painted, out of sight.
+    for (const view of [isPreview, isPopover, isOverlay]) await (await pageWhere(app, view)).waitForLoadState();
+    await keyboardIn(app, home);
+    // And each loading again (as after its renderer stops), while you're in the page.
+    for (const surface of ['preview', 'popover', 'overlay']) {
+      await app.evaluate(
+        ({ webContents }, start) =>
+          new Promise<void>((done) => {
+            const view = webContents.getAllWebContents().find((c) => c.getURL().startsWith(start) && !c.getURL().includes('menu'))!;
+            view.once('did-finish-load', () => done());
+            view.reload();
+          }),
+        `chord://${surface}`,
+      );
+      await shell.waitForTimeout(500);
+      await keyboardIn(app, home);
+    }
+    // A command bar opened before its view has loaded has the keyboard once it's there: a new window's, a private one's.
+    for (const action of ['window.new', 'window.newPrivate']) {
+      const shells = () => app.windows().filter((p) => !p.isClosed() && isShell(p.url())).length;
+      const before = shells();
+      await runAction(shell, action);
+      await expect.poll(shells).toBe(before + 1);
+      await keyboardIn(app, 'overlay');
+    }
   } finally {
     await app.close();
   }

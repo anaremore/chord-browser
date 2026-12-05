@@ -30,6 +30,7 @@ export declare class NativeMessagingHosts {
     private watched;
     constructor(session: Electron.Session);
     private endWhere;
+    has(extensionId: string): boolean;
     /** A page's tab, watched once for all its hosts: a new document in a host's frame or in one it's inside, or the tab's end. */
     private watch;
     private start;

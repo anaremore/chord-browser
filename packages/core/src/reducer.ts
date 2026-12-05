@@ -339,6 +339,8 @@ export type Effect =
   /** Show this tab (or nothing) in the window's content frame. */
   | { e: 'view.show'; windowId: WindowId; nodeId: NodeId | null }
   | { e: 'view.navigate'; nodeId: NodeId; url: string }
+  /** Over a warning (Safe Browsing): a page for the address, after the pages the tab kept. */
+  | { e: 'view.openOver'; nodeId: NodeId; url: string }
   | { e: 'view.destroy'; nodeId: NodeId }
   /** Close the tab's page but keep its back/forward history and scroll position for when it's shown again. */
   | { e: 'view.sleep'; nodeId: NodeId }
@@ -1804,12 +1806,20 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       if (node?.kind !== 'tab') return;
       // A sandboxed popup's tab showing Chord's frame (#601): an address typed there opens in a new tab beside it, never
       // silently behind the frame (#609 r1, N1). Chord's own pages show in it (N2).
-      if (node.sandbox && draft.live[node.id]?.sandboxBlocked && !isInternalUrl(cmd.url)) {
+      // Over a warning too (Safe Browsing), but for its own address.
+      const threat = draft.live[node.id]?.threat;
+      if (node.sandbox && (draft.live[node.id]?.sandboxBlocked || (threat && threat.url !== cmd.url)) && !isInternalUrl(cmd.url)) {
         const win = Object.values(draft.windows).find((w) => Object.values(w.activeTab).includes(node.id));
         if (win) run(draft, { t: 'tab.open', windowId: win.id, url: cmd.url }, ctx, effects);
         return;
       }
       node.url = cmd.url;
+      // Over a warning (Safe Browsing): it goes, and the address opens in a new page.
+      if (threat) {
+        draft.live[node.id] = { ...IDLE_LIVE, loading: true };
+        effects.push({ e: 'view.openOver', nodeId: cmd.nodeId, url: cmd.url });
+        return;
+      }
       effects.push({ e: 'view.ensure', nodeId: cmd.nodeId }, { e: 'view.navigate', nodeId: cmd.nodeId, url: cmd.url });
       return;
     }
@@ -2245,6 +2255,9 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
         if (assistant.codexImages !== undefined && current.codexImages !== assistant.codexImages) current.codexImages = assistant.codexImages;
         if (assistant.acting !== undefined && current.acting !== assistant.acting) current.acting = assistant.acting;
         if (assistant.actSites) current.actSites = cleanActSites(assistant.actSites);
+        if (assistant.dictate !== undefined && current.dictate !== assistant.dictate) current.dictate = assistant.dictate;
+        if (assistant.dictation !== undefined && current.dictation !== assistant.dictation) current.dictation = assistant.dictation;
+        if (assistant.tidyDictation !== undefined && current.tidyDictation !== assistant.tidyDictation) current.tidyDictation = assistant.tidyDictation;
       }
       const { separateSignIns, onboarded } = cmd.settings;
       if (separateSignIns !== undefined && draft.settings.separateSignIns !== separateSignIns) draft.settings.separateSignIns = separateSignIns;

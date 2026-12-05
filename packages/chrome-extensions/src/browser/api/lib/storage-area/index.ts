@@ -77,6 +77,11 @@ export class StorageArea extends EventEmitter {
     }
   }
 
+  /** Chord: what has changed is said now, not in a moment. */
+  flush() {
+    this.flushQueuedChanges()
+  }
+
   private enqueueChanges(changes: StorageChanges) {
     if (Object.keys(changes).length === 0) {
       return
@@ -226,7 +231,12 @@ export function registerStorageAreaHandlers(
   )
   handle(
     `storage.${areaName}.setAccessLevel`,
-    (event, options) => access.set(event, options),
+    (event, options) => {
+      // What changed before is for who may hear it now: said a moment later, a change made while the area was closed to content
+      // scripts reached them all the same.
+      resolveArea(event).flush()
+      access.set(event, options)
+    },
     // Never a content script's to say.
     { permission: 'storage' },
   )

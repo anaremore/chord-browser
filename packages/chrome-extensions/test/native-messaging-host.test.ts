@@ -107,6 +107,17 @@ describe('a connection', () => {
     expect(frame.ipc.eventNames()).toEqual([])
   })
 
+  it('its extension has one, from when it’s asked for until it’s over, and no other does', async () => {
+    const { event } = pageOf(A)
+    expect(hosts.has(A)).toBe(false)
+    hosts.connect(event, ONE, 'app.test')
+    expect([hosts.has(A), hosts.has(B)]).toEqual([true, false])
+    await settle()
+    expect(hosts.has(A)).toBe(true)
+    leave(procs()[0]!)
+    expect(hosts.has(A)).toBe(false)
+  })
+
   it('is refused for one its app doesn’t allow, one that isn’t there, or a name that’s a path', async () => {
     const b = pageOf(B)
     hosts.connect(b.event, ONE, 'app.test')

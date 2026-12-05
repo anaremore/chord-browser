@@ -5,9 +5,11 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
+const fromWebContents = vi.hoisted(() => vi.fn());
+const fromFrame = vi.hoisted(() => vi.fn());
 vi.mock('electron', () => {
   const any: object = new Proxy(function () {}, { get: (_t, k) => (k === 'then' ? undefined : any), apply: () => any, construct: () => any });
-  return new Proxy({} as Record<string | symbol, unknown>, { get: (_t, k) => (k === 'then' ? undefined : any), has: () => true });
+  return new Proxy({} as Record<string | symbol, unknown>, { get: (_t, k) => (k === 'then' ? undefined : k === 'BrowserWindow' ? { fromWebContents } : k === 'webContents' ? { fromFrame } : any), has: () => true });
 });
 
 const { Browser } = await import('../../src/main/browser');
@@ -367,34 +369,191 @@ describe('holdPages with Peeks as they are (#461, #469)', () => {
 });
 
 
-describe('Safe Browsing flags a popup’s page in Peek or a mini window (#606, SF2; #613 r1)', () => {
-  /** openFlaggedAsTab on a Browser with one Peek (w1) or one mini window showing the flagged page, marked `mark`. */
-  function flag(where: 'peek' | 'mini', mark: object | undefined) {
-    const dispatch = vi.fn();
-    const page = { id: 'page' };
-    const mini = { window: { close: vi.fn() } };
-    const self = Object.assign(Object.create(Browser.prototype) as object, {
-      tabs: { floatingSandbox: (id: string) => (id === 'f1' ? mark : undefined), get: () => undefined },
-      peeks: { windowOf: (id: string) => (where === 'peek' && id === 'f1' ? 'w1' : undefined), close: vi.fn() },
-      minis: { forContents: (c: object) => (where === 'mini' && c === page ? mini : undefined) },
-      leaveGuard: { letGo: vi.fn() },
-      windows: new Map([['w1', { id: 'w1', window: { focus: vi.fn() } }]]),
-      store: { state: { windows: {}, nodes: {} }, dispatch },
-      normalWindowForLinks: () => ({ id: 'w1', window: { focus: vi.fn() } }),
-    });
-    (Browser.prototype as unknown as { openFlaggedAsTab(c: object, n: string, u: string): void }).openFlaggedAsTab.call(self, page, 'f1', 'https://flagged.test/');
-    // A mini window closes by itself, asked as it does: this one goes whatever its page says (#144).
-    if (where === 'mini') {
-      expect(self.leaveGuard.letGo).toHaveBeenCalledExactlyOnceWith(page);
-      expect(self.leaveGuard.letGo.mock.invocationCallOrder[0]).toBeLessThan(mini.window.close.mock.invocationCallOrder[0]!);
-    }
-    return dispatch.mock.calls.map(([c]) => c);
-  }
+/** openFlaggedAsTab on a Browser with one Peek (w1) or one mini window showing the flagged page, marked `mark`. */
+function flag(where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'popup of a mini window' | 'popup of a tab that’s gone' | 'none', mark?: object, order: string[] = []) {
+  const dispatch = vi.fn();
+  const page = { id: 'page' };
+  const mini = { window: { close: () => void order.push('mini window closed') } };
+  fromWebContents.mockReturnValue({ destroy: () => void order.push('its window destroyed'), close: () => void order.push('its window asked') });
+  const self = Object.assign(Object.create(Browser.prototype) as object, {
+    tabs: { floatingSandbox: (id: string) => (id === 'f1' ? mark : undefined), get: () => undefined },
+    peeks: { windowOf: (id: string) => (/eek/.test(where) && id === 'f1' ? 'w1' : undefined), close: () => void order.push('Peek closed') },
+    minis: { forContents: (c: object) => (where === 'mini' && c === page ? mini : undefined), has: () => where === 'popup of a mini window' },
+    // A mini window's page goes whatever it says (#144): let go of before its window is asked to close.
+    leaveGuard: { letGo: (c: object) => void order.push(c === page ? 'its page let go' : 'another let go') },
+    windows: new Map([['w1', { id: 'w1', window: { focus: vi.fn() } }]]),
+    store: { state: { windows: {}, nodes: {} }, dispatch },
+    normalWindowForLinks: () => (order.push('a window for it'), { id: 'w1', window: { isMinimized: () => true, restore: () => void order.push('restored'), focus: () => void order.push('brought forward') } }),
+    popupOpener: new Map(where.startsWith('popup') ? [[page, 'f1']] : []),
+    windowShowing: () => (where === 'popup' ? 'w1' : undefined),
+  });
+  order.push(String((Browser.prototype as unknown as { openFlaggedAsTab(c: object, n: string, u: string): boolean }).openFlaggedAsTab.call(self, page, 'f1', 'https://flagged.test/')));
+  return dispatch.mock.calls.map(([c]) => c);
+}
 
+const flagged = (where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'popup of a mini window' | 'popup of a tab that’s gone' | 'none', order: string[]) => flag(where, undefined, order).length;
+
+describe('Safe Browsing flags a popup’s page in Peek or a mini window (#606, SF2; #613 r1)', () => {
   it.each(['peek', 'mini'] as const)('%s: its tab keeps the mark, pending or marked; none, none', (where) => {
     for (const mark of [{ state: 'pending' }, { state: 'marked', opaque: true }, undefined]) {
       expect(flag(where, mark), JSON.stringify(mark)).toEqual([{ t: 'tab.open', windowId: 'w1', url: 'https://flagged.test/', ...(mark ? { sandbox: mark } : {}) }]);
     }
+  });
+});
+
+describe('a page that’s no tab’s, flagged: what closes with it', () => {
+  const closes = (where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'popup of a mini window' | 'popup of a tab that’s gone' | 'none') => {
+    const order: string[] = [];
+    return { opened: flagged(where, order), order };
+  };
+  it('a popup: its window, whatever its page says; a mini window, once there’s a window to go to, which comes forward', () => {
+    expect(closes('popup')).toEqual({ opened: 1, order: ['its window destroyed', 'true'] });
+    // A Peek's: in its window, and the Peek isn't the one that's closed for it.
+    expect(closes('popup of a Peek')).toEqual({ opened: 1, order: ['its window destroyed', 'true'] });
+    // Its tab is gone, and it may be a private window's: never in another.
+    expect(closes('popup of a tab that’s gone')).toEqual({ opened: 0, order: ['its window destroyed', 'true'] });
+    expect(closes('popup of a mini window')).toEqual({ opened: 1, order: ['a window for it', 'its window destroyed', 'restored', 'brought forward', 'true'] });
+    expect(closes('mini')).toEqual({ opened: 1, order: ['its page let go', 'a window for it', 'mini window closed', 'restored', 'brought forward', 'true'] });
+  });
+  it('none of those (a tab’s page on its way out, or Peek’s on its way to being one): never the window it was in', () => {
+    expect(closes('none')).toEqual({ opened: 0, order: ['false'] });
+  });
+});
+
+describe('what the warnings ask of Chord', () => {
+  const self = Object.assign(Object.create(Browser.prototype) as object, {
+    store: { state: { nodes: {}, chords: { c1: { id: 'c1', profileId: 'default' }, p1: { id: 'p1', profileId: 'private-1' } }, live: {} }, dispatch: vi.fn() },
+    options: { profileSession: (id: string) => `session of ${id}` },
+    tabs: { get: (id: string) => (id === 'n1' ? { webContents: 'its page' } : undefined) },
+  });
+  const ask = () => (Browser.prototype as unknown as { warnings(): { sessionOf(id: string): unknown; madeBy: unknown; pageOf(f: unknown): unknown; isTab(c: unknown, id: string): boolean } }).warnings.call(self);
+
+  it('a tab’s session is its chord’s: a private window’s Visit anyway stays there', async () => {
+    const { setNode } = await import('@chord/core');
+    const { state } = (self as unknown as { store: { state: never } }).store;
+    for (const [id, chordId] of [['n1', 'c1'], ['n2', 'p1']]) setNode(state, { kind: 'tab', id, chordId, section: 'today', parentId: null, rank: id, url: 'https://a.test/' } as never);
+    expect(['n1', 'n2', 'n3'].map((id) => ask().sessionOf(id))).toEqual(['session of default', 'session of private-1', null]);
+  });
+
+  it('a tab’s page is the one it has', () => {
+    expect([ask().isTab('its page', 'n1'), ask().isTab('another', 'n1'), ask().isTab('its page', 'n2')]).toEqual([true, false, false]);
+  });
+
+  it('whose page made one, and whose frame sent it somewhere', async () => {
+    const { madeBy } = await import('../../src/main/tabs');
+    fromFrame.mockImplementation((frame) => `page of ${frame}`);
+    expect([ask().madeBy, ask().pageOf('a frame')]).toEqual([madeBy, 'page of a frame']);
+  });
+
+  it('Peek’s page, grown into a tab: a warning that came meanwhile is heard of', () => {
+    const order: string[] = [];
+    const peek = Object.assign(Object.create(Browser.prototype) as object, {
+      extensions: { tabCreated: () => order.push('extensions') },
+      readers: { detect: () => order.push('reader') },
+      adoptedAsking: () => order.push('asking'),
+      safeBrowsing: { adopted: (c: string) => order.push(`warning for ${c}`) },
+    });
+    (Browser.prototype as unknown as { pageAdopted(c: string, id: string): void }).pageAdopted.call(peek, 'page', 'n1');
+    expect(order).toEqual(['extensions', 'reader', 'asking', 'warning for page']);
+  });
+});
+
+describe('Safe Browsing’s warning in a tab', () => {
+  const THREAT = { kind: 'phishing', url: 'https://bad.test/', frameUrl: null };
+  const NAV = { entries: [{ url: 'https://older.test/', title: 'Older' }, { url: 'https://before.test/', title: 'Before' }], index: 1 };
+  async function warned(nav: typeof NAV | null, { shown = true } = {}) {
+    const { emptyState, setNode } = await import('@chord/core');
+    const { Store } = await import('../../src/main/store');
+    const state = emptyState();
+    state.windows['w1'] = { id: 'w1', activeChordId: 'c1', activeTab: { c1: shown ? 'n1' : 'n2' }, sidebar: 'docked', sidebarWidth: 248, bounds: null } as never;
+    state.chords['c1'] = { id: 'c1', profileId: 'default', name: '', icon: '', rank: 'a0', createdAt: 0 } as never;
+    for (const id of ['n1', 'n2']) setNode(state, { kind: 'tab', id, chordId: 'c1', section: 'today', parentId: null, rank: id, url: 'https://bad.test/', title: 'Bad', pinnedUrl: null, customTitle: null, favicon: 'data:,bad', lastActiveAt: 0, createdAt: 0 } as never);
+    state.live['n1'] = { agent: { tone: 'working' }, loading: true, audible: true, crashed: true } as never;
+    const store = new Store(state);
+    const order: string[] = [];
+    const page = { id: 'new', isDestroyed: () => false };
+    const self = Object.assign(Object.create(Browser.prototype) as object, {
+      store,
+      tabs: { warned: vi.fn((id: string, n: unknown) => order.push(`closed ${id}, ${n === nav}, warned ${Boolean(store.state.live['n1']?.threat)}`)), get: () => ({ webContents: page }) },
+      histories: { touch: vi.fn() },
+      windows: new Map([['w1', { id: 'w1' }]]),
+      showPanes: () => order.push('panes'),
+      syncPopovers: () => undefined,
+      syncParking: vi.fn(),
+      safeBrowsing: { back: vi.fn(() => order.push('back')), proceed: vi.fn(() => order.push('proceed')) },
+      userNavigates: vi.fn(),
+      windowFor: () => ({ id: 'w1' }),
+    });
+    const call = (name: string, ...args: unknown[]) => (Browser.prototype as unknown as Record<string, (...a: unknown[]) => unknown>)[name]!.call(self, ...args);
+    call('warnOf', 'n1', THREAT, nav);
+    const { nodeOf } = await import('@chord/core');
+    return { self, store, order, call, page, node: () => nodeOf(store.state, 'n1') as { url: string; title: string; favicon: string | null } };
+  }
+
+  it('up before its page is closed; nothing else the tab said of that page stays; it goes by the page before it', async () => {
+    const t = await warned(NAV);
+    expect(t.order).toEqual(['closed n1, true, warned true', 'panes']);
+    expect(t.store.state.live['n1']).toMatchObject({ threat: THREAT, loading: false, audible: false, crashed: false, canGoBack: true, canGoForward: false, agent: { tone: 'working' } });
+    expect(t.node()).toMatchObject({ url: 'https://before.test/', title: 'Before', favicon: null });
+    expect((t.self as unknown as { histories: { touch: unknown } }).histories.touch).toHaveBeenCalledWith('n1', true);
+    expect((t.self as unknown as { syncParking: unknown }).syncParking).toHaveBeenCalledOnce();
+  });
+
+  it('with none before it, by its own address; off screen, nothing is drawn', async () => {
+    const t = await warned(null, { shown: false });
+    expect(t.order).toEqual(['closed n1, true, warned true']);
+    expect(t.store.state.live['n1']).toMatchObject({ threat: THREAT, canGoBack: false });
+    expect(t.node()).toMatchObject({ url: 'https://bad.test/', title: 'bad.test' });
+  });
+
+  it('Back, anywhere, is Back to safety if there’s a page before it', async () => {
+    for (const nav of [NAV, null]) {
+      const t = await warned(nav);
+      t.order.length = 0;
+      t.call('backToSafety', { id: 'w1' });
+      expect(t.order).toEqual(nav ? ['back'] : []);
+    }
+  });
+
+  it('Back’s keys and the app menu’s do it too; a page opened over it is drawn', async () => {
+    const t = await warned(NAV);
+    t.order.length = 0;
+    Object.assign(t.self, { peeks: { contents: () => undefined }, pageIn: () => undefined, readers: { pageOf: () => undefined } });
+    t.call('runAction', 'nav.back', { id: 'w1', activeTabContents: null, focusSource: () => 'page' });
+    expect(t.order).toEqual(['back']);
+    t.order.length = 0;
+    (t.self as unknown as { tabs: object }).tabs = { openOver: (id: string, url: string) => t.order.push(`${id} ${url}`) };
+    t.call('runEffects', [{ e: 'view.openOver', nodeId: 'n1', url: 'https://next.test/' }]);
+    expect(t.order).toEqual(['n1 https://next.test/', 'panes']);
+  });
+
+  it('its buttons, only for a tab that window shows; the tab is yours from then, with its new page', async () => {
+    const t = await warned(NAV);
+    t.order.length = 0;
+    t.call('safeBrowsingAction', {}, 'n2', 'back');
+    expect(t.order).toEqual([]);
+    t.call('safeBrowsingAction', {}, 'n1', 'proceed');
+    expect(t.order).toEqual(['proceed']);
+    expect((t.self as unknown as { userNavigates: unknown }).userNavigates).toHaveBeenCalledWith(t.page, { url: 'https://bad.test/' });
+    t.call('safeBrowsingAction', {}, 'n1', 'back');
+    expect((t.self as unknown as { userNavigates: unknown }).userNavigates).toHaveBeenLastCalledWith(t.page, 'stay');
+  });
+
+  it('woken: the warning goes and the tab is drawn again', async () => {
+    const t = await warned(NAV);
+    t.order.length = 0;
+    t.call('wakeFromWarning', 'n1');
+    expect(t.store.state.live['n1']).toMatchObject({ threat: null, loading: true });
+    expect(t.order).toEqual(['panes']);
+  });
+
+  it('an address you open over it: the warning goes, and a page is made for it', async () => {
+    const t = await warned(NAV);
+    const effects: unknown[] = [];
+    t.store.subscribe((change) => void effects.push(...change.effects));
+    t.store.dispatch({ t: 'tab.navigate', nodeId: 'n1', url: 'https://next.test/' } as never);
+    expect(t.store.state.live['n1']).toMatchObject({ threat: null, loading: true, canGoBack: false });
+    expect(effects).toEqual([{ e: 'view.openOver', nodeId: 'n1', url: 'https://next.test/' }]);
   });
 });
 

@@ -2,13 +2,13 @@
  * The microphone's view (S21, main/dictation/microphone.ts): it asks for the microphone once main's port comes, and sends what it
  * hears there: 16 kHz, one channel, 16 bits, a tenth of a second at a time. It's closed when the dictation ends, whatever it's doing.
  *
- * It says five things besides samples: the microphone is `open`, that was `finished` all, or why there's none: `refused`, `missing`, `gone`.
+ * It says six things besides samples: how the microphone is `named`, that it's `open`, that was `finished` all, or why there's none: `refused`, `missing`, `gone`.
  */
 const RATE = 16_000;
 
-/** How long it may deliver nothing, and at first: a Bluetooth headset takes a while to switch to calls. */
-const STALL_MS = 2000;
-const FIRST_MS = 4000;
+/** How long it may deliver nothing, and at first: a Bluetooth headset takes a while to switch to calls. As long as main waits (session.ts): a busy computer can be late with it. */
+const STALL_MS = 5000;
+const FIRST_MS = 5000;
 
 /**
  * A microphone that has stopped without a word. Its worklet goes on all the same, and is given zeros in its place, so only what the
@@ -41,6 +41,7 @@ async function listen(port: MessagePort): Promise<void> {
   samples.port.onmessage = ({ data }: MessageEvent<Int16Array | 'finished'>) => port.postMessage(data);
   port.onmessage = () => samples.port.postMessage('finish');
   context.createMediaStreamSource(stream).connect(samples);
+  port.postMessage({ named: track.label });
   port.postMessage('open');
   // Muted or unplugged before it started: no event says so.
   if (track.muted || track.readyState === 'ended') return port.postMessage('gone');

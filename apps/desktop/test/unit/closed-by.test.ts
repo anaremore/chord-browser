@@ -157,7 +157,6 @@ describe('every place in main that closes a page is listed, with why it needn’
     expect(found(new RegExp(`dispatch\\(\\s*\\{\\s*t: '(${names.join('|')})'`, 'g'))).toEqual(
       listed({
         'browser.ts': [
-          ['tab.close', 'Safe Browsing’s Back to safety, with nothing to go back to: a flagged page is never kept'],
           ['window.close', 'a window that was remembered but isn’t open: it has no page'],
           ['window.close', 'a private window that closed: asked as it closed (mayCloseWindow)'],
           ['window.close', 'a window that closed: its tabs stay'],
@@ -165,6 +164,7 @@ describe('every place in main that closes a page is listed, with why it needn’
           ['tab.close', 'an agent’s tab, from its menu: it always leaves without asking (S18)'],
           ['folder.delete', 'asked just before (mayDo)'],
           ['node.moveToChord', 'asked just before (mayDo)'],
+          ['tab.close', 'Safe Browsing’s Back to safety, with nothing to go back to: a flagged page is never kept'],
           ['chord.delete', 'asked just before (mayDo)'],
           ['tab.sleep', 'holdTabs: a session whose route changed or failed (below)'],
         ],

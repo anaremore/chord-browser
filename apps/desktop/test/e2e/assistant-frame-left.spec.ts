@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type Page } from '@playwright/test';
-import { dispatch, runAction, tabIdByTitle, where } from './a11y-kit';
+import { GONE, dispatch, runAction, tabIdByTitle, where } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -127,9 +127,9 @@ test('GHSA-282j: a frame leaving unfollowed while the assistant acts stops it, s
       const t0 = Date.now();
       while (lines().length <= start && Date.now() - t0 < 90_000) {
         const site = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
-        if (await site.isVisible().catch(() => false)) await site.click().catch(() => undefined);
+        if (await site.isVisible().catch(() => false)) await site.click(GONE).catch(() => undefined);
         const send = panel.getByRole('group', { name: /^Send data to / }).last().getByRole('button', { name: 'Don’t', exact: true });
-        if (await send.isVisible().catch(() => false)) await send.click().catch(() => undefined);
+        if (await send.isVisible().catch(() => false)) await send.click(GONE).catch(() => undefined);
         await shell.waitForTimeout(150);
       }
       await shell.waitForTimeout(800);

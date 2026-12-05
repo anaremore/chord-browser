@@ -1,6 +1,6 @@
 /** The message box's side of dictation (S21): the shortcut's keys, and where the words go. */
 import { describe, expect, it } from 'vitest';
-import { DICTATION_TAP_MS, heldKey, wordsAt, type HeldKey, type HeldKeyEvent } from '../src/dictation';
+import { DICTATION_TAP_MS, ended, heldKey, withLate, wordsAt, type HeldKey, type HeldKeyEvent } from '../src/dictation';
 
 const IDLE: HeldKey = { letter: false, since: null };
 type Key = Partial<HeldKeyEvent> & Pick<HeldKeyEvent, 'type' | 'code'>;
@@ -50,6 +50,8 @@ it.each([
   ['(', 'two', ')', 'two'],
   ['a', 'b', 'c', ' b '],
   ['a ', 'b', ', c', 'b'],
+  // A model's own spaces are enough.
+  ['a', ' b ', 'c', ' b '],
   ['', 'b', ' c', 'b'],
   ['say “', 'b', '” now', 'b'],
   ['say "', 'b', '" now', 'b'],
@@ -59,3 +61,29 @@ it.each([
 ])('words go at the cursor with the spaces that are missing: %j + %j + %j', (before, words, after, put) => {
   expect(wordsAt(before, words, after)).toBe(put);
 });
+
+it.each([
+  ['', true, 'one.'],
+  ['  ', true, 'one.'],
+  [' and two', true, 'one'],
+  ['\n\nBest, A.', true, 'one'],
+  ['.', true, 'one'],
+  ['', false, 'one'],
+])('a period at their end, before %j: %s', (after, period, text) => expect(ended('one', period, after)).toBe(text));
+
+it.each([
+  ['', '', 'One two', 'One two'],
+  ['Typed:', '', 'one two', 'Typed: one two'],
+  // What's typed next at the old end is a word of its own.
+  ['we sho', '', 'book it', 'we sho book it'],
+  ['Also ', '', 'book it', 'Also  book it'],
+  ['Hi,\n\n', '', 'book it', 'Hi,\n\n\nbook it'],
+  // The first is a word that had come in part: it's made whole at the end, and is whole anywhere else.
+  ['one two thr', 'thr', 'three four', 'one two three four'],
+  ['thr', 'thr', 'three', 'three'],
+  ['(thr', 'thr', 'three', '(three'],
+  ['one two thr and more', 'thr', 'three four', 'one two thr and more three four'],
+  ['', 'thr', 'three four', 'three four'],
+  ['I can', 'an', 'another', 'I can another'],
+  ['he isn’t', 't', 'two', 'he isn’t two'],
+])('words that come after their box has gone are at the end: %j, with %j of them there, and then %j', (text, was, words, is) => expect(withLate(text, { was, text: words })).toBe(is));

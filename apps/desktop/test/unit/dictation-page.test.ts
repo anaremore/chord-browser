@@ -144,7 +144,7 @@ describe('a microphone that stops without a word (capture.ts)', () => {
     const started = performance.now();
     const said: [unknown, number][] = [];
     const port = { postMessage: (message: unknown) => void said.push([message, performance.now() - started]), onmessage: null };
-    const theTrack = { muted: false, readyState: 'live', ...track, get stats() { const frames = delivered(performance.now() - started); return frames === undefined ? undefined : { deliveredFrames: frames }; } };
+    const theTrack = { label: 'Default - Yeti Nano', muted: false, readyState: 'live', ...track, get stats() { const frames = delivered(performance.now() - started); return frames === undefined ? undefined : { deliveredFrames: frames }; } };
     let begin!: (event: object) => void;
     const context = vi.fn(function () { return { audioWorklet: { addModule: () => Promise.resolve() }, createMediaStreamSource: () => ({ connect: () => undefined }) }; });
     new Function('window', 'navigator', 'AudioContext', 'AudioWorkletNode', script)(
@@ -162,16 +162,17 @@ describe('a microphone that stops without a word (capture.ts)', () => {
 
   it.each<[string, (ms: number) => number | undefined, number | null]>([
     ['it goes on', (ms) => ms, null],
-    ['nothing ever comes: four seconds, for a headset that’s switching', () => 0, 4000],
-    ['it comes late, and goes on', (ms) => Math.max(0, ms - 3500), null],
-    ['it stops after three seconds: two more', (ms) => Math.min(ms, 3000), 5000],
+    ['nothing ever comes: five seconds, for a headset that’s switching, or a busy computer', () => 0, 5000],
+    ['it comes late, and goes on', (ms) => Math.max(0, ms - 4500), null],
+    ['it stops after three seconds: five more', (ms) => Math.min(ms, 3000), 8000],
+    ['it’s late by four seconds in the middle, and goes on', (ms) => (ms < 3000 ? ms : Math.max(3000, ms - 4000)), null],
     ['a browser that doesn’t count: never', () => undefined, null],
   ])('%s', async (_what, delivered, gone) => {
     const { said, timers } = await listen(delivered);
-    expect(said.map(([message]) => message)).toEqual(gone === null ? ['open'] : ['open', 'gone']);
+    expect(said.map(([message]) => message)).toEqual([{ named: 'Default - Yeti Nano' }, 'open', ...(gone === null ? [] : ['gone'])]);
     if (gone !== null) {
-      expect(said[1]![1]).toBeGreaterThanOrEqual(gone);
-      expect(said[1]![1]).toBeLessThanOrEqual(gone + 250);
+      expect(said[2]![1]).toBeGreaterThanOrEqual(gone);
+      expect(said[2]![1]).toBeLessThanOrEqual(gone + 250);
       expect(timers).toBe(0);
     }
   });
@@ -179,7 +180,7 @@ describe('a microphone that stops without a word (capture.ts)', () => {
   it('muted or unplugged before it starts: gone at once. And no speakers are opened', async () => {
     for (const track of [{ muted: true }, { readyState: 'ended' }]) {
       const { said, context } = await listen((ms) => ms, track);
-      expect(said).toEqual([['open', 0], ['gone', 0]]);
+      expect(said.slice(1)).toEqual([['open', 0], ['gone', 0]]);
       expect(context.mock.calls).toEqual([[{ sampleRate: 16_000, sinkId: { type: 'none' } }]]);
     }
   });

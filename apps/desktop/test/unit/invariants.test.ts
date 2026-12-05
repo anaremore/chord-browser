@@ -440,6 +440,7 @@ const LOADS: Record<string, [string, string, string][]> = {
   ],
   'main/extension-page.ts': [
     ['loadURL', 'contents', "an extension's own page, out of sight, closed after one call: nothing of any site's"],
+    ['loadURL', 'contents', "the empty page Chromium makes for an extension, out of sight, to hear whether it answers at all (#836)"],
     ['loadURL', 'contents', "about:blank first, so that page's service worker can be left out"],
   ],
   'main/control/page.ts': [
@@ -452,10 +453,7 @@ const LOADS: Record<string, [string, string, string][]> = {
   'main/extensions/popup.ts': [['loadURL', 'contents', "an extension's popup: after its session's wait (proxyReady), as a tab's first load"]],
   'main/leave-again.ts': [['reload', 'location', "in the page (#144): what it set off itself, done again on Leave, as its own script would; no load of Chord's"]],
   'main/load-gate.ts': [['loadURL', 'contents', 'every page’s own loadURL, wrapped as the page is made (#712): what’s listed here goes through it']],
-  'main/safe-browsing/guard.ts': [
-    ['goBack', 'contents.navigationHistory', 'Back to safety: leaves a flagged page at once, a load waiting dropped first (guard.ts says why it doesn’t wait, #323)'],
-    ['loadURL', 'contents', 'Back to safety with nothing to go back to: about:blank, no request'],
-  ],
+  'main/own-loads.ts': [['goToIndex', 'history', 'from a blank page nobody asked for, to the page before it: at once, as Back to safety is']],
   'main/tabs.ts': [
     ['loadURL', 'contents', 'start: what load, a tab’s first load and a restored history that failed do, each started by the gate (queueLoad, or whenProxied in ensure and restoreInto)'],
     ['reload', 'this', 'reload’s own again (#144): Leave, after its page asked; this.reload, the gate'],

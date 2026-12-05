@@ -9,11 +9,13 @@
  */
 import type { Rect } from '@chord/ipc';
 import { radius } from '@chord/tokens';
-import { WebContentsView, type Session } from 'electron';
+import { WebContentsView, type Session, type WebContents } from 'electron';
 import { toWindowRect, type AppWindow, type FloatingView } from '../window';
 import { POPUP_MAX, popupPosition, popupSize } from './geometry';
 import { openableFrom } from './links';
 import { parseSizeMessage, SIZER_SCRIPT, SIZER_WORLD } from './sizer';
+import { whileRunning } from './stuck';
+import { onlyOwnLoads } from '../own-loads';
 import { pageOf } from '../view-page';
 
 export interface ExtensionPopupOptions {
@@ -27,7 +29,18 @@ export interface ExtensionPopupOptions {
   onClosed(reason: 'blur' | 'other'): void;
   /** What its first load waits for in its session (its proxy, its chord's ad-blocking rules; tabs.ts' whenProxied). */
   proxyReady?(session: Session): Promise<void> | null;
+  /** It's being loaded, `came` once it's there. True: the extension was stuck and isn't now, and it can be loaded again (stuck.ts). Never rejects. */
+  freeIfStuck(came: () => boolean): Promise<boolean>;
+  /** Whether the extension's process has been ended for being stuck, which refuses what was being loaded in it. */
+  wasEnded(): boolean;
+  /** It was stuck, and still doesn't come. */
+  stillStuck(): void;
 }
+
+/** One whose process was ended for being stuck, how long its page is given to come then. */
+const AGAIN_MS = 10_000;
+/** How many waits of AGAIN_MS in which Chord hardly ran before it's said all the same: each is five late steps, so a few seconds at least. */
+const STARVED_ROUNDS = 6;
 
 /** How far outside the window a popup waits while it measures itself. */
 const OFFSTAGE_GAP = 100;
@@ -39,6 +52,8 @@ export class ExtensionPopup implements FloatingView {
   private shown = false;
   private size = { ...POPUP_MAX };
   private showTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Its page is asked for a second time. */
+  private again = false;
 
   constructor(
     private readonly host: AppWindow,
@@ -63,6 +78,8 @@ export class ExtensionPopup implements FloatingView {
     host.showFloating(this);
 
     const contents = this.view.webContents;
+    // No other extension sends it anywhere (own-loads.ts).
+    onlyOwnLoads(contents, { on: () => !contents.isDevToolsOpened() });
     // The page's size, from the sizer in Chord's own isolated world (see sizer.ts for why).
     contents.on('dom-ready', () => {
       void contents.executeJavaScriptInIsolatedWorld(SIZER_WORLD, [{ code: SIZER_SCRIPT }]).catch(() => undefined);
@@ -123,13 +140,64 @@ export class ExtensionPopup implements FloatingView {
           () => load(),
           () => load(pending),
         );
-      else void contents.loadURL(options.url).catch(() => this.close());
+      else this.ask(contents, load);
     };
     load();
   }
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  /**
+   * Its page, asked for; and once more, by `load`, if the extension was stuck and has been got going. What's known of it is each
+   * try's own: the first is refused as its process is ended, and that can be heard after the second has begun.
+   */
+  private ask(contents: WebContents, load: () => void): void {
+    const first = !this.again;
+    let came = false;
+    let refused = false;
+    let was: boolean | undefined;
+    const arrived = (): void => void (came = true);
+    contents.once('did-navigate', arrived);
+    contents.loadURL(this.options.url).catch(() => {
+      refused = true;
+      // Closing refuses it too. That says nothing of the extension, which is got going for the next press.
+      if (this.closed) return;
+      // Its process was ended for being stuck: what comes of that is below.
+      if (first && was !== false && this.options.wasEnded()) return;
+      came = true;
+      this.close();
+    });
+    /** One whose process was ended has that long to come. No more is done for it then, so it's said. */
+    const say = (): void => {
+      this.close();
+      this.options.stillStuck();
+    };
+    const orSay = async (): Promise<void> => {
+      // A computer that gives Chord no time again and again (a sleep is one break, and the wait just starts again): said all the
+      // same, so the popup isn't left open and empty for good.
+      for (let starved = 0; !(await whileRunning(AGAIN_MS, () => came || this.closed)); ) {
+        if (came || this.closed) return;
+        if (++starved === STARVED_ROUNDS) break;
+      }
+      say();
+    };
+    if (!first) return void orSay();
+    void this.options.freeIfStuck(() => came).then((yes) => {
+      was = yes;
+      // It came meanwhile: one that joined a look, after the process was ended.
+      if (came || this.closed || contents.isDestroyed()) return;
+      if (yes) {
+        this.again = true;
+        contents.off('did-navigate', arrived);
+        load();
+      } else if (this.options.wasEnded()) {
+        // Its process was told to end, and the rest didn't happen (it wasn't heard to, it was taken out): it's said.
+        if (refused) say();
+        else void orSay();
+      } else if (refused) this.close();
+    });
   }
 
   private place(): void {

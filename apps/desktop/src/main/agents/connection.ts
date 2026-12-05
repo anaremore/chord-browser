@@ -37,7 +37,7 @@ import {
 import { ControlAgent, type CardPresenter, type ControlCard } from '../control/gate';
 import { controlPage } from '../control/page';
 import type { ToolOutput } from '../control/scope';
-import { runControlTool, type ControlBrowser, pageLoaded, withOutline } from '../control/tools';
+import { flaggedPrivate, runControlTool, type ControlBrowser, pageLoaded, withOutline } from '../control/tools';
 import { pageOf } from '../view-page';
 import type { AgentChords } from './chords';
 import { siteOfUrl, type AgentShares } from './shares';
@@ -227,6 +227,9 @@ export function agentConnection(hello: Omit<AgentHello, 'token'>, send: Send, de
         // Its own address allowed for its first load only: whether that came or not, never after (the final pass).
         if (why) forgetFirstLoad(contents, url);
         if (signal.aborted) return refused('stopped');
+        // Safe Browsing flagged it as it loaded, and closed it: the tab stays, with the warning. Its load may have gone in (an address that deletes or signs out). Nothing is said of a site the user keeps private.
+        const threat = deps.browser.store.state.live?.[nodeId]?.threat;
+        if (threat) return flaggedPrivate(threat, neverSites()) ? closeNever(nodeId) : refused('warnedAfter');
         if (contents.isDestroyed()) return { text: 'That tab closed while it loaded.', isError: true };
         // Its hold couldn't be finished, or its page never came (round 4 and the final pass of #112): never a tab that
         // would send unheld, nor a blank one reported as opened. The blank tab goes.
@@ -303,7 +306,7 @@ export function agentConnection(hello: Omit<AgentHello, 'token'>, send: Send, de
     const notes = deps.chords?.drain(agent) ?? [];
     if (notes.length === 0) return [];
     const list = notes.map((n) => ({ tab_id: scope.refs.refFor(n.nodeId), what: n.what, detail: n.detail }));
-    const note = 'Chord held or refused these in your tabs: page dialogs (answered at once: OK, Cancel, nothing typed), file pickers, print (refused: Chord doesn’t print for agents), new windows, downloads and sign-in boxes (cancelled: Chord doesn’t sign agents in), and a frame’s send dropped as the frame went.';
+    const note = 'Chord held or refused these in your tabs: page dialogs (answered at once: OK, Cancel, nothing typed), file pickers, print (refused: Chord doesn’t print for agents), new windows, downloads and sign-in boxes (cancelled: Chord doesn’t sign agents in), a frame’s send dropped as the frame went, and a tab sent elsewhere by something other than its page.';
     return [{ type: 'text', text: JSON.stringify({ trust: 'untrusted', held: list, note }) }];
   };
 

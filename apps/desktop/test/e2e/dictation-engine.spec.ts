@@ -349,12 +349,12 @@ test.describe('the microphone', () => {
     const { signs, kept } = await talk();
     return signs.at(-1) + (kept?.is === 'failed' ? `: ${kept.why}` : '');
   };
-  /** Listening, with more than `seconds` heard. What it showed and said instead is in the failure. */
+  /** Listening, with more than `seconds` of sound heard: not of its clock, which a busy computer's sound may be behind. What it showed and said instead is in the failure. */
   const listening = async (seconds = 0) => {
     const until = Date.now() + 15_000;
     for (;;) {
       const now = await talk();
-      if (now.kept?.is === 'listening' && now.kept.seconds > seconds) return;
+      if (now.kept?.is === 'listening' && now.heard > seconds) return;
       if (Date.now() > until) throw new Error(`not listening: ${JSON.stringify(now)}`);
       await new Promise((done) => setTimeout(done, 50));
     }
@@ -522,6 +522,55 @@ test.describe('with the real model', () => {
     const names = readdirSync(clips).filter((name) => name.endsWith('.wav')).sort();
     const { wrote, problem } = await write(model, names.map((name) => join(clips, name)), { seconds: 60 });
     writeFileSync(join(share!, 'wrote.json'), JSON.stringify(Object.fromEntries(names.map((name, i) => [name, wrote[i]]))));
+    expect(problem).toBeNull();
+  });
+});
+
+const liveModel = share ? join(share, 'speech-model-live') : '';
+test.describe('with the real model that writes as you talk', () => {
+  test.skip(!liveModel || !existsSync(join(liveModel, 'encoder.data')), 'no such model in CHORD_E2E_SHARE');
+  test.describe.configure({ timeout: 2_400_000 });
+  let app: ElectronApplication;
+  test.beforeEach(async () => void (app = await launch()));
+  test.afterEach(() => app.close());
+  const write = (wavs: string[], options = {}) =>
+    app.evaluate((_electron, [folder, at, files, o]) => (globalThis as unknown as { engine: EnginePageApi }).engine.write(folder, at, files, o), [engineFolder(), liveModel, wavs, { live: true, ...options }] as const);
+
+  test('it writes a recording down, step by step, the same each time', async () => {
+    const sound = join(share!, 'speech.wav');
+    const { wrote, problem, stopped } = await write([sound, sound]);
+    console.log('the live model:', JSON.stringify(wrote));
+    expect([problem, stopped]).toEqual([null, true]);
+    expect(wrote[0]!.words.length).toBeGreaterThan(10);
+    expect(wrote[1]!.words).toBe(wrote[0]!.words);
+  });
+
+  test('the engine is gone in the middle: another goes on, and the words are the same', async () => {
+    // Fifteen seconds at least, over and over: there's a step with five before it, which is all the model remembers.
+    const once = readFileSync(join(share!, 'speech.wav'));
+    const long = Buffer.concat([once, ...Array<Buffer>(Math.ceil((15 * 32_000) / (once.length - 44))).fill(once.subarray(44))]);
+    long.writeUInt32LE(long.length - 8, 4);
+    long.writeUInt32LE(long.length - 44, 40);
+    const sound = test.info().outputPath('long.wav');
+    writeFileSync(sound, long);
+    const whole = (await write([sound])).wrote[0]!;
+    expect(whole.times.length).toBeGreaterThan(12);
+    const plain = (words: string) => words.toLowerCase().replace(/[^a-z ]/g, '');
+    for (const diesBefore of [1, 3, 9]) {
+      const { wrote, problem } = await write([sound], { diesBefore });
+      console.log(`the live model, with another engine from step ${diesBefore}:`, JSON.stringify(wrote[0]));
+      // From step 9 on a comma may be another: what was said longer ago than the model remembers still counts a little.
+      expect([problem, plain(wrote[0]!.words)]).toEqual([null, plain(whole.words)]);
+    }
+  });
+
+  // By hand, as above.
+  test('the test clips', async () => {
+    const clips = join(share!, 'clips');
+    test.skip(!existsSync(clips), 'no clips in CHORD_E2E_SHARE');
+    const names = readdirSync(clips).filter((name) => name.endsWith('.wav')).sort();
+    const { wrote, problem } = await write(names.map((name) => join(clips, name)));
+    writeFileSync(join(share!, 'wrote-live.json'), JSON.stringify(Object.fromEntries(names.map((name, i) => [name, wrote[i]]))));
     expect(problem).toBeNull();
   });
 });

@@ -90,7 +90,7 @@ Extensions are told apart, and given what they ask for, as in Chrome.
 - **`src/browser/api/common.ts`**: tabs and windows open websites, their source (`view-source:` with http or https), the extension's own
   pages, and `data:`, `about:` and `blob:` addresses. Not files, nor a file's source, nor `mailto:` and other apps' addresses
   (Chord has no prompt for opening another app, and refuses them in every tab).
-- **`src/browser/api/storage.ts`**, **`lib/storage-area/index.ts`**: `storage.session.setAccessLevel` works.
+- **`src/browser/api/storage.ts`**, **`lib/storage-area/index.ts`**: `storage.session.setAccessLevel` works. What changed before it is said first, so it goes only to those who could hear it then. What's still waiting as the extension unloads is never said.
 - **`src/browser/api/lib/native-messaging-host.ts`**, **`runtime.ts`**: a native host is its page's or service worker's: it hears only from
   it, and stops when that goes or its extension unloads, also while still starting: its input is closed, so it still reads
   what was said last, and it's made to stop after 2 s. One still there as Chord quits is told
@@ -144,3 +144,8 @@ window, whether it's active, loading or playing) is every extension's.
 - **`src/browser/index.ts`, `src/renderer/index.ts`** (#686): `enableStaticRulesets()` and the service workers'
   `chord.enableStaticRulesets` listener, both Chord's own (2026-10-22, above), are gone. They needed a service worker, and
   answered before Chromium had. Chord turns the rulesets on from a page of the extension instead (`main/extension-page.ts`).
+
+## 2026-12-04
+
+- **`src/browser/index.ts`, `src/browser/api/runtime.ts`, `src/browser/api/lib/native-messaging-host.ts`** (#836): `hasNativeHost()`,
+  whether an extension has a native host open. Chord never ends the process of one that has.

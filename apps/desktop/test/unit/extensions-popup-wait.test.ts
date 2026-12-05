@@ -26,6 +26,9 @@ vi.mock('electron', () => {
   return new Proxy({ BrowserWindow: FakeWindow } as Record<string | symbol, unknown>, { get: (t, k) => (k in t ? t[k] : k === 'then' ? undefined : any), has: () => true });
 });
 
+// Its own tests: own-loads.test.ts.
+vi.mock('../../src/main/own-loads', () => ({ onlyOwnLoads: () => {} }));
+
 const { Extensions } = await import('../../src/main/extensions/index');
 
 function held() {

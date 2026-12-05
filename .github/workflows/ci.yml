@@ -892,8 +892,8 @@ jobs:
     # A whole suite took 30 to 46 minutes with perf.spec.ts, and Playwright's --shard (by test count, not time)
     # once gave a macOS Intel shard 28 minutes (2026-11-22). Shards are balanced by time now, and the weights are
     # Linux's, so other platforms are only roughly even. A macOS shard took 56 minutes on arm64 and more than 60 on Intel
-    # (2026-12-03). These limits only have to catch a hung job.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 100 || 40 }}
+    # (2026-12-03), and a Windows one was cut off at 40. These limits only have to catch a hung job.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 100 || startsWith(matrix.os, 'windows') && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:

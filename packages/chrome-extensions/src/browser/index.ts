@@ -206,6 +206,11 @@ export class ElectronChromeExtensions extends EventEmitter {
     this.ctx.store.addTab(tab, window)
   }
 
+  /** Chord: whether the extension has a native host open. */
+  hasNativeHost(extensionId: string) {
+    return this.api.runtime.hasNativeHost(extensionId)
+  }
+
   /** Remove webContents from being tracked as a tab. */
   removeTab(tab: Electron.WebContents) {
     this.checkWebContentsArgument(tab)

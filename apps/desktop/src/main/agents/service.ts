@@ -101,6 +101,8 @@ export class AgentService {
   chords: AgentChords | null = null;
   /** The DACL helper's run, once per endpoint (Windows). */
   restricted: Promise<number> | null = null;
+  /** Its second try, after one that timed out: this pipe's, and gone with it. */
+  private restrictAgain: ReturnType<typeof setTimeout> | undefined;
   /** Tabs you share with agents (M1e): made with the first share. */
   shares: AgentShares | null = null;
 
@@ -121,8 +123,14 @@ export class AgentService {
         onFirstConnection: (path) => {
           const helper = this.deps.helper;
           const restrict = this.deps.restrict ?? (process.platform === 'win32' && helper ? (p: string) => restrictPipe(helper, p) : null);
-          if (restrict) this.restricted = restrictWithRetry(restrict, path, this.deps.log);
-          else if (process.platform === 'win32') warn(this.deps.log, 'the agent pipe is open to this user only by its token: window-owner.exe is missing, so its access isn’t tightened');
+          if (restrict) {
+            const own = (this.restricted = restrictWithRetry(restrict, path, this.deps.log, (again) => {
+              // Off meanwhile, or off and on again: that's another pipe's.
+              if (this.restricted !== own) return;
+              this.restrictAgain = setTimeout(again, RESTRICT_AGAIN_MS);
+              this.restrictAgain.unref();
+            }));
+          } else if (process.platform === 'win32') warn(this.deps.log, 'the agent pipe is open to this user only by its token: window-owner.exe is missing, so its access isn’t tightened');
         },
         onConnection: ({ token: _token, ...hello }, send, socket) => {
           // The connection's code loads with the first one; messages that come meanwhile wait.
@@ -289,6 +297,7 @@ export class AgentService {
     this.endpoint?.close();
     this.endpoint = null;
     this.restricted = null;
+    clearTimeout(this.restrictAgain);
     this.claims.clear();
     for (const held of this.connections) held.connection.closed();
     this.connections.clear();
@@ -438,26 +447,28 @@ export class AgentService {
   }
 }
 
-/** The pipe's DACL, tightened by window-owner.exe (its `restrict-pipe` verb); its exit code. */
+/** The pipe's DACL, tightened by window-owner.exe (its `restrict-pipe` verb); its exit code. Rejects if it didn't start (missing, blocked). */
 function restrictPipe(helper: string, path: string): Promise<number> {
-  return new Promise((resolve) => {
-    execFile(helper, ['restrict-pipe', path], { windowsHide: true, timeout: 10_000 }, (error) => {
+  return new Promise((resolve, reject) => {
+    // A connection waits for this: never for a process that was ended and won't go.
+    const stuck = setTimeout(() => resolve(RESTRICT_TIMED_OUT), RESTRICT_MS + 2000);
+    execFile(helper, ['restrict-pipe', path], { windowsHide: true, timeout: RESTRICT_MS }, (error) => {
+      clearTimeout(stuck);
       if (!error) return resolve(0);
       const code = (error as NodeJS.ErrnoException & { code?: unknown }).code;
-      // Killed at the timeout: RESTRICT_TIMED_OUT (never tried again). Not started (missing, blocked): -1, with the error's reason.
-      // Killed by our timer, that is: maxBuffer kills it too, with a code of its own (then it's an ordinary failure).
+      // Killed at the timeout, by our timer, that is: maxBuffer kills it too, with a code of its own (then it's an ordinary failure).
       if ((error as { killed?: boolean }).killed && code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return resolve(RESTRICT_TIMED_OUT);
-      if (typeof code !== 'number') lastRestrictError = error.message;
-      resolve(typeof code === 'number' ? code : -1);
+      if (typeof code === 'number') resolve(code);
+      else reject(error as Error);
     });
   });
 }
 
-/** Why the last restrict-pipe run had no exit code of its own (it didn't start). */
-let lastRestrictError = '';
-
-/** restrict-pipe ran out of time (10 s): not tried again, so the first connection never waits twice as long. */
+const RESTRICT_MS = 10_000;
+/** restrict-pipe ran out of time: the first connection goes on, so it never waits twice as long, and it's tried once more later. */
 export const RESTRICT_TIMED_OUT = -2;
+/** Its first start loads .NET, which took more than 10 s once on a slow computer; by now it's loaded, and what the connection asked first has its answer. */
+export const RESTRICT_AGAIN_MS = 20_000;
 
 const warn = (log: AgentServiceDeps['log'], message: string) => {
   log?.(`agents: ${message}`);
@@ -465,19 +476,22 @@ const warn = (log: AgentServiceDeps['log'], message: string) => {
 };
 
 /**
- * The pipe restricted, tried once more after a quick failure (never after a timeout); every failure logged with its
- * reason. Resolves with the last outcome.
+ * The pipe restricted, tried once more after a failure, every one logged with its reason. Resolves with the last outcome; but with a timeout at once,
+ * and then `later` is given the second try, for when nobody waits for it.
  */
-export async function restrictWithRetry(restrict: (path: string) => Promise<number>, path: string, log?: AgentServiceDeps['log']): Promise<number> {
-  let code = -1;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    lastRestrictError = '';
-    code = await restrict(path).catch((error: unknown) => ((lastRestrictError = error instanceof Error ? error.message : String(error)), -1));
+export async function restrictWithRetry(restrict: (path: string) => Promise<number>, path: string, log: AgentServiceDeps['log'], later: (again: () => void) => void): Promise<number> {
+  const attempt = async (n: 1 | 2): Promise<number> => {
+    let why = 'it didn’t run';
+    const code = await restrict(path).catch((error: unknown) => ((why = error instanceof Error ? error.message : String(error)), -1));
     if (code === 0) return 0;
-    const last = attempt === 2 || code === RESTRICT_TIMED_OUT;
-    const why = code === RESTRICT_TIMED_OUT ? 'it timed out' : code === -1 ? lastRestrictError || 'it didn’t run' : `window-owner exited ${code}`;
-    warn(log, `couldn’t tighten the agent pipe’s access (try ${attempt} of 2: ${why})${last ? '; the token still gates every connection' : ''}`);
-    if (last) break;
-  }
-  return code;
+    if (code === RESTRICT_TIMED_OUT) why = 'it timed out';
+    else if (code !== -1) why = `window-owner exited ${code}`;
+    warn(log, `couldn’t tighten the agent pipe’s access (try ${n} of 2: ${why})${n === 2 ? '; the token still gates every connection' : ''}`);
+    return code;
+  };
+  const first = await attempt(1);
+  if (first === 0) return 0;
+  if (first !== RESTRICT_TIMED_OUT) return attempt(2);
+  later(() => void attempt(2));
+  return first;
 }

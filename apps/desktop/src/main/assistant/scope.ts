@@ -111,6 +111,8 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
   /** An agent's tab the user hasn't pointed at: left out of everything the chat sees. */
   const unpointed = (node: TabNode) => host.agentOf(node) !== null && !chat.pointed.has(node.id);
   const readable = (node: TabNode) => host.readable(node) && !unpointed(node);
+  /** The last read's row: what it was called, and its address or a PDF's pages. */
+  let lastRead: string | null = null;
   return {
     agent: chat.control,
     actions,
@@ -222,7 +224,15 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
         ? "Only the tab on screen's problems can be read. Ask the user to switch to it, then to ask again."
         : 'Forms are filled only on the tab on screen. Ask the user to switch to it, then to ask again.';
     },
-    activity: (tool, summary, detail, ok) => host.activity(chat, tool, summary, detail, ok),
+    activity: async (tool, summary, detail, ok) => {
+      // One page Chord reads on in by itself is one read, with the row it has (#819). Anything else it read shows.
+      if (tool === 'read_tab' && ok) {
+        const row = `${summary}\n${detail}`;
+        if (chat.readingOn && row === lastRead) return;
+        lastRead = row;
+      }
+      await host.activity(chat, tool, summary, detail, ok);
+    },
     search: (tool, query) => {
       chat.elsewhere = true;
       return host.search(chat, tool, query);

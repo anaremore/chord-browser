@@ -28,6 +28,7 @@
       <p>Passwords you save are kept in a vault encrypted with a passphrase only you know, and Chord fills one only into the site it was saved for: into its page when you pick it, or into the sign-in box it shows before its page, sent only when you press Sign in. Sync and Chord’s plain export files never carry them, and the assistant never reads them. An encrypted Chord file carries them only when you ask, after your passphrase, and its own passphrase can’t be your vault’s. A CSV export asks for your passphrase too, and warns you that anyone with the file can read it.</p>
       <p>If you turn on sync (Settings → Your data), Chord writes your setup to a folder you choose, one your own sync app (iCloud Drive, Dropbox, OneDrive, Syncthing) already syncs, encrypted with your passphrase before it leaves Chord: your sync app’s company can’t read it. History, open unpinned tabs, passwords, assistant chats, site permissions and proxies are never synced. Sync is off until you turn it on.</p>
       <p>Importing from another browser reads that browser’s files on your computer. It never copies passwords, cookies or extensions. Passwords come in only from a file you choose yourself: a CSV you exported, in Settings → Passwords, or an encrypted Chord file, in Settings → Your data.</p>
+      <p>If you dictate to the assistant, what you say is written down on your computer, by a speech model that runs there. Your voice is never sent anywhere, and the sound is never saved. The words go into the message box, and go to your assistant only when you press Send.</p>
       <p>A private window keeps no history, cookies or site data once it closes, and the assistant never reads it.</p>
     </section>
 
@@ -69,6 +70,14 @@
         <div>
           <dt>Your Claude Code or Codex</dt>
           <dd>Only if you set up the assistant, which uses your own app and account: what you ask, and what it reads, goes to Anthropic or OpenAI under your account. You choose what it can read in Settings → Assistant, down to nothing at all. Chord never sees your sign-in.</dd>
+        </div>
+        <div>
+          <dt>Ollama, on your own computer</dt>
+          <dd>Only if you turn it on for the assistant. Chord asks Ollama on this computer alone, and never a model it would pass on to its cloud or to another computer, so what you ask and what it reads stay here. While it’s off, Chord looks for it only to show which models you have, while the assistant’s setup or settings are open.</dd>
+        </div>
+        <div>
+          <dt>Hugging Face</dt>
+          <dd>Only when you ask for dictation’s speech model: Chord downloads it from there, once, about 660 or 670 MB. Hugging Face sees your IP address, as for any download. Nothing you say is sent.</dd>
         </div>
         <div>
           <dt>Chord Player</dt>

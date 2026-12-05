@@ -175,6 +175,12 @@ function SurpriseButton({ spin, className, onClick }: { spin: Transition; classN
   );
 }
 
+/** The colors changed with a button that's beside them, and the keyboard goes to the one that's chosen now, once it's there. */
+function toChosen(button: HTMLElement): void {
+  const group = button.closest('[role="radiogroup"]');
+  requestAnimationFrame(() => group?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus());
+}
+
 function ThemeEditor({
   draft,
   info,
@@ -246,9 +252,10 @@ function ThemeEditor({
                     type="button"
                     className={styles.slotRemove}
                     aria-label={`Remove color ${i + 1}`}
-                    onClick={() => {
+                    onClick={(e) => {
                       setStops(stops.filter((_, j) => j !== i));
                       setSlot(0);
+                      toChosen(e.currentTarget);
                     }}
                   >
                     <X size={10} strokeWidth={3} />
@@ -261,10 +268,11 @@ function ThemeEditor({
                 type="button"
                 className={styles.slotAdd}
                 aria-label="Add a color"
-                onClick={() => {
+                onClick={(e) => {
                   // A new color starts a little way around the wheel from the last one.
                   setStops([...stops, addedStop(stops)]);
                   setSlot(stops.length);
+                  toChosen(e.currentTarget);
                 }}
               >
                 <Plus size={14} strokeWidth={2} />
