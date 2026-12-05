@@ -5,9 +5,10 @@
  *
  * What must hold: a step's words are put once, in order, none before the ones that come before them, in the window and chat they were said
  * in, while it's shown there; never for a step with no speech in it or in the nine before; cancelled while it goes on, what came is taken
- * out again, and never otherwise; and when it ends by itself, all of them are in the box.
+ * out again, and never otherwise; and when it ends by itself, all of them are in the box. When its box goes before that, the rest of them come for
+ * its chat's text.
  */
-import { DICTATION_RATE, type DictationSign } from '@chord/core';
+import { DICTATION_RATE, type DictationSign, type LateWords } from '@chord/core';
 import { describe, it, vi } from 'vitest';
 import { EngineError, type EnginePiece, type Written } from '../../src/main/dictation/engine';
 import { CAUGHT_UP_SECONDS, Dictation, KEPT_MS, LAG_SECONDS, LAST_MS, LATE_MS, type DictationPlace, type Heard } from '../../src/main/dictation/session';
@@ -26,7 +27,11 @@ interface Talk {
   /** What a step may take: one engine is quick for all of them. */
   takes: number[];
   /** Its words were ten seconds behind, and haven't caught up since. */
-  late: boolean;
+  lagging: boolean;
+  /** How many of the words in its box are saved: they outlive a window that goes. */
+  saved: number;
+  /** The number of the last that came there. */
+  n: number;
   /** What each step says and whether there's speech in it: the same however often it's written down. */
   steps: Map<number, Written>;
   /** In the box, by step. */
@@ -34,8 +39,13 @@ interface Talk {
   ended: 'taken back' | null;
   /** You left its window while the system asked, and aren't back: what it hears is nobody's. */
   alone: boolean;
-  /** You've stopped everything or left the chat: what came by then stays. */
+  /** Dictation is off, or you've left the chat: what came by then stays. */
   stays: boolean;
+  /** Its box went, with something to write down. `ended`: that was ended too. */
+  away: 'going' | 'ended' | null;
+  /** What came for its chat's text. */
+  late: LateWords | null;
+  failed: boolean;
 }
 
 async function run(sim: Sim): Promise<void> {
@@ -64,6 +74,7 @@ async function run(sim: Sim): Promise<void> {
     return (talk.sent - done * STEP) / DICTATION_RATE;
   };
   let starting: DictationPlace | null = null;
+  let isNew = false;
   /** Whether the words of a step go in the box: main's rule, said again here. */
   const counts = (talk: Talk, n: number) => Array.from({ length: 10 }, (_, i) => talk.steps.get(n - i)).some((step) => step?.speech);
 
@@ -71,15 +82,17 @@ async function run(sim: Sim): Promise<void> {
     {
       may: () => true,
       capture: (heard) => {
-        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, written: new Set(), behind: 0, paced: false, takes: rng.pick([[100], [100, 900], [100, 1500, 5000]]), late: false, steps: new Map(), box: [], ended: null, alone: false, stays: false };
+        const talk: Talk = { place: starting!, heard, closed: false, sent: 0, written: new Set(), behind: 0, paced: false, takes: rng.pick([[100], [100, 900], [100, 1500, 5000]]), lagging: false, saved: 0, n: 0, steps: new Map(), box: [], ended: null, alone: false, stays: false, away: null, late: null, failed: false };
         talks.push(talk);
         return { finish: () => undefined, close: () => void (talk.closed = true) };
       },
       writer: () => {
-        const which = talks.length;
+        // Asked for as one starts, and again for its next try.
+        const which = isNew ? talks.length : talks.length - 1;
         const gone = new Set<number>();
         return {
           takes: 'steps',
+          ready: true,
           warm: () => undefined,
           finish: () => undefined,
           cancel: (session) => void gone.add(session),
@@ -98,10 +111,13 @@ async function run(sim: Sim): Promise<void> {
                   talk.written.add(piece);
                   if (piece > 0) talk.behind = took > 1120 ? talk.behind + 1 : 0;
                   talk.paced ||= talk.behind >= 3 || (piece > 0 && took >= 3 * 1120);
-                  if (behind(talk) <= CAUGHT_UP_SECONDS) talk.late = false;
+                  if (behind(talk) <= CAUGHT_UP_SECONDS) talk.lagging = false;
                 }
                 done({ text: gone.has(session) && text ? ' late' : text, speech, took });
-              }, fails: () => fail(new EngineError('crashed')) });
+              }, fails: () => {
+                if (talk.away) talk.failed = true;
+                fail(new EngineError('crashed'));
+              } });
             });
           },
         };
@@ -122,16 +138,16 @@ async function run(sim: Sim): Promise<void> {
         // Too slow: said once its words are far behind, and not once they've caught up, unless it's slow for each of them.
         if (sign.is === 'listening' && talk && sign.seconds > 0) {
           const now = behind(talk);
-          if (now >= LAG_SECONDS) talk.late = true;
-          if (now <= CAUGHT_UP_SECONDS) talk.late = false;
-          if (talk.late) check(!!sign.slow, `${now} s behind, and not a word of it`);
+          if (now >= LAG_SECONDS) talk.lagging = true;
+          if (now <= CAUGHT_UP_SECONDS) talk.lagging = false;
+          if (talk.lagging) check(!!sign.slow, `${now} s behind, and not a word of it`);
           // (A box that can't take words holds up what follows.)
           else if (throws === 0 && !talk.paced) check(!sign.slow, `${now} s behind, and too slow all the same`);
         }
         if (sign.is === 'off') signs.delete(place.window);
         else signs.set(place.window, sign);
       },
-      put: (place, text, how) => {
+      put: (place, text, how, _, n = 0) => {
         if (rng.chance(throws)) throw new Error('no box');
         log(`  ${how}: ${text}`);
         const talk = talks.at(-1)!;
@@ -140,22 +156,33 @@ async function run(sim: Sim): Promise<void> {
         check(['listening', 'working'].includes(is(place.window)), `put while it’s ${is(place.window)}`);
         check(how === 'more', 'step by step');
         check(!talk.alone, 'shown, and you aren’t in its window');
+        talk.n = n;
         for (const word of text.trim().split(' ')) {
-          const [who, n] = word.split('.').map(Number) as [number, number];
+          const [who, step] = word.split('.').map(Number) as [number, number];
           check(who === talks.length - 1, `another’s words: ${word}`);
-          check(n > (talk.box.at(-1) ?? -1), `${n} once, and in order`);
-          check(counts(talk, n), `${n} has no speech near it`);
-          for (let before = (talk.box.at(-1) ?? -1) + 1; before < n; before++) check(!talk.steps.get(before)!.text || !counts(talk, before), `${before} was left out before ${n}`);
-          talk.box.push(n);
+          check(step > (talk.box.at(-1) ?? -1), `${step} once, and in order`);
+          check(counts(talk, step), `${step} has no speech near it`);
+          for (let before = (talk.box.at(-1) ?? -1) + 1; before < step; before++) check(!talk.steps.get(before)!.text || !counts(talk, before), `${before} was left out before ${step}`);
+          talk.box.push(step);
         }
       },
       tidies: () => true,
+      saysSlow: () => true,
       coming: () => false,
       takeBack: (place) => {
         const talk = talks.at(-1)!;
         check(place.window === talk.place.window && talk.box.length > 0 && talk.ended === null, 'taken out there, and once');
         talk.ended = 'taken back';
       },
+      keep: (place, words) => {
+        log(`  kept: ${JSON.stringify(words)}`);
+        const talk = talks[Number(words.text.trim().split('.')[0])]!;
+        check(talk.away === 'going' && talk.late === null && place.chat === talk.place.chat, 'for the chat it was said in, once, and only with no box');
+        check(words.was === '', 'none of them is cut in two here');
+        talk.late = words;
+      },
+      lost: () => check(talks.some((talk) => talk.away === 'going' && talk.failed), 'all of it was written down'),
+      rested: () => void 0,
     },
     { packaged: false },
   )!;
@@ -165,7 +192,9 @@ async function run(sim: Sim): Promise<void> {
   const start = () => {
     starting = { window: window(), chat: rng.pick(['c1', 'c2']) };
     const place = starting;
+    isNew = true;
     end(() => dictation.start(place));
+    isNew = false;
     // The system's question may take the keyboard.
     if (rng.chance(0.3)) blur(place.window);
   };
@@ -208,6 +237,14 @@ async function run(sim: Sim): Promise<void> {
     ['written down', () => answers.splice(rng.int(answers.length || 1), 1)[0]?.says()],
     ['all of it is written down', () => answers.splice(0).forEach((answer) => answer.says())],
     ['not written down', () => void (rng.chance(0.5) && answers.splice(rng.int(answers.length || 1), 1)[0]?.fails())],
+    ['the box saves', () => {
+      const now = talks.at(-1);
+      if (!now || now.away) return;
+      now.saved = now.box.length;
+      dictation.has(now.place.window, now.n);
+      // One of the last dictation's, which comes late.
+      if (rng.chance(0.2)) dictation.has(now.place.window, talks.at(-2)?.n ?? 0);
+    }],
     ['done', () => dictation.done(window())],
     ['a busy computer: you’re done, and the sound comes late, its first too', () => {
       const now = talks.at(-1);
@@ -217,8 +254,21 @@ async function run(sim: Sim): Promise<void> {
     }],
     ['the last of it is in', () => talks.at(-1)?.heard.finished()],
     ['Esc', () => void (rng.chance(0.5) && end(() => dictation.cancel(window())))],
-    ['another chat', () => keep(() => void (rng.chance(0.3) && dictation.moved(window(), rng.pick(['c1', 'c2', null]))))],
-    ['stop everything', () => keep(() => void (rng.chance(0.2) && dictation.cancelAll()))],
+    ['its box goes', () => {
+      if (!rng.chance(0.3)) return;
+      const [w, chat, now] = [window(), rng.pick(['c1', 'c2', null, 'gone']), talks.at(-1)];
+      const sign = signs.get(w);
+      const heard = sign?.is === 'listening' || sign?.is === 'working' || (sign?.is === 'failed' && sign.kept);
+      if (now && heard && !now.alone && now.place.chat !== chat) now.away = 'going';
+      if (chat === 'gone' && now?.away === 'going' && now.place.window === w) now.box.length = now.saved;
+      keep(() => (chat === 'gone' ? dictation.gone(w) : dictation.moved(w, chat)));
+    }],
+    ['stop everything', () => void (rng.chance(0.2) && keep(() => dictation.stop()))],
+    ['dictation is off', () => {
+      if (!rng.chance(0.1)) return;
+      for (const talk of talks) if (talk.away) talk.away = 'ended';
+      keep(() => dictation.cancelAll());
+    }],
     ['the computer locks', () => void (rng.chance(0.3) && dictation.lock())],
     ['the computer sleeps', () => void (rng.chance(0.1) && end(() => dictation.sleep()))],
     ['the window loses the keyboard', () => void (rng.chance(0.3) && blur(window()))],
@@ -257,7 +307,16 @@ async function run(sim: Sim): Promise<void> {
   if (last && last.ended === null && sign?.is === 'failed' && (sign.why === 'part' || sign.why === 'nothing')) {
     for (const [n, { text }] of last.steps) invariant(!text || last.box.includes(n) === counts(last, n), `step ${n} is ${last.box.includes(n) ? '' : 'not '}in the box`);
   }
+  // So is every word of those whose box went, in their chat's text.
+  for (const [i, talk] of talks.entries()) {
+    if (talk.away !== 'going' || talk.failed) continue;
+    const there = [...talk.box.map((n) => `${i}.${n}`), ...(talk.late ? [talk.late.text] : [])].join(' ');
+    const all = [...talk.steps].filter(([n, { text }]) => text && counts(talk, n)).map(([n]) => n).sort((a, b) => a - b);
+    invariant(there === all.map((n) => `${i}.${n}`).join(' '), `its box went, and its chat has “${there}” of ${all.join()}`);
+    invariant(talk.sent === 0 || stepEnd(Math.max(-1, ...talk.steps.keys())) >= talk.sent + TAIL, 'its box went, with sound left');
+  }
   await sim.advance(KEPT_MS);
+  invariant(!dictation.writes, 'one is still written down');
   invariant(signs.size === 0 && vi.getTimerCount() === 0, 'nothing left');
 }
 

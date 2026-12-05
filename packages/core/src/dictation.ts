@@ -50,10 +50,12 @@ export type SpeechModelStates = Readonly<Record<DictationKind, SpeechModelState>
 /** What the card and Settings show of them. */
 export interface SpeechModelsView {
   states: SpeechModelStates;
-  /** The one you chose, or that suits this computer: what the card offers while none is used. */
+  /** The one you chose, or else the one that's here, or that suits you and this computer. While it isn't here it's what the card offers. */
   wants: DictationKind;
-  /** The one that's used; null while it isn't here. */
+  /** The one that's used: the other, if that's the one that's here. Null with neither. */
   used: DictationKind | null;
+  /** The system's first language, when neither of them writes it: `ja`. */
+  unwritten: string | null;
   /** You're dictating, in some window, and this one writes it down: it can't be removed now. */
   writing: DictationKind | null;
   /** There isn't enough free memory to load one now: how much it needs, in bytes. Null when there is. */
@@ -66,6 +68,13 @@ export type SpeechModelAction = (typeof SPEECH_MODEL_ACTIONS)[number];
 
 /** Each one's model, by its folder's name: a hash of its files' hashes, which scripts/speech-model/pins.mjs says as it writes their list (speech-models.ts). Here, so a launch can look for them without the lists of their files. */
 export const DICTATION_MODEL_IDS: Readonly<Record<DictationKind, string>> = { live: 'e53d16cfa83d77ce', after: '90cc98ac34c262c0' };
+
+/** What the one that writes when you stop writes besides English, which both do. */
+const OTHER_LANGUAGES = ['bg', 'cs', 'da', 'de', 'el', 'es', 'et', 'fi', 'fr', 'hr', 'hu', 'it', 'lt', 'lv', 'mt', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'sl', 'sv', 'uk'];
+/** All that a model writes, `en` first. */
+export const languagesOf = (kind: DictationKind): readonly string[] => (kind === 'after' ? ['en', ...OTHER_LANGUAGES] : ['en']);
+/** Which of the two write a language. One that can't be told is taken for English. */
+export const writesIn = (language: string | null): readonly DictationKind[] => (language === null || language === 'en' ? DICTATION_KINDS : OTHER_LANGUAGES.includes(language) ? ['after'] : []);
 
 /**
  * The one for a computer you haven't chosen on: words as you talk where it keeps up (evidence.md). Never over your own choice. `mac`: its processor.
@@ -91,14 +100,15 @@ export const dictationThreads = (cores: number): number => Math.min(3, Math.max(
  */
 export type DictationProblem = 'refused' | 'missing' | 'nothing' | 'part' | 'engine' | 'memory';
 
-/** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. `left`: words with no speech behind them, which go in the box only if you say so; empty when there are none. `slow`: this computer doesn't keep up with words as you talk. */
+/** What the box shows. `level` is how loud it is now, from 0 to 1. `kept`: Try again can write the same audio down. `left`: words with no speech behind them, which go in the box only if you say so; empty when there are none. `slow`: this computer doesn't keep up with words as you talk. `waits`: the model still loads, so none show yet. */
 export type DictationSign =
-  /** `stopped`: it wasn't done, and what had come stays in the box all the same. */
-  | { is: 'off'; slow?: boolean; stopped?: boolean }
+  /** `stopped`: it wasn't done, and what had come stays in the box all the same. `left`: it was done because you left its window. */
+  | { is: 'off'; slow?: boolean; stopped?: boolean; left?: boolean }
   | { is: 'asking' }
-  | { is: 'listening'; level: number; seconds: number; slow?: boolean }
+  | { is: 'listening'; level: number; seconds: number; slow?: boolean; waits?: boolean }
   | { is: 'working'; slow?: boolean }
-  | { is: 'failed'; why: DictationProblem; kept: boolean; left: string };
+  /** `microphone`: the one nothing was heard from, as the system calls it, where it says. */
+  | { is: 'failed'; why: DictationProblem; kept: boolean; left: string; microphone?: string };
 
 /** What the box asks main for. `settings` opens the system's own, about the microphone; `choices` opens Chord's, about how it writes; `after`: write when I stop instead. */
 export const DICTATION_ACTIONS = ['start', 'done', 'letGo', 'cancel', 'again', 'settings', 'choices', 'after'] as const;
@@ -140,6 +150,25 @@ export function heldKey(held: HeldKey, event: HeldKeyEvent, on: boolean): { held
   if (!part) return { held, say: null, swallow: false };
   const after = { letter: held.letter && !letter, since: null };
   return { held: after, say: held.since !== null && event.at - held.since > DICTATION_TAP_MS ? 'letGo' : null, swallow: false };
+}
+
+/** The words with a period at their end, if one belongs there and nothing in the box comes after them. */
+export const ended = (text: string, period: boolean, after: string): string => (period && !after.trim() ? `${text}.` : text);
+
+/**
+ * Words that were written down once their box had gone (#861): they go at the end of their chat's unsent text, whatever that is by then. `was`: the
+ * first of them is all of a word whose first letters came before, and this is what came of it. Empty if it's not.
+ */
+export interface LateWords {
+  was: string;
+  text: string;
+}
+
+/** A chat's unsent text with them. A word that came in part is made whole if the text still ends in it. What you may be typing at that end stays a word of its own: after a space that's there already too, so you go on before them. */
+export function withLate(text: string, { was, text: words }: LateWords): string {
+  const before = text.slice(0, text.length - was.length);
+  if (was && text.endsWith(was) && !/[\p{L}\p{N}_]['’-]?$/u.test(before.slice(-3))) return before + words;
+  return (text && text + (text.endsWith('\n') ? '\n' : ' ')) + words;
 }
 
 /** Words into a message at the cursor, with a space on either side where one is missing. */

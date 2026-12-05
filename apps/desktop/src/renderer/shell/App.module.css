@@ -1455,6 +1455,22 @@ kbd {
   }
 }
 
+/* High Contrast makes both strokes one color, and the ring would always look full: how far it is stands out from the rest. */
+@media (forced-colors: active) {
+  .ringTrack,
+  .ringFill {
+    forced-color-adjust: none;
+  }
+
+  .ringTrack {
+    stroke: GrayText;
+  }
+
+  .ringFill {
+    stroke: Highlight;
+  }
+}
+
 .downloadsDot {
   position: absolute;
   inset-block-start: var(--space-1);
