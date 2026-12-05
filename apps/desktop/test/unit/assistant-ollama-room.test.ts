@@ -4,8 +4,18 @@
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { localInstructions, pageResult, restOfPage, userTurnText } from '@chord/core';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { OllamaSession, type OllamaMessage } from '../../src/main/assistant/ollama';
+
+// Chord opens a connection for each request (`agent: false`). These chats make thousands, and beside the rest of the
+// suite the system ran out of them: a request failed with ENOBUFS, and its message with "it stopped before it answered"
+// (#901). Here they share kept-alive connections; what's sent and answered is the same.
+vi.mock('node:http', async (load) => {
+  const http = await load<typeof import('node:http')>();
+  const agent = new http.Agent({ keepAlive: true });
+  const request = ((options: import('node:http').RequestOptions, ...rest: unknown[]) => (http.request as (...args: unknown[]) => unknown)({ ...options, agent }, ...rest)) as typeof http.request;
+  return { ...http, default: { ...http, request }, request };
+});
 
 interface Body {
   messages: OllamaMessage[];
