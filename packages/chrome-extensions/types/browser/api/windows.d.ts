@@ -4,6 +4,8 @@ export declare class WindowsAPI {
     static WINDOW_ID_NONE: number;
     static WINDOW_ID_CURRENT: number;
     constructor(ctx: ExtensionContext);
+    /** Chord (#858): the store forgets a window with no tabs, and has it again with the next one. It's the same one, watched already. */
+    private watched;
     private observeWindow;
     /** Chord: a window's tabs, each as an extension may see it. */
     private tabsFor;

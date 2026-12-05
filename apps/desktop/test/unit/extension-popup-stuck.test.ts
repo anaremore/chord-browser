@@ -32,6 +32,8 @@ function open({ proxyReady, endedBefore = false }: { proxyReady?: () => Promise<
     url: 'chrome-extension://x/popup.html',
     anchor: null,
     openTab: vi.fn(),
+    made: vi.fn(),
+    cardHasKeys: () => false,
     onClosed: vi.fn(),
     proxyReady,
     freeIfStuck: (c) => ((came = c), new Promise((resolve) => (free = resolve))),
