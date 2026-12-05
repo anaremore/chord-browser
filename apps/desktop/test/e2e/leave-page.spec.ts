@@ -520,7 +520,20 @@ test('the same for a split, a folder, a chord, a move to other sign-ins, its own
   test.setTimeout(240_000);
   const { app, shell } = await open('/next');
   test.info().annotations.push({ type: 'measure', description: 'proxy log' });
-  const dump = async () => console.log(`[proxy-log]\n${await app.evaluate(() => ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ?? []).join('\n')).catch((e: Error) => e.message)}`);
+  const dump = async () => {
+    console.log(`[proxy-log]\n${await app.evaluate(() => ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ?? []).join('\n')).catch((e: Error) => e.message)}`);
+    const pages = await app
+      .evaluate(async ({ webContents }) =>
+        Promise.all(
+          webContents
+            .getAllWebContents()
+            .filter((c) => !c.isDestroyed() && c.mainFrame.url.includes('/edit'))
+            .map(async (c) => `${c.id} ${c.mainFrame.url} loading=${c.isLoading()} type=${c.getType()} value=${await c.mainFrame.executeJavaScript('document.getElementById("t")?.value ?? "no field"').catch((e: Error) => `err ${e.message}`)}`),
+        ),
+      )
+      .catch((e: Error) => [e.message]);
+    console.log(`[edit-pages]\n${pages.join('\n')}`);
+  };
   const url = `${origin}/edit`;
   type Api = { chord: { sidebar: { deleteFolder(id: string): Promise<void>; moveToChord(id: string, chord: string): Promise<void> }; settings: { set(s: unknown): Promise<void>; chordProxy(id: string, proxy: unknown): Promise<void> } } };
   const model = () =>
