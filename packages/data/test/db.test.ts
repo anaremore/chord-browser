@@ -396,6 +396,32 @@ describe('chord-data', () => {
     again.close();
   });
 
+  it('keeps a site’s Always across a restart, one app for each kind, and forgets what’s taken back (#899)', () => {
+    const zoom = { program: 'Zoom', path: '/Applications/zoom.us.app', at: 5 };
+    let db = new ChordDatabase(file);
+    let state = seed();
+    db.write(opsForState(state));
+    state = drive(db, state, [
+      { t: 'appLink.always', origin: 'https://zoom.test', kind: 'zoommtg', always: zoom },
+      { t: 'appLink.always', origin: 'https://zoom.test', kind: 'mailto', always: { program: 'Mail', path: '/System/Applications/Mail.app', at: 6 } },
+      { t: 'appLink.always', origin: 'https://meet.test', kind: 'zoommtg', always: zoom },
+    ]);
+    db.close();
+    db = new ChordDatabase(file);
+    expect(db.load()!.appLinksAlways).toEqual({
+      'https://zoom.test': { zoommtg: zoom, mailto: { program: 'Mail', path: '/System/Applications/Mail.app', at: 6 } },
+      'https://meet.test': { zoommtg: zoom },
+    });
+    drive(db, state, [
+      { t: 'appLink.always', origin: 'https://zoom.test', kind: 'mailto', always: null },
+      { t: 'appLink.always', origin: 'https://meet.test', kind: 'zoommtg', always: null },
+    ]);
+    db.close();
+    db = new ChordDatabase(file);
+    expect(db.load()!.appLinksAlways).toEqual({ 'https://zoom.test': { zoommtg: zoom } });
+    db.close();
+  });
+
   it('keeps page zoom per site across a restart, and forgets a site set back to 100%', () => {
     let db = new ChordDatabase(file);
     let state = seed();

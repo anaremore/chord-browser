@@ -95,7 +95,7 @@ import { send } from './ipc';
 import { PageDialogCards, placePopupCard } from './page-dialog-card';
 import { PageDialogs, startsAfresh } from './page-dialogs';
 import { lastGestureIn } from './popup-cap';
-import { userTabCatching } from './control/user-watch';
+import { noteUserTab, userTabCatching } from './control/user-watch';
 import { yourLoadStarting } from './control/frame-sends';
 import { attachShortcuts, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
@@ -155,7 +155,7 @@ export interface BrowserOptions {
   /** Answers permission requests; connected here once the store exists. */
   permissions: PermissionBroker;
   /** The programs links open (#712): the system's. */
-  programs: Pick<AppLinksDeps, 'own' | 'nameOf' | 'iconOf' | 'open'>;
+  programs: Pick<AppLinksDeps, 'own' | 'nameOf' | 'iconOf' | 'open' | 'pathOf' | 'home'>;
   /** Where visits, page titles and archived tabs go (chord-data). */
   history(event: HistoryEvent): void;
   /** Reads from chord-data's archive: one entry, or the newest archived for some reasons. */
@@ -913,6 +913,26 @@ export class Browser {
       exists: (nodeId) => nodeOf(this.store.state, nodeId) !== undefined || this.tabs.floatingAddress(nodeId) !== undefined,
       failed: (nodeId, program) => this.windowOfId(this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: `Chord couldn’t open ${program}.` }),
       changed: () => this.syncPopovers(),
+      privateScope: (nodeId) => {
+        const node = nodeOf(this.store.state, nodeId);
+        const profileId = node ? this.store.state.chords[node.chordId]?.profileId : undefined;
+        // Not a chord's tab (a page that may become one): nothing of it is saved.
+        if (!profileId) return `unknown:${nodeId}`;
+        return isPrivateProfile(profileId) ? profileId : null;
+      },
+      saved: () => this.store.state.appLinksAlways,
+      save: (origin, kind, always) => this.store.dispatch({ t: 'appLink.always', origin, kind, always }),
+      acting: (nodeId) => {
+        const contents = this.tabs.get(nodeId)?.webContents;
+        return Boolean(contents && userTabCatching(contents));
+      },
+      refusedActing: (nodeId, address) => {
+        const contents = this.tabs.get(nodeId)?.webContents;
+        // Whole (to 4096): the note judges it by its site, then cuts it, as permissions.ts' refusal does.
+        if (contents) noteUserTab(contents, 'external', address.slice(0, 4096));
+      },
+      toast: (nodeId, message, button) =>
+        this.windowOfId(this.windowShowing(nodeId))?.toast({ id: `app-link:${button.token}`, message, action: { label: button.label, appLink: button.token } }),
     });
     this.extensions = new Extensions({
       state: () => this.store.state,
@@ -1120,7 +1140,7 @@ export class Browser {
         for (const w of this.windows.values()) w.setDevtoolsSettings(change.state.settings.devtools);
         this.devtools.settingsChanged();
       }
-      if (this.settingsWindow && change.patches.some((p) => ['settings', 'chords', 'windows', 'extensions', 'sitePermissions', 'linkRoutes'].includes(String(p.path[0])))) {
+      if (this.settingsWindow && change.patches.some((p) => ['settings', 'chords', 'windows', 'extensions', 'sitePermissions', 'appLinksAlways', 'linkRoutes'].includes(String(p.path[0])))) {
         this.settingsWindow.update(this.settingsSnapshot());
       }
       if (change.patches.some((p) => p.path[0] === 'chords')) this.minis.refresh();
@@ -2093,9 +2113,15 @@ export class Browser {
   }
 
   /** The answer to a link's card: for the tab its window shows, from that window's own cards. */
-  answerAppLink(sender: WebContents, id: number, open: boolean): void {
+  answerAppLink(sender: WebContents, id: number, open: boolean, always = false): void {
     const windowId = this.popoverWindow(sender, 'cards');
-    if (windowId) this.appLinks.respond(activeTabId(this.store.state, windowId), id, open);
+    if (windowId) this.appLinks.respond(activeTabId(this.store.state, windowId), id, open, always);
+  }
+
+  /** Settings' *Remove* of a site's *Always* (#899), with Undo in the window you used last. */
+  forgetAppLink(origin: string, kind: string): void {
+    const undo = this.appLinks.forgetSaved(origin, kind);
+    if (undo) this.lastNormalWindow()?.toast({ id: `app-link:${undo.token}`, message: undo.message, action: { label: 'Undo', appLink: undo.token } });
   }
 
   private syncPopovers(): void {
@@ -2457,6 +2483,7 @@ export class Browser {
       extensions: this.extensions.infos(),
       chords: sortedChords(state).map((c) => ({ id: c.id, name: c.name, icon: c.icon, profileId: c.profileId, theme: c.theme, ...(c.proxy ? { proxy: c.proxy } : {}) })),
       sitePermissions: state.sitePermissions,
+      appLinksAlways: Object.entries(state.appLinksAlways).flatMap(([origin, kinds]) => Object.entries(kinds).map(([kind, { program }]) => ({ origin, kind, program }))),
       spellcheckLanguages: spellcheckLanguages(),
       linkRoutes: Object.values(state.linkRoutes).sort((a, b) => a.host.localeCompare(b.host)),
       effects: this.effects.sites(),

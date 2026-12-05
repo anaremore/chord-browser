@@ -40,6 +40,8 @@ import {
   type ScryptParams,
   type SavedEffects,
   type SidebarNode,
+  isWholeAlways,
+  type AppLinksAlways,
   type SitePermissions,
   type WindowModel,
 } from '@chord/core';
@@ -415,6 +417,12 @@ export class ChordDatabase {
         updatedAt: num(r['updated_at']),
       }),
     );
+    const appLinksAlways: AppLinksAlways = {};
+    for (const r of this.sql('SELECT origin, kind, program, path, updated_at FROM app_link_always WHERE profile_id = ?').all(DEFAULT_PROFILE) as Row[]) {
+      const always = { program: str(r['program']), path: str(r['path']), at: num(r['updated_at']) };
+      // Only what's whole: a row that isn't counts for nothing, nor makes a new profile look saved.
+      if (isWholeAlways(str(r['origin']), str(r['kind']), always)) (appLinksAlways[str(r['origin'])] ??= {})[str(r['kind'])] = always;
+    }
     const siteZoom: Record<string, number> = {};
     for (const r of this.sql('SELECT host, factor FROM site_zoom WHERE profile_id = ?').all(DEFAULT_PROFILE) as Row[]) siteZoom[str(r['host'])] = num(r['factor']);
     const linkRoutes = (this.sql('SELECT host, chord_id, created_at FROM link_route').all() as Row[]).map(
@@ -424,11 +432,12 @@ export class ChordDatabase {
       const anything =
         Object.keys(settings).length > 0 ||
         Object.keys(sitePermissions).length > 0 ||
+        Object.keys(appLinksAlways).length > 0 ||
         downloads.length > 0 ||
         extensions.length > 0 ||
         favorites.length > 0 ||
         Object.keys(siteZoom).length > 0;
-      return anything ? { chords: [], nodes: [], windows: [], settings, sitePermissions, downloads, extensions, favorites, siteZoom } : null;
+      return anything ? { chords: [], nodes: [], windows: [], settings, sitePermissions, appLinksAlways, downloads, extensions, favorites, siteZoom } : null;
     }
 
     const chords = chordRows.map(chordOf);
@@ -446,7 +455,7 @@ export class ChordDatabase {
       }),
     );
 
-    return { chords, nodes, windows, settings, sitePermissions, downloads, extensions, favorites, siteZoom, linkRoutes };
+    return { chords, nodes, windows, settings, sitePermissions, appLinksAlways, downloads, extensions, favorites, siteZoom, linkRoutes };
   }
 
   /** One batch, all or nothing. */
@@ -534,6 +543,7 @@ export class ChordDatabase {
       else if (op.k === 'node') this.writeNode(op.id, op.value, now);
       else if (op.k === 'window') this.writeWindow(op.id, op.value);
       else if (op.k === 'sitePermission') this.writeSitePermissions(op.id, op.value, now);
+      else if (op.k === 'appLinkAlways') this.writeAppLinkAlways(op.id, op.value);
       else if (op.k === 'download') this.writeDownload(op.id, op.value);
       else if (op.k === 'favorite') this.writeFavorite(op.id, op.value, now);
       else if (op.k === 'extension') this.writeExtension(op.id, op.value);
@@ -1204,6 +1214,13 @@ export class ChordDatabase {
       this.sql(
         'INSERT INTO site_zoom (profile_id, host, factor, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(profile_id, host) DO UPDATE SET factor = excluded.factor, updated_at = excluded.updated_at',
       ).run(DEFAULT_PROFILE, host, factor, now);
+  }
+
+  private writeAppLinkAlways(origin: string, kinds: AppLinksAlways[string] | null): void {
+    this.sql('DELETE FROM app_link_always WHERE profile_id = ? AND origin = ?').run(DEFAULT_PROFILE, origin);
+    for (const [kind, { program, path, at }] of Object.entries(kinds ?? {})) {
+      this.sql('INSERT INTO app_link_always (profile_id, origin, kind, program, path, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(DEFAULT_PROFILE, origin, kind, program, path, at);
+    }
   }
 
   private writeSitePermissions(origin: string, decisions: SitePermissions[string] | null, now: number): void {

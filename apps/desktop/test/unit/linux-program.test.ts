@@ -43,16 +43,17 @@ describe.skipIf(process.platform === 'win32')('found', () => {
   it('by the kind asked for, the person’s own file first', async () => {
     mime('[ "$1 $2 $3" = "query default x-scheme-handler/zoommtg" ] && echo Zoom.desktop');
     put('b/applications/Zoom.desktop', desktop('Zoom in b'));
-    expect(await linuxProgram('zoommtg', env)).toEqual({ name: 'Zoom in b', icon: 'prog' });
+    expect(await linuxProgram('zoommtg', env)).toEqual({ name: 'Zoom in b', icon: 'prog', path: join(dir, 'b/applications/Zoom.desktop') });
     put('own/applications/Zoom.desktop', desktop('Zoom of mine'));
-    expect((await linuxProgram('zoommtg', env))!.name).toBe('Zoom of mine');
+    // Where it was found: what *Always* is kept for (#899).
+    expect(await linuxProgram('zoommtg', env)).toMatchObject({ name: 'Zoom of mine', path: join(dir, 'own/applications/Zoom.desktop') });
     await expect(linuxProgram('other', env)).rejects.toThrow();
   });
 
   it('a file in a folder is named with a dash', async () => {
     mime('echo kde-mail.desktop');
     put('a/applications/kde/mail.desktop', desktop('Mail'));
-    expect((await linuxProgram('mailto', env))!.name).toBe('Mail');
+    expect(await linuxProgram('mailto', env)).toMatchObject({ name: 'Mail', path: join(dir, 'a/applications/kde/mail.desktop') });
   });
 
   it.each(['a/b/c.desktop', 'a/b-c.desktop', 'a-b/c.desktop', 'a-b-c.desktop'])('any of its dashes: %s', async (file) => {

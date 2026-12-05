@@ -434,4 +434,13 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE assistant_thread_next RENAME TO assistant_thread;
   CREATE INDEX assistant_thread_chord ON assistant_thread(chord_id, last_used_at DESC);
   `,
+  // 29: links a site opens in an app with no card (#899, S22's always.md): one app for each site and kind, by its name and path
+  // as the system gave them. This computer's own: never synced, exported or imported.
+  `
+  CREATE TABLE app_link_always (
+    profile_id TEXT NOT NULL, origin TEXT NOT NULL, kind TEXT NOT NULL, program TEXT NOT NULL, path TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, origin, kind)
+  ) STRICT;
+  `,
 ];
