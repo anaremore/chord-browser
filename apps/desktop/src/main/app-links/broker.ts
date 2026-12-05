@@ -331,17 +331,21 @@ export class AppLinks {
     if (!due) return;
     const doc = this.asking.docOf(nodeId);
     const still = () => this.deps.exists(nodeId) && !this.deps.agentTab(nodeId) && this.asking.docOf(nodeId) === doc;
-    const card = () => {
-      if (!still()) return;
-      this.asking.ask(nodeId, due);
-      this.deps.changed();
-    };
     this.named(due.link, (program) => {
+      // Which app it is can't be told now: nothing, as for a page's request whose app can't be looked up (B1).
+      if (program === null) return;
       void this.pathOf(due.link).then((path) => {
         if (!still()) return;
         if (this.deps.acting(nodeId)) return this.deps.refusedActing(nodeId, due.link.address);
+        // Off screen again as it was looked up: due again when it's back, never opened unseen (S1).
+        if (!this.asking.onScreen(nodeId)) return this.asking.again(nodeId, due);
         const row = this.rowFor(nodeId, due.asker, due.link.kind);
-        if (program === null || !fits(row, due.asker, { program, path }, this.deps.home, this.platform)) return card();
+        if (!program || !fits(row, due.asker, { program, path }, this.deps.home, this.platform)) {
+          // The card, with the app the system has now, or none (B1).
+          this.asking.ask(nodeId, due, program || null);
+          this.deps.changed();
+          return;
+        }
         const host = new URL(due.asker!.origin).host;
         void this.handOver(due.link).then(
           () => {

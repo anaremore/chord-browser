@@ -219,11 +219,26 @@ export class Asking<Id> {
     return { id: waiting.id, link: waiting.link, program: waiting.program, asker: waiting.asker };
   }
 
-  /** What `due` gave, a card after all: its *Always* didn't hold when it was checked again. It's the tab's card, as if just shown. */
-  ask(id: Id, due: Yes & { id: number }): void {
+  /**
+   * What `due` gave, a card after all: its *Always* didn't hold when it was checked again. It names the app the system has now (null
+   * for none), and isn't one that app is quiet for in this document. It's the tab's card, as if just shown.
+   */
+  ask(id: Id, due: Yes & { id: number }, program: string | null): void {
+    const tab = this.tabs.get(id);
+    if (!tab || tab.waiting || tab.quiet.has(program)) return;
+    tab.waiting = { id: due.id, kind: due.link.kind, program, asker: due.asker, link: due.link, since: this.now(), auto: false };
+  }
+
+  /** What `due` gave, waiting again: its tab went off screen as it was checked. It's due again when the tab is back, as before. */
+  again(id: Id, due: Yes & { id: number }): void {
     const tab = this.tabs.get(id);
     if (!tab || tab.waiting) return;
-    tab.waiting = { id: due.id, kind: due.link.kind, program: due.program, asker: due.asker, link: due.link, since: this.now(), auto: false };
+    tab.waiting = { id: due.id, kind: due.link.kind, program: due.program, asker: due.asker, link: due.link, since: this.now(), auto: true };
+  }
+
+  /** Whether the tab is on screen now. */
+  onScreen(id: Id): boolean {
+    return Boolean(this.tabs.get(id)?.onScreen);
   }
 
   /** The card changed under the pointer (its *Always* box came): its buttons are dead again for a moment. */

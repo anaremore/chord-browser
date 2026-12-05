@@ -76,7 +76,8 @@ let saved: AppLinksAlways;
 let scope: string | null;
 let acting: boolean;
 let path: string | null;
-let name: string;
+let name: string | Error;
+let agent: boolean;
 const deps = {
   iconOf: vi.fn<AppLinksDeps['iconOf']>(),
   open: vi.fn<AppLinksDeps['open']>(),
@@ -105,16 +106,17 @@ beforeEach(() => {
   acting = false;
   path = ZOOM_PATH;
   name = 'Zoom';
+  agent = false;
   links = new AppLinks(
     {
       ...deps,
       own: 'Chord',
       home: '/home/a',
       platform: 'linux',
-      nameOf: ({ kind }) => (kind === 'zoommtg' ? name : ''),
+      nameOf: ({ kind }) => (kind !== 'zoommtg' ? '' : name instanceof Error ? Promise.reject(name) : name),
       pathOf: async () => path,
       nodeFor: () => T,
-      agentTab: () => false,
+      agentTab: () => agent,
       exists: () => true,
       privateScope: () => scope,
       saved: () => saved,
@@ -312,6 +314,66 @@ describe('used', () => {
     expect(links.promptFor(T)).toBeNull();
   });
 
+  it('which app it is can’t be told as it’s due: nothing, no card and nothing opened (B1)', async () => {
+    links.onScreen(new Set());
+    await asks();
+    name = new Error('xdg-mime');
+    links.onScreen(new Set([T]));
+    await settle();
+    expect(deps.open).not.toHaveBeenCalled();
+    expect(links.promptFor(T)).toBeNull();
+  });
+
+  it('another app took the kind of link while it waited: the card names that one (B1)', async () => {
+    links.onScreen(new Set());
+    await asks();
+    name = 'Other Meetings';
+    links.onScreen(new Set([T]));
+    await settle();
+    expect(deps.open).not.toHaveBeenCalled();
+    expect(links.promptFor(T)?.program).toBe('Other Meetings');
+  });
+
+  it('no app for it any more as it’s due: the card says none does (B1)', async () => {
+    links.onScreen(new Set());
+    await asks();
+    name = '';
+    links.onScreen(new Set([T]));
+    await settle();
+    expect(links.promptFor(T)?.program).toBeNull();
+  });
+
+  it('off screen again as it was looked up: never opened unseen, and due again once it’s back (S1)', async () => {
+    let found: (path: string | null) => void = () => undefined;
+    links.onScreen(new Set());
+    await asks();
+    const deps2 = (links as unknown as { deps: AppLinksDeps }).deps;
+    deps2.pathOf = () => new Promise((resolve) => (found = resolve));
+    links.onScreen(new Set([T]));
+    links.onScreen(new Set());
+    found(ZOOM_PATH);
+    await settle();
+    expect(deps.open).not.toHaveBeenCalled();
+    deps2.pathOf = async () => ZOOM_PATH;
+    links.onScreen(new Set([T]));
+    await settle();
+    expect(deps.open).toHaveBeenCalledOnce();
+  });
+
+  it('an agent’s tab: never, on its request or while it waited (F1)', async () => {
+    agent = true;
+    expect(await asks()).toBeNull();
+    expect(deps.open).not.toHaveBeenCalled();
+    agent = false;
+    click();
+    links.onScreen(new Set());
+    await asks();
+    agent = true;
+    links.onScreen(new Set([T]));
+    await settle();
+    expect(deps.open).not.toHaveBeenCalled();
+  });
+
   it('the page gone while it waited: nothing', async () => {
     links.onScreen(new Set());
     await asks();
@@ -319,6 +381,28 @@ describe('used', () => {
     links.onScreen(new Set([T]));
     await settle();
     expect(deps.open).not.toHaveBeenCalled();
+  });
+});
+
+describe('two cards at once (S4)', () => {
+  it('each keeps its own app’s icon and path', async () => {
+    const U = 'u' as NodeId;
+    const other = new Page();
+    links.attach(other as never, U);
+    (links as unknown as { deps: AppLinksDeps }).deps.nodeFor = (contents) => ((contents as unknown) === other ? U : T);
+    links.onScreen(new Set([T, U]));
+    const icons: Record<string, string> = { zoommtg: 'data:image/png;base64,Wg==' };
+    deps.iconOf.mockImplementation(async ({ kind }) => icons[kind] ?? null);
+    await asks();
+    other.go('zoommtg:y');
+    links.requested(other as never, 'zoommtg:y');
+    await settle();
+    path = '/elsewhere/zoom.desktop';
+    links.promptFor(U);
+    await settle();
+    expect(links.promptFor(T)?.always).toBe('Always open Zoom from a.example');
+    expect((links as unknown as { cardApps: Map<number, { path: string | null }> }).cardApps.get(links.promptFor(T)!.id)?.path).toBe(ZOOM_PATH);
+    expect((links as unknown as { cardApps: Map<number, { path: string | null }> }).cardApps.get(links.promptFor(U)!.id)?.path).toBe('/elsewhere/zoom.desktop');
   });
 });
 

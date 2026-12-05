@@ -40,6 +40,7 @@ import {
   type ScryptParams,
   type SavedEffects,
   type SidebarNode,
+  isWholeAlways,
   type AppLinksAlways,
   type SitePermissions,
   type WindowModel,
@@ -418,7 +419,9 @@ export class ChordDatabase {
     );
     const appLinksAlways: AppLinksAlways = {};
     for (const r of this.sql('SELECT origin, kind, program, path, updated_at FROM app_link_always WHERE profile_id = ?').all(DEFAULT_PROFILE) as Row[]) {
-      (appLinksAlways[str(r['origin'])] ??= {})[str(r['kind'])] = { program: str(r['program']), path: str(r['path']), at: num(r['updated_at']) };
+      const always = { program: str(r['program']), path: str(r['path']), at: num(r['updated_at']) };
+      // Only what's whole: a row that isn't counts for nothing, nor makes a new profile look saved.
+      if (isWholeAlways(str(r['origin']), str(r['kind']), always)) (appLinksAlways[str(r['origin'])] ??= {})[str(r['kind'])] = always;
     }
     const siteZoom: Record<string, number> = {};
     for (const r of this.sql('SELECT host, factor FROM site_zoom WHERE profile_id = ?').all(DEFAULT_PROFILE) as Row[]) siteZoom[str(r['host'])] = num(r['factor']);

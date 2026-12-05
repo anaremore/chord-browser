@@ -3,6 +3,7 @@
  * redirect it names the page before it, and a limited frame by its address. It comes from the navigation events right before
  * the request (measured, evidence.md), which have the frame that started it and every redirect on the way.
  */
+import { isThisComputer } from '@chord/core';
 
 /** A navigation that ended at such a link. Origins as the browser process has them (`WebFrameMain.origin`). */
 export interface Navigation {
@@ -34,7 +35,7 @@ export function websiteOf(address: string | null): string | null {
 
 function isSecure(origin: string): boolean {
   const { protocol, hostname } = new URL(origin);
-  return protocol === 'https:' || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '127.0.0.1' || hostname === '[::1]';
+  return protocol === 'https:' || isThisComputer(hostname);
 }
 
 /** Whose the link is, or null for one that's refused: not the page's own, or nobody's that can be named. */
