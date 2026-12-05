@@ -1580,6 +1580,8 @@ export class AppWindow extends WindowKeyboard {
     this.change(() => {
       this.closeFloating();
       this.floating = floating;
+      const page = pageOf(floating.view);
+      if (page) this.floatingPages.set(floating, page);
       this.watchPage(floating.view);
       this.placeCards();
       this.placementChanged();
@@ -1596,12 +1598,15 @@ export class AppWindow extends WindowKeyboard {
     });
   }
 
+  /** Each floating view's page as it came, for after it's gone. */
+  private readonly floatingPages = new WeakMap<FloatingView, WebContents>();
+
   closeFloating(): void {
     const floating = this.floating;
     if (!floating) return;
     this.change(() => {
-      this.popupGoes(floating);
       this.floating = null;
+      // Its close() takes it off the window: releaseFloating, which hands the keyboard on (popupGoes).
       floating.close();
       this.placementChanged();
     });
@@ -1612,9 +1617,10 @@ export class AppWindow extends WindowKeyboard {
    * meanwhile, and its card has the keyboard next (#750), as one the popup covered would have it back.
    */
   private popupGoes(floating: FloatingView): void {
-    const popup = pageOf(floating.view);
+    // Its page as it came, though it's gone first (a view loses it on macOS): it's still your choice until you make another.
+    const popup = this.floatingPages.get(floating);
     const yours = this.chosen[0];
-    if (!popup || !yours || (yours !== popup && yours !== pageOf(this.cardOver?.(popup)))) return;
+    if (!popup || !yours || (yours !== popup && (popup.isDestroyed() || yours !== pageOf(this.cardOver?.(popup))))) return;
     const card = pageOf(this.cardOnPage());
     if (card) this.sendKeys(card);
   }

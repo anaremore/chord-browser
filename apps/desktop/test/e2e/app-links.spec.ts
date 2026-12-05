@@ -541,7 +541,8 @@ test('no app for a link; a card that goes with its page and waits for its tab; a
     await expect(card).toHaveCount(0);
 
     // Typed for a new tab: asked over this one, and no tab is left with it.
-    const tabs = () => app.windows().length;
+    // Electron's own pages: Playwright's list (app.windows()) can take in one it had missed meanwhile (measured on Windows CI).
+    const tabs = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((c) => !c.isDestroyed()).length);
     /** Each of Chord's pages: its address, and the view that shows it, in which window, whether visible (for a failure). */
     const pages = () =>
       app.evaluate(({ BaseWindow, webContents }) => {
@@ -555,11 +556,12 @@ test('no app for a link; a card that goes with its page and waits for its tab; a
           .join('\n');
       });
     const pagesBefore = await pages();
-    const had = tabs();
+    const had = await tabs();
     await open(`${OPENS}:typed`);
     await expect(card).toContainText('You entered this address.');
     expect((await ids()).active).toBe(first);
-    if (tabs() !== had) expect(tabs(), `Chord's pages before:\n${pagesBefore}\nand now:\n${await pages()}`).toBe(had);
+    const now = await tabs();
+    if (now !== had) expect(now, `Chord's pages before:\n${pagesBefore}\nand now:\n${await pages()}`).toBe(had);
     await card.page().waitForTimeout(MEANT_MS);
     await card.getByRole('button', { name: `Open ${program.name}` }).click();
     await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:typed`]);

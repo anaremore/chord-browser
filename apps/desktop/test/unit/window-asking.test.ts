@@ -578,6 +578,20 @@ describe('where the keyboard is as things come and go over a card', () => {
     expect(keys.now).toBe(card.view.page);
   });
 
+  it('opened from the sidebar, a popup whose page is gone before it closes, as the page asks: its card has the keyboard next', () => {
+    const s = world();
+    s.own.shell.page.focus();
+    const popup = popupIn(s);
+    s.w.popupShown(true);
+    vi.advanceTimersByTime(400);
+    const card = s.ask(s.tab);
+    vi.advanceTimersByTime(400);
+    popup.view.page.destroy();
+    popup.floating.close();
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(card.view.page);
+  });
+
   it('a popup you’d left goes as the page asks: the keyboard stays where you went', () => {
     const s = world();
     s.tab.page.focus();

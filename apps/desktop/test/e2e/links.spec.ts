@@ -140,6 +140,23 @@ async function clickLink(app: ElectronApplication, url: string, selector: string
   );
 }
 
+/** Each of Chord's windows: its title, its kind by its views' pages, and how many main and mini windows there are (for a failure). */
+async function chordWindows(app: ElectronApplication): Promise<string> {
+  const all = await app.evaluate(({ BaseWindow }) =>
+    BaseWindow.getAllWindows().map((w) => ({
+      id: w.id,
+      title: w.getTitle(),
+      visible: w.isVisible(),
+      focused: w.isFocused(),
+      urls: (w.contentView.children as Electron.WebContentsView[]).map((v) => (v.webContents && !v.webContents.isDestroyed() ? v.webContents.getURL() : '(gone)')),
+    })),
+  );
+  const kind = (urls: string[]) => (urls.some(isShell) ? 'main' : urls.some(isMini) ? 'mini' : 'other');
+  const lines = all.map((w) => `${w.id} "${w.title}" ${kind(w.urls)}${w.visible ? '' : ', hidden'}${w.focused ? ', focused' : ''}: ${w.urls.join(', ')}`);
+  const count = (k: string) => all.filter((w) => kind(w.urls) === k).length;
+  return `${lines.join('\n')}\n${count('main')} main, ${count('mini')} mini`;
+}
+
 const tabWith = (state: State, url: string) => nodeList(state).find((n) => n.kind === 'tab' && n.url === url);
 
 test('a link from another app opens in a mini window, and Open in moves it into a chord with its history', async () => {
@@ -177,8 +194,16 @@ test('a link from another app opens in a mini window, and Open in moves it into 
     await expect
       .poll(() => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().some((w) => w.getTitle() === 'C')))
       .toBe(true);
-    await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((w) => w.getTitle() === 'C')?.close());
-    await expect.poll(() => contentsId(app, `${site.origin}/c`)).toBeNull();
+    // If Chord's process ends here (seen on Windows CI only), say how, and what windows it had (#805).
+    const ended = new Promise<string>((done) => app.process().once('exit', (code, signal) => done(`ended: exit code ${code}, signal ${signal}`)));
+    const windowsBefore = await chordWindows(app);
+    try {
+      await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((w) => w.getTitle() === 'C')?.close());
+      await expect.poll(() => contentsId(app, `${site.origin}/c`)).toBeNull();
+    } catch (error) {
+      const how = await Promise.race([ended, new Promise<string>((done) => setTimeout(() => done('still running after 5 s'), 5_000))]);
+      throw new Error(`${(error as Error).message}\nChord's process: ${how}\nIts windows just before closing C:\n${windowsBefore}`, { cause: error });
+    }
     expect(tabWith((await snapshot(shell)).state, `${site.origin}/c`)).toBeUndefined();
 
     // Settings → General: links from other apps can open as tabs instead.
