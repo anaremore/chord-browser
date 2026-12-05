@@ -20,6 +20,7 @@ import {
   type State,
   type WindowId,
 } from '@chord/core';
+import { agreedNow, agreedTo, heldUpdate, NONE, requiredAccess, type ExtensionAccess } from '@chord/core/extension-access';
 import type { ExtensionAction, ExtensionInfo, ExtensionsBarState, InstallResult, Rect, Toast } from '@chord/ipc';
 import { BaseWindow, BrowserWindow, Menu, nativeImage, type ContextMenuParams, type MenuItemConstructorOptions, type Session, type WebContents } from 'electron';
 import { existsSync, readFileSync } from 'node:fs';
@@ -28,14 +29,19 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { send } from '../ipc';
 import { onlyOwnLoads } from '../own-loads';
 import type { AppWindow } from '../window';
+import { AddCards } from './adding';
 import { extensionIdFrom } from './crx';
+import { HeldUpdates, type UpdateOutcome } from './held';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { openableFrom } from './links';
+import { packageName } from './package-name';
 import { ExtensionPopup } from './popup';
+import { ExtensionQueue } from './queue';
 import { writeRulesOnly } from './rules-only';
 import { putsScriptsInPages, ScriptsReady } from './scripts-ready';
 import { unpackInWorker } from './unpack';
-import { isNewerVersion, type WebStore } from './webstore';
+import { isNewerVersion, type UpdateInfo, type WebStore } from './webstore';
+import { live, pageOf } from '../view-page';
 
 /**
  * One extension's update (download, unpack, load, the install step) fails if
@@ -44,9 +50,12 @@ import { isNewerVersion, type WebStore } from './webstore';
  * up at five minutes on their own.
  */
 const UPDATE_DEADLINE_MS = 15 * 60_000;
+const TOO_LONG = 'It took too long, and was given up on.';
 /** Chrome checks for extension updates about every five hours. */
 const UPDATE_INTERVAL_MS = 5 * 60 * 60 * 1000;
 const FIRST_UPDATE_CHECK_MS = 60 * 1000;
+/** An extension that loads itself again is out for a moment. Past this, it isn't coming back by itself (its folder went, say). */
+const RELOAD_MS = 3_000;
 /** A stuck extension's note isn't said twice in this time. A press takes longer than it to come to nothing. */
 const SAID_AGAIN_MS = 5_000;
 /** The toolbar's icons are 16 px; they're rendered at 2× for sharp HiDPI. */
@@ -56,7 +65,14 @@ const NEW_TAB_URL = 'about:blank';
 export interface ExtensionsDeps {
   state(): State;
   dispatch(command: Command): void;
+  /** Do this once these commands may be done in this window: a Peek you've used there may ask first (#144), and it rejects if you stay. */
+  onceMayDo<T>(commands: readonly Command[], work: () => T, w: AppWindow): Promise<T>;
   profileSession(profileId: string): Session;
+  /** An extension's popup's page is made, and a window of its own: what they ask is Chord's card over them (#750). */
+  popupMade(contents: WebContents): void;
+  ownWindowMade(window: BrowserWindow): void;
+  /** Whether the card over this page has the keyboard. */
+  cardHasKeys(contents: WebContents): boolean;
   /** What a page's first load waits for in its session (its proxy, its chord's ad-blocking rules; tabs.ts' whenProxied). */
   proxyReady?(session: Session): Promise<void> | null;
   /**
@@ -84,6 +100,10 @@ export interface ExtensionsDeps {
   windows(): Iterable<AppWindow>;
   windowById(windowId: WindowId): AppWindow | undefined;
   lastWindow(): AppWindow | undefined;
+  /** Chord quits: no window opens any more (quit.ts). */
+  quitting?(): boolean;
+  /** An extension's own window was made: Chord's reserved keys reach it, to close it and such (#840). */
+  wireOwnWindow?(contents: WebContents): void;
   /** The Chord window a tab belongs to (showing it, or showing its chord). */
   windowOfNode(nodeId: NodeId): WindowId | undefined;
   nodeFor(contents: WebContents): NodeId | undefined;
@@ -96,8 +116,15 @@ export interface ExtensionsDeps {
    */
   agentPage?(contents: WebContents): boolean;
   ensureTab(nodeId: NodeId): WebContents | undefined;
-  toast(windowId: WindowId, message: string, action?: Toast['action']): void;
+  /** False when nobody can see it now. With an `id`, it takes the place of the last with that one. */
+  toast(windowId: WindowId, message: string, action?: Toast['action'], id?: string): boolean;
+  /** The windows' cards may have changed (a held update's). */
+  cardsChanged(): void;
+  /** This window in front, if you're in Chord. `keyboard`: and that in its cards. */
+  showCard(windowId: WindowId, keyboard: boolean): void;
   openSettings(section: string): void;
+  /** What's been dispatched so far is on the disk: false if it can't be written now. */
+  saved(): Promise<boolean>;
   /** The installed list changed in a way state doesn't show (loaded or not): Settings refreshes. */
   changed(): void;
 }
@@ -116,6 +143,13 @@ interface ManifestShape {
 }
 
 const hasRulesets = (m: ManifestShape | undefined): boolean => m?.manifest_version === 3 && (m.declarative_net_request?.rule_resources?.length ?? 0) > 0;
+
+/** Why the store has nothing to give, in a sentence: there's none, or it failed at answering. */
+const storeSaid = (status: string | undefined): string =>
+  status === 'ok' || status === 'noupdate' || status?.includes('unknown') ? 'The Chrome Web Store doesn’t have it.' : `The Chrome Web Store said “${status ?? 'nothing'}”.`;
+
+/** Whether the store's answer is a version newer than the one that's installed. */
+const newerThan = (e: InstalledExtension, info: UpdateInfo | undefined): info is UpdateInfo & { version: string } => info?.status === 'ok' && Boolean(info.version) && isNewerVersion(info.version!, e.version);
 
 /** What the version before an update had on, of the rulesets it had (but for those still owed: off, and nobody's choice). */
 interface Before {
@@ -148,7 +182,7 @@ const folderHasRulesets = (dir: string): boolean => {
 function manifestIcon(dir: string, manifest: ManifestShape, px: number): string | null {
   const icons = Object.entries(manifest.icons ?? {})
     .map(([s, path]) => [Number(s), path] as const)
-    .filter(([s]) => Number.isFinite(s))
+    .filter((icon): icon is [number, string] => Number.isFinite(icon[0]) && typeof icon[1] === 'string')
     .sort((a, b) => a[0] - b[0]);
   const pick = icons.find(([s]) => s >= px) ?? icons.at(-1);
   if (!pick) return null;
@@ -196,28 +230,69 @@ export class Extensions {
   private readonly barSent = new Map<WindowId, string>();
   private readonly iconCache = new Map<string, string | null>();
   private readonly installing = new Map<string, Promise<InstallResult>>();
+  /** Those of them you said no to. */
+  private readonly declined = new Set<string>();
   /**
    * Updates in flight (by extensionKey). Reconcile leaves these alone, and an
    * install of the same extension (removed, then added again) waits for it:
    * both would unpack into the same version's folder.
    */
-  private readonly updating = new Map<string, Promise<boolean>>();
+  private readonly updating = new Map<string, Promise<UpdateOutcome>>();
   /** The update check running now: a second caller (the timer, Settings) gets the same one. */
   private updateCheck: Promise<number> | null = null;
-  private readonly popupWindows = new Set<BrowserWindow>();
-  /** Extensions loading again after Undo, and ones that wouldn't load (by extensionKey). */
+  private readonly popupWindows = new Map<BrowserWindow, { profileId: string; url: string }>();
+  /** Every load, unload and folder write of one extension, in turn (by extensionKey). */
+  private readonly turns = new ExtensionQueue(
+    () => this.deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS,
+    (key) => this.settle(key),
+  );
+  /** Extensions waiting to load again after Undo, and ones that wouldn't load (by extensionKey). */
   private readonly loading = new Set<string>();
   private readonly unloadable = new Set<string>();
+  /** Extensions that went out by themselves, to come in again (by extensionKey): not loaded beside that, for RELOAD_MS. */
+  private readonly comingBack = new Map<string, ReturnType<typeof setTimeout>>();
   /** Launch's removal of folders nothing uses; installs wait for it. */
   private cleanup: Promise<void> = Promise.resolve();
   private updateTimer: ReturnType<typeof setTimeout> | undefined;
   private syncQueued = false;
+
+  /** Updates that ask for more than you agreed to (#591). */
+  readonly held: HeldUpdates;
+  /** Ones you're adding, until you've said yes (#591). */
+  readonly adding: AddCards;
 
   /** When each session's extensions have their content scripts: what its pages wait for (#714). */
   private readonly scripts: ScriptsReady;
 
   constructor(private readonly deps: ExtensionsDeps) {
     this.scripts = new ScriptsReady(deps.scriptsLimitMs);
+    this.held = new HeldUpdates({
+      installed: () => Object.values(deps.state().extensions),
+      record: (extension) => deps.dispatch({ t: 'extension.record', extension }),
+      has: (e) => this.requires(e),
+      icon: (e) => this.infoIcon(e),
+      windowFor: (profileId) => this.windowOfProfile(profileId),
+      isNormal: (windowId) => deps.windowById(windowId)?.isPrivate === false,
+      hasFocus: (windowId) => deps.windowById(windowId)?.window.isFocused() ?? false,
+      toast: (windowId, id, message, action) => deps.toast(windowId, message, action, id),
+      cardsChanged: () => deps.cardsChanged(),
+      // You asked for it, so the keyboard is its to answer with.
+      show: (windowId) => deps.showCard(windowId, true),
+      update: (e, allowed) => this.updateHeld(e, allowed),
+    });
+    this.adding = new AddCards({
+      windowFor: (profileId) => this.windowOfProfile(profileId),
+      isNormal: (windowId) => deps.windowById(windowId)?.isPrivate === false,
+      hasChord: (profileId) => this.hasChord(profileId),
+      chordOf: (profileId) => {
+        const chords = Object.values(deps.state().chords).filter((c) => c.profileId === profileId);
+        return chords.length === 1 ? chords[0]!.name : null;
+      },
+      cardsChanged: () => deps.cardsChanged(),
+      // It comes a while after your click, so what you're typing goes on.
+      show: (windowId) => deps.showCard(windowId, false),
+      openStore: (windowId, id) => deps.dispatch({ t: 'tab.open', windowId, url: `https://chromewebstore.google.com/detail/${id}` }),
+    });
   }
 
   /** What a session's pages wait for, for its extensions' content scripts to be in them; null once they are, or with none. */
@@ -279,12 +354,19 @@ export class Extensions {
         const w = (named && !named.isPrivate ? named : undefined) || this.deps.lastWindow();
         if (!w) throw new Error('No window to open a tab in');
         const nodeId = uuidv7();
-        const before = this.deps.state();
-        this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: url ?? NEW_TAB_URL, background: !active, id: nodeId });
-        const contents = openedTab(before, this.deps.state(), w.id, nodeId) ? this.deps.ensureTab(nodeId) : undefined;
-        if (!contents) throw new Error('The tab could not be opened');
-        if (contents.session !== this.host(profileId, false)?.session) throw new Error('The tab opened in another profile');
-        return [contents, w.window];
+        const command: Command = { t: 'tab.open', windowId: w.id, url: url ?? NEW_TAB_URL, background: !active, id: nodeId };
+        return this.deps.onceMayDo(
+          [command],
+          () => {
+            const before = this.deps.state();
+            this.deps.dispatch(command);
+            const contents = openedTab(before, this.deps.state(), w.id, nodeId) ? this.deps.ensureTab(nodeId) : undefined;
+            if (!contents) throw new Error('The tab could not be opened');
+            if (contents.session !== this.host(profileId, false)?.session) throw new Error('The tab opened in another profile');
+            return [contents, w.window];
+          },
+          w,
+        );
       },
       selectTab: (contents, base) => {
         const nodeId = this.deps.nodeFor(contents);
@@ -313,12 +395,20 @@ export class Extensions {
       },
       createWindow: async (details) => {
         const urls = (Array.isArray(details.url) ? details.url : details.url ? [details.url] : []).filter((u) => /^(https?|chrome-extension):/i.test(u));
+        if (this.deps.quitting?.()) throw new Error('Chord is quitting');
         if (details.type === 'popup' || details.type === 'panel') return this.openPopupWindow(profileId, urls[0] ?? NEW_TAB_URL, details);
         // Chord opens new windows only from its own UI for now: the pages go to tabs in the last window.
         const w = this.deps.lastWindow();
         if (!w) throw new Error('No window');
-        for (const url of urls) this.deps.dispatch({ t: 'tab.open', windowId: w.id, url });
-        return w.window;
+        const opens = urls.map((url): Command => ({ t: 'tab.open', windowId: w.id, url }));
+        return this.deps.onceMayDo(
+          opens,
+          () => {
+            for (const command of opens) this.deps.dispatch(command);
+            return w.window;
+          },
+          w,
+        );
       },
       closeWindow: (base) => {
         if (base instanceof BrowserWindow && this.popupWindows.has(base)) base.close();
@@ -332,7 +422,7 @@ export class Extensions {
         this.pendingAnchor = null;
         const anchor = pending && pending.extensionId === extensionId && pending.windowId === w.id ? pending.anchor : null;
         this.popups.get(w.id)?.close();
-        const popup = new ExtensionPopup(w, {
+        const popup: ExtensionPopup = new ExtensionPopup(w, {
           extensionId,
           session: tab.session,
           url,
@@ -342,13 +432,26 @@ export class Extensions {
             const host = this.host(profileId, false);
             if (!host) return false;
             return host.freeIfStuck(extensionId, came, async () => {
-              // Pages that load meanwhile wait for its scripts, as when a session's are all loaded again (restartIn).
-              let there: () => void = () => undefined;
-              this.holdForScripts(host, new Promise((resolve) => (there = resolve)));
+              const key = extensionKey(profileId, extensionId);
+              const loadedSince = host.loadOver(extensionId);
               try {
-                return await this.loadAgain(host, extensionKey(profileId, extensionId), 'after it was stuck');
+                // In its turn: an install, an update or a load of it under way goes first, and this one looks at what's there then.
+                return await this.turns.run(key, async () => {
+                  // Chord is quitting by now: nothing's touched.
+                  if (host.quitting) return false;
+                  // Loaded again meanwhile (an update, say): that load is in a new process already.
+                  if (loadedSince()) return Boolean(host.get(extensionId));
+                  // Pages that load meanwhile wait for its scripts, as when a session's are all loaded again (restartIn). From its own
+                  // turn only: the wait for one before it would use up the hold, and pages would then load as it's taken out.
+                  let there: () => void = () => undefined;
+                  this.holdForScripts(host, new Promise((resolve) => (there = resolve)));
+                  try {
+                    return await this.loadAgain(host, key, 'after it was stuck', false);
+                  } finally {
+                    there();
+                  }
+                });
               } finally {
-                there();
                 this.sync();
                 this.deps.changed();
               }
@@ -364,6 +467,8 @@ export class Extensions {
             this.deps.toast(w.id, `${this.deps.state().extensions[key]?.name ?? 'The extension'} isn’t answering. Quit Chord and open it again to use it.`);
           },
           openTab: (link) => this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: link }),
+          made: (contents) => this.deps.popupMade(contents),
+          cardHasKeys: () => this.deps.cardHasKeys(popup.view.webContents),
           onClosed: (reason) => {
             if (this.popups.get(w.id) === popup) this.popups.delete(w.id);
             if (reason === 'blur') this.lastBlurClose = { windowId: w.id, extensionId, at: Date.now() };
@@ -372,7 +477,13 @@ export class Extensions {
         this.popups.set(w.id, popup);
       },
       actionsChanged: () => this.sync(),
+      outside: (id, what) => this.loadedItself(profileId, id, what),
     };
+  }
+
+  /** Whether this is a window an extension made for a page of its own. */
+  isOwnWindow(window: unknown): boolean {
+    return this.popupWindows.has(window as BrowserWindow);
   }
 
   /** `windows.create({type: 'popup'})`: a password manager's pop-out, say. A small window on the profile's session. */
@@ -385,7 +496,12 @@ export class Extensions {
       webPreferences: { session: this.deps.profileSession(profileId), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
     });
     onlyOwnLoads(win.webContents, { on: () => !win.webContents.isDevToolsOpened() });
-    this.popupWindows.add(win);
+    this.popupWindows.set(win, { profileId, url });
+    // Before what listens for your input there: a key that Chord takes isn't input.
+    this.deps.wireOwnWindow?.(win.webContents);
+    this.deps.ownWindowMade(win);
+    // As Chrome does: there, with the keyboard left where it was. One nobody sees could wait for an answer for ever.
+    if (details.focused === false) win.showInactive();
     win.on('closed', () => this.popupWindows.delete(win));
     win.webContents.setWindowOpenHandler(({ url: link }) => {
       const w = this.deps.lastWindow();
@@ -408,6 +524,25 @@ export class Extensions {
     };
     load();
     return win;
+  }
+
+  /**
+   * An extension is taken out: the windows that show its pages go with it, as in Chrome, and ask nothing (#843). There's
+   * nothing left to save to. One that's on a website by now is that site's, and stays.
+   */
+  private closeWindowsOf(profileId: string, id: string): void {
+    for (const [win, opened] of this.popupWindows) {
+      // (A window or a page may be gone already, or have crashed: what's left of the removal goes on.)
+      const contents = win.isDestroyed() ? null : win.webContents;
+      // (Its first page may still wait for its session.)
+      if (live(contents) && opened.profileId === profileId && (contents.getURL() || opened.url).startsWith(`chrome-extension://${id}/`)) contents.close();
+    }
+  }
+
+  /** The popup whose page this is, and the window it's in. */
+  popupOf(contents: WebContents | undefined): { popup: ExtensionPopup; windowId: WindowId } | null {
+    for (const [windowId, popup] of this.popups) if (contents && pageOf(popup.view) === contents) return { popup, windowId };
+    return null;
   }
 
   /* ---------- Tabs and menus (called by Browser) ---------- */
@@ -463,6 +598,8 @@ export class Extensions {
   forget(windowId: WindowId): void {
     this.barSent.delete(windowId);
     this.popups.get(windowId)?.close();
+    this.held.windowClosed(windowId);
+    this.adding.windowClosed(windowId);
   }
 
   barState(w: AppWindow): ExtensionsBarState {
@@ -557,7 +694,50 @@ export class Extensions {
     }
   }
 
+  private hasChord(profileId: string): boolean {
+    return Object.values(this.deps.state().chords).some((c) => c.profileId === profileId);
+  }
+
+  /** A normal window that shows a chord of this profile, the last used first; else the last used one. */
+  private windowOfProfile(profileId: string): WindowId | undefined {
+    const { windows, chords } = this.deps.state();
+    const last = this.deps.lastWindow();
+    const shows = (w: AppWindow) => chords[windows[w.id]?.activeChordId ?? '']?.profileId === profileId;
+    return (last && shows(last) ? last : ([...this.deps.windows()].find(shows) ?? last))?.id;
+  }
+
   /* ---------- Installed list (Settings) ---------- */
+
+  /** What each installed version requires, read once. Added again, one can be in the same folder. */
+  private readonly required = new Map<string, ExtensionAccess>();
+  private requires(e: InstalledExtension): ExtensionAccess {
+    const key = `${e.path}@${e.updatedAt}`;
+    let access = this.required.get(key);
+    if (!access) {
+      try {
+        access = requiredAccess(readManifest(e.path));
+      } catch {
+        return NONE; // Its folder can't be read now.
+      }
+      this.required.set(key, access);
+    }
+    return access;
+  }
+
+  /** Its icon in Settings and on a card, read once for each version. */
+  private infoIcon(e: InstalledExtension, manifest?: ManifestShape): string | null {
+    const key = `info/${e.profileId}/${e.id}/${e.version}`;
+    if (!this.iconCache.has(key)) {
+      let icon: string | null = null;
+      try {
+        icon = manifestIcon(e.path, manifest ?? readManifest(e.path), ACTION_ICON_PX);
+      } catch {
+        // Its folder is gone.
+      }
+      this.iconCache.set(key, icon);
+    }
+    return this.iconCache.get(key) ?? null;
+  }
 
   infos(): ExtensionInfo[] {
     return Object.values(this.deps.state().extensions)
@@ -570,8 +750,6 @@ export class Extensions {
         } catch {
           // A missing folder lists as not loaded.
         }
-        const key = `info/${e.profileId}/${e.id}/${e.version}`;
-        if (!this.iconCache.has(key)) this.iconCache.set(key, existsSync(e.path) ? manifestIcon(e.path, manifest, ACTION_ICON_PX) : null);
         return {
           id: e.id,
           profileId: e.profileId,
@@ -579,10 +757,11 @@ export class Extensions {
           version: e.version,
           source: e.source,
           description: typeof manifest.description === 'string' && !manifest.description.startsWith('__MSG_') ? manifest.description : '',
-          icon: this.iconCache.get(key) ?? null,
+          icon: this.infoIcon(e, manifest),
           hasOptions: Boolean(manifest.options_ui?.page ?? manifest.options_page),
           // Out for a moment as it updates: that isn't one that didn't load.
           loaded: Boolean(loaded) || this.updating.has(extensionKey(e.profileId, e.id)),
+          held: e.access?.held ? { since: e.access.held.since, already: this.held.already(e) } : null,
         };
       });
   }
@@ -601,27 +780,35 @@ export class Extensions {
       // Before anything's awaited: the pages the caller opens again next wait too (#721 r1, Opus's B2).
       let loadedAgain: () => void = () => undefined;
       this.holdForScripts(host, new Promise((resolve) => (loadedAgain = resolve)));
-      const keys = Object.values(this.deps.state().extensions).flatMap((e) => (e.profileId === profileId ? [extensionKey(e.profileId, e.id)] : []));
-      for (const key of keys) {
-        // Not tried again by itself (reconcile skips it) if it doesn't load, as any extension that won't.
-        await this.loadAgain(host, key, 'after its session’s proxy failed or its route changed');
-      }
+      // Any with a turn under way too, installed or not: being added, or removed and to be put back, it can be loading by the old route
+      // now. Each turn looks at what there is.
+      const keys = [...new Set([...Object.keys(this.deps.state().extensions), ...this.turns.keys()])].filter((key) => key.slice(0, key.lastIndexOf(':')) === profileId);
+      // All at once, each in its own turn: the one that's being updated runs on the old route until then, and no other waits for it.
+      await Promise.all(
+        keys.map((key) => this.turns.run(key, () => this.loadAgain(host, key, 'after its session’s proxy failed or its route changed'))),
+      );
       loadedAgain();
     }
     this.sync();
     this.deps.changed();
   }
 
-  /** Taken out and loaded again as it is, unless it's being installed, updated or loaded anyway. Whether it's there by this. */
-  private async loadAgain(host: ExtensionHost, key: string, why: string): Promise<boolean> {
-    // Read fresh each time: an install, an update or a removal may have come since (Opus's round 3 on #331).
+  /**
+   * A turn that takes an extension out and loads it again, so nothing of it runs from before. Whether it's there by this.
+   * `forRoute`: for its session's proxy or route, which one that's out by itself now takes once it's back.
+   */
+  private async loadAgain(host: ExtensionHost, key: string, why: string, forRoute = true): Promise<boolean> {
+    // As it is when its turn comes: an install, an update or a removal may have come since (Opus's round 3 on #331).
     const e = this.deps.state().extensions[key];
-    // One being installed, updated or loaded loads its own version itself, from where that put it.
-    if (!e || !host.get(e.id) || this.installing.has(key) || this.updating.has(key) || this.loading.has(key)) return false;
-    this.loading.add(key);
+    if (!e) return false;
+    // Loading itself again now: that began before, and doesn't wait for the route. It's this one's turn once it's in (loadedItself).
+    if (!host.get(e.id)) {
+      if (forRoute) host.againOnceBack(e.id);
+      return false;
+    }
     host.unload(e.id);
     try {
-      await host.load(e.path);
+      await host.load(e.path, e.id);
       // Removed while it loaded again: it doesn't stay loaded.
       const now = this.deps.state().extensions[key];
       if (!now) {
@@ -632,11 +819,10 @@ export class Extensions {
       void this.finishInstall(now);
       return true;
     } catch (error) {
+      // Not tried again by itself (reconcile skips it), as any extension that won't load.
       this.unloadable.add(key);
       console.error(`Extension ${e.name} (${e.id}) didn't load again ${why}:`, error);
       return false;
-    } finally {
-      this.loading.delete(key);
     }
   }
 
@@ -652,6 +838,7 @@ export class Extensions {
     // Launch loads everything itself, once: a store change meanwhile (the split moving a record) never has reconcile()
     // load from a folder that's about to change, or a second time (Neon's B1 on #334).
     this.starting = true;
+    this.writeDownAgreed();
     try {
       await this.startLoading(devFolders);
     } finally {
@@ -661,11 +848,41 @@ export class Extensions {
     const restarts = [...this.restartAfterStart];
     this.restartAfterStart.clear();
     for (const ses of restarts) await this.restartIn(ses);
+    // Removed, or Undo, as launch loaded it: looked at now.
+    for (const key of this.settleAfterStart.splice(0)) this.settle(key);
     for (const host of this.hosts.values()) if (!this.scriptsPending(host.session)) this.holdForScripts(host);
     for (const e of Object.values(this.deps.state().extensions)) void this.finishInstall(e);
     this.deps.changed();
     this.updateTimer = setTimeout(() => void this.scheduledUpdateCheck().finally(() => this.scheduleUpdates()), FIRST_UPDATE_CHECK_MS);
     this.updateTimer.unref?.();
+  }
+
+  /**
+   * An extension from before #591 (the migration says which) is agreed to with what it has the first time Chord starts with this:
+   * written down then, by what the names mean that day. And an update that was held, and went in all the same with an older Chord,
+   * is held no more.
+   */
+  private writeDownAgreed(): void {
+    for (const e of Object.values(this.deps.state().extensions)) {
+      if (e.source !== 'store') continue;
+      const held = e.access?.held;
+      if (e.access?.before) {
+        let manifest;
+        try {
+          manifest = readManifest(e.path);
+        } catch {
+          continue; // Its folder can't be read now: the next start. An update until then waits for you, with all it asks for.
+        }
+        this.deps.dispatch({ t: 'extension.record', extension: { ...e, access: agreedTo(requiredAccess(manifest)) } });
+      } else if (held && !isNewerVersion(held.version, e.version)) this.dropHeld(e, 'noupdate');
+    }
+  }
+
+  /** The store has nothing newer for it by now (what it said), so nothing waits for you. An error says nothing of that. */
+  private dropHeld(e: InstalledExtension, status: string | undefined): void {
+    if (status !== 'ok' && status !== 'noupdate') return;
+    const now = this.deps.state().extensions[extensionKey(e.profileId, e.id)];
+    if (now?.access?.held) this.deps.dispatch({ t: 'extension.record', extension: { ...now, access: agreedNow(now.access, now.access.agreed) } });
   }
 
   /** Launch's part that nothing else may load during: the split, the cleanup's start, and every extension's load. */
@@ -682,7 +899,13 @@ export class Extensions {
           return;
         }
         try {
-          await this.host(e.profileId, true)!.load(e.path);
+          const key = extensionKey(e.profileId, e.id);
+          await this.turns.run(key, async () => {
+            const host = this.host(e.profileId, true)!;
+            await host.load(e.path, e.id);
+            // Removed as it loaded.
+            if (!this.deps.state().extensions[key]) host.unload(e.id);
+          });
         } catch (error) {
           console.error(`Extension ${e.name} (${e.id}) didn't load:`, error);
         }
@@ -701,6 +924,8 @@ export class Extensions {
   private starting = false;
   /** Sessions whose proxy began failing during launch: restartIn runs for each once launch has loaded everything. */
   private readonly restartAfterStart = new Set<Session>();
+  /** Extensions (by extensionKey) whose turns were over during launch: settled once launch has loaded everything. */
+  private readonly settleAfterStart: string[] = [];
 
   private scheduleUpdates(): void {
     clearTimeout(this.updateTimer);
@@ -720,6 +945,7 @@ export class Extensions {
 
   stop(): void {
     clearTimeout(this.updateTimer);
+    for (const key of [...this.comingBack.keys()]) this.dontWaitFor(key);
     for (const popup of this.popups.values()) popup.close();
   }
 
@@ -762,19 +988,25 @@ export class Extensions {
     const existing = this.deps.state().extensions[key];
     if (existing) return Promise.resolve({ ok: true, name: existing.name });
     const running = this.installing.get(key);
-    if (running) return running;
+    // You said no to that one, and its files are still going: asked for anew once they're gone.
+    if (running && this.declined.has(key)) return running.then(() => this.install(profileId, input, windowId));
+    if (running) {
+      this.adding.again(profileId, id);
+      return running;
+    }
     const updating = this.updating.get(key);
-    const task = (updating ? within(updating.catch(() => false), this.deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS) : Promise.resolve())
-      .then(() => this.installFromStore(profileId, id))
-      .then((record): InstallResult => ({ ok: true, name: record.name }))
+    const task = (updating ? within(updating.catch(() => null), this.deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS) : Promise.resolve())
+      .then(() => this.installFromStore(profileId, id, windowId))
+      .then((record): InstallResult => (record ? { ok: true, name: record.name } : { ok: false, error: '', canceled: true }))
       .catch((error: unknown): InstallResult => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
       .then((result) => {
         this.installing.delete(key);
+        this.declined.delete(key);
         // Removed while it was being added, then Undo: reconcile left it to this, which is over (#686).
         this.reconcile();
         this.sync();
         this.deps.changed();
-        if (windowId) this.deps.toast(windowId, result.ok ? `Added ${result.name}` : `Couldn’t add the extension: ${result.error}`);
+        if (windowId && (result.ok || !result.canceled)) this.deps.toast(windowId, result.ok ? `Added ${result.name}` : `Couldn’t add the extension: ${result.error}`);
         return result;
       });
     this.installing.set(key, task);
@@ -782,30 +1014,57 @@ export class Extensions {
     return task;
   }
 
-  private async installFromStore(profileId: string, id: string): Promise<InstalledExtension> {
+  /** Null if you didn't want it, once you saw what it asks for. */
+  private async installFromStore(profileId: string, id: string, windowId?: WindowId): Promise<InstalledExtension | null> {
     const [info] = await this.deps.webStore.check([{ id }]);
     if (!info || info.status !== 'ok' || !info.version || !info.codebase) {
-      throw new Error(info?.status === 'noupdate' || info?.status?.includes('unknown') ? 'The Chrome Web Store doesn’t have it.' : `The Chrome Web Store said “${info?.status ?? 'nothing'}”.`);
+      throw new Error(storeSaid(info?.status));
     }
     const path = await this.unpackFromStore(profileId, id, info.version, await this.deps.webStore.download(info), info.sha256);
-    const host = this.host(profileId, true)!;
-    let ext: Electron.Extension;
-    let rulesets: InstalledExtension['rulesets'];
+    return this.addUnpacked(profileId, id, info.version, path, windowId);
+  }
+
+  /** You're asked, with nothing of it loaded yet. Then it's in, agreed to with what the card showed. */
+  private async addUnpacked(profileId: string, id: string, version: string, path: string, windowId?: WindowId): Promise<InstalledExtension | null> {
+    const key = extensionKey(profileId, id);
+    const manifest = readManifest(path);
+    const asks = requiredAccess(manifest);
+    let add = false;
     try {
-      rulesets = await this.presetRulesets(host, id, info.version, path, null);
-      ext = await host.load(path);
-    } catch (error) {
-      await this.removeFolder(path);
-      throw error;
+      add = await this.adding.ask({ profileId, id, name: packageName(path, manifest), icon: manifestIcon(path, manifest, ACTION_ICON_PX), asks }, windowId);
+    } finally {
+      if (!add) {
+        this.declined.add(key);
+        await this.removeFolder(path);
+      }
     }
-    if (ext.id !== id) {
-      host.unload(ext.id);
-      await this.removeFolder(path);
-      throw new Error('The package’s ID doesn’t match.');
-    }
-    const now = Date.now();
-    const record: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, ...(rulesets ? { rulesets } : {}), pinned: true, installedAt: now, updatedAt: now };
-    this.deps.dispatch({ t: 'extension.record', extension: record });
+    if (!add) return null;
+    const record = await this.turns.run(key, async () => {
+      const host = this.host(profileId, true)!;
+      // Undo, as its card waited for you, and that one is as new, or has been updated since: it stays as it is.
+      const back = this.deps.state().extensions[key];
+      if (back && !isNewerVersion(version, back.version)) {
+        await this.removeFolder(path);
+        return back;
+      }
+      // An older one that's back makes way.
+      if (host.get(id)) host.unload(id);
+      let ext: Electron.Extension;
+      let rulesets: InstalledExtension['rulesets'];
+      try {
+        // The card can wait for long, and another program on this computer can change files.
+        if (JSON.stringify(readManifest(path)) !== JSON.stringify(manifest)) throw new Error('Its files changed while Chord was asking you. Try again.');
+        rulesets = await this.presetRulesets(host, id, version, path, null);
+        ext = await host.load(path, id);
+      } catch (error) {
+        await this.removeFolder(path);
+        throw error;
+      }
+      const now = Date.now();
+      const added: InstalledExtension = { id, profileId, name: ext.name, version: ext.version, source: 'store', path, notifiedVersion: null, ...(rulesets ? { rulesets } : {}), access: agreedTo(asks), pinned: true, installedAt: now, updatedAt: now };
+      this.deps.dispatch({ t: 'extension.record', extension: added });
+      return added;
+    });
     // Added once it's loaded and its rulesets are on: onInstalled, which some extensions never listen for, goes on (#556).
     await this.finishInstall(record, { untilRulesets: true });
     return record;
@@ -835,6 +1094,7 @@ export class Extensions {
       await this.removeFolder(path);
       throw error;
     } finally {
+      // From here on it's on the disk, and so taken (extensionFolder).
       this.unpacking.delete(path);
     }
     return path;
@@ -1056,34 +1316,28 @@ export class Extensions {
   private async runUpdateCheck(): Promise<number> {
     const store = Object.values(this.deps.state().extensions).filter((e) => e.source === 'store');
     if (store.length === 0) return 0;
-    let infos;
+    let says;
     try {
-      infos = await this.deps.webStore.check(store.map((e) => ({ id: e.id, version: e.version })));
+      says = await this.storeSays(store);
     } catch (error) {
       console.error('Extension update check failed:', error);
       return 0;
     }
     let updated = 0;
     for (const e of store) {
-      const info = infos.find((i) => i.id === e.id);
-      if (!info || info.status !== 'ok' || !info.version || !isNewerVersion(info.version, e.version)) continue;
+      const info = says.get(`${e.id}@${e.version}`);
+      if (!newerThan(e, info)) {
+        this.dropHeld(e, info?.status);
+        continue;
+      }
       const key = extensionKey(e.profileId, e.id);
+      // It waits for you (by now: your yes to another may have got this one meanwhile): not downloaded again. Another version is, since it
+      // can ask for something else, or for nothing.
+      if (this.deps.state().extensions[key]?.access?.held?.version === info.version) continue;
       // Removed (or changed) since the check began, being installed again, or an earlier update of it still running: skip it.
-      if (!this.stillCurrent(e) || this.installing.has(key) || this.updating.has(key)) continue;
-      const version = info.version;
-      const task = this.deps.webStore.download(info).then((crx) => this.updateFromStore(e, version, crx, info.sha256));
-      // Tracked until it really settles, even past its deadline, so nothing else unpacks into its folder meanwhile.
-      this.updating.set(key, task);
-      const over = () => {
-        this.updating.delete(key);
-        // Removed while it was being updated, then Undo: reconcile left it to this, which is over.
-        this.reconcile();
-      };
-      void task.then(over, over);
+      if (!this.stillCurrent(e) || this.updating.has(key)) continue;
       try {
-        const done = await within(task, this.deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS);
-        if (done === undefined) throw new Error('It took too long, and was given up on.');
-        if (done) updated++;
+        if ((await this.getUpdate(e, info, null)) === 'in') updated++;
       } catch (error) {
         console.error(`Updating ${e.name} failed:`, error);
       }
@@ -1092,7 +1346,78 @@ export class Extensions {
       this.sync();
       this.deps.changed();
     }
+    this.held.tell();
     return updated;
+  }
+
+  /**
+   * What the store says of each, by `id@version`. One extension can be in two profiles at two versions, and an answer names the extension alone:
+   * so no request asks of one twice, and each answer is for the version it was asked with.
+   */
+  private async storeSays(store: readonly InstalledExtension[]): Promise<Map<string, UpdateInfo>> {
+    const requests: Map<string, string>[] = [];
+    for (const { id, version } of store) {
+      if (requests.some((asks) => asks.get(id) === version)) continue;
+      const free = requests.find((asks) => !asks.has(id));
+      if (free) free.set(id, version);
+      else requests.push(new Map([[id, version]]));
+    }
+    const says = new Map<string, UpdateInfo>();
+    for (const asks of requests) for (const info of await this.deps.webStore.check([...asks].map(([id, version]) => ({ id, version })))) says.set(`${info.id}@${asks.get(info.id)}`, info);
+    return says;
+  }
+
+  /** Download an update and put it in, if it asks for nothing beyond what was agreed to and `allowed`. */
+  private async getUpdate(e: InstalledExtension, info: UpdateInfo & { version: string }, allowed: ExtensionAccess | null): Promise<UpdateOutcome> {
+    const key = extensionKey(e.profileId, e.id);
+    const task = this.deps.webStore.download(info).then((crx) => this.updateFromStore(e, info.version, crx, info.sha256, allowed));
+    // Tracked until it really settles, even past its deadline, so nothing else unpacks into its folder meanwhile.
+    this.updating.set(key, task);
+    const over = () => {
+      this.updating.delete(key);
+      // Removed while it was being updated, then Undo: reconcile left it to this, which is over.
+      this.reconcile();
+    };
+    void task.then(over, over);
+    const done = await within(task, this.deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS);
+    if (done === undefined) throw new Error(TOO_LONG);
+    return done;
+  }
+
+  /**
+   * You said yes to a held update, and to `allowed`: what its card showed. The store's newest, which can be another by now. The yes is for the
+   * version you had then: once any other is in, by a check that was getting it, it's over, whatever that one asked for.
+   */
+  private async updateHeld(e: InstalledExtension, allowed: ExtensionAccess): Promise<UpdateOutcome> {
+    const key = extensionKey(e.profileId, e.id);
+    let info: UpdateInfo | undefined;
+    let problem: unknown;
+    // A check may be getting another version of it, or begin to as the store is asked: what that leaves is what there is.
+    do {
+      const other = this.updating.get(key);
+      if (other && (await within(other.catch(() => null), this.deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS)) === undefined) throw new Error(TOO_LONG);
+      // Another is in, or it's gone: the store has nothing to say to that.
+      if (!this.stillCurrent(e)) break;
+      problem = undefined;
+      [info] = await this.deps.webStore.check([{ id: e.id, version: e.version }]).catch((error: unknown) => {
+        problem = error;
+        return [];
+      });
+    } while (this.updating.has(key));
+    const now = this.deps.state().extensions[key];
+    if (!now) return 'gone';
+    if (!this.stillCurrent(e)) return 'in';
+    if (problem) throw problem;
+    if (!newerThan(now, info)) {
+      this.dropHeld(now, info?.status);
+      throw new Error(storeSaid(info?.status));
+    }
+    const came = await this.getUpdate(now, info, allowed);
+    if (came === 'in') {
+      this.sync();
+      this.deps.changed();
+    }
+    return came;
   }
 
   /** Is `e` still the installed record, as it was when its update began? Removing it, or a newer version, changes that. */
@@ -1101,33 +1426,47 @@ export class Extensions {
     return now !== undefined && now.version === e.version && now.path === e.path;
   }
 
-  /** Update one extension. False when it was removed partway, so there was nothing to update. */
-  private async updateFromStore(e: InstalledExtension, version: string, crx: Buffer, sha256: string | null): Promise<boolean> {
+  /** Update one extension. */
+  private async updateFromStore(e: InstalledExtension, version: string, crx: Buffer, sha256: string | null, allowed: ExtensionAccess | null = null): Promise<UpdateOutcome> {
     const path = await this.unpackFromStore(e.profileId, e.id, version, crx, sha256);
-    if (!this.stillCurrent(e)) {
-      await this.removeFolder(path);
-      return false;
-    }
+    const came = await this.turns.run(extensionKey(e.profileId, e.id), () => this.putUpdateIn(e, version, path, allowed));
+    if (typeof came === 'string') return came;
+    await this.finishInstall(came);
+    return 'in';
+  }
+
+  /** An update's turn, its new version unpacked at `path`: the old one out, the new one in, and its record. Or why it isn't: `gone` is removed partway, `held` waits for you (it asks for more), and `later` waits for the next check. */
+  private async putUpdateIn(e: InstalledExtension, version: string, path: string, allowed: ExtensionAccess | null = null): Promise<InstalledExtension | Exclude<UpdateOutcome, 'in'>> {
     const host = this.host(e.profileId, true)!;
     // The session's proxy first (#468), then the old version out: it isn't off for the whole wait (#471 r1, Fable's N2).
     const waiting = host.ready();
     if (waiting) await waiting;
     if (!this.stillCurrent(e)) {
       await this.removeFolder(path);
-      return false;
+      return 'gone';
+    }
+    // Before anything's touched, and with no wait since: what it asks for, against what you've agreed to as it is now (#591).
+    const asks = requiredAccess(readManifest(path));
+    const asked = this.deps.state().extensions[extensionKey(e.profileId, e.id)]!;
+    const access = asked.access ?? agreedTo(NONE);
+    const held = heldUpdate(access, version, asks, allowed, Date.now());
+    if (held) {
+      this.deps.dispatch({ t: 'extension.record', extension: { ...asked, access: { ...access, held } } });
+      await this.removeFolder(path);
+      return 'held';
     }
     // Removed during the download, then Undo: not loaded, and what it has on can only be asked of it loaded (#690 r3, S2). If
     // it won't load, it's updated all the same.
     let loadedHere = false;
     if (!host.get(e.id) && folderHasRulesets(e.path)) {
-      loadedHere = await host.load(e.path).then(
+      loadedHere = await host.load(e.path, e.id).then(
         () => true,
         () => false,
       );
       if (!this.stillCurrent(e)) {
         host.unload(e.id);
         await this.removeFolder(path);
-        return false;
+        return 'gone';
       }
     }
     const old = host.get(e.id)?.manifest as ManifestShape | undefined;
@@ -1143,7 +1482,7 @@ export class Extensions {
         on = await host.enabledRulesets(e.id);
         if (!this.stillCurrent(e)) {
           await this.removeFolder(path);
-          return false;
+          return 'gone';
         }
       } while (JSON.stringify(recorded()) !== JSON.stringify(was));
       if (!on && (was?.unasked ?? 0) < UNASKED_MAX) {
@@ -1153,7 +1492,7 @@ export class Extensions {
         // Loaded here, so its install step is this load's, as after any Undo (#571).
         const now = this.deps.state().extensions[extensionKey(e.profileId, e.id)];
         if (loadedHere && now) void this.finishInstall(now);
-        return false;
+        return 'later';
       }
       const own = was?.version === e.version ? was : undefined;
       // Still to be put back from an update cut short: that's what it had, not what's on now. None on, in one whose rulesets
@@ -1171,16 +1510,18 @@ export class Extensions {
       // Removed meanwhile: its worker never starts.
       if (!this.stillCurrent(e)) {
         await this.removeFolder(path);
-        return false;
+        return 'gone';
       }
-      await host.load(path);
+      await host.load(path, e.id);
     } catch (error) {
       // Back to the version that worked, with exactly what it had on (`restore`).
       await this.removeFolder(path);
       if (this.stillCurrent(e)) {
-        await host.load(e.path).catch(() => undefined);
+        await host.load(e.path, e.id).catch(() => undefined);
         const back = this.deps.state().extensions[extensionKey(e.profileId, e.id)];
         if (back) void this.finishInstall(back);
+        // Removed as it came back.
+        else host.unload(e.id);
       }
       throw error;
     }
@@ -1188,17 +1529,17 @@ export class Extensions {
       // Removed while the new version loaded: it doesn't stay loaded.
       host.unload(e.id);
       await this.removeFolder(path);
-      return false;
+      return 'gone';
     }
     // From the record as it is now, not as the update began: its button may have been pinned or unpinned meanwhile, or the old
     // version heard that it was installed.
     const current = this.deps.state().extensions[extensionKey(e.profileId, e.id)]!;
-    const record: InstalledExtension = { ...current, version, path, rulesets, updatedAt: Date.now() };
+    const record: InstalledExtension = { ...current, version, path, rulesets, access: agreedNow(current.access, asks), updatedAt: Date.now() };
     this.deps.dispatch({ t: 'extension.record', extension: record });
-    // The old version's folder, unless another extension uses it too (a twin's, #319).
-    if (!samePath(e.path, path) && this.usedBy(e.path, extensionKey(e.profileId, e.id)) === null) await this.removeFolder(e.path);
-    await this.finishInstall(record);
-    return true;
+    // The old version's folder, unless another extension uses it too (a twin's, #319), and only once the new record is on the disk: Chord
+    // killed before that starts with the old one. If it can't be written now, the folder goes as Chord starts, as any that nothing uses.
+    if (!samePath(e.path, path) && (await this.deps.saved()) && this.usedBy(e.path, extensionKey(e.profileId, e.id)) === null) await this.removeFolder(e.path);
+    return record;
   }
 
   /**
@@ -1214,7 +1555,9 @@ export class Extensions {
         this.popups.delete(w);
       }
     }
+    this.closeWindowsOf(profileId, id);
     this.host(profileId, false)?.unload(id);
+    this.dontWaitFor(extensionKey(profileId, id));
     this.deps.dispatch({ t: 'extension.forget', profileId, id });
     if (record && windowId) this.deps.toast(windowId, `Removed ${record.name}`, { label: 'Undo', command: { t: 'extension.restore', profileId, id } });
     this.sync();
@@ -1230,29 +1573,99 @@ export class Extensions {
     if (this.starting) return;
     for (const e of Object.values(this.deps.state().extensions)) {
       const key = extensionKey(e.profileId, e.id);
-      if (this.unloadable.has(key) || this.loading.has(key) || this.installing.has(key) || this.updating.has(key)) continue;
-      const host = this.host(e.profileId, true)!;
-      if (host.get(e.id)) continue;
+      if (this.unloadable.has(key) || this.comingBack.has(key) || this.loading.has(key) || this.updating.has(key)) continue;
+      if (this.host(e.profileId, true)!.get(e.id)) continue;
       this.loading.add(key);
-      void host
-        .load(e.path)
-        // Removed while it waited for its session's proxy (#468; Undo, then Remove): it doesn't stay loaded (#471 r1).
-        .then(() => {
-          const now = this.deps.state().extensions[key];
-          if (!now) host.unload(e.id);
-          // Removed before its install step was done, then Undo: this load does its own (#571).
-          else void this.finishInstall(now);
-        })
-        .catch((error: unknown) => {
-          this.unloadable.add(key);
-          console.error(`Extension ${e.name} (${e.id}) didn't load:`, error);
-        })
-        .finally(() => {
-          this.loading.delete(key);
-          this.sync();
-          this.deps.changed();
-        });
+      void this.turns.run(key, () => this.loadInstalled(key)).finally(() => {
+        this.loading.delete(key);
+        this.sync();
+        this.deps.changed();
+      });
     }
+  }
+
+  /** A turn that loads what's installed, if it's still to be loaded by then. Never fails: one that won't load isn't tried again. */
+  private async loadInstalled(key: string): Promise<void> {
+    const e = this.deps.state().extensions[key];
+    if (!e) return;
+    const host = this.host(e.profileId, true)!;
+    if (host.get(e.id) && (host.loadedFrom(e.id) ?? e.path) === e.path) return;
+    try {
+      // Another version than the one installed: it loaded itself again from the folder before.
+      if (host.get(e.id)) host.unload(e.id);
+      await host.load(e.path, e.id);
+      // Removed while it waited for its session's proxy (#468; Undo, then Remove): it doesn't stay loaded (#471 r1).
+      const now = this.deps.state().extensions[key];
+      if (!now) return host.unload(e.id);
+      // Removed before its install step was done, then Undo: this load does its own (#571).
+      void this.finishInstall(now);
+    } catch (error) {
+      this.unloadable.add(key);
+      console.error(`Extension ${e.name} (${e.id}) didn't load:`, error);
+    }
+  }
+
+  /**
+   * An extension's turns are all over, or it came in or stayed out by itself: what's loaded is what's installed, or it's made so.
+   * Only a Remove during a turn, or the extension loading itself again, can have made it otherwise. Any turn still under way is
+   * settled after in its turn.
+   */
+  private settle(key: string): void {
+    if (this.starting) return void this.settleAfterStart.push(key);
+    const e = this.deps.state().extensions[key];
+    const profileId = e?.profileId ?? key.slice(0, key.lastIndexOf(':'));
+    const id = e?.id ?? key.slice(key.lastIndexOf(':') + 1);
+    const host = this.host(profileId, false);
+    if (!host) return;
+    if (!e) {
+      if (host.get(id)) host.unload(id);
+      return;
+    }
+    const from = host.loadedFrom(id);
+    if (from !== null && from !== e.path && !this.unloadable.has(key))
+      void this.turns.run(key, () => this.loadInstalled(key)).finally(() => {
+        this.sync();
+        this.deps.changed();
+      });
+    else this.reconcile();
+  }
+
+  /** It went out, or came in, by itself (`chrome.runtime.reload()`). */
+  private loadedItself(profileId: string, id: string, what: 'loaded' | 'unloaded'): void {
+    const key = extensionKey(profileId, id);
+    if (what === 'unloaded') {
+      // It's on its way in again. If it isn't (its folder went with an update), it's loaded from where it is now.
+      this.dontWaitFor(key);
+      const look = setTimeout(() => {
+        this.comingBack.delete(key);
+        this.settle(key);
+      }, RELOAD_MS);
+      look.unref?.();
+      this.comingBack.set(key, look);
+      return;
+    }
+    this.dontWaitFor(key);
+    const e = this.deps.state().extensions[key];
+    const host = this.host(profileId, false);
+    // It went before its session's proxy failed or its route changed: loaded again as the others were.
+    if (e && host?.isAgain(id)) {
+      void this.turns.run(key, () => this.loadAgain(host, key, 'after its session’s proxy failed or its route changed')).finally(() => {
+        this.sync();
+        this.deps.changed();
+      });
+      return;
+    }
+    // An install step its going cut short is this load's to do (#571).
+    if (e) void this.finishInstall(e);
+    this.settle(key);
+    this.sync();
+    this.deps.changed();
+  }
+
+  /** It's in again, it's been removed, or it went once more: what it was to come back from is over. */
+  private dontWaitFor(key: string): void {
+    clearTimeout(this.comingBack.get(key));
+    this.comingBack.delete(key);
   }
 
   /** The installed extension whose folder `path` is (compared without case, #319), other than `except`'s; null if none. */

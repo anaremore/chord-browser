@@ -98,6 +98,8 @@ export interface PermissionDeps {
   nodeFor(contents: WebContents): NodeId | undefined;
   /** Something about the prompts changed: refresh every window's popover. */
   onChange(): void;
+  /** The page was asked whether it may be left, which counted as a click of yours there, and you haven't been there since (#144): no fullscreen by it. */
+  noFullscreen?(contents: WebContents): boolean;
   /** An outside agent's tab (S18): it never asks, and never gets what you allowed a site. */
   agentTab?(nodeId: NodeId): boolean;
   /** A page asked to open another program: refused already (app-links/broker.ts asks the person). */
@@ -150,6 +152,7 @@ export class PermissionBroker {
         if (contents) this.deps?.programAsked?.(contents, String((details as { externalURL?: string }).externalURL ?? ''));
         return;
       }
+      if (permission === 'fullscreen' && contents && this.deps?.noFullscreen?.(contents)) return callback(false);
       if (HARMLESS.has(permission)) return callback(true);
       if (this.isAgent(contents)) return callback(false);
       if (ASKED_ELSEWHERE.has(permission)) return grantThroughPicker(contents, callback, details as Asker);
@@ -169,6 +172,7 @@ export class PermissionBroker {
     ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
       if (CLIPBOARD.has(permission) && contents && userTabCatching(contents)) return false;
       if (NOT_WHILE_ACTING.has(permission) && contents && userTabCatching(contents)) return false;
+      if (permission === 'fullscreen' && contents && this.deps?.noFullscreen?.(contents)) return false;
       if (HARMLESS.has(permission)) return true;
       // No page (a service worker's check) can't be tied to a tab, agent's or not: it gets the site's saved answer, as before.
       if (contents && this.isAgent(contents)) return false;

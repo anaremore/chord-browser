@@ -27,7 +27,10 @@ export declare class ExtensionStore extends EventEmitter {
     getCurrentWindow(): Electron.BaseWindow | null | undefined;
     addWindow(window: Electron.BaseWindow): void;
     createWindow(event: ExtensionEvent, details: chrome.windows.CreateData): Promise<Electron.BaseWindow>;
+    /** Chord (#849): asks the app to close it, which its page may stop. It's forgotten once it has closed (`forgetWindow`). */
     removeWindow(window: Electron.BaseWindow): Promise<void>;
+    /** Chord (#849, #858): it has closed. `windowId`: its own, which it can't say any more. */
+    forgetWindow(window: Electron.BaseWindow, windowId: number): void;
     getTabById(tabId: number): Electron.WebContents | undefined;
     addTab(tab: Electron.WebContents, window: Electron.BaseWindow): void;
     removeTab(tab: Electron.WebContents): void;

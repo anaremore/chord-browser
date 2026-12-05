@@ -67,6 +67,14 @@ function host({ worker = true, running = false, starts = async (): Promise<unkno
     ended: new Map(),
     loads: new Map([['one', 1]]),
     workers: new Map(worker ? [['one', new Promise(() => undefined)]] : []),
+    // #879's: Chord's own loads, and what came in by itself.
+    loadsUnderWay: 0,
+    cameMeanwhile: [],
+    mine: new Set(),
+    outByItself: new Set(),
+    again: new Set(),
+    asked: new Map(),
+    standIns: new Set(),
   });
   const loadAgain = vi.fn(async () => true);
   return { h, startWorkerForScope, loadAgain, look: (came = () => false) => h.freeIfStuck('one', came, loadAgain) };
@@ -111,7 +119,7 @@ describe('a stuck extension', () => {
     expect(t.loadAgain).toHaveBeenCalledOnce();
   });
 
-  it('not loaded again (an update under way, removed, or it wouldn’t): its page isn’t asked for', async () => {
+  it('not loaded again (its turn didn’t come in 30 s, removed, or it wouldn’t): its page isn’t asked for', async () => {
     const t = host({ starts: () => Promise.reject(new Error('Failed to start service worker.')) });
     t.loadAgain.mockResolvedValue(false);
     const was = t.look();

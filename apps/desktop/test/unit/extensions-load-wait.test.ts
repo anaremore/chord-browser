@@ -4,7 +4,10 @@
  * extension isn't off for the whole wait.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { ExtensionQueue } from '../../src/main/extensions/queue';
 
+/** What a version asks for is read from its folder: nothing, here. */
+vi.mock('node:fs', async (original) => ({ ...(await original<object>()), readFileSync: () => '{}' }));
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: {}, WebContentsView: class {} }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
@@ -29,6 +32,7 @@ describe('around an extension’s load (#471 r1)', () => {
     const host = {
       session: {},
       get: (id: string) => (loaded.has(id) ? {} : undefined),
+      loadedFrom: () => null,
       unload: vi.fn((id: string) => void loaded.delete(id)),
       load: vi.fn(async () => {
         await gate.promise;
@@ -43,7 +47,9 @@ describe('around an extension’s load (#471 r1)', () => {
       installing: new Set(),
       updating: new Set(),
       loading: new Set(),
+      comingBack: new Map(),
       unloadable: new Set(),
+      turns: new ExtensionQueue(() => 60_000, () => undefined),
       starting: false,
       sync: vi.fn(),
       host: () => host,
@@ -68,12 +74,14 @@ describe('around an extension’s load (#471 r1)', () => {
     };
     const e = { profileId: 'p1', id: 'ext', name: 'Ext', version: '1.0', path: '/x/ext/1_0' };
     const self = Object.assign(Object.create(Extensions.prototype) as object, {
-      deps: { state: () => ({ extensions: { 'p1:ext': e } }), dispatch: vi.fn(), changed: vi.fn() },
+      deps: { state: () => ({ extensions: { 'p1:ext': e } }), dispatch: vi.fn(), changed: vi.fn(), saved: async () => true },
       host: () => host,
       unpackFromStore: vi.fn(async () => '/x/ext/2_0'),
       removeFolder: vi.fn(async () => {}),
       usedBy: () => null,
       rulesetsTried: new Set(),
+      unpacking: new Set(),
+      turns: new ExtensionQueue(() => 60_000, () => undefined),
       finishInstall: vi.fn(async () => {}),
     }) as unknown as { updateFromStore(e: object, v: string, crx: Buffer, sha: string | null): Promise<boolean> };
     const updating = self.updateFromStore(e, '2.0', Buffer.from(''), null);
@@ -82,6 +90,6 @@ describe('around an extension’s load (#471 r1)', () => {
     gate.resolve();
     await updating;
     expect(host.unload).toHaveBeenCalledWith('ext');
-    expect(host.load).toHaveBeenCalledWith('/x/ext/2_0');
+    expect(host.load).toHaveBeenCalledWith('/x/ext/2_0', 'ext');
   });
 });
