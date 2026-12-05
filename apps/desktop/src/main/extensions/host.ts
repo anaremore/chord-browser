@@ -6,9 +6,10 @@
  * has to replace this file.
  */
 import { ElectronChromeExtensions } from '@chord/chrome-extensions';
-import { app, type BaseWindow, type ContextMenuParams, type MenuItem, type Session, type WebContents } from 'electron';
+import { app, webContents, type BaseWindow, type ContextMenuParams, type MenuItem, type Session, type WebContents, type WebFrameMain } from 'electron';
 import { ExtensionPages } from '../extension-page';
 import { proxies } from '../proxy';
+import { endIfStuck, waited, whileRunning } from './stuck';
 
 /** What a tab looks like to `chrome.tabs`, beyond what the library reads from the page itself. */
 interface TabFacts {
@@ -119,6 +120,27 @@ export async function deliver(send: () => Promise<boolean>, deadline = Date.now(
     await backoff(attempt, deadline);
   }
 }
+
+/** Every frame that's there, of every page. */
+const frames = (): WebFrameMain[] =>
+  webContents.getAllWebContents().flatMap((c) => {
+    try {
+      return c.mainFrame.framesInSubtree.filter((f) => !f.detached && !f.isDestroyed());
+    } catch {
+      // A page that's going.
+      return [];
+    }
+  });
+
+/** How long one got going has for its first page, for its worker, and to be loaded again: a healthy one took 8 s on a busy computer. */
+const FIRST_PAGE_MS = 15_000;
+/**
+ * How long its process has to be heard to end, once told, by the clock: it was 5 ms in the container, and a starved computer can take
+ * seconds. By the clock and not by Chord's running time, as it's been told already: a starved computer must not make it give up early.
+ */
+const GONE_MS = 60_000;
+const WORKER_MS = 15_000;
+const LOAD_AGAIN_MS = 30_000;
 
 /** How often one ruleset is tried in one page: a changed file is refused once, for its old checksum, then taken. */
 const INDEX_TRIES = 3;
@@ -248,7 +270,9 @@ export class ExtensionHost {
     const id = ext.id;
     this.loads.set(id, (this.loads.get(id) ?? 0) + 1);
     if ((ext.manifest as { background?: { service_worker?: string } } | undefined)?.background?.service_worker) {
-      this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.session.extensions.getExtension(id)));
+      const load = this.loads.get(id);
+      // Nor once its process was ended for being stuck (freeIfStuck): that starts it itself, after a page of it is there.
+      this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.session.extensions.getExtension(id) || this.ended.get(id) === load));
     }
     return ext;
   }
@@ -276,6 +300,126 @@ export class ExtensionHost {
    */
   async workerRan(id: string): Promise<boolean> {
     return (await this.workers.get(id)) ?? false;
+  }
+
+  /** The extensions being looked at now: whether each was stuck, and who waits for a page of it. */
+  private readonly looking = new Map<string, { was: Promise<boolean>; came: (() => boolean)[]; load: number | undefined }>();
+  /** Those whose process was ended, and in which load: once each until Chord quits, so it can't go round in circles. */
+  private readonly ended = new Map<string, number | undefined>();
+
+  /**
+   * A page of the extension's was asked for, `came` once it's there: if it doesn't come because the extension is stuck, its
+   * process is ended (stuck.ts). True then: the page can be asked for again. It goes on if whoever asked has gone, so the next
+   * press finds it working, and a press meanwhile waits for the same look.
+   */
+  freeIfStuck(id: string, came: () => boolean, loadAgain: () => Promise<boolean>): Promise<boolean> {
+    const now = this.looking.get(id);
+    const load = this.loads.get(id);
+    // One at a load that's over says nothing of this one.
+    if (now && (now.load === load || this.ended.has(id))) {
+      now.came.push(came);
+      return now.was;
+    }
+    // Only one with a service worker can be stuck so. In an older extension Chromium puts its background scripts in the empty page
+    // this looks with, and they'd run twice.
+    if (this.ended.has(id) || !this.workers.has(id)) return Promise.resolve(false);
+    const asked = [came];
+    const look = {
+      load,
+      came: asked,
+      was: this.free(id, () => asked.some((c) => c()), loadAgain)
+        .catch((error: unknown) => {
+          console.warn(`Extension ${id}: whether it's stuck couldn't be told:`, error);
+          return false;
+        })
+        .finally(() => {
+          if (this.looking.get(id) === look) this.looking.delete(id);
+        }),
+    };
+    this.looking.set(id, look);
+    return look.was;
+  }
+
+  /** Whether its process was ended for being stuck. */
+  wasEnded(id: string): boolean {
+    return this.ended.has(id);
+  }
+
+  /**
+   * Whether ending this process could cost anyone anything, or the extension is well: a page of its is open anywhere (a message it
+   * shows, printing or a breakpoint would hold the others), its worker runs, it has a native host, or the process has something
+   * else in it. `processId` is null before it's known which.
+   */
+  private inUse(id: string, own: string, processId: number | null): boolean {
+    const workers = Object.values(this.session.serviceWorkers.getAllRunning());
+    return (
+      this.lib.hasNativeHost(id) ||
+      workers.some((w) => w.scope === own || w.renderProcessId === processId) ||
+      frames().some((f) => f.url.startsWith(own) || (f.processId === processId && f.url !== '' && f.url !== 'about:blank'))
+    );
+  }
+
+  private async free(id: string, came: () => boolean, loadAgain: () => Promise<boolean>): Promise<boolean> {
+    const loadOver = this.loadOver(id);
+    // Quitting too: its pages are closed then, and none is opened.
+    const over = () => this.pages.isClosed || loadOver();
+    const done = () => came() || over();
+    const own = `chrome-extension://${id}/`;
+    const was = await endIfStuck(
+      {
+        wait: (ms) => whileRunning(ms, done),
+        worked: (pid) => app.getAppMetrics().find((m) => m.pid === pid)?.cpu.cumulativeCPUUsage ?? null,
+        inUse: (processId) => this.inUse(id, own, processId),
+        empty: () => {
+          const { contents, answered, close } = this.pages.empty(id);
+          return {
+            answered,
+            close,
+            pid: () => contents.getOSProcessId(),
+            processId: () => contents.getProcessId(),
+            end: async () => {
+              // Said first: the load's own tries to start its worker end with it.
+              this.ended.set(id, this.loads.get(id));
+              // It counts as its one time whenever its end is heard, or if it never is: it's never told to end twice.
+              const gone = new Promise<boolean>((resolve) => contents.once('render-process-gone', () => resolve(true)));
+              contents.forcefullyCrashRenderer();
+              return Boolean(await within(gone, GONE_MS));
+            },
+          };
+        },
+      },
+      done,
+    );
+    if (!was) return false;
+    console.warn(`Extension ${id} was stuck: its process was ended, and has a new one`);
+    if (over()) return false;
+    // Its worker went with it. It starts again once a page of the extension's is there: a process started by the worker could be
+    // stuck the same way. One that was still being registered isn't there to start, and says so; that takes loading the extension
+    // again, into the process the page keeps. One that's only slow is waited for, and never loaded again for it.
+    const page = this.pages.empty(id, { withoutWorker: true });
+    try {
+      const here = await waited(page.answered.then(() => true, () => false), FIRST_PAGE_MS, over);
+      if (over()) return false;
+      // No process of its own to start it in: its page is asked for, and says how it is.
+      if (!here) return true;
+      const start = this.startWorkerOf(id).then(() => true, () => false);
+      const started = await waited(start, WORKER_MS, over);
+      if (over()) return false;
+      let now = loadOver;
+      // What waits for its worker (its install step) never waits longer than a load's own start would.
+      if (started !== false) this.workers.set(id, within(start, WORKER_WAIT_MS).then((ran) => ran ?? false));
+      // Not loaded again (an update is under way, or it's gone, or it wouldn't): there's nothing to ask a page of.
+      else if (!(await waited(loadAgain(), LOAD_AGAIN_MS, () => this.pages.isClosed))) return false;
+      else {
+        now = this.loadOver(id);
+        await waited(Promise.resolve(this.workers.get(id)), 3_000, () => this.pages.isClosed || now());
+      }
+      // Taken out meanwhile (an update, a removal): its page is that load's to ask for.
+      if (now() || !this.session.extensions.getExtension(id)) return false;
+    } finally {
+      page.close();
+    }
+    return !this.pages.isClosed;
   }
 
   /** What a load waits for: the session's proxy taken, or the session held (#468); null when nothing's being set. */
