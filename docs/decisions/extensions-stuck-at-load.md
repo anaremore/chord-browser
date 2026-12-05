@@ -5,7 +5,7 @@
 never comes, so you see the puzzle piece, and nothing it does in the background runs. This is #836's plan, step 4, at load,
 and it's what #413's missing icon is.
 
-*Round 3, after Fable's verify of 074ad263. This is the **smaller first step** the planner offered: only a timer after a load, and
+*Round 3, after Fable's verify of 074ad263; its spike and nits per Fable's round 3 (db086326), whose design passed. This is the **smaller first step** the planner offered: only a timer after a load, and
 #887's look from it, with #887's rules as they are (once until Chord quits, shared with the press; no queue; no new meaning for
 `wasEnded`). Fable's round-2 S1 and S2 asked what per-load counting and a queue would do to the press path; with neither, the press
 path is untouched. Per-load counting is left for later, if it's ever met.*
@@ -28,8 +28,8 @@ path's turn, and the spike below runs on that code.
 **From `came()`**, for each load that comes in (Chord's own, or the extension's own `runtime.reload()`):
 
 - **A timer of 6 s, `unref`'d,** keeping that load's `loadOver`. The load's own start loop tries at 0, 0.25, 0.75, 1.75, 3.75 and
-  5.75 s, so by 6 s a worker that registers late (#528) has had all its early tries.
-- **At 6 s:** if that load is over, or its worker has started, or the extension has a page open anywhere (`inUse`, host.ts), nothing.
+  5.75 s, so by 6 s a worker that registers late (#528) has had all its early tries. The loop's next try, at 7.75 s, can still start it while the look is going: the look's `came` sees it, and stops.
+- **At 6 s:** if that load is over, or its worker has started, or the extension has a page open anywhere (`inUse(id, own, null)`: its own pages and a running worker, before any page of the look is made), nothing.
   Otherwise **the same function the press uses**, with `came` as *its worker is running now*. #887's look then stops early, at its next
   step, if the worker starts meanwhile.
 - **Only an extension with a service worker,** as #887's. An older one's background scripts would run twice in the empty page.
@@ -49,8 +49,9 @@ So from a load to an icon, at best: 6 s, plus #887's 2 s and 4 s, plus the new p
 
 ## What's accepted, and why
 
-- **Once until quit:** an extension that gets stuck again at a later load (an update, Add) after its one end gets #887's note on a
-  press. That's what #887 does today. Per-load counting would change `wasEnded`'s meaning for the press path, which Fable's review
+- **Once until quit:** an extension that gets stuck again at a later load after its one end (an update, an Add, a route change's
+  reload, its own `runtime.reload()`, or the look's own reload) gets #887's note on a press. One with no popup gets nothing at all after
+  its one end. That's what #887 does today. Per-load counting would change `wasEnded`'s meaning for the press path, which Fable's review
   showed isn't small. It isn't done unless it's met.
 - **A debugger paused in the worker's start script** can't be seen: Electron has no way to tell that a worker is being debugged, and an
   outside DevTools client isn't visible. Someone debugging an extension's start at that moment may have its process ended, once. Not
@@ -68,22 +69,34 @@ So from a load to an icon, at best: 6 s, plus #887's 2 s and 4 s, plus the new p
 has to be measured again, before code**, as below. The bar: **no healthy extension's process is ended**, with enough real looks for
 that to say something.
 
-## The spike, before code (S3)
+## The spike, before code
 
-On the #879 code (main once it's in), in CI, one platform at a time: **macOS arm64, macOS x64 and Windows x64**, each at 2 and 8 times
-its processors' load, 12 launches each (half with a new profile, half with one kept and its tabs restored), with 30 large extensions
-loaded beside these:
+On #879's code (main once it's in), in CI, one platform at a time, each at 2 and 8 times its processors' load, 12 launches each (half
+with a new profile, half with one kept and its tabs restored), with **30 large extensions loaded beside these, each with a worker of its
+own** (so the looks can come several at once). Every look logs its three readings (the page's answer, the work in 3.5 s, `inUse`), the
+breaks and give-ups of its waits, and when the worker ran.
 
-| Fixture | What it is | Counted |
+| Fixture | What it is | Expected, written before the run |
 |---|---|---|
-| Plain | sets a badge | looked at only if slow |
+| Plain | sets a badge | looked at only if slow; never ended |
 | Big | a very large start script | the same |
-| **Blocked** | its start script waits 12 s on `Atomics.wait`: no work, no answer, for real | **looked at every time**: a healthy look that must end nothing |
-| **Never starts** | its worker throws as it starts | looked at every time |
+| **Blocked, short** | its start script waits 8 s (`Atomics.wait`, with a line before and after to show it really waited; if the worker can't, the process is suspended instead: `SIGSTOP` on macOS and Linux, `NtSuspendProcess` on Windows) | looked at every time; **never ended** |
+| **Blocked, long** | the same, 30 s | looked at every time. **Expected: ended.** It's idle and silent past the look, which is the honest rule: a worker not running about 12 s after its load, in a silent and idle process, is taken for stuck, once. Documented as the debugger case is |
+| **Slow, then draws** | busy 10 s, then #836's canvas draw | looked at, and never ended while it's busy. It may then get stuck as any drawer can |
+| **Never starts** | its worker throws as it starts | looked at every time; its process isn't idle-and-silent for long, so not ended |
 | **Stuck** | #836's draw after 300 ms | freed at launch: how often |
 
-The numbers asked for: the looks made, the full 4 s looks, the would-ends among the healthy ones (the bar is 0), and the stuck one's
-freed-at-launch rate. If *Blocked* is ever ended, the signs aren't enough at launch, and the plan changes before code.
+**Platforms:** macOS arm64, macOS x64 and Windows x64 for all of it, and Linux for the Stuck row, where #836 is likeliest.
+
+**The bars:**
+- **No healthy fixture is ended** (all but Blocked-long and Stuck).
+- **At least 40 full 4 s looks at healthy workers on each platform,** so that 0 says something.
+- **At the end of each launch, every healthy fixture's worker answers,** as in a control run with the timer off.
+- **Launch time** to the first window's page loaded, against the control: no more than 10% slower at the median.
+- **Stuck:** *stuck n of N, freed m of n*, with n of at least 10 on Linux. If stuck at launch is under 1 in 100 on every platform, the
+  step isn't worth its cost now, and it waits.
+
+If a bar isn't met, the plan changes before code.
 
 ## What the person sees
 
@@ -103,7 +116,8 @@ No new words.
 | T3 | Another extension's or a page's process is ended | `inUse`: nothing of anyone else's in that process | unit |
 | T4 | Ended while Chord quits, or after it's removed | `host.quitting`, `pages.isClosed`, the timer's `loadOver` | unit |
 | T5 | Its worker started twice | The load's start loop stops once `ended` is set (#887's round 2) | unit |
-| T6 | A page of the extension's shown | The look's pages are views of Chord's own, never in a window | unit |
+| T6 | A page of the extension's shown | The look's pages are views of Chord's own, never added to a window. Playwright still lists them in `app.windows()`, so a test that looks for an extension's pages leaves them out | unit |
+| T8 | The looks cost something at launch | Made only for a worker not started in 6 s; each is an empty page and a few timers. The spike reports looks per launch, pages open at once, and launch time against the timer off | spike |
 | T7 | A protecting extension's rules are off for a moment at launch (N2) | Only if it was stuck and has to be loaded again. Its static rules and manifest scripts work while it's stuck, so this does take them out for the reload, as any reload does. Pages wait for its scripts meanwhile | E2E: a stuck one with rules |
 
 ## Code
@@ -121,12 +135,15 @@ About 50 lines, and the tests.
   - one that has isn't, nor one whose load is over by then (and the next load gets its own 6 s);
   - `runtime.reload()`'s load counts;
   - no look without a service worker, nor with a page of its own open;
-  - the look stops when the worker starts;
+  - the look stops when the worker starts, and no page of its was opened;
+  - ended by a press, then a later stuck load gets no look;
+  - the timer during a press's look joins it, with no second page;
+  - stuck as it's added: freed, and `onInstalled` heard once (the look ends 12 to 14 s after the load, inside the install's 15 s);
   - once until quit, with the press: ended at load, then a press gets the note and nothing is ended;
   - a press during the look at load joins it, and its popup comes;
   - none once Chord is quitting.
 - **E2E:**
   - `extension-stuck.spec.ts` gets a row where nothing is pressed: the setup that gets stuck, Playwright attached, its worker answering
     within 30 s of the launch, and Chord's *was stuck* line seen, as the press row does;
-  - a stuck one with a static rule: the rule blocks again once it's freed (T7);
+  - a stuck one with a static rule: the rule blocks again once it's freed, which guards the reload (T7);
   - `extensions.spec.ts:75`'s icon wait becomes 30 s, with a comment on why it can come late.
