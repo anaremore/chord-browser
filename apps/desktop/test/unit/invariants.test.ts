@@ -108,7 +108,11 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
   'devtools.ts': ["the DevTools window's bar (Chord's UI): never an agent's page", CHECKS],
   // A press of yours in the shell, which may start dictation (S21).
   'dictation/press.ts': [CHECKS, CHECKS, CHECKS],
-  'extensions/popup.ts': ["an extension's popup: never an agent's page"],
+  'extensions/popup.ts': [
+    // Your press elsewhere while it's coming: the page it's in may be one the assistant acts in.
+    CHECKS,
+    "an extension's popup: never an agent's page",
+  ],
   'frame-snapshot.ts': ["typing ends a chord switch's motion early: harmless for an agent's key, it only shows the page sooner"],
   'index.ts': [
     "the E2E hook's list of the three events (CHORD_E2E only), subscribed on the next line",
