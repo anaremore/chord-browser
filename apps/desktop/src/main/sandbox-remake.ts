@@ -45,7 +45,7 @@ export interface RemakeDeps {
   sandboxed: string;
 }
 
-export const REMAKE_TIMEOUT_MS = 5000;
+const REMAKE_TIMEOUT_MS = 5000;
 
 export const defaultHost = (session: Session): WebContentsView =>
   new WebContentsView({ webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, javascript: true } });
