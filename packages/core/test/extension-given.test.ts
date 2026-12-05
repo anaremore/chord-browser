@@ -1,6 +1,6 @@
 /** What you gave an extension while using it (#732, S24's D and F): in its manifest and out again, what can be given, and what an update keeps. */
 import { describe, expect, it } from 'vitest';
-import { agreedNow, agreedTo, canGive, givenIn, givenTogether, givenWithout, heldLines, heldUpdate, isNews, isNotGiven, moreThan, NONE, NOT_GIVEN, ownManifest, requiredAccess, savedAgreement, stillGiven, toldOf, withGiven, type Given } from '../src/extension-access';
+import { agreedNow, agreedTo, canGive, givenIn, givenTogether, givenWithout, heldLines, heldUpdate, isNews, isNotGiven, moreThan, NONE, NOT_GIVEN, ownManifest, requiredAccess, requiresAny, savedAgreement, stillGiven, toldOf, withGiven, type Given } from '../src/extension-access';
 
 const OWN = {
   manifest_version: 3,
@@ -87,11 +87,17 @@ describe('an update', () => {
     ['lists it as before: kept', {}, BOTH],
     ['lists fewer: what’s left', { optional_permissions: ['tabs'], optional_host_permissions: [] }, gives([], ['tabs'])],
     ['requires some of it: that’s its own now', { permissions: ['storage', 'tabs'], host_permissions: ['https://*.a.example/*'] }, gives([], ['alarms'])],
-    // A content script's site gives less than the site itself.
-    ['has a script in the site: kept', { content_scripts: [{ matches: ['https://a.example/*'], js: ['c.js'] }] }, BOTH],
+    // A content script's site gives as much as the site itself (#732's measurement; #855 r1, B1).
+    ['has a script in the site: that’s its own now', { content_scripts: [{ matches: ['https://a.example/*'], js: ['c.js'] }] }, gives([], ['alarms', 'tabs'])],
     ['is an older kind: none', { manifest_version: 2 }, NOT_GIVEN],
   ])('%s', (_what, change, kept) => {
     expect(stillGiven({ ...OWN, ...change }, BOTH)).toEqual(kept);
+  });
+
+  it('one whose scripts run in a site you gave it requires that site: taking it back is a no, as for its host permissions (#855 r1, B1)', () => {
+    const script = { ...OWN, content_scripts: [{ matches: ['https://a.example/app/*'], js: ['c.js'] }] };
+    expect([requiresAny(script, SITE), requiresAny(OWN, SITE), requiresAny(script, gives(['https://b.example/*']))]).toEqual([true, false, false]);
+    expect(requiresAny({ ...OWN, host_permissions: ['https://*.a.example/*'] }, SITE)).toBe(true);
   });
 
   const asks = (...host_permissions: string[]) => requiredAccess({ host_permissions, permissions: ['tabs'] });

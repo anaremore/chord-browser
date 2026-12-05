@@ -270,9 +270,15 @@ export function canGive(own: Manifest, asked: Given): boolean {
   return asked.permissions.every((name) => names.includes(name) && means(name) && !NEVER_OPTIONAL.has(name)) && asked.sites.every((site) => isWritten(site) && coveredBy(sites, parsePattern(site) as SitePattern));
 }
 
+/**
+ * The sites it requires: its host permissions, and its content scripts' sites, which give its worker as much (`fetch` with your cookies, measured in #732).
+ * So a site of either is its own, and can't be taken back (#855 r1, B1).
+ */
+const requiredSites = (own: Manifest): SitePattern[] => read(requiredAccess(own).sites);
+
 /** What of it an update keeps: what the new version still lists as optional. What it requires now is agreed to with the rest of it. */
 export function stillGiven(own: Manifest, given: Given): Given {
-  const required = sitesOf(own['host_permissions']);
+  const required = requiredSites(own);
   const names = permissionNames(own['permissions']);
   return {
     sites: given.sites.filter((site) => canGive(own, { sites: [site], permissions: [] }) && !coveredBy(required, parsePattern(site) as SitePattern)),
@@ -280,9 +286,9 @@ export function stillGiven(own: Manifest, given: Given): Given {
   };
 }
 
-/** Whether it requires any of these by itself, so it can't be without them. Not a site its scripts run in, when that's all: the rest of the site can still go. */
+/** Whether it requires any of these by itself, so it can't be without them. A site its scripts run in too: that gives as much as the site itself. */
 export function requiresAny(own: Manifest, what: Given): boolean {
-  const required = sitesOf(own['host_permissions']);
+  const required = requiredSites(own);
   const names = permissionNames(own['permissions']);
   return what.sites.some((site) => isWritten(site) && coveredBy(required, parsePattern(site) as SitePattern)) || what.permissions.some((name) => names.includes(name));
 }
@@ -293,6 +299,9 @@ export const givenWithout = (given: Given, less: Given): Given => {
   const gone = sitesOf(less.sites);
   return { sites: given.sites.filter((site) => !coveredBy(gone, parsePattern(site) as SitePattern)), permissions: given.permissions.filter((name) => !less.permissions.includes(name)) };
 };
+/** Whether what's given still gives any of these: a wider site does what's under it, and a site isn't taken back in part. */
+export const givesAny = (given: Given, what: Given): boolean =>
+  what.sites.some((site) => isWritten(site) && coveredBy(sitesOf(given.sites), parsePattern(site) as SitePattern)) || what.permissions.some((name) => given.permissions.includes(name));
 export const isNotGiven = (given: Given): boolean => given.sites.length + given.permissions.length === 0;
 
 /* ---------- What you agreed to, and an update that waits ---------- */

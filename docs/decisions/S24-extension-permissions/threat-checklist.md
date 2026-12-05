@@ -160,7 +160,7 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | G1 | A yes in Work counts in Personal | One record for each extension in each profile. Each has its own folder, and its own session | E2E: the same extension in two |
 | G2 | The card doesn't say which profile | Adding says *to Work*. The others are shown in a window of that profile | E2E |
 | G3 | A private window's sites | Extensions don't run there, and a card is never shown there | unit |
-| G4 | An extension allowed on a site runs in an agent's tab there | Its content scripts already do, and Settings → Agents says so. Its calls never list an agent's tab (#647). Whether `executeScript` can reach one by a guessed ID is checked in the manifest's slice | E2E |
+| G4 | An extension allowed on a site runs in an agent's tab there | Its content scripts already do, and Settings → Agents says so. Its calls never list an agent's tab (#647). Whether `executeScript` can reach one by a guessed ID is checked in slice 6 (pages brought back), with an agent's tab: moved from the manifest's slice, whose E2E has none | E2E |
 | G5 | An agent presses *Allow* | The card is Chord's own view, which no agent's tool reaches | E2E |
 | G6 | A yes goes to your other computers, or comes in with a file | Extensions aren't exported or synced | unit: the export has no `access` |
 
@@ -177,7 +177,7 @@ says less than it gives, a yes that gives more than the card said, or one that c
 | H4a | What Chromium keeps for it is gone: Electron takes an extension out as if it were uninstalled | Kept, as far as was measured (`storage.local`, an alarm, a registered script, a dynamic and a session rule) | E2E, after a yes and after a *Remove*: `storage.local`, IndexedDB, an alarm, a registered script and a dynamic rule |
 | H5 | Loading it again in the middle of its install step, or #690's | Not while it's being added, updated or loaded (rule 4 of *When it may ask*; an update that's held is at rest, and doesn't count). A step its load cut short is done by the next one (#571) | sim |
 | H6 | An extension with thousands of files takes long | Only the manifest is written. Nothing is copied | E2E: timed with a large one |
-| H7 | Every launch takes longer | A file is read and written only for an extension that was given something. Measured before and after | `perf.spec.ts` |
+| H7 | Every launch takes longer | Every store extension's manifest is read at each load, to make it say what its record does: 0.6 ms each (Fable, #855 r1). It's written only for one whose file says otherwise. Measured before and after | `perf.spec.ts` |
 | H8 | A half-written note in an extension's page is lost | Chord never reloads an extension's page by itself. One that can't be brought back (its own rules allow no frames, or no answer in 3 s) is left as it is, and a toast offers *Reload* | E2E |
 | H9 | It quietly stops in tabs you have open | A toast whenever it had scripts in any open tab. It names the site, or how many tabs, and has *Reload* if there's one | E2E: none, one and three tabs |
 | H10 | The worker asked, goes idle and is stopped, and the card goes with it | The card is the extension's, not that worker's. It's then loaded again and hears `onAdded` | E2E |

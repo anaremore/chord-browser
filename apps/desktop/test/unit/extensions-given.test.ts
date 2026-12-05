@@ -391,6 +391,15 @@ describe('taking it back', () => {
     expect([t.has(), t.record()!.access, t.file()]).toEqual([OWN_HAS, agreedTo(requiredAccess(OWN)), OWN]);
   });
 
+  it('one site, under every site you gave it: a no, and it keeps every site, as a site isn’t taken back in part (Fable’s N1 on #855 r1)', async () => {
+    const t = await chord();
+    const EVERY = { sites: ['https://*/*'], permissions: [] };
+    await t.extensions.give('default', ID, EVERY);
+    expect([await t.extensions.takeBack('default', ID, A), t.record()!.access!.given]).toEqual([false, EVERY]);
+    // Every site itself goes.
+    expect([await t.extensions.takeBack('default', ID, EVERY), t.record()!.access!.given]).toEqual([true, undefined]);
+  });
+
   it('it can’t be written down: it hasn’t got it any more, and that’s said (Opus’s S2)', async () => {
     const t = await chord();
     await t.extensions.give('default', ID, AB);
@@ -540,6 +549,14 @@ describe('as Chord starts, its folder is as its record says', () => {
     expect([t.record()!.access, t.has()]).toEqual([agreedTo(requiredAccess(OWN)), OWN_HAS]);
   });
 
+  it('…and one from before that you’ve given something since: that stays given (Fable’s N4 on #855 r1)', async () => {
+    const t = await chord({ given: AB, file: left(AB), launch: false });
+    t.state.extensions = { [KEY]: { ...t.record()!, access: { ...agreedTo(NONE), before: true, given: AB } } };
+    await t.extensions.start();
+    t.extensions.stop();
+    expect(t.record()!.access).toEqual({ ...agreedTo(requiredAccess(OWN)), given: AB });
+  });
+
   it('in a folder another profile’s uses too: neither has it', async () => {
     const t = await chord({ given: AB, file: left(AB), launch: false });
     t.state.extensions = { ...t.state.extensions, [`Default:${ID}`]: { ...t.record()!, profileId: 'Default' } };
@@ -566,6 +583,20 @@ describe('an update', () => {
     expect(await t.extensions.checkForUpdates()).toBe(1);
     expect([t.record()!.version, t.record()!.access, t.has()]).toEqual(['2.0', { ...agreedTo(requiredAccess(next)), ...(given ? { given } : {}) }, has]);
     expect(existsSync(t.path)).toBe(false);
+  });
+
+  it('that runs a script in a site you gave it: that site is its own now, so taking it back is a no, and one that requires it after isn’t news (Fable’s B1 on #855 r1)', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, A);
+    const script = { ...V2, content_scripts: [{ matches: ['https://a.example/*'], js: ['c.js'] }] };
+    t.next = script;
+    expect(await t.extensions.checkForUpdates()).toBe(1);
+    // Agreed to with the update, as what it requires: not what you gave it, which you could take back.
+    expect([t.record()!.access, t.record()!.access!.agreed.sites]).toEqual([agreedTo(requiredAccess(script)), ['https://a.example/*', 'https://have.example/*']]);
+    expect(await t.extensions.takeBack('default', ID, A)).toBe(false);
+    t.next = { ...script, version: '3.0', host_permissions: [...OWN.host_permissions, 'https://a.example/*'] };
+    expect(await t.extensions.checkForUpdates()).toBe(1);
+    expect(t.record()!.access).toEqual(agreedTo(requiredAccess(t.next)));
   });
 
   it('that requires what you gave it and one thing more: held, with what you gave it as it was (F2)', async () => {
