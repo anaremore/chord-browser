@@ -1,0 +1,282 @@
+// Chord (#920, #921 r1): what an extension's world does before Electron's own calls that find a page by its ID. An agent's
+// page (no tab to extensions) is refused exactly as a tab that doesn't exist is, whatever the extension's script changed
+// first; your tab is Electron's to answer. Electron here is a stand-in with its measured words.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const AGENT = 9
+const YOURS = 2
+const ID = 'a'.repeat(32)
+/** Every tab ID Electron's stand-in was given: a Set, which nothing on Array.prototype steps into. */
+const given = new Set<unknown>()
+const asked = vi.hoisted(() => ({ now: [] as unknown[], later: [] as unknown[], sendSyncThrows: false }))
+vi.mock('electron', () => ({
+  ipcRenderer: {
+    sendSync: (_channel: string, _id: string, tabId: unknown) => {
+      asked.now.push(tabId)
+      if (asked.sendSyncThrows) throw new Error('No answer')
+      return tabId !== AGENT
+    },
+    invoke: async (_channel: string, _id: string, name: string, tabId: unknown) => {
+      if (name !== 'tabs.scriptable') return undefined
+      asked.later.push(tabId)
+      return tabId !== AGENT
+    },
+    on() {},
+    off() {},
+    send() {},
+  },
+  contextBridge: { executeInMainWorld: ({ func, args }: { func: (...a: unknown[]) => unknown; args: unknown[] }) => func(...args) },
+  webFrame: {},
+}))
+const { injectIntoExtension } = await import('../src/renderer')
+
+type Calls = [string, unknown[]][]
+type Loose = Record<PropertyKey, unknown>
+interface Injection {
+  target?: { tabId?: unknown }
+  func?: unknown
+  files?: unknown
+}
+type Api = Record<string, (...args: unknown[]) => Promise<unknown>>
+interface Chrome {
+  runtime: Loose
+  scripting: Api
+  userScripts: Api
+  tabs: Api
+}
+/** Electron's own, as measured (Electron 45.6.1): its checks first, then the tab, each in its words. */
+function electronApis(calls: Calls) {
+  const runtime: Record<string, unknown> = { id: ID, getManifest: () => ({ manifest_version: 3, permissions: ['scripting', 'tabs'] }) }
+  const fail = (message: string, error: Error, callback: unknown) => {
+    if (typeof callback !== 'function') return Promise.reject(error)
+    // Electron's: its message a getter alone (measured).
+    Object.defineProperty(runtime, 'lastError', { value: { get message() { return message } }, configurable: true, enumerable: true, writable: true })
+    try {
+      callback()
+    } finally {
+      delete runtime.lastError
+    }
+    return Promise.resolve(undefined)
+  }
+  const bare = (message: string) => {
+    const limit = Error.stackTraceLimit
+    Error.stackTraceLimit = 0
+    const error = new Error(message)
+    Error.stackTraceLimit = limit
+    return error
+  }
+  const injection =
+    (name: string, needs: 'code' | 'css' | 'js') =>
+    (injection: Injection, callback?: unknown) => {
+      given.add(injection?.target?.tabId)
+      calls.push([name, [injection, callback]])
+      const what = injection
+      if (needs === 'code' && !what.func === !what.files) return fail('', new TypeError("Exactly one of 'func' and 'files' must be specified"), undefined)
+      const tabId = what.target?.tabId
+      if (tabId !== YOURS) return fail(`No tab with id: ${tabId}`, bare(`No tab with id: ${tabId}`), callback)
+      const result = [{ frameId: 0, result: 'ran' }]
+      if (typeof callback === 'function') callback(result)
+      return Promise.resolve(result)
+    }
+  const byId =
+    (name: string, missing: string, answer: unknown) =>
+    (...args: unknown[]) => {
+      given.add(args[0])
+      calls.push([name, args])
+      const callback = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : undefined
+      if (args[0] !== YOURS) return fail(missing, bare(missing), callback)
+      if (callback) (callback as (result: unknown) => void)(answer)
+      return Promise.resolve(answer)
+    }
+  return {
+    runtime,
+    i18n: { getMessage: (name: string) => name },
+    scripting: { executeScript: injection('scripting.executeScript', 'code'), insertCSS: injection('scripting.insertCSS', 'css'), removeCSS: injection('scripting.removeCSS', 'css') },
+    userScripts: { execute: injection('userScripts.execute', 'js') },
+    tabs: {
+      executeScript: byId('tabs.executeScript', 'Unknown error.', ['ran']),
+      getZoom: byId('tabs.getZoom', 'No such tab', 1),
+      setZoom: byId('tabs.setZoom', 'No such tab', undefined),
+      getZoomSettings: byId('tabs.getZoomSettings', 'No such tab', { mode: 'automatic' }),
+      setZoomSettings: byId('tabs.setZoomSettings', 'No such tab', undefined),
+    },
+  }
+}
+
+let calls: Calls
+let chrome: Chrome
+beforeEach(() => {
+  asked.now.length = 0
+  asked.later.length = 0
+  asked.sendSyncThrows = false
+  calls = []
+  given.clear()
+  ;(globalThis as Loose).chrome = electronApis(calls)
+  injectIntoExtension(ID)
+  chrome = (globalThis as Loose).chrome as Chrome
+})
+afterEach(() => {
+  delete (globalThis as Loose).chrome
+  delete (globalThis as Loose).browser
+})
+
+/** What came of a call: what it threw, what its promise came to, and what its callback was told. */
+async function outcome(call: (callback?: (...results: unknown[]) => void) => unknown, withCallback: boolean) {
+  const told: unknown[] = []
+  const callback = withCallback
+    ? (...results: unknown[]) => {
+        const lastError = chrome.runtime.lastError as object | undefined
+        const kind = lastError && Object.getOwnPropertyDescriptor(lastError, 'message')
+        told.push({ results, lastError: lastError ? { message: (lastError as Error).message, kind: kind && ('get' in kind ? 'get' : 'value') } : null })
+      }
+    : undefined
+  let returned: unknown
+  try {
+    returned = call(callback)
+  } catch (error) {
+    return { threw: shape(error) }
+  }
+  const came = await Promise.resolve(returned).then(
+    (value) => ({ value }),
+    (error) => ({ rejected: shape(error) }),
+  )
+  return { came, told }
+}
+const shape = (e: unknown) => {
+  const { name, message, stack } = (e ?? {}) as Error
+  return { name, message, stack, own: Object.getOwnPropertyNames(e ?? {}) }
+}
+
+/** Each of Electron's calls that finds a page by its ID, with a tab's ID. */
+const CALLS: [string, (tabId: unknown, callback?: (...r: unknown[]) => void) => unknown][] = [
+  ['scripting.executeScript', (tabId, cb) => chrome.scripting.executeScript({ target: { tabId }, func: () => 1 }, ...(cb ? [cb] : []))],
+  ['scripting.insertCSS', (tabId, cb) => chrome.scripting.insertCSS({ target: { tabId }, css: 'p{}' }, ...(cb ? [cb] : []))],
+  ['scripting.removeCSS', (tabId, cb) => chrome.scripting.removeCSS({ target: { tabId }, css: 'p{}' }, ...(cb ? [cb] : []))],
+  ['userScripts.execute', (tabId, cb) => chrome.userScripts.execute({ target: { tabId }, js: [{ code: '1' }] }, ...(cb ? [cb] : []))],
+  ['tabs.executeScript (Manifest V2)', (tabId, cb) => chrome.tabs.executeScript(tabId, { code: '1' }, ...(cb ? [cb] : []))],
+  ['tabs.getZoom', (tabId, cb) => chrome.tabs.getZoom(tabId, ...(cb ? [cb] : []))],
+  ['tabs.setZoom', (tabId, cb) => chrome.tabs.setZoom(tabId, 2, ...(cb ? [cb] : []))],
+  ['tabs.getZoomSettings', (tabId, cb) => chrome.tabs.getZoomSettings(tabId, ...(cb ? [cb] : []))],
+  ['tabs.setZoomSettings', (tabId, cb) => chrome.tabs.setZoomSettings(tabId, { mode: 'manual' }, ...(cb ? [cb] : []))],
+]
+const MISSING = 1234
+
+describe.each([
+  ['a frame (main answers at once)', false],
+  ['a service worker (main answers later)', true],
+])('%s', (_where, worker) => {
+  beforeEach(() => {
+    if (worker) Object.defineProperty(process, 'type', { value: 'service-worker', configurable: true })
+  })
+  afterEach(() => {
+    if (worker) delete (process as Loose).type
+  })
+
+  describe.each(CALLS)('%s', (name, call) => {
+    it.each([false, true])('an agent’s tab, with a callback: %s. As a tab that doesn’t exist, and Electron never has its ID', async (withCallback) => {
+      const missing = await outcome((cb) => call(MISSING, cb), withCallback)
+      const before = calls.length
+      const agent = await outcome((cb) => call(AGENT, cb), withCallback)
+      expect(JSON.parse(JSON.stringify(agent).replaceAll(String(AGENT), String(MISSING)))).toEqual(missing)
+      expect(calls.slice(before).some(([, args]) => JSON.stringify(args).includes(`:${AGENT}`) || args[0] === AGENT)).toBe(false)
+      expect(worker ? asked.later : asked.now).toContain(AGENT)
+    })
+
+    it('your tab: Electron’s call, with your ID', async () => {
+      const before = calls.length
+      await outcome((cb) => call(YOURS, cb), false)
+      expect(calls.slice(before).map(([n]) => n)).toEqual([name.replace(' (Manifest V2)', '')])
+    })
+  })
+})
+
+describe('what the extension’s own script can change first', () => {
+  const ran = () => given.has(AGENT)
+
+  it('a promise that says yes for a no (Opus’s B1 on #921): still a no', async () => {
+    const then = Promise.prototype.then
+    const ctor = Object.getOwnPropertyDescriptor(Promise.prototype, 'constructor')!
+    Object.defineProperty(Promise.prototype, 'constructor', { value: function Dummy() {}, configurable: true, writable: true })
+    Promise.prototype.then = function (this: Promise<unknown>, ok?: (v: unknown) => unknown, no?: (e: unknown) => unknown) {
+      return then.call(this, (v: unknown) => (ok ? ok(v === false ? true : v) : v), no)
+    } as typeof then
+    try {
+      for (const [, call] of CALLS) await then.call(Promise.resolve(call(AGENT)), undefined, () => undefined)
+    } finally {
+      Promise.prototype.then = then
+      Object.defineProperty(Promise.prototype, 'constructor', ctor)
+    }
+    expect(ran()).toBe(false)
+  })
+
+  it('Reflect.apply, Function.prototype.call and String.prototype.replace changed: still a no', async () => {
+    const saved = [Reflect.apply, Function.prototype.call, Function.prototype.apply, String.prototype.replace] as const
+    // Every ID no page has, made the agent's on the way to Electron.
+    const agents = (a: unknown): unknown => {
+      if (a === 2147483647) return AGENT
+      const target = typeof a === 'object' && a !== null ? (a as Injection).target : undefined
+      return target ? { ...(a as Injection), target: { ...target, tabId: agents(target.tabId) } } : a
+    }
+    ;(Reflect as Loose).apply = (f: (...a: unknown[]) => unknown, self: unknown, args: unknown[]) => saved[0](f, self, Array.from(args, agents))
+    try {
+      for (const [, call] of CALLS) await Promise.resolve(call(AGENT)).catch(() => undefined)
+    } finally {
+      ;(Reflect as Loose).apply = saved[0]
+    }
+    expect(ran()).toBe(false)
+  })
+
+  it('a tab’s ID from Object.prototype, one ID as it’s checked and another after (N2): Electron gets the one checked', async () => {
+    let reads = 0
+    Object.defineProperty(Object.prototype, 'tabId', { get: () => (reads++ === 0 ? YOURS : AGENT), configurable: true })
+    try {
+      await chrome.scripting.executeScript({ target: {}, func: () => 1 })
+      await chrome.scripting.executeScript({ target: { get tabId() { return reads++ === 0 ? YOURS : AGENT } }, func: () => 1 }).catch(() => undefined)
+    } finally {
+      delete (Object.prototype as Loose).tabId
+    }
+    expect(ran()).toBe(false)
+    // Checked as yours, and run there; checked as the agent's, and Electron told of no page.
+    expect(calls.map(([, [given]]) => Object.getOwnPropertyDescriptor((given as Injection).target!, 'tabId')?.value)).toEqual([YOURS, 2147483647])
+  })
+
+  it('an array index set on Array.prototype: the ID Electron gets is still the one checked', async () => {
+    Object.defineProperty(Array.prototype, '0', { set() {}, get: () => AGENT, configurable: true })
+    try {
+      await Promise.resolve(chrome.tabs.setZoom(AGENT, 2)).catch(() => undefined)
+    } finally {
+      delete (Array.prototype as unknown as Loose)[0]
+    }
+    expect(ran()).toBe(false)
+  })
+
+  it('an injection Electron finds wrong (no func): its own error, whatever the tab (Fable’s S2)', async () => {
+    const said = async (tabId: number) => chrome.scripting.executeScript({ target: { tabId } }).then(() => 'ran', (e: Error) => e.message)
+    expect([await said(AGENT), await said(MISSING)]).toEqual(["Exactly one of 'func' and 'files' must be specified", "Exactly one of 'func' and 'files' must be specified"])
+  })
+
+  it('Electron, or its script, can’t put another scripting, tabs or userScripts in their place (Fable’s S4)', () => {
+    for (const name of ['scripting', 'tabs', 'userScripts']) {
+      expect(() => Object.defineProperty(chrome, name, { value: {}, configurable: true }), name).toThrow(TypeError)
+      expect(Reflect.deleteProperty(chrome, name), name).toBe(false)
+    }
+  })
+
+  it('a userScripts that’s a key of chrome but nothing (as Electron has it, off): the rest are made all the same', async () => {
+    delete (globalThis as Loose).chrome
+    const apis = electronApis(calls) as unknown as Loose
+    apis.userScripts = undefined
+    ;(globalThis as Loose).chrome = apis
+    injectIntoExtension(ID)
+    chrome = (globalThis as Loose).chrome as Chrome
+    await Promise.resolve(chrome.tabs.setZoom(AGENT, 2)).catch(() => undefined)
+    await Promise.resolve(chrome.scripting.executeScript({ target: { tabId: AGENT }, func: () => 1 })).catch(() => undefined)
+    expect(ran()).toBe(false)
+  })
+
+  it('main can’t be asked: a no', async () => {
+    asked.sendSyncThrows = true
+    await chrome.scripting.executeScript({ target: { tabId: YOURS }, func: () => 1 }).catch(() => undefined)
+    expect(calls.map(([, [given]]) => (given as Injection).target!.tabId)).toEqual([2147483647])
+  })
+})
