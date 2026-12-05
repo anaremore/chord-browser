@@ -44,6 +44,7 @@ function runAction(action: ToastAction | undefined): void {
   else if ('screenshot' in action) void api.screenshots.act(action.screenshot.id, action.screenshot.do);
   else if ('passwordRevert' in action) void api.passwords.revert(action.passwordRevert);
   else if ('proxySettings' in action) void api.proxy.openSettings(action.proxySettings);
+  else if ('extensionUpdate' in action) void api.extensions.review(action.extensionUpdate.profileId, action.extensionUpdate.id);
   else void api.state.dispatch(action.command);
 }
 

@@ -57,6 +57,8 @@ import { installingLabel, megabytes, PLAYER_FAILURES } from '../shared/player';
 import { chordStyle, useRootColorScheme } from '../shared/theme';
 import { api } from './api';
 import { EffectsCard } from './EffectsCard';
+import { addAsks, ExtensionAddCard } from './ExtensionAddCard';
+import { ExtensionUpdateCard } from './ExtensionUpdateCard';
 import styles from './Popover.module.css';
 import { PromptKeys } from './prompt-keys';
 
@@ -1356,6 +1358,8 @@ const cardsShown = (state: PopoverState): string =>
     state.agentCard?.id,
     state.permission?.id,
     state.appLink?.id,
+    state.extensionAdd?.id,
+    state.extensionUpdate?.id,
     state.share?.id,
     // Without its *Remember* it's shorter, and what's under it moves up.
     state.auth && [state.auth.id, state.auth.remember === null],
@@ -1426,7 +1430,7 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
   const menu = menuOnly ? state.passwordMenu : null;
   const hasCards = menuOnly
     ? Boolean(menu)
-    : Boolean(state.find || state.agentCard || state.permission || state.appLink || state.share || state.auth || state.passkey || state.passwordsUnlock || state.passwordSave || state.safeBrowsingOffer || state.drm || state.effects);
+    : Boolean(state.find || state.agentCard || state.permission || state.appLink || state.extensionAdd || state.extensionUpdate || state.share || state.auth || state.passkey || state.passwordsUnlock || state.passwordSave || state.safeBrowsingOffer || state.drm || state.effects);
 
   // Main fits the view to the cards; with none, the view hides.
   useLayoutEffect(() => {
@@ -1452,6 +1456,8 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
   const agentSaid = useAnnounced(root, card?.id, agentAsks);
   const link = menuOnly ? null : state.appLink;
   const linkSaid = useAnnounced(root, link?.id, link ? appLinkAsks(link) : '');
+  const added = menuOnly ? null : state.extensionAdd;
+  const addSaid = useAnnounced(root, added?.id, added ? addAsks(added) : '');
 
   useRootColorScheme(appearance);
   if (menuOnly)
@@ -1465,7 +1471,7 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
     <div ref={root} className={styles.root} style={style} onMouseDown={(e) => 'settling' in e.currentTarget.dataset && e.preventDefault()}>
       {/* Politely: the card waits for you. */}
       <p className="sr-only" role="status" aria-live="polite">
-        {[agentSaid, linkSaid].filter(Boolean).join(' ')}
+        {[agentSaid, linkSaid, addSaid].filter(Boolean).join(' ')}
       </p>
       {/* A key says which kind of card: two of them can have the same number, and React then loses one, which stays up. */}
       {state.find && <FindBar find={state.find} />}
@@ -1479,6 +1485,8 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
         ))}
       {state.permission && <PermissionCard key={`permission:${state.permission.id}`} prompt={state.permission} />}
       {state.appLink && <AppLinkCard key={`appLink:${state.appLink.id}`} prompt={state.appLink} />}
+      {state.extensionAdd && <ExtensionAddCard key={`add:${state.extensionAdd.id}`} card={state.extensionAdd} />}
+      {state.extensionUpdate && <ExtensionUpdateCard key={`extension:${state.extensionUpdate.id}`} card={state.extensionUpdate} />}
       {state.share && <ShareCard key={`share:${state.share.id}`} prompt={state.share} appearance={appearance} platform={info.platform} />}
       {state.auth && <AuthCard key={`auth:${state.auth.id}`} prompt={state.auth} />}
       {state.passkey && <PasskeyCard key={`passkey:${state.passkey.id}`} prompt={state.passkey} />}

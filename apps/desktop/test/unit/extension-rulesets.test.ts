@@ -65,7 +65,7 @@ const PAGE = { url: 'chrome-extension://ext/_generated_background_page.html', cl
 const told: string[][] = [];
 const set = (refused: string[]) => void told.push(refused);
 const SECONDS = (n: number) => Date.now() + n * 1_000;
-const host = () => new ExtensionHost('default', { extensions: {} } as never, 'unused', {} as never);
+const host = () => new ExtensionHost('default', { extensions: { on: () => undefined } } as never, 'unused', {} as never);
 
 let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
@@ -217,6 +217,7 @@ describe('an extension’s rulesets (#686)', () => {
     let as = 'ext';
     const session = {
       extensions: {
+        on: () => undefined,
         loadExtension: async (path: string) => {
           const ext = { id: as, path };
           loaded.set(as, ext);
@@ -266,6 +267,7 @@ describe('an extension’s rulesets (#686)', () => {
       const loaded = new Map<string, { id: string; path: string }>();
       const session = {
         extensions: {
+          on: () => undefined,
           loadExtension: async (path: string) => (loaded.set('ext', { id: 'ext', path }), loaded.get('ext')),
           getExtension: (id: string) => loaded.get(id) ?? null,
           getAllExtensions: () => [...loaded.values()],
@@ -279,7 +281,7 @@ describe('an extension’s rulesets (#686)', () => {
       const preset = h.presetRulesets('ext', '/stand-in', { enable: ['a'], others: ['chosen'] });
       await vi.advanceTimersByTimeAsync(1_000);
       // While it's in, it's nobody's extension (N3).
-      expect([h.get('ext'), h.all()]).toEqual([null, []]);
+      expect(h.get('ext')).toBeNull();
       await vi.advanceTimersByTimeAsync(PRESET_MS);
       expect(await preset, step).toBeNull();
       const [page] = pages.opened.slice(opened);

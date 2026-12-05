@@ -118,6 +118,21 @@ describe('unpacking a Web Store package in the worker', () => {
     expect(idFromKey(Buffer.from(written.key, 'base64'))).toBe(expectedId);
   });
 
+  it('#591 (F10): what’s written is what was read, so Chromium and Chord see one manifest: a key that’s there twice is there once', async () => {
+    const folder = dest();
+    const twice = manifest().replace(/^\{/, '{"host_permissions":["https://a.example/*"],"host_permissions":["<all_urls>"],');
+    await unpackInWorker(workerPath, { crx: signed({ 'manifest.json': twice }), id, version: '1.0', dest: folder, publisherKeyHash });
+    const written = readFileSync(join(folder, 'manifest.json'), 'utf8');
+    expect(written.match(/host_permissions/g)).toHaveLength(1);
+    expect(JSON.parse(written)).toMatchObject({ host_permissions: ['<all_urls>'] });
+  });
+
+  it('#591 (F10): a manifest with a comment, which Chromium would take, can’t be read here, and nothing is left of it', async () => {
+    const folder = dest();
+    await expect(unpackInWorker(workerPath, { crx: signed({ 'manifest.json': manifest().replace(/^\{/, '{ // a comment\n') }), id, version: '1.0', dest: folder, publisherKeyHash })).rejects.toThrow();
+    expect(existsSync(folder)).toBe(false);
+  });
+
   it('only trusts the Chrome Web Store’s key unless told otherwise', async () => {
     const folder = dest();
     await expect(unpackInWorker(workerPath, { crx: crx3(archive, developer, [developer, publisher]), id, version: '1.0', dest: folder })).rejects.toThrow(/Chrome Web Store/);

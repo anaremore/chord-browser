@@ -13,6 +13,7 @@ const agents = vi.hoisted(() => ({ input: false }));
 vi.mock('../../src/main/control/input', () => ({ isAgentInput: () => agents.input }));
 
 const { ExtensionPopup } = await import('../../src/main/extensions/popup');
+const { popupSize, POPUP_MAX } = await import('../../src/main/extensions/geometry');
 
 let shell: FakeView;
 let page: FakeContents;
@@ -165,6 +166,7 @@ describe('a popup that comes late', () => {
       expect(shell.page.listenerCount('before-mouse-event'), 'hears no press elsewhere from here').toBe(0);
     });
 
+    // A guard, not a fix's row: it passed before B1's fix too.
     it('you come back where you were: it takes the keyboard, the card takes it back, and it stays', async () => {
       const t = asksAway();
       focused.window = t.own;
@@ -185,7 +187,9 @@ describe('a popup that comes late', () => {
         t.popup.asks(true);
         t.popup.asks(false);
         await vi.advanceTimersByTimeAsync(2_000);
-        expect((t.popup as unknown as { size: unknown }).size).toEqual({ width: 800, height: 600 });
+        const view = t.popup.view as unknown as FakeView;
+        const { width, height } = popupSize(POPUP_MAX, { width: 800, height: 600 });
+        expect(view.getBounds()).toMatchObject({ width, height });
       } finally {
         vi.useRealTimers();
       }

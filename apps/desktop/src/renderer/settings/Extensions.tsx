@@ -28,6 +28,8 @@ function AddExtension() {
     if (result.ok) {
       setInput('');
       setStatus({ kind: 'done', text: `Added ${result.name}.` });
+    } else if (result.canceled) {
+      setStatus({ kind: 'idle' });
     } else {
       setStatus({ kind: 'error', text: result.error });
     }
@@ -56,6 +58,24 @@ function AddExtension() {
   );
 }
 
+/** *November 28*, and the year when it's another one. */
+const dayOf = (at: number) => new Date(at).toLocaleDateString('en-US', { month: 'long', day: 'numeric', ...(new Date(at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) });
+
+/** An update that asks for more waits for you (#591). */
+function HeldRow({ extension, held }: { extension: ExtensionInfo; held: NonNullable<ExtensionInfo['held']> }) {
+  return (
+    <div className={`${settingsStyles.row} ${styles.held}`}>
+      <div className={settingsStyles.rowText}>
+        <span className={settingsStyles.rowLabel}>An update {held.already ? 'needs your OK' : 'asks for more'}</span>
+        <span className={settingsStyles.rowDescription}>Waiting since {dayOf(held.since)}. It won’t get updates, including security fixes, until you allow this.</span>
+      </div>
+      <button type="button" className={styles.review} aria-label={`Review ${extension.name}’s update`} onClick={() => void api.extensions.review(extension.profileId, extension.id)}>
+        Review
+      </button>
+    </div>
+  );
+}
+
 function ExtensionRow({ extension }: { extension: ExtensionInfo }) {
   const [confirming, setConfirming] = useState(false);
   // "Remove" asks once more in place; the question goes away if it isn't answered.
@@ -64,8 +84,8 @@ function ExtensionRow({ extension }: { extension: ExtensionInfo }) {
     const timer = setTimeout(() => setConfirming(false), 4000);
     return () => clearTimeout(timer);
   }, [confirming]);
-  return (
-    <div className={settingsStyles.row} role="listitem" aria-label={extension.name}>
+  const row = (
+    <div className={settingsStyles.row}>
       {extension.icon ? <img className={styles.icon} src={extension.icon} alt="" draggable={false} /> : <Puzzle className={styles.iconFallback} size={20} strokeWidth={1.75} aria-hidden />}
       <div className={settingsStyles.rowText}>
         <span className={settingsStyles.rowLabel}>
@@ -95,14 +115,20 @@ function ExtensionRow({ extension }: { extension: ExtensionInfo }) {
       </button>
     </div>
   );
+  return (
+    <div role="listitem" aria-label={extension.name}>
+      {row}
+      {extension.held && <HeldRow extension={extension} held={extension.held} />}
+    </div>
+  );
 }
 
-function CheckForUpdates() {
+function CheckForUpdates({ waiting }: { waiting: boolean }) {
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   return (
     <span className={styles.updates}>
       <span className={styles.status} data-kind={status.kind} role="status">
-        {status.kind === 'idle' ? '' : status.text}
+        {status.kind === 'idle' ? '' : status.text === 'none' ? (waiting ? 'No other updates.' : 'Everything is up to date.') : status.text}
       </span>
       <button
         type="button"
@@ -110,7 +136,7 @@ function CheckForUpdates() {
         disabled={status.kind === 'busy'}
         onClick={() => {
           setStatus({ kind: 'busy', text: 'Checking…' });
-          void api.extensions.update().then((n) => setStatus({ kind: 'done', text: n === 0 ? 'Everything is up to date.' : `Updated ${n}.` }));
+          void api.extensions.update().then((n) => setStatus({ kind: 'done', text: n > 0 ? `Updated ${n}.` : 'none' }));
         }}
       >
         <RefreshCw size={14} strokeWidth={2} aria-hidden /> Check for updates
@@ -159,7 +185,7 @@ export function ExtensionsSection({ snapshot }: { snapshot: SettingsSnapshot }) 
 
       <div className={styles.listHead}>
         <h2 className={settingsStyles.groupTitle}>Installed</h2>
-        {extensions.some((e) => e.source === 'store') && <CheckForUpdates />}
+        {extensions.some((e) => e.source === 'store') && <CheckForUpdates waiting={extensions.some((e) => e.held !== null)} />}
       </div>
       {extensions.length === 0 ? (
         <p className={styles.empty}>No extensions yet.</p>

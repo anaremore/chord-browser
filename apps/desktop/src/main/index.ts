@@ -669,6 +669,7 @@ function registerIpc(): void {
   });
   handle('extensions:remove', ({ profileId, id }) => browser!.extensions.remove(profileId, id));
   handle('extensions:options', ({ profileId, id }) => browser!.extensions.openOptions(profileId, id));
+  handle('extensions:review', ({ profileId, id }, sender) => browser!.extensions.held.review(profileId, id, browser!.windowFor(sender)?.id));
   handle('extensions:update', () => browser!.extensions.checkForUpdates());
   handle('settings:chordSignIns', ({ chordId, separate }) => browser!.setSeparateSignIns(chordId, separate));
   handle('settings:chordProxy', ({ chordId, proxy }) => browser!.setChordProxy(chordId, proxy));
@@ -701,6 +702,8 @@ function registerIpc(): void {
   handle('find:query', ({ text, forward }, sender) => browser!.findFor(sender)?.query(text, forward));
   handle('find:close', (_request, sender) => browser!.findFor(sender)?.close());
   handle('permission:respond', ({ id, decision }) => permissions.respond(id, decision));
+  handle('extensionAdd:respond', ({ id, answer }, sender) => browser!.answerExtensionAdd(sender, id, answer));
+  handle('extensionUpdate:respond', ({ id, update }, sender) => browser!.answerExtensionUpdate(sender, id, update));
   handle('appLink:respond', ({ id, open }, sender) => browser!.answerAppLink(sender, id, open));
   handle('assistant:view', (_request, sender) => assistant!.view(senderWindow(sender).id, true));
   handle('assistant:ask', ({ text, image }, sender) => assistant!.askAboutImage(senderWindow(sender).id, text, { mime: 'image/jpeg', ...image }));
@@ -1315,6 +1318,7 @@ if (!app.requestSingleInstanceLock()) {
       screenshots,
       histories: opened.navs,
       saveHistory: (nodeId, nav) => persistence?.nav(nodeId, nav),
+      saved: async () => (await persistence?.written()) ?? false,
       effects: {
         saved: opened.effects,
         persist: (host, site, fromSync) => persistence?.effect(host, site, fromSync),
