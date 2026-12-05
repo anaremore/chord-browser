@@ -610,11 +610,15 @@ test('the same for a split, a folder, a chord, a move to other sign-ins, its own
         expect(await typed(app, url)).toBe('hi');
         expect((await at(url))?.chordId, 'nothing was done').toBe(home);
         expect((await model()).chords).toEqual(before.chords);
+        const pages = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().filter((c) => !c.isDestroyed() && c.mainFrame.url === u).map((c) => c.id), url);
         await go(id);
         await leave(await leaveCard(app));
         await noCard(app);
-        // Its page went: closed with its tab, or loaded again in its place (asleep till you look, behind another).
-        await expect.poll(async () => (await titleOf(app, url)) === null || (await typed(app, url).catch(() => null)) === '').toBe(true);
+        // The page you typed in is gone: closed with its tab, or made again in its place (asleep till you look, behind
+        // another). One made again may get what was typed back from its history (Chromium's form state, as timing allows).
+        await expect
+          .poll(() => app.evaluate(({ webContents }, ids) => ids.every((i) => webContents.fromId(i)?.isDestroyed() ?? true), pages), { message: 'the page you typed in is gone' })
+          .toBe(true);
         const left = await at(url);
         if (left) await dispatch(shell, { t: 'tab.close', windowId: (await where(shell)).windowId, nodeId: left.id });
         await gone(app, url);
