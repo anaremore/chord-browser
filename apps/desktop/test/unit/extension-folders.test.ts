@@ -51,7 +51,7 @@ vi.mock('../../src/main/extensions/host', () => ({
   within: <T>(promise: Promise<T>) => promise,
   WORKER_WAIT_MS: 15_000,
   ExtensionHost: class {
-    readonly session = { serviceWorkers: { startWorkerForScope: async () => {} } };
+    readonly session = { serviceWorkers: { startWorkerForScope: async () => {}, getAllRunning: () => ({}) } };
     private readonly loaded = new Map<string, object>();
     async load(path: string) {
       loads.push(path);

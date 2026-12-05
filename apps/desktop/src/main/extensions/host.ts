@@ -37,6 +37,8 @@ export interface HostCallbacks {
   actionsChanged(): void;
   /** The extension went out, or came in, and it wasn't Chord's doing: it loaded itself again (`chrome.runtime.reload()`). */
   outside(extensionId: string, what: 'loaded' | 'unloaded'): void;
+  /** Load it again in its turn, after its process was ended for being stuck: true once it's back (the press's, #887). */
+  loadAgainAfterStuck(extensionId: string): Promise<boolean>;
 }
 
 /** An extension's toolbar action, for one tab. */
@@ -143,6 +145,11 @@ const FIRST_PAGE_MS = 15_000;
 const GONE_MS = 60_000;
 const WORKER_MS = 15_000;
 const LOAD_AGAIN_MS = 30_000;
+/**
+ * How long after a load its worker has before it's looked at as a press would be (#413): the load's own tries to start it are at 0,
+ * 0.25, 0.75, 1.75, 3.75 and 5.75 s, so a worker that registers late (#528) has had all its early ones.
+ */
+export const AT_LOAD_MS = 6_000;
 
 /** How often one ruleset is tried in one page: a changed file is refused once, for its old checksum, then taken. */
 const INDEX_TRIES = 3;
@@ -353,7 +360,18 @@ export class ExtensionHost {
       const load = this.loads.get(id);
       // Nor once its process was ended for being stuck (freeIfStuck): that starts it itself, after a page of it is there.
       this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.get(id) || this.ended.get(id) === load));
+      // One stuck before anyone presses anything has no icon, and nothing it does runs (#413): looked at as a press is, once.
+      const over = this.loadOver(id);
+      setTimeout(() => void this.lookAtLoad(id, over).catch((error: unknown) => console.warn(`Extension ${id}: whether it's stuck at load couldn't be told:`, error)), AT_LOAD_MS).unref?.();
     }
+  }
+
+  /** 6 s after a load: if its worker hasn't started and nothing of it is open, #887's look, with the worker's running as what came. */
+  private async lookAtLoad(id: string, over: () => boolean): Promise<void> {
+    const own = `chrome-extension://${id}/`;
+    if (over() || this.pages.isClosed || this.ended.has(id) || this.inUse(id, own, null)) return;
+    const running = () => Object.values(this.session.serviceWorkers.getAllRunning()).some((w) => w.scope === own);
+    await this.freeIfStuck(id, running, () => this.callbacks.loadAgainAfterStuck(id));
   }
 
   /**
