@@ -366,6 +366,10 @@ export class NativeMessagingHosts {
     for (const open of [...this.open].filter(which)) open.host.end()
   }
 
+  has(extensionId: string) {
+    return [...this.open].some((o) => o.extensionId === extensionId)
+  }
+
   /** A page's tab, watched once for all its hosts: a new document in a host's frame or in one it's inside, or the tab's end. */
   private watch(contents: Electron.WebContents) {
     if (this.watched.has(contents)) return

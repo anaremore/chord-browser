@@ -5,7 +5,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SpeechModelState, SpeechModelsView } from '@chord/core';
+import type { DictationSign, SpeechModelState, SpeechModelsView } from '@chord/core';
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { fakeClaude, isSettings, isShell, launch, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
@@ -430,6 +430,109 @@ test('it stops by itself: said, and why; a press that didn’t count is said, an
   await expect(way.getByRole('status')).toHaveText('Press it once more.');
 });
 
+test('how far it is, with its card closed: a ring round the microphone, which stays where it is', async () => {
+  const ring = microphone().locator('circle');
+  await open(view(LIVE.fetching));
+  await expect(ring).toHaveCount(0);
+  const at = await microphone().boundingBox();
+  await shell.keyboard.press('Escape');
+  await expect(card()).toHaveCount(0);
+  await expect(ring).toHaveCount(2);
+  await expect(microphone()).toHaveAttribute('title', /^Dictate\. .+\nGetting the speech model: 36%\.$/);
+  // A screen reader has it too, with the name as it was.
+  await expect(microphone()).toHaveAttribute('aria-description', /^.+ Getting the speech model: 36%\.$/);
+  await expect(microphone()).toHaveAccessibleName('Dictate');
+  const left = () => ring.last().evaluate((c) => Math.round((100 * parseFloat(c.getAttribute('stroke-dashoffset')!)) / parseFloat(c.getAttribute('stroke-dasharray')!)));
+  expect(await left()).toBe(64);
+  await tell(view({ ...LIVE.fetching, have: 330e6 }));
+  await expect.poll(left).toBe(50);
+  expect(await microphone().boundingBox()).toEqual(at);
+  // It's the ring of the one that's there too, and all of it while the model is being got ready.
+  await tell(view({ is: 'making', done: 0.1 }));
+  await expect.poll(left).toBe(0);
+  await expect(microphone()).toHaveAttribute('title', /Getting the speech model ready\.$/);
+  await tell(view(LIVE.ready));
+  await expect(ring).toHaveCount(0);
+  await expect(microphone()).toHaveAttribute('title', /^Dictate\. [^\n]+$/);
+  await expect(microphone()).not.toHaveAttribute('aria-description');
+  // The panel is opened while one comes: it has it at once.
+  await tell(view(LIVE.fetching));
+  for (const open of [false, true]) {
+    await runAction(shell, 'assistant.toggle');
+    await expect(panel).toHaveCount(open ? 1 : 0);
+  }
+  await expect(ring).toHaveCount(2);
+  await tell(view(LIVE.none));
+});
+
+test('it stops with the card closed: a line in the card’s place says so, stays as you type, and Continue goes on', async () => {
+  const line = panel.getByText('The speech model’s download stopped. Check your internet connection.', { exact: true });
+  const stops = async () => {
+    await open(view(LIVE.fetching));
+    await shell.keyboard.press('Escape');
+    await expect(card()).toHaveCount(0);
+    await tell(view(LIVE.broke));
+    await expect(line).toBeVisible();
+  };
+  await stops();
+  await expect(panel.getByRole('alert')).toContainText('The speech model’s download stopped.');
+  await box.pressSequentially('!');
+  await expect(line).toBeVisible();
+  const go = panel.getByRole('button', { name: 'Continue' });
+  await shell.waitForTimeout(600);
+  await go.focus();
+  await shell.keyboard.press('Enter');
+  await expect(line).toHaveCount(0);
+  await expect(box).toBeFocused();
+  // The second one of a double press sends nothing.
+  await shell.keyboard.press('Enter');
+  expect(await did()).toEqual(['download live']);
+  // Not heard; Esc; the card in its place; taken away in Settings.
+  await stops();
+  await tell(view(LIVE.broke), { refuses: true });
+  await shell.waitForTimeout(600);
+  await go.click();
+  await expect(panel.getByRole('alert')).toContainText('Press it once more.');
+  await box.press('Escape');
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await stops();
+  await shell.waitForTimeout(600);
+  await microphone().click();
+  await expect(card()).toBeVisible();
+  await expect(line).toHaveCount(0);
+  await stops();
+  await tell(view(LIVE.none));
+  await expect(line).toHaveCount(0);
+  // The other one is got while it's up: it goes, as its Continue would do nothing now, and isn't back once that one has come and you type.
+  await stops();
+  await tell(view(LIVE.broke, { states: { live: LIVE.broke, after: LIVE.fetching }, wants: 'after' }));
+  await expect(line).toHaveCount(0);
+  await tell(view(LIVE.broke, { states: { live: LIVE.broke, after: LIVE.ready }, wants: 'after', used: 'after' }));
+  await box.pressSequentially('!');
+  await shell.waitForTimeout(200);
+  await expect(line).toHaveCount(0);
+  await tell(view(LIVE.none));
+  // You dictate with the other one as it stops: once you're done.
+  const sign = (next: DictationSign) => app.evaluate(({ webContents }, what) => webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!.send('dictation:sign', what), next);
+  const other = (after: SpeechModelState) => tell(view(LIVE.ready, { states: { live: LIVE.ready, after } }));
+  await other(LIVE.fetching);
+  await sign({ is: 'working' });
+  await expect(panel.getByText('Writing it down…')).toBeVisible();
+  await other(LIVE.broke);
+  await shell.waitForTimeout(200);
+  await expect(line).toHaveCount(0);
+  await sign({ is: 'off' });
+  await expect(line).toBeVisible();
+  // With the card open it's the card's to say, and it isn't said again as you close it.
+  await open(view(LIVE.fetching));
+  await tell(view(LIVE.broke));
+  await expect(card()).toContainText('The download stopped');
+  await box.focus();
+  await shell.keyboard.press('Escape');
+  await expect(card()).toHaveCount(0);
+  await expect(line).toHaveCount(0);
+});
+
 test('another model is chosen while the card is open: it’s that one’s card, and its first half second again', async () => {
   await open(view(LIVE.none));
   await tell(view(LIVE.none, { wants: 'after' }));
@@ -462,6 +565,20 @@ test('the other way is chosen, and its model isn’t here: its own card says wha
 test('a language neither model writes: the card says so', async () => {
   await open(view(LIVE.none, { unwritten: 'ja' }));
   await expect(card()).toContainText('Neither of Chord’s speech models writes Japanese.');
+});
+
+test('Settings: all the languages of the one that has many, by its own button', async () => {
+  const all = settings.getByRole('button', { name: 'All 25 languages' });
+  await expect(all).toHaveCount(1);
+  const list = settings.getByText(/^Bulgarian, Croatian, .+, and Ukrainian\.$/);
+  await expect(list).toBeHidden();
+  await all.press('Enter');
+  await expect(list).toBeVisible();
+  await expect(all).toHaveAttribute('aria-expanded', 'true');
+  await expect(all).toBeFocused();
+  await settings.waitForTimeout(50);
+  await all.click();
+  await expect(list).toBeHidden();
 });
 
 test('Settings: *Remove* asks in its row, with the keyboard on the way back; a double click takes nothing away', async () => {
@@ -517,6 +634,22 @@ test('Settings: one is removed while the other is fetched: *Download* is off, an
   await tell(view(LIVE.none, { states: { live: LIVE.none, after: LIVE.fetching } }));
   await expect(way.getByRole('button', { name: /^Download/ })).toBeDisabled();
   await expect(way.getByRole('button', { name: 'NVIDIA’s license' })).toBeFocused();
+  // You pressed something in a row, and then clicked where there's nothing: what comes there brings the keyboard nowhere. With it there, it does.
+  for (const clicked of [true, false]) {
+    await tell(view(LIVE.ready));
+    await settings.waitForTimeout(600);
+    await way.getByRole('button', { name: /^Remove:/ }).click();
+    await expect(way.getByRole('button', { name: /^Keep it/ })).toBeFocused();
+    await settings.waitForTimeout(600);
+    await way.getByRole('button', { name: /^Keep it/ }).click();
+    await expect(way.getByRole('button', { name: /^Remove:/ })).toBeFocused();
+    if (clicked) await settings.getByRole('heading', { name: 'Dictation' }).click();
+    if (clicked) await settings.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await tell(view(LIVE.damaged));
+    await expect(way.getByRole('button', { name: /^Download again/ })).toBeVisible();
+    await settings.waitForTimeout(100);
+    expect([clicked, await settings.evaluate(() => document.activeElement === document.body)]).toEqual([clicked, clicked]);
+  }
 });
 
 test('little memory is said before the download, with what it needs; *Download* says how much it is and what it accepts', async () => {

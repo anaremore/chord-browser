@@ -9,20 +9,23 @@
  * screen shows it: the shell, the pages over it and the caption buttons, from desktopCapturer's
  * copy of the screen cropped to the window, taken once two copies in a row agree (loads, fonts
  * and animations done). The assistant's answer comes from demo-claude.mjs, and a local model's
- * from demoOllama, here: neither is a real model's.
+ * from demoOllama, here: neither is a real model's. Nor are the words it hears: SPEECH is in place of the speech model's.
  *
  * Writes test-results/shots/<name>.png. The screen must hold the window at 2×: shots.mjs sets
  * CHORD_E2E_SCREEN for that.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { appDir, dispatch, isOverlay, isPopover, isSettings, isShell, launch, pageWhere, runAction, type ChordGlobal } from '../e2e/a11y-kit';
+import { DICTATION_MODEL_IDS } from '@chord/core';
+import { speechModelFor } from '@chord/core/speech-models';
+import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { appDir, closeSettings, dispatch, isOverlay, isPopover, isSettings, isShell, launch, pageWhere, runAction, type ChordGlobal } from '../e2e/a11y-kit';
 import { failOnMainErrors } from '../e2e/main-errors';
 
 failOnMainErrors();
@@ -567,5 +570,90 @@ test('light: the assistant on a model on this computer', async () => {
   } finally {
     await app.close();
     ollama.close();
+  }
+});
+
+/** What's "heard" in the dictation picture, a piece for each 1.1 s of sound: what Chromium's own microphone plays is beeps. */
+const SPEECH = [['▁Which'], ['▁of', '▁these', '▁chords'], ['▁would', '▁I', '▁play'], ['▁for', '▁a', '▁sad'], ['▁song', ',', '▁and'], ['▁why', '?']];
+const SPEECH_TOKENS = [...SPEECH.flat(), '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
+/** In the place of the engine's worker: which words each piece is. */
+const SPEECH_WORKER = `postMessage('up'); const pieces = ${JSON.stringify(SPEECH)}; let next = 0; const at = pieces.map((p) => p.map(() => next++));
+addEventListener('message', (e) => { const port = e.ports[0]; port.onmessage = ({ data }) => {
+  if (data.forget) return;
+  if (!data.samples) return port.postMessage({ says: 'ready' });
+  port.postMessage({ says: 'tokens', session: data.session, piece: data.piece, tokens: Uint16Array.from(at[data.piece] ?? []), speech: true });
+}; }, { once: true });`;
+
+/** Chord with the assistant open beside the article, a microphone, and the model that writes as you talk: here, or still to be downloaded. */
+async function dictation(here: boolean) {
+  const root = mkdtempSync(join(tmpdir(), 'chord-shots-speech-'));
+  const engine = join(root, 'main/dictation-engine');
+  cpSync(join(appDir, 'out/main/dictation-engine'), engine, { recursive: true });
+  mkdirSync(join(root, 'preload'));
+  cpSync(join(appDir, 'out/preload/dictation-port.cjs'), join(root, 'preload/dictation-port.cjs'));
+  writeFileSync(join(engine, 'engine.js'), SPEECH_WORKER);
+  const model = join(root, 'models', DICTATION_MODEL_IDS.live);
+  mkdirSync(join(root, 'models'));
+  const pinned = (kind: 'live' | 'after') => ({ ...speechModelFor(kind), files: [{ name: 'tokens.txt', size: Buffer.byteLength(SPEECH_TOKENS), sha256: createHash('sha256').update(SPEECH_TOKENS).digest('hex'), parts: [] }] });
+  if (here) {
+    mkdirSync(model);
+    for (const { name } of speechModelFor('live').files) writeFileSync(join(model, name), name === 'tokens.txt' ? SPEECH_TOKENS : '');
+  }
+  const { app, shell } = await session(
+    'light',
+    { CHORD_SPEECH_MODELS: join(root, 'models'), CHORD_DICTATION_ENGINE: engine, ...(here && { CHORD_SPEECH_TEST: JSON.stringify({ origin: 'http://127.0.0.1:9', models: { live: pinned('live'), after: pinned('after') } }) }) },
+    ['--use-fake-device-for-media-stream'],
+  );
+  // The one most computers are offered: the container's may be offered the other.
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  await settings.evaluate(() => (window as unknown as { chord: { settings: { set(patch: unknown): Promise<void> } } }).chord.settings.set({ assistant: { dictation: 'live' } }));
+  await closeSettings(app);
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((w) => w.getTitle() === 'Chord')!.focus());
+  await runAction(shell, 'assistant.toggle');
+  const panel = shell.getByRole('complementary', { name: 'Assistant' });
+  await panel.getByRole('button', { name: 'Use this' }).first().click();
+  await panel.getByRole('button', { name: 'Got it' }).click();
+  return { app, shell, panel };
+}
+
+/** A click as main hears yours: it opens the microphone, and Playwright's own never reach main. */
+async function realClick(app: ElectronApplication, button: Locator): Promise<void> {
+  const at = (await button.boundingBox())!;
+  await app.evaluate(
+    ({ webContents }, p) => {
+      const shell = webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!;
+      shell.focus();
+      for (const type of ['mouseDown', 'mouseUp'] as const) shell.sendInputEvent({ type, ...p, button: 'left', clickCount: 1 });
+    },
+    { x: Math.round(at.x + at.width / 2), y: Math.round(at.y + at.height / 2) },
+  );
+}
+
+test('light: dictation, your words in the message box as you talk', async () => {
+  const { app, shell, panel } = await dictation(true);
+  try {
+    await realClick(app, panel.getByRole('button', { name: 'Dictate' }));
+    await panel.getByText('Listening').waitFor();
+    await panel.getByText('a sad song, and why?').first().waitFor({ timeout: 20_000 });
+    await rest(shell);
+    await capture(app, 'Chord', 'dictation');
+    if (!(await panel.getByText('Listening').isVisible())) throw new Error('It stopped listening before the picture was taken');
+  } finally {
+    await app.close();
+  }
+});
+
+test('light: dictation, the card that asks before it downloads a speech model', async () => {
+  const { app, shell, panel } = await dictation(false);
+  try {
+    await realClick(app, panel.getByRole('button', { name: 'Dictate' }));
+    const card = panel.getByRole('group', { name: 'Talk instead of typing' });
+    await card.getByText('Your words show as you talk').waitFor();
+    await sleep(800);
+    await rest(shell);
+    await capture(app, 'Chord', 'dictation-model');
+  } finally {
+    await app.close();
   }
 });

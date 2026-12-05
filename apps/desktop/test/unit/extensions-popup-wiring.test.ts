@@ -4,10 +4,10 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
-const made: Array<{ proxyReady?: (session: object) => unknown; session: object }> = [];
+const made: Array<{ proxyReady?: (session: object) => unknown; session: object; freeIfStuck(came: () => boolean): Promise<boolean>; wasEnded(): boolean; stillStuck(): void }> = [];
 vi.mock('../../src/main/extensions/popup', () => ({
   ExtensionPopup: class {
-    constructor(_host: unknown, options: { proxyReady?: (session: object) => unknown; session: object }) {
+    constructor(_host: unknown, options: (typeof made)[number]) {
       made.push(options);
     }
     close() {}
@@ -35,5 +35,76 @@ describe('the toolbar’s extension popup and its session’s wait (round 1 of #
     expect(made[0]!.session).toBe(session);
     expect(made[0]!.proxyReady?.(session)).toBe(wait);
     expect(proxyReady).toHaveBeenCalledWith(session);
+  });
+});
+
+describe('the toolbar’s extension popup and an extension that’s stuck (#836)', () => {
+  /** A popup of extension 'x', on record or not; what loading it again does. */
+  function popup({ record = true, load = async () => undefined as unknown } = {}) {
+    made.length = 0;
+    const held: string[] = [];
+    const state = { extensions: record ? { 'default:x': { id: 'x', profileId: 'default', name: 'Note Clipper', path: '/x' } } : {} };
+    const changed = vi.fn();
+    const toast = vi.fn();
+    const extensions = new Extensions({ profileSession: () => ({}), nodeFor: () => 'n1', dispatch: vi.fn(), state: () => state, changed, toast } as never);
+    const host = { get: () => ({}), loadedFrom: () => '/x', isAgain: () => false, load: vi.fn(load), unload: vi.fn(), wasEnded: () => true, freeIfStuck: vi.fn((_id: string, _came: () => boolean, loadAgain: () => Promise<boolean>) => loadAgain()) };
+    const inner = { windowForBase: () => ({ id: 'w1' }), host: () => host, sync: vi.fn(), finishInstall: vi.fn(async () => undefined), holdForScripts: vi.fn((_host: unknown, there: Promise<void>) => void there.then(() => held.push('over'))) };
+    Object.assign(extensions, inner);
+    (extensions as unknown as { callbacks(p: string): { openPopup(o: object): void } }).callbacks('default').openPopup({ extensionId: 'x', tab: { session: {} }, window: {}, url: 'chrome-extension://x/popup.html' });
+    return { extensions, options: made[0]!, host, changed, toast, sync: inner.sync, hold: inner.holdForScripts, held };
+  }
+
+  it('loaded again: it says so, and what’s shown of extensions follows', async () => {
+    const t = popup();
+    expect(await t.options.freeIfStuck(() => false)).toBe(true);
+    // Pages that load meanwhile wait for its scripts, from before it's taken out until it's there.
+    expect(t.hold.mock.invocationCallOrder[0]).toBeLessThan(t.host.unload.mock.invocationCallOrder[0]!);
+    expect(t.held).toEqual(['over']);
+    expect(t.host.unload).toHaveBeenCalledOnce();
+    expect(t.host.load).toHaveBeenCalledWith('/x', 'x');
+    expect(t.sync).toHaveBeenCalled();
+    expect(t.changed).toHaveBeenCalled();
+    expect(t.options.wasEnded()).toBe(true);
+  });
+
+  it.each([
+    ['it’s removed', { record: false }],
+    ['it won’t load', { load: () => Promise.reject(new Error('no')) }],
+  ])('not loaded again as %s: it says so, and what’s shown follows all the same', async (_why, how) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const t = popup(how);
+    expect(await t.options.freeIfStuck(() => false)).toBe(false);
+    expect(t.sync).toHaveBeenCalled();
+    expect(t.changed).toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('as it’s being updated: loaded again in its turn, once the update’s is over (#879)', async () => {
+    const t = popup();
+    const turns = (t.extensions as unknown as { turns: { run(key: string, turn: () => Promise<unknown>): Promise<unknown> } }).turns;
+    let over: () => void = () => undefined;
+    const update = turns.run('default:x', () => new Promise<void>((resolve) => (over = resolve)));
+    const freed = t.options.freeIfStuck(() => false);
+    await Promise.resolve();
+    expect(t.host.unload, 'not while the update’s turn is under way').not.toHaveBeenCalled();
+    over();
+    await update;
+    expect(await freed).toBe(true);
+    expect(t.host.load).toHaveBeenCalledWith('/x', 'x');
+  });
+
+  it('the note has the extension’s name, or says what it is', () => {
+    const t = popup();
+    t.options.stillStuck();
+    expect(t.toast).toHaveBeenCalledWith('w1', 'Note Clipper isn’t answering. Quit Chord and open it again to use it.');
+    t.options.stillStuck();
+    expect(t.toast, 'two presses at once').toHaveBeenCalledOnce();
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+    t.options.stillStuck();
+    later.mockRestore();
+    expect(t.toast, 'the next press').toHaveBeenCalledTimes(2);
+    const gone = popup({ record: false });
+    gone.options.stillStuck();
+    expect(gone.toast).toHaveBeenCalledWith('w1', 'The extension isn’t answering. Quit Chord and open it again to use it.');
   });
 });
