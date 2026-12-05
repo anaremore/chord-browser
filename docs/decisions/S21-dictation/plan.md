@@ -1,5 +1,22 @@
 # S21: Dictation in the message box
 
+## As shipped in 0.19.0 (2026-12-05)
+
+Read from 0.19.0's release notes. Nothing here was measured again for this note. The rest of this page is the plan as it was decided.
+
+- **Slices 1 to 4 shipped, and the words as you talk** ([#724](https://github.com/anaremore/chord-browser/issues/724)). **Slices 5 and 6
+  didn't:** there's no *Your own server* and no *Cloud*. In 0.19.0 dictation happens on your computer only, and your voice never
+  leaves it. What's below on them is the plan for later.
+- **Two models,** in Settings → Assistant → Dictation:
+  - *Shows words as you talk*: English, a 660 MB download, about 1 GB while you dictate.
+  - *Writes when you stop*: Parakeet, English and 24 more European languages, 670 MB, about 1.2 GB.
+
+  Both need about 1.6 GB free as they start. Chord suggests one by the computer's language and what it has.
+- **Downloaded from Hugging Face,** once, after you say so.
+- **In English, what you say is tidied:** *um* goes, and numbers and web addresses are written as you'd type them (email addresses stay in words). *Tidy up
+  what I say* turns that off. Words with no speech behind them stay out of the box, under it, with *Put it in*.
+- **Limits:** two minutes at a time, and only in the assistant's message box.
+
 **Status:** the [mock](mock.html) is approved (2026-12-02); the plan passed its review with a native engine, and the
 engine's part is new since: WebAssembly in a page. That part passed its review too
 (2026-12-02), and slice 1 builds it. For after 0.17.0.
