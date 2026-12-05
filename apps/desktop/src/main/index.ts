@@ -103,6 +103,7 @@ import { DiskShots } from './screenshots/store';
 import { openFirstPagesGate } from './first-pages-gate';
 import { mark, watchLaunch } from './launch-timeline';
 import { chromiumUserAgent } from './user-agent';
+import { giveGoogleSignInAgent } from './google-sign-in-agent';
 import { targetFor } from '@chord/player-protocol';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { PlayerInstaller } from './player/installer';
@@ -1077,9 +1078,12 @@ if (!app.requestSingleInstanceLock()) {
 
     // Standard Chromium user agent (decision S2). Development builds can set
     // CHORD_UA=electron to compare against Electron's default.
+    const electronUserAgent = app.userAgentFallback;
     if (app.isPackaged || process.env['CHORD_UA'] !== 'electron') {
       app.userAgentFallback = chromiumUserAgent(app.userAgentFallback, app.getName());
     }
+    // Except on Google's sign-in pages, which get Electron's own, naming Chord (S2, update 2026-12-05).
+    giveGoogleSignInAgent(app, electronUserAgent);
 
     // No dictionary downloads until the saved settings say whether Google-free mode is on.
     setDictionarySource(true);
