@@ -1,8 +1,8 @@
 /** The speech models in words (S21 slice 4, renderer/shared/speech-models.ts): how far, what's wrong and why, and which presses count. */
-import { DICTATION_KINDS, type SpeechModelsView, type SpeechModelState } from '@chord/core';
-import { speechDownload, speechModelFor } from '@chord/core/speech-models';
+import { DICTATION_KINDS, languagesOf, type SpeechModelsView, type SpeechModelState } from '@chord/core';
+import { speechDownload, speechModelFor, speechRoom } from '@chord/core/speech-models';
 import { describe, expect, it } from 'vitest';
-import { arrived, comes, fetching, gigabytes, hasRest, percent, picksUp, progress, shortOfMemory, stopped, unwritten, wrongWith } from '../../src/renderer/shared/speech-models';
+import { arrived, comes, coming, fetching, gigabytes, hasRest, languages, percent, picksUp, progress, ROOM, shortOfMemory, stopped, unwritten, WAYS, wrongWith } from '../../src/renderer/shared/speech-models';
 
 const MB = 1_000_000;
 const stoppedAt = (have: number, why: 'you' | 'broke' | 'proxy' | 'no' | 'wrong' = 'you'): Extract<SpeechModelState, { is: 'stopped' }> => ({ is: 'stopped', why, have, total: 660 * MB });
@@ -11,9 +11,25 @@ it('megabytes are never more than there are, and gigabytes never less than it ne
   expect([arrived('live', 240.9 * MB), arrived('after', 0)]).toEqual(['240 of 660 MB', '0 of 670 MB']);
   // As it ends: what they publish is a little more than the round size.
   expect(DICTATION_KINDS.map((kind) => arrived(kind, speechDownload(speechModelFor(kind))))).toEqual(['660 of 660 MB', '670 of 670 MB']);
+  // What the card says before *Download* is what it's refused for with less.
+  expect(DICTATION_KINDS.map((kind) => gigabytes(speechRoom(speechModelFor(kind))))).toEqual([ROOM, ROOM]);
   expect([gigabytes(1.5e9), gigabytes(1.51e9), gigabytes(0.5e9)]).toEqual(['1.5 GB', '1.6 GB', '0.5 GB']);
   expect(shortOfMemory(1.6e9)).toBe('This computer doesn’t have enough free memory to dictate right now. It needs 1.6 GB.');
+  const both = (live: SpeechModelState, after: SpeechModelState) => coming({ states: { live, after }, wants: 'live', used: null, unwritten: null, writing: null, short: null });
+  expect([
+    coming(null),
+    both({ is: 'none' }, { is: 'ready' }),
+    both({ is: 'fetching', have: 237.6e6, total: 660e6 }, { is: 'ready' }),
+    both({ is: 'ready' }, { is: 'making', done: 0.3 }),
+  ]).toEqual([null, null, { percent: 36, says: 'Getting the speech model: 36%.' }, { percent: 100, says: 'Getting the speech model ready.' }]);
   expect([percent(0.404), percent(0.406)]).toEqual([40, 41]);
+});
+
+it('all the languages by name, in order; how many there are is what the row and the card say', () => {
+  expect(languages('live')).toBe('English');
+  expect(languages('after')).toBe('Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, and Ukrainian');
+  expect(languagesOf('after')).toHaveLength(25);
+  for (const words of [WAYS.after.does, WAYS.after.card]) expect(words).toContain('English, German, French, Spanish and 21 more European languages');
 });
 
 describe('what’s wrong', () => {

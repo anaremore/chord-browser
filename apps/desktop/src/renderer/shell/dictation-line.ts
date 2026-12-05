@@ -1,10 +1,13 @@
 /** The line under the message box while you dictate, or when it couldn't (S21; plan.md: *When it can't*). Pure: Dictate.tsx shows it. */
-import { DICTATION_SETTINGS, formatKeys, type DictationAction, type DictationProblem, type DictationSign, type Platform } from '@chord/core';
+import { DICTATION_SETTINGS, formatKeys, type DictationAction, type DictationKind, type DictationProblem, type DictationSign, type Platform, type SpeechModelState } from '@chord/core';
+import { fell, picksUp, UNHEARD } from '../shared/speech-models';
 
 /** What's shown without how loud it is, which only the bars follow. */
 export type Shown = { is: 'off' | 'asking' } | { is: 'working'; slow: boolean; long?: boolean } | { is: 'listening'; soon: boolean; slow: boolean; waits: boolean } | Extract<DictationSign, { is: 'failed' }> | { is: 'busy' | 'unheard' | 'slow' | 'left' }
   /** A model you asked for has come. `first`: there was none before. */
-  | { is: 'here'; first: boolean };
+  | { is: 'here'; first: boolean }
+  /** Its download stopped by itself, with its card closed. `unheard`: main didn't take *Continue* for a press. */
+  | { is: 'fell'; kind: DictationKind; state: SpeechModelState; unheard: boolean };
 
 /** It says so this many seconds before it stops by itself. */
 export const SOON = 10;
@@ -40,7 +43,7 @@ export interface Line {
   /** `problem`: something went wrong, said at once by a screen reader. `maybe`: good to know, or words to put in or not, said when it's quiet. `soon`: what it's about to do. */
   kind: 'problem' | 'maybe' | 'soon';
   /** The way out, when there's one. */
-  button: { label: string; says: DictationAction } | null;
+  button: { label: string; says: DictationAction | 'download' } | null;
 }
 
 export function lineFor(shown: Shown, platform: Platform): Line | null {
@@ -50,6 +53,7 @@ export function lineFor(shown: Shown, platform: Platform): Line | null {
   if (shown.is === 'listening' && shown.waits) return { text: WAITS_LINE, kind: 'soon', button: null };
   if (shown.is === 'working' && shown.long) return { text: LONG_LINE, kind: 'soon', button: null };
   if (shown.is === 'here') return { text: shown.first ? `You can talk now: click the microphone, or hold ${formatKeys('Ctrl+Shift+D', platform)}.` : 'Chord uses the model you downloaded now.', kind: 'maybe', button: null };
+  if (shown.is === 'fell') return { text: [fell(shown.state), shown.unheard && UNHEARD].filter(Boolean).join(' '), kind: 'problem', button: { label: picksUp(shown.state) ? 'Continue' : 'Try again', says: 'download' } };
   if (shown.is === 'left') return { text: 'Stopped when you left this window.', kind: 'maybe', button: null };
   if (shown.is === 'busy') return { text: 'You’re already dictating in another window.', kind: 'problem', button: null };
   if (shown.is === 'unheard') return { text: `That didn’t start it. Hold ${formatKeys('Ctrl+Shift+D', platform)} in the message box instead.`, kind: 'problem', button: null };
@@ -57,7 +61,7 @@ export function lineFor(shown: Shown, platform: Platform): Line | null {
   const { why, kept, left } = shown;
   // The words themselves, so you see at a glance whether you said them.
   if (left || why === 'part') return { text: `${why === 'nothing' ? 'Maybe heard' : 'Not sure you said'}: “${short(left)}”`, kind: 'maybe', button: { label: 'Put it in', says: 'again' } };
-  const text = PROBLEMS[why] + (why === 'refused' ? (REFUSED[platform] ?? '') : '');
+  const text = (shown.microphone ? `Nothing heard from “${shown.microphone}”. Is it on, and the right one?` : PROBLEMS[why]) + (why === 'refused' ? (REFUSED[platform] ?? '') : '');
   if (why === 'refused' && DICTATION_SETTINGS[platform]) return { text, kind: 'problem', button: { label: 'Open Settings', says: 'settings' } };
   // What's kept is written down; otherwise you say it again.
   return { text, kind: 'problem', button: { label: 'Try again', says: kept ? 'again' : 'start' } };

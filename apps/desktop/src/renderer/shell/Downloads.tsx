@@ -32,6 +32,24 @@ export function summarizeDownloads(list: readonly Download[], seenAt: number): D
   };
 }
 
+/** Round a button of this size, which is `position: relative`. `progress`: from 0 to 1; null when it can't be told. */
+export function Ring({ progress }: { progress: number | null }) {
+  return (
+    <svg className={styles.downloadsRing} viewBox="0 0 28 28" aria-hidden>
+      <circle className={styles.ringTrack} cx="14" cy="14" r={RING_RADIUS} />
+      <circle
+        className={styles.ringFill}
+        cx="14"
+        cy="14"
+        r={RING_RADIUS}
+        strokeDasharray={RING_LENGTH}
+        strokeDashoffset={progress === null ? RING_LENGTH * 0.75 : RING_LENGTH * (1 - progress)}
+        data-indeterminate={progress === null || undefined}
+      />
+    </svg>
+  );
+}
+
 export function DownloadsButton({ summary, onOpen }: { summary: DownloadsSummary; onOpen(): void }) {
   const open = (e: MouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -41,20 +59,7 @@ export function DownloadsButton({ summary, onOpen }: { summary: DownloadsSummary
   const label = summary.active > 0 ? `Downloads, ${summary.active} in progress` : summary.unseen ? 'Downloads, new' : 'Downloads';
   return (
     <button type="button" className={styles.downloadsButton} aria-label={label} title={label} onClick={open}>
-      {summary.active > 0 && (
-        <svg className={styles.downloadsRing} viewBox="0 0 28 28" aria-hidden>
-          <circle className={styles.ringTrack} cx="14" cy="14" r={RING_RADIUS} />
-          <circle
-            className={styles.ringFill}
-            cx="14"
-            cy="14"
-            r={RING_RADIUS}
-            strokeDasharray={RING_LENGTH}
-            strokeDashoffset={summary.progress === null ? RING_LENGTH * 0.75 : RING_LENGTH * (1 - summary.progress)}
-            data-indeterminate={summary.progress === null || undefined}
-          />
-        </svg>
-      )}
+      {summary.active > 0 && <Ring progress={summary.progress} />}
       <ArrowDownToLine size={16} strokeWidth={1.75} />
       {summary.unseen && summary.active === 0 && <span className={styles.downloadsDot} aria-hidden />}
     </button>

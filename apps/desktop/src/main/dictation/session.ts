@@ -37,6 +37,8 @@ export interface Capture {
 
 /** What the capture says. Nothing of it counts once it's closed. */
 export interface Heard {
+  /** What it's called, before it's open. Empty when it can't be told. */
+  named(name: string): void;
   /** The microphone is open. */
   started(): void;
   /** A message of samples, unchecked. */
@@ -168,6 +170,8 @@ interface Session {
   id: number;
   is: 'asking' | 'listening' | 'working' | 'failed';
   capture: Capture | null;
+  /** What the microphone is called. */
+  microphone: string;
   /** The capture is closed, or is as soon as it's made: nothing it says counts. */
   closed: boolean;
   pieces: Piece[];
@@ -207,7 +211,7 @@ interface Session {
   /** Nothing has come from the microphone since: STALL_MS after the last of it, and LATE_MS. */
   stall: ReturnType<typeof setTimeout> | null;
   timer: ReturnType<typeof setTimeout> | null;
-  /** When it began to listen (Date.now()): its two minutes are the clock's, not the sound's, which a busy computer may get late or not at all. */
+  /** When it began to listen (performance.now(), which a change of the system clock doesn't move): its two minutes are the clock's, not the sound's, which a busy computer may get late or not at all. */
   began: number;
 }
 
@@ -249,7 +253,7 @@ export class Dictation {
     // Someone told that the last one is over may have started another.
     if (this.session) return 'no';
     // A copy: the words go where it was started, whatever the caller does with its own.
-    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, closed: false, pieces: [], puts: [], saved: 0, said: '', seen: 0, behind: 0, slow: false, chosen: !this.deps.saysSlow(), leftWindow: false, late: false, anew: false, kept: null, had: 0, cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null, began: 0 };
+    const session: Session = { place: { ...place }, writer, tidies: this.deps.tidies(), audio: new HeldAudio(), id: ++this.ids, is: 'asking', capture: null, microphone: '', closed: false, pieces: [], puts: [], saved: 0, said: '', seen: 0, behind: 0, slow: false, chosen: !this.deps.saysSlow(), leftWindow: false, late: false, anew: false, kept: null, had: 0, cut: 0, problem: null, left: '', away: null, retried: false, focused: true, alone: null, stall: null, timer: null, began: 0 };
     session.timer = setTimeout(() => this.fail(session, 'missing', false), ASK_MS);
     this.session = session;
     // The sign first: the microphone never opens with nothing to show for it.
@@ -522,6 +526,7 @@ export class Dictation {
     let capture: Capture;
     try {
       capture = this.deps.capture({
+        named: counts((name) => void (session.microphone = name)),
         started: counts(() => this.started(session)),
         samples: counts((message) => this.samples(session, message)),
         // Before anyone asked: it won't go on.
@@ -540,7 +545,7 @@ export class Dictation {
     if (session.is !== 'asking') return;
     this.clear(session);
     session.is = 'listening';
-    session.began = Date.now();
+    session.began = performance.now();
     this.heard(session);
     session.timer = setTimeout(() => this.finish(session), DICTATION_MAX_SECONDS * 1000);
     // You left while the system asked, and haven't come back: nothing listens in a window you aren't in. Nothing is written down.
@@ -801,7 +806,8 @@ export class Dictation {
     session.kept ??= performance.now();
     session.timer = setTimeout(() => this.expire(session), KEPT_MS);
     quietly(() => session.writer.cancel(id));
-    this.show(session, { is: 'failed', why, kept, left: session.left });
+    const from = why === 'nothing' && session.microphone !== '' ? { microphone: session.microphone } : {};
+    this.show(session, { is: 'failed', why, kept, left: session.left, ...from });
   }
 
   /**
@@ -852,7 +858,7 @@ export class Dictation {
  * How long it has listened, as its two minutes go: what the clock shows, and the line that it stops soon goes by. Two minutes by the clock end
  * it, or two minutes of sound: whichever is nearer. A busy computer may get the sound late, or some of it not at all.
  */
-const listened = ({ began, audio }: Session): number => Math.min(DICTATION_MAX_SECONDS, Math.max(audio.length / DICTATION_RATE, (Date.now() - began) / 1000));
+const listened = ({ began, audio }: Session): number => Math.min(DICTATION_MAX_SECONDS, Math.max(audio.length / DICTATION_RATE, (performance.now() - began) / 1000));
 
 const slow = (session: Session): { slow?: true } => (session.slow || session.late ? { slow: true } : {});
 /** Words are to show as you talk, and can't yet. */

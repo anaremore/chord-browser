@@ -262,6 +262,20 @@ describe('a dictation', () => {
     expect([t.words.length, t.sign()!.is]).toEqual([1, 'off']);
   });
 
+  it('the system clock is set back or on as you talk (NTP): the clock goes on as before, and it doesn’t stop early', () => {
+    const t = setup();
+    t.talk(0.1);
+    for (let i = 0; i < 10; i++) {
+      vi.advanceTimersByTime(1000);
+      t.microphone().heard.samples(sound());
+    }
+    for (const by of [-3600_000, 2 * 86_400_000]) {
+      vi.setSystemTime(Date.now() + by);
+      t.microphone().heard.samples(sound());
+      expect(t.sign()).toMatchObject({ is: 'listening', seconds: 10 });
+    }
+  });
+
   it('sound that comes faster than the time: the clock goes by the sound, which ends it at two minutes too', () => {
     const t = setup();
     t.talk(0.1);
@@ -500,6 +514,8 @@ describe('when there’s nothing to write down', () => {
     ['there’s no microphone', { is: 'failed', why: 'missing', kept: false, left: '' }, (t) => (t.dictation.start(A), t.microphone().heard.failed('missing'))],
     ['the view crashes as it opens', { is: 'failed', why: 'missing', kept: false, left: '' }, (t) => (t.dictation.start(A), t.microphone().heard.failed('gone'))],
     ['nothing was heard', { is: 'failed', why: 'nothing', kept: false, left: '' }, (t) => (t.dictation.start(A), t.microphone().heard.started(), t.microphone().heard.samples(sound(0)), t.done())],
+    ['nothing was heard, and it has a name', { is: 'failed', why: 'nothing', kept: false, left: '', microphone: 'Yeti Nano' }, (t) => (t.dictation.start(A), t.microphone().heard.named('Yeti Nano'), t.microphone().heard.started(), t.microphone().heard.samples(sound(0)), t.done())],
+    ['it has a name, and has gone', { is: 'failed', why: 'missing', kept: false, left: '' }, (t) => (t.dictation.start(A), t.microphone().heard.named('Yeti Nano'), t.microphone().heard.failed('gone'))],
     ['not one sample came', { is: 'failed', why: 'nothing', kept: false, left: '' }, (t) => (t.dictation.start(A), t.microphone().heard.started(), t.done())],
   ])('%s: closed, wiped, said, and no engine is asked', (_what, sign, go) => {
     const t = setup();
