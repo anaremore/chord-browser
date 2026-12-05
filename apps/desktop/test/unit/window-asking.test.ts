@@ -560,6 +560,38 @@ describe('where the keyboard is as things come and go over a card', () => {
     expect(keys.now).toBe(s.own.shell.page);
   });
 
+  it.each([
+    ['the sidebar', (s: ReturnType<typeof world>) => s.own.shell],
+    ['the page', (s: ReturnType<typeof world>) => s.tab],
+  ])('opened from %s, a popup with the keyboard goes as the page asks: its card has it next (#750)', (_from, from) => {
+    const s = world();
+    from(s).page.focus();
+    const popup = popupIn(s);
+    s.w.popupShown(true);
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(popup.view.page);
+    const card = s.ask(s.tab);
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(popup.view.page);
+    popup.floating.close();
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(card.view.page);
+  });
+
+  it('a popup you’d left goes as the page asks: the keyboard stays where you went', () => {
+    const s = world();
+    s.tab.page.focus();
+    const popup = popupIn(s);
+    s.w.popupShown(true);
+    vi.advanceTimersByTime(400);
+    reaches(s.own.shell.page, 'mouse');
+    s.own.shell.page.focus();
+    s.ask(s.tab);
+    popup.floating.close();
+    vi.advanceTimersByTime(400);
+    expect(keys.now).toBe(s.own.shell.page);
+  });
+
   it('a popup that goes gives it back to the card', () => {
     const s = world();
     s.tab.page.focus();

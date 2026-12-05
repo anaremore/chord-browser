@@ -1589,6 +1589,7 @@ export class AppWindow extends WindowKeyboard {
   /** Take a floating view off the window (it closed itself). */
   releaseFloating(floating: FloatingView): void {
     this.change(() => {
+      this.popupGoes(floating);
       if (this.floating === floating) this.floating = null;
       this.placeCards();
       this.placementChanged();
@@ -1599,10 +1600,23 @@ export class AppWindow extends WindowKeyboard {
     const floating = this.floating;
     if (!floating) return;
     this.change(() => {
+      this.popupGoes(floating);
       this.floating = null;
       floating.close();
       this.placementChanged();
     });
+  }
+
+  /**
+   * An extension's popup goes while it's where you last put the keyboard, it or the card over it: the page you're on asked
+   * meanwhile, and its card has the keyboard next (#750), as one the popup covered would have it back.
+   */
+  private popupGoes(floating: FloatingView): void {
+    const popup = pageOf(floating.view);
+    const yours = this.chosen[0];
+    if (!popup || !yours || (yours !== popup && yours !== pageOf(this.cardOver?.(popup)))) return;
+    const card = pageOf(this.cardOnPage());
+    if (card) this.sendKeys(card);
   }
 
   /** The window's content area and the page frame within it, in window pixels, for placing floating views. */

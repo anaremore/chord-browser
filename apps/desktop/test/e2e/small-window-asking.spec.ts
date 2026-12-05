@@ -402,7 +402,7 @@ for (const direction of ['row', 'column'] as const) test(`at 150% in the smalles
       card.evaluate(() => {
         const box = document.querySelector('[role=alertdialog]')!;
         const inside = box.getBoundingClientRect();
-        const message = box.querySelector<HTMLElement>('[id$=message]')!;
+        const message = box.querySelector<HTMLElement>('[id$=message]')!.closest('p')!;
         const who = box.querySelector<HTMLElement>('[id$=who]')!.getBoundingClientRect();
         return {
           view: `${innerWidth}×${innerHeight}`,
