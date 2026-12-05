@@ -28,6 +28,21 @@ const keyboardIn = async (app: Parameters<typeof focusedView>[0], expected: stri
   await expect.poll(() => focusedView(app)).toBe(expected);
 };
 
+/**
+ * Chord's newest window in front, as a person's click puts it. Windows can open one behind (CI's always is), and the
+ * keyboard is given only in a window in front: what it was told as it opened waits for that (window-keyboard.ts).
+ */
+const toFront = (app: Parameters<typeof focusedView>[0]) =>
+  expect
+    .poll(() =>
+      app.evaluate(({ BaseWindow }) => {
+        const newest = BaseWindow.getAllWindows().reduce((a, b) => (b.id > a.id ? b : a));
+        if (!newest.isFocused()) newest.focus();
+        return newest.isFocused();
+      }),
+    )
+    .toBe(true);
+
 let site: Site;
 test.beforeAll(async () => {
   site = await startSite({
@@ -495,6 +510,7 @@ test('a view of Chord’s that loads by itself never takes the keyboard: at laun
     await pageWhere(app, (u) => u === home);
     // The command bar, the popover and the preview load once the shell has painted, out of sight.
     for (const view of [isPreview, isPopover, isOverlay]) await (await pageWhere(app, view)).waitForLoadState();
+    await toFront(app);
     await keyboardIn(app, home);
     // And each loading again (as after its renderer stops), while you're in the page.
     for (const surface of ['preview', 'popover', 'overlay']) {
@@ -516,6 +532,7 @@ test('a view of Chord’s that loads by itself never takes the keyboard: at laun
       const before = shells();
       await runAction(shell, action);
       await expect.poll(shells).toBe(before + 1);
+      await toFront(app);
       await keyboardIn(app, 'overlay');
     }
   } finally {

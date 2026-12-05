@@ -44,6 +44,8 @@ class SimView extends FakeView {
 
 class FakeWindow extends EventEmitter {
   static focused: FakeWindow | null = null;
+  /** The next window opens behind another app's (Windows can refuse a new window the front). */
+  static opensBehind = false;
   static getFocusedWindow = () => FakeWindow.focused;
   content = { x: 0, y: 0, width: 1280, height: 820 };
   moves = 0;
@@ -70,7 +72,7 @@ class FakeWindow extends EventEmitter {
   };
   constructor() {
     super();
-    FakeWindow.focused = this;
+    if (!FakeWindow.opensBehind) FakeWindow.focused = this;
   }
   getContentBounds = () => ({ ...this.content });
   getBounds = () => this.getContentBounds();
@@ -898,6 +900,41 @@ describe('the keyboard is settled from what’s there and where you put it, afte
     expect(keys.asked).toBe(0);
     inFront(s);
     expect(keys.now).not.toBeNull();
+  });
+
+  it('a window that starts behind another: the shell takes the keyboard as it loads, and the page has it once the window comes in front', () => {
+    behind();
+    FakeWindow.opensBehind = true;
+    const w = new AppWindow({ id: 'w2' as WindowId, uiSession: {} as Session, bounds: null, sidebar: 'docked', sidebarWidth: 240, onBounds: vi.fn(), presenting: () => false, leftBoxes: undefined });
+    FakeWindow.opensBehind = false;
+    const window = (w as unknown as { window: FakeWindow }).window;
+    window.content = { x: 0, y: 0, width: 1280, height: 820 };
+    const shell = (w as unknown as { shell: SimView }).shell;
+    shell.page.focus();
+    keys.asked = 0;
+    w.markShellPainted();
+    w.markOverlayReady();
+    const tab = new SimView();
+    w.showTabs([tab] as unknown as WebContentsView[], 0, null, []);
+    settled();
+    expect(keys.asked).toBe(0);
+    expect(keys.now).toBe(shell.page);
+    FakeWindow.focused = window;
+    window.emit('focus');
+    settled();
+    expect(keys.now).toBe(tab.page);
+  });
+
+  it('back in front after it has been: where you were, not where it was told meanwhile', () => {
+    const s = world();
+    s.own.shell.page.focus();
+    settled();
+    behind();
+    s.own.shell.page.focus();
+    tabs(s, [s.beside]);
+    settled();
+    inFront(s);
+    expect(keys.now).toBe(s.own.shell.page);
   });
 
   it('Peek’s sign-in box keeps the keyboard as Peek’s page lands', () => {

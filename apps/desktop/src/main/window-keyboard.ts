@@ -64,6 +64,8 @@ export abstract class WindowKeyboard {
    * on instead, to a view of its own choosing (#200, #201).
    */
   protected readonly chosen: WebContents[] = [];
+  /** It has been in front: the keyboard has been settled there once. */
+  private wasInFront = false;
   /** What the change under way sends it to: there if it can be, as the change ends. Nothing is owed after. */
   protected named: WebContents[] = [];
   /** The boxes in the popover that ask for the keyboard, and which you've left. */
@@ -272,11 +274,20 @@ export abstract class WindowKeyboard {
     const there = !this.window.isDestroyed() && BaseWindow.getFocusedWindow?.() === this.window ? this.there() : null;
     // What the change said is for this settle alone, read before the focus moves: a page taking it can change what's
     // shown there and then (a pane you focus becomes the one you're on), and that change settles inside this one.
-    const { named, heldBefore } = this;
+    const { heldBefore } = this;
+    let { named } = this;
     this.named = [];
     this.heldBefore = null;
     // (A sidebar that slid away behind another window is still gone as you come back.)
-    if (!there) return;
+    if (!there) {
+      // A window that starts behind another: where it's told to put the keyboard as it opens (its page, a new window's
+      // command bar) waits for it to come in front. Meanwhile the shell takes it as it loads, which counts for nothing.
+      if (!this.wasInFront) this.named = named;
+      return;
+    }
+    // Kept from before it was in front, it counts only if you've put the keyboard nowhere since.
+    if (!this.wasInFront && named[0] !== this.chosen[0]) named = [];
+    this.wasInFront = true;
     this.slidIn = false;
     const focused = this.focusedNow();
     // The change took the keyboard from who had it (a view moved or hidden: nobody has it then, or on macOS whoever the
