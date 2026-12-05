@@ -2338,10 +2338,13 @@ export class Browser {
     return this.leaveGuard.free(this.leaveGuard.used().filter(goes), again, w);
   }
 
-  /** Whether Chord may quit now. If not, its pages are asked first, one card for all of them, and `again` is called if you leave. */
-  mayQuit(again: () => void): boolean {
+  /**
+   * Whether Chord may quit now. If not, its pages are asked first, one card for all of them, and `again` is called if you leave;
+   * `stayed` if you stay (or another question took this one's place).
+   */
+  mayQuit(again: () => void, stayed?: () => void): boolean {
     if (this.quitting || Date.now() < this.mayGoUntil) return true;
-    if (!this.leaveGuard.free(this.leaveGuard.used(), again)) return false;
+    if (!this.leaveGuard.free(this.leaveGuard.used(), again, undefined, stayed)) return false;
     // What follows (an update's installer, the last window going) quits a moment later: not asked again.
     this.mayGoUntil = Date.now() + QUITS_WITHIN_MS;
     return true;
@@ -3471,6 +3474,11 @@ export class Browser {
   /** Its toast was closed with its ✕: not brought back. The sidebar's button stays. */
   dismissUpdate(): void {
     this.updatePrompt.dismiss();
+  }
+
+  /** *Restart to update* was pressed, and then a page's question kept Chord open (*Stay*): its toast comes back (#907). */
+  updateRestartStayed(): void {
+    this.updatePrompt.restartStayed();
   }
 
   /** What Safe Browsing's warnings need of Chord (safe-browsing/guard.ts). */

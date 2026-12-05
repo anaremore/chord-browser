@@ -114,6 +114,19 @@ describe('where it is', () => {
     expect(shownIn(A)).toBe(0);
   });
 
+  it('Restart to update, then a page keeps Chord open (Stay): it shows again, in the window used last', () => {
+    open(A);
+    prompt.announce('update:1', 'Chord 1 is ready', 'Chord 1');
+    // Its button took it down in A (the renderer's own), and Chord didn't quit.
+    prompt.restartStayed();
+    expect(shownIn(A)).toBe(2);
+    expect(prompt.window).toBe(A);
+    // Closed with its ✕ before: a restart kept open doesn't bring it back.
+    prompt.dismiss();
+    prompt.restartStayed();
+    expect(shownIn(A)).toBe(2);
+  });
+
   it('closed with its ✕: never brought back; a newer update’s is a new toast', () => {
     open(A);
     prompt.announce('update:1', 'Chord 1 is ready', 'Chord 1');

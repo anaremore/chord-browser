@@ -677,8 +677,9 @@ function registerIpc(): void {
   handle('settings:checkForUpdates', () => updates.checkNow());
   handle('update:restart', () => {
     // Asked before the installer starts, which it does before Chord quits (#144).
+    // Kept open by a page's question (*Stay*): the update's toast, which its button took down, comes back (#907).
     const restart = () => {
-      if (browser!.mayQuit(restart)) updates.restart();
+      if (browser!.mayQuit(restart, () => browser?.updateRestartStayed())) updates.restart();
     };
     restart();
   });

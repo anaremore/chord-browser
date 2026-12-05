@@ -58,6 +58,17 @@ export class UpdatePrompt {
     this.shownIn = null;
   }
 
+  /**
+   * *Restart to update* was pressed, and a page's question kept Chord open (*Stay*). Its button took the toast down where it was
+   * pressed, so it's shown again, as if it had never been answered. (Pressed in the sidebar or Settings, the toast that's still up is
+   * replaced by the same one.)
+   */
+  restartStayed(): void {
+    if (this.dismissed) return;
+    this.shownIn = null;
+    this.place();
+  }
+
   /** A normal window opened: it comes there if it's shown nowhere. */
   windowOpened(): void {
     this.place();
