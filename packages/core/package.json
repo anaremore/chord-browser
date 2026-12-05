@@ -12,7 +12,8 @@
     "./agent-tools": "./src/agent-tools.ts",
     "./speech-model": "./src/speech-model.ts",
     "./spoken": "./src/spoken.ts",
-    "./speech-models": "./src/speech-models.ts"
+    "./speech-models": "./src/speech-models.ts",
+    "./extension-access": "./src/extension-access.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

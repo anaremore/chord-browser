@@ -13,12 +13,12 @@ vi.mock('electron', () => {
 
 const { MiniWindows } = await import('../../src/main/mini-window');
 
-function minis({ promoted = false, sameSession = true } = {}) {
+function minis({ promoted = false, sameSession = true, quitting = false } = {}) {
   const session = { id: 's' };
   const from = { promoted, target: 'c2', page: { webContents: { session: sameSession ? session : { id: 'other' } } } };
   const window = { isDestroyed: () => false, close: vi.fn() };
   const make = vi.fn(() => ({ window }));
-  const self = Object.assign(Object.create(MiniWindows.prototype) as object, { open: new Map([["m1", from]]), make }) as unknown as InstanceType<typeof MiniWindows>;
+  const self = Object.assign(Object.create(MiniWindows.prototype) as object, { open: new Map([['m1', from]]), make, deps: { quitting: () => quitting } }) as unknown as InstanceType<typeof MiniWindows>;
   const guest = Object.assign(new EventEmitter(), { session });
   return { self, make, window, guest };
 }
@@ -34,8 +34,9 @@ describe('MiniWindows.showGuest (#613)', () => {
     ['the first gone', { gone: true }],
     ['the first moving to a tab', { promoted: true }],
     ['other sign-ins than the first’s', { sameSession: false }],
+    ['Chord quits', { quitting: true }],
   ])('%s: none (the caller closes the guest)', (_what, how) => {
-    const t = minis(how as { promoted?: boolean; sameSession?: boolean });
+    const t = minis(how as { promoted?: boolean; sameSession?: boolean; quitting?: boolean });
     expect(t.self.showGuest(('gone' in how ? 'm9' : 'm1') as never, 'https://x.test/', t.guest as never)).toBe(false);
     expect(t.make).not.toHaveBeenCalled();
   });
@@ -45,5 +46,17 @@ describe('MiniWindows.showGuest (#613)', () => {
     t.self.showGuest('m1' as never, 'https://x.test/', t.guest as never);
     t.guest.emit(event);
     expect(t.window.close).toHaveBeenCalled();
+  });
+});
+
+describe('MiniWindows.contentsIn: whose page a mini window’s own keys act on (#840)', () => {
+  it.each([
+    ['its own', false, true],
+    ['none once it’s fading out after Open in: that page is a tab’s', true, false],
+  ])('%s', (_what, promoted, has) => {
+    const page = { isDestroyed: () => false };
+    const window = {};
+    const self = Object.assign(Object.create(MiniWindows.prototype) as object, { open: new Map([['m1', { window, promoted, page: { webContents: page } }]]) }) as unknown as InstanceType<typeof MiniWindows>;
+    expect(self.contentsIn(window as never)).toBe(has ? page : undefined);
   });
 });

@@ -3,7 +3,7 @@
 //
 //   pnpm release:prep 0.14.2 --kind security            # version, Flatpak metainfo, a RELEASE_NOTES entry to fill in
 //   pnpm release:prep 0.15.0 --date 2026-12-01 --lists   # and refresh the bundled ad-blocking lists
-//   node scripts/release-prep.mjs --check 0.14.2         # every file says 0.14.2, and the notes entry is written
+//   node scripts/release-prep.mjs --check 0.14.2         # every file says 0.14.2, on one date, and the notes entry is written
 //
 // The notes entry starts as a placeholder line (NOTES_TODO): --check fails until it's replaced with the release's
 // words. A version that isn't newer than the app's, or that's been used before, is refused: updaters, package
@@ -69,10 +69,13 @@ export function addNotesEntry(md, version, kind, date) {
 export function check({ pkg, xml, md }, version) {
   const problems = [];
   if (packageVersion(pkg) !== version) problems.push(`${PACKAGE} says ${packageVersion(pkg)}, not ${version}`);
-  if (!xml.includes(`<release version="${version}"`)) problems.push(`${METAINFO} has no <release version="${version}">`);
+  const release = new RegExp(`<release version="${version.replaceAll('.', '\\.')}"(?: date="([^"]*)")?`).exec(xml);
+  if (!release) problems.push(`${METAINFO} has no <release version="${version}">`);
   const entry = new RegExp(`^## ${version.replaceAll('.', '\\.')} · (\\S+) · (\\d{4}-\\d{2}-\\d{2})$`, 'm').exec(md);
   if (!entry) problems.push(`${NOTES} has no "## ${version} · <kind> · <date>" entry`);
   else if (!KINDS.includes(entry[1])) problems.push(`${NOTES}: "${entry[1]}" isn't one of ${KINDS.join(', ')}`);
+  // The release's date is in both: changed in one (the cut slipped a day), it's easily forgotten in the other.
+  if (release && entry && release[1] !== entry[2]) problems.push(`${METAINFO} dates ${version} ${release[1] ?? 'nothing'}, and ${NOTES} ${entry[2]}: they must match`);
   if (md.includes(NOTES_TODO)) problems.push(`${NOTES} still has the placeholder line: write what the release brings`);
   return problems;
 }

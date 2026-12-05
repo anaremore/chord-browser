@@ -1247,6 +1247,15 @@ for (const [name, path, hang] of [
           }),
         tunnel.port,
       );
+      if (path === '/bu') {
+        // It says it has unsaved changes, and it closes for this: you're asked first, and nothing is set until you answer (#144).
+        const card = await pageWhere(app, (u) => u.startsWith('chord://dialog') || u.includes('/dialog/index.html'));
+        const leave = card.getByRole('button', { name: 'Leave' });
+        await expect(leave).toBeEnabled();
+        expect((await settings.evaluate(() => (window as unknown as { chord: { settings: { snapshot(): Promise<{ settings: { proxy: { mode: string } } }> } } }).chord.settings.snapshot())).settings.proxy.mode).toBe('system');
+        expect([live.streams(), live.sockets()]).toEqual([1, 1]);
+        await leave.click();
+      }
       const direct = () => live.requests.slice(before).filter((r) => !tunnel.upstream.has(r.from));
       // Nothing opened before the change, nor since, open on the site but through the proxy.
       await expect.poll(() => live.open().filter((from) => !tunnel.upstream.has(from)), { timeout: 10_000, message: 'a stream or socket still open direct' }).toEqual([]);

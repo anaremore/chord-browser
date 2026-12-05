@@ -1722,7 +1722,7 @@ export class SyncController {
  * computer still in sync (a removed one's list says nothing of now), never this one, only chords sync has here (an
  * unknown id, or one past sync's chords, is left out: #604 r1, S3).
  */
-export function proxiedElsewhere(devices: readonly SyncDevice[], self: string, synced: readonly string[]): SyncStatus['proxiedElsewhere'] {
+function proxiedElsewhere(devices: readonly SyncDevice[], self: string, synced: readonly string[]): SyncStatus['proxiedElsewhere'] {
   const ours = new Set(synced);
   const on = new Map<string, Set<string>>();
   for (const device of devices) {

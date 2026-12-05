@@ -17,6 +17,7 @@ import { app, session } from 'electron';
 import { autoUpdater, Provider, type AppUpdater, type ProgressInfo, type ResolvedUpdateFileInfo, type UpdateInfo } from 'electron-updater';
 import { NET_SESSION_NAME } from 'electron-updater/out/electronHttpExecutor';
 import { parseUpdateInfo, resolveFiles, type ProviderRuntimeOptions } from 'electron-updater/out/providers/Provider';
+import { ownAppImage } from './app-image';
 import { proxies } from './proxy';
 import type { Release } from './releases';
 import { UPDATE_PUBLIC_KEY } from './update-key';
@@ -105,11 +106,31 @@ export class UpdateInstaller {
     if (app.isPackaged && this.readyVersion && this.updater) this.updater.quitAndInstall(true, true);
   }
 
+  /**
+   * Chord was started again as it quits (#826): which file to start once it's gone; null when an update's installer does it.
+   *
+   * - **After *Restart to update*** Windows' installer waits for Chord to go and opens the new one. An AppImage is replaced at
+   *   once, and the new one starts while the old still saves. That one finds Chord running, ends, and is how Chord got here:
+   *   so it's started again, where it is now.
+   * - **One that only waits** would be installed as Chord goes, from under the one that starts. It waits for the next quit.
+   */
+  startAgain(): { execPath?: string } | null {
+    const updater = app.isPackaged && this.readyVersion ? (this.updater as (AppUpdater & { quitAndInstallCalled?: boolean }) | null) : null;
+    if (updater?.quitAndInstallCalled) {
+      if (process.platform === 'win32') return null;
+    } else if (updater) updater.autoInstallOnAppQuit = false;
+    const execPath = this.appImage ?? ownAppImage();
+    return execPath ? { execPath } : {};
+  }
+
+  /** Where an update has put this AppImage, if it isn't where it was (its name has the version). */
+  private appImage: string | null = null;
+
   /** An installed copy: the Windows installer's uninstaller sits beside Chord.exe; an AppImage says where it is. */
   private installable(): boolean {
     if (!app.isPackaged) return process.platform === 'win32'; // E2E stops at "ready", so nothing is installed
     if (process.platform === 'win32') return existsSync(join(dirname(process.execPath), `Uninstall ${app.getName()}.exe`));
-    return process.platform === 'linux' && Boolean(process.env['APPIMAGE']);
+    return process.platform === 'linux' && ownAppImage() !== undefined;
   }
 
   private configure(): AppUpdater {
@@ -126,6 +147,7 @@ export class UpdateInstaller {
     updater.logger = null;
     // electron-updater reports failures as 'error' events too; prepare() already rejects with them.
     updater.on('error', () => undefined);
+    (updater as unknown as NodeJS.EventEmitter).on('appimage-filename-updated', (path: string) => (this.appImage = path));
     if (!app.isPackaged) {
       // Development reads its config from a file it names itself; this one only names the download cache.
       const config = join(app.getPath('userData'), 'dev-app-update.yml');

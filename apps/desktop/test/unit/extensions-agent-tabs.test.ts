@@ -19,8 +19,9 @@ vi.mock('../../src/main/extensions/host', () => ({
       readonly profileId: string,
       readonly session: unknown,
     ) {}
+    private ext: object | null = null;
     async load() {
-      return { id: 'a'.repeat(32), name: 'Fixture', version: '1.0', manifest: {} };
+      return (this.ext = { id: 'a'.repeat(32), name: 'Fixture', version: '1.0', manifest: {} });
     }
     addTab(contents: { name: string }) {
       seen.added.push(contents.name);
@@ -29,8 +30,9 @@ vi.mock('../../src/main/extensions/host', () => ({
       seen.selected.push(contents.name);
     }
     unload() {}
+    loadedFrom = () => null;
     get() {
-      return null;
+      return this.ext;
     }
     actions() {
       return [];

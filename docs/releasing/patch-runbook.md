@@ -83,6 +83,9 @@ git push -u origin HEAD                           # then open a PR
   - [ ] `prompt()` in a top page still throws *prompt() is not supported.* (`shell/renderer/window_setup.cc`). If Electron stops, take `preload/page-prompt.ts` out; if the words change, change them there.
   - [ ] `close` is still emitted on a page before it's destroyed, with its frames there to answer. If not, a page closed while it asks leaves its site's other tabs taking no input.
   - [ ] `webContents._executeJavaScript` still runs a script in a world without waiting for the page to load.
+  - [ ] `-before-unload-fired` is still emitted on a page closed with `waitForBeforeUnload`, with whether it minds, and prevented it still leaves the page open (`main/leave-guard.ts`, #144; `leave-page.spec.ts`, *Electron still lets a page be asked…*). If not, asking a page before it closes would close it.
+  - [ ] `close` with `waitForBeforeUnload` still counts as a click of yours in the page (`NotifyUserActivation`). If it stops, pages may not answer at all; the refusal of fullscreen after it (`leave-guard.ts`, `gained`) can go then.
+  - [ ] `will-prevent-unload` still keeps the page unless it's prevented, and a load tried again after it goes through.
   - [ ] **Chromium 159:** `PageHandler::DidRunJavaScriptDialog`'s `CHECK(pending_dialog_.is_null(), base::NotFatalUntil::M159)` becomes fatal. Two questions open at once (a page's, and a frame's of another site) with a debugger on the tab (the assistant's, DevTools) trip it; today it only logs. Chord's own `alert` after a frame that went (`dialog-release.ts`) trips it too. Before taking a Chromium 159 Electron, see whether Chromium changed it. If not, page dialogs while a debugger is attached need another way.
   - [ ] `WebContentsImpl::OnDialogClosed` may check the frame it looks up (#738): then `page-dialogs.ts` can answer a frame that's gone, and `dialog-release.ts` can go.
 - After the merge, check the Chromium version. The issue names it; `releases.electronjs.org` lists it per Electron version. In a running Chord, Settings → About shows both.
@@ -110,6 +113,8 @@ Electron updates change Chromium, so the packaged smoke test matters: it proves 
 
 Releases come only from CI, from a `v*` tag (§15.3). The tag must match `apps/desktop/package.json`, or the release workflow stops. One commit carries everything the tag needs, because the release page links to `RELEASE_NOTES.md` **at the tag**. `pnpm release:prep A.B.C --kind security` makes the first three edits below (`--lists` the fourth); write the notes over its placeholder, and `node scripts/release-prep.mjs --check A.B.C` says whether the commit is complete. The release workflow runs that check on the tag too.
 
+The release's date is in two places: the notes heading, and `date="…"` in the metainfo. If the release slips a day, change both; `--check` fails when they differ.
+
 - [ ] Bump the patch `version` in `apps/desktop/package.json` (`A.B.C` → `A.B.C+1`).
 - [ ] Add the [release notes](#9-release-notes) entry at the top of `RELEASE_NOTES.md`.
 - [ ] Add a `<release>` line at the top of `<releases>` in `flatpak/io.github.anaremore.chord-browser.metainfo.xml` (Flathub shows it).
@@ -117,10 +122,14 @@ Releases come only from CI, from a `v*` tag (§15.3). The tag must match `apps/d
 - [ ] If the release adds or changes a major feature, update chordbrowser.com in this commit: its copy, and the README's and the site's screenshots ([site/README.md](../../site/README.md#with-each-release)). The download links update themselves when the release is published.
 - [ ] Commit to `main` (through a PR if `main` is protected): `chore(release): vA.B.C`.
 - [ ] **Every platform green on that commit.** A merge runs Linux x64 X11, plus Windows x64 and macOS arm64 when it's platform-sensitive, so the last full CI run on the commit you tag (the nightly run, `gh workflow run ci.yml --ref main`, or an Electron change's merge group) must have passed every E2E platform and Chord Player, with no open *Nightly full tier failed on main* issue. Check with `gh run list --workflow ci.yml --branch main --commit <sha>`. Not green: fix it, or rerun to rule out a flake, before tagging. release.yml's builds and smoke tests don't run E2E.
-- [ ] Tag that commit and push only the tag:
+  - **A red row that isn't the release's.** Before rerunning, read why it's red. A runner that couldn't reach github.com (*Could not resolve host*) never ran anything: rerun that job once the others have ended. A test that's known to be flaky, with an open issue, that failed on both tries: say so with the issue's number, and rerun the failed jobs (`gh run rerun <id> --failed`). Then the tag waits for every row green on that attempt, and for whoever approves releases to agree. Any other red: no tag (0.18.1, 2026-12-04).
+  - **A patch from a release branch:** the full run is by hand, on the branch (`gh workflow run ci.yml --ref release/A.B.x -f platform=all`): no nightly runs there.
+- [ ] Tag that commit by its SHA, and push only the tag. This works from any worktree: nothing is checked out, and `main` may be checked out in another one (`git switch main` would refuse).
   ```sh
-  git switch main && git pull --ff-only
-  git tag -a vA.B.C -m "Chord A.B.C"
+  git fetch origin
+  git merge-base --is-ancestor <sha> origin/main && echo "on main"   # on a release branch: origin/release/A.B.x
+  git show <sha>:apps/desktop/package.json | grep '"version"'         # says A.B.C
+  git tag -a vA.B.C -m "Chord A.B.C" <sha>
   git push origin vA.B.C
   ```
 
@@ -143,9 +152,19 @@ Watch it: `gh run watch --repo anaremore/chord-browser` or *Actions → Release*
 
 ## 7. Smoke-test the artifacts
 
-CI has already installed and smoke-tested each file. Before publishing, a person checks what CI can't:
+CI has already installed and smoke-tested each file. Before publishing, a person checks what CI can't. No one machine can do it all:
 
-- [ ] Download the draft's files and check them: `sha256sum -c SHA256SUMS.txt` (macOS: `shasum -a 256 -c`).
+| Check | Where |
+|---|---|
+| The checksums | any machine |
+| The Windows install and the agents check | a Windows PC |
+| The macOS install | an Apple silicon Mac |
+| The `.deb` install | a Linux desktop, or a VM of one |
+| Real sites | each machine you've installed it on |
+
+With no Windows PC or Linux desktop at hand, say which checks weren't done when you ask for the release to be published.
+
+- [ ] Download the draft's files to a folder outside the repository (`gh release download vA.B.C --dir <folder>`), and check them there: `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c SHA256SUMS.txt`, on a Mac without `sha256sum`).
 - [ ] **Windows** (your machine): install the `.exe` **over the previous version**, as users will. Chord starts, your tabs are there, and Settings → About shows Electron X and Chromium Y.
 - [ ] **Windows, agents** (the packaged build's own `window-owner.exe`, beside the archive; #264): with Settings → Agents on, connect an agent (Claude Code's `claude mcp add`, as Settings shows). The card says *Started by* that agent's program (never Chord.exe, never *Chord can't tell*), and Chord's log has no *couldn't tighten the agent pipe's access*.
 - [ ] **macOS** (Apple Silicon MacBook): open the `.dmg`, replace the app, and start it (Gatekeeper's *Open Anyway* the first time). Same About check. Allow *Chord Safe Storage* if asked.

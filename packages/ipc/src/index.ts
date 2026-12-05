@@ -76,6 +76,7 @@ import {
   type LateWords,
 } from '@chord/core';
 import type { LoginSummary, PasswordImportChoices, PasswordImportResult, PasswordImportSummary, PasswordImportUndone } from '@chord/core';
+import type { AccessLine } from '@chord/core/extension-access';
 import { z } from 'zod';
 
 export * from './passwords';
@@ -382,6 +383,8 @@ export interface ExtensionInfo {
   hasOptions: boolean;
   /** Loaded and running in this session. */
   loaded: boolean;
+  /** An update that waits for you (#591): since when, and whether it asks for more, or also about what it has (ExtensionUpdateCard's `already`). */
+  held: { since: number; already: boolean } | null;
 }
 
 /**
@@ -607,7 +610,7 @@ export interface ExtensionsBarState {
 }
 
 /** How an install went. */
-export type InstallResult = { ok: true; name: string } | { ok: false; error: string };
+export type InstallResult = { ok: true; name: string } | { ok: false; error: string; canceled?: true };
 
 const extensionId = z.string().regex(/^[a-p]{32}$/);
 
@@ -616,6 +619,28 @@ export interface PermissionPrompt {
   id: number;
   host: string;
   permissions: SitePermission[];
+}
+
+/** Adding an extension (#591): what it asks for, in the words of core's extension-access.ts, before anything of it runs. */
+export interface ExtensionAddCard {
+  id: number;
+  name: string;
+  icon: string | null;
+  /** The chord it's added to, if that one alone has these sign-ins. */
+  chord: string | null;
+  lines: AccessLine[];
+  /** Something in it is a lot: then *Cancel* is the highlighted button. */
+  lot: boolean;
+}
+
+/** An extension's update that asks for more than you agreed to (#591): what's new in it, in the words of core's extension-access.ts. */
+export interface ExtensionUpdateCard {
+  id: number;
+  name: string;
+  icon: string | null;
+  /** What it has and Chord doesn't know you agreed to (the record of it is lost, say): then the card asks about that too, in words of its own. */
+  already: AccessLine[];
+  lines: AccessLine[];
 }
 
 /** A link that opens another program (#712): the card that asks, or says there's none. Its address stays in main. */
@@ -972,10 +997,24 @@ export interface PasswordSaveCard {
 /** The longest text a page's `prompt` can get back: what Chromium lets a page send the other way, and some. */
 export const DIALOG_TEXT_MAX = 100_000;
 
-/** What a page asks (#240): its `alert`, `confirm` or `prompt`, in Chord's own card over it. */
+/** The pages that would be left, with changes that may not be saved (#144). */
+export interface LeavingPages {
+  /** How many. */
+  pages: number;
+  /** The first of where they are, each once: a site's host (with its port), or an extension's name, which may read like one. */
+  names: ({ site: string } | { extension: string })[];
+  /** Further places, those with no name counted as one. */
+  more: number;
+}
+
+/**
+ * What the card over a page asks: its `alert`, `confirm` or `prompt` (#240), or Chord's own question, whether to leave it
+ * (#144: the rest is empty then).
+ */
 export interface PageDialog {
   id: number;
-  kind: 'alert' | 'confirm' | 'prompt';
+  kind: 'alert' | 'confirm' | 'prompt' | 'leave';
+  leave?: LeavingPages;
   /**
    * Who asks, as main sees the frame it came from, never as the page says: a site's host (with its port), an
    * extension's name, the page itself when it has no site (a file), or a part of the page with none (a sandboxed frame).
@@ -1009,6 +1048,8 @@ export interface PopoverState {
   find: FindState | null;
   permission: PermissionPrompt | null;
   appLink: AppLinkPrompt | null;
+  extensionAdd: ExtensionAddCard | null;
+  extensionUpdate: ExtensionUpdateCard | null;
   share: SharePrompt | null;
   auth: AuthPrompt | null;
   passkey: PasskeyPrompt | null;
@@ -1326,7 +1367,9 @@ export type ToastAction =
    * A proxy that isn't working's *Settings* (#325): Settings → Privacy → Proxy at the proxy that's failing, a chord's own
    * (its id) or the one for every chord (null), whatever chord is active when it's clicked (Neon's N-SF4 on #331).
    */
-  | { label: string; proxySettings: string | null };
+  | { label: string; proxySettings: string | null }
+  /** A held update's *Review* (#591): opens its card. */
+  | { label: string; extensionUpdate: { profileId: string; id: string } };
 
 export interface Toast {
   id: string;
@@ -2142,6 +2185,8 @@ export const invokeChannels = {
   'extensions:remove': { roles: ['internal'], request: z.strictObject({ profileId: id, id: extensionId }), response: z.void() },
   /** Open an extension's options page in a new tab of the last-used window. */
   'extensions:options': { roles: ['internal'], request: z.strictObject({ profileId: id, id: extensionId }), response: z.void() },
+  /** An update that asks for more (#591): its card, in the caller's window, or from Settings in one of its profile. */
+  'extensions:review': { roles: ['shell', 'internal'], request: z.strictObject({ profileId: id, id: extensionId }), response: z.void() },
   /** Check the Chrome Web Store for newer versions now; resolves with how many were updated. */
   'extensions:update': { roles: ['internal'], request: z.void(), response: z.custom<number>() },
   // The Settings window (chord://settings). It sees settings and one chord's theme, not tabs.
@@ -2219,7 +2264,7 @@ export const invokeChannels = {
   'dialog:state': { roles: ['dialog'], request: z.void(), response: z.custom<PageDialogState>() },
   /** This question is drawn: main shows the card, which takes the keyboard if the page had it. */
   'dialog:drawn': { roles: ['dialog'], request: z.strictObject({ id: z.number().int().min(1) }), response: z.void() },
-  /** OK (`ok`, with what was typed for a `prompt`) or Cancel; `stop`: no more from this page until it loads again. */
+  /** OK or Leave (`ok`, with what was typed for a `prompt`), or Cancel or Stay; `stop`: no more from this page until it loads again. */
   'dialog:answer': {
     roles: ['dialog'],
     request: z.strictObject({ id: z.number().int().min(1), ok: z.boolean(), text: z.string().max(DIALOG_TEXT_MAX), stop: z.boolean() }),
@@ -2236,6 +2281,10 @@ export const invokeChannels = {
     request: z.object({ id: z.number().int().min(1), decision: z.enum(['allow', 'block', 'dismiss']) }),
     response: z.void(),
   },
+  /** The answer to the card as you add an extension. `store` opens its page in the Chrome Web Store, and the card stays. */
+  'extensionAdd:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), answer: z.enum(['add', 'cancel', 'store']) }), response: z.void() },
+  /** The answer to a held update's card: *Update*, or *Keep the old version*. */
+  'extensionUpdate:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), update: z.boolean() }), response: z.void() },
   /** A link to another program: open it, or not now (or just OK, with no program for it). Main has its address. */
   'appLink:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), open: z.boolean() }), response: z.void() },
   /**
@@ -2473,6 +2522,7 @@ export interface ShellApi {
     activate(id: string, anchor: Rect): Promise<void>;
     menu(id: string, at: { x: number; y: number }): Promise<void>;
     install(input: string): Promise<InstallResult>;
+    review(profileId: string, id: string): Promise<void>;
   };
   /** First run's "Open links in Chord?" (DESIGN.md §8.1). */
   defaultBrowser: { status(): Promise<DefaultBrowserStatus>; make(): Promise<DefaultBrowserStatus> };
@@ -2621,6 +2671,7 @@ export interface SettingsApi {
     install(input: string): Promise<InstallResult>;
     remove(profileId: string, id: string): Promise<void>;
     options(profileId: string, id: string): Promise<void>;
+    review(profileId: string, id: string): Promise<void>;
     update(): Promise<number>;
   };
   /** Settings → Your data → From another browser. */
@@ -2820,6 +2871,8 @@ export interface PopoverApi {
   };
   permission: { respond(id: number, decision: 'allow' | 'block' | 'dismiss'): Promise<void> };
   appLink: { respond(id: number, open: boolean): Promise<void> };
+  extensionAdd: { respond(id: number, answer: 'add' | 'cancel' | 'store'): Promise<void> };
+  extensionUpdate: { respond(id: number, update: boolean): Promise<void> };
   /** The screen-share picker: a source to share (or SYSTEM_SHARE_SOURCE, the system's picker), or null to cancel. */
   share: { respond(id: number, sourceId: string | null, audio: boolean): Promise<void> };
   /** A sign-in box: a username and password, or null to cancel. */
