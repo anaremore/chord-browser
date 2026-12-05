@@ -312,7 +312,10 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
                     Object.entries(image as Record<string, unknown>).map(([size, one]) => [size, isImageData(one) ? pixelsOf(one) : undefined]),
                   ),
             }
-        return setIconMessage(sent, ...rest)
+        console.log(`[#413] api setIcon sending ${Date.now()}`)
+        const p = setIconMessage(sent, ...rest)
+        void Promise.resolve(p).then(() => console.log(`[#413] api setIcon answered ${Date.now()}`), (e: unknown) => console.log(`[#413] api setIcon refused ${String(e)}`))
+        return p
       },
 
       setPopup: invokeExtension('browserAction.setPopup'),

@@ -13,8 +13,12 @@ chrome.contextMenus.onClicked.addListener(async (info) => {
 chrome.action.setBadgeText({ text: '7' });
 
 // Its button's icon, drawn here in the service worker as Tampermonkey draws its own: setIcon with imageData.
+const step = (what) => console.log(`[#413] worker ${what} ${Date.now()}`); // measure, never merged
+step('started');
 const drawn = (side) => {
+  step(`canvas ${side}`);
   const g = new OffscreenCanvas(side, side).getContext('2d');
+  step(`context ${side}`);
   g.fillStyle = 'rgb(30, 160, 90)';
   g.fillRect(0, 0, side, side);
   return g.getImageData(0, 0, side, side);
@@ -23,7 +27,9 @@ const drawn = (side) => {
 // runner can't give, or a setIcon refused.
 const iconFailed = (error) => chrome.action.setTitle({ title: `Chord Test (icon failed: ${String(error).slice(0, 120)})` });
 try {
-  chrome.action.setIcon({ imageData: { 16: drawn(16), 32: drawn(32) } }).catch(iconFailed);
+  step('drawing');
+  chrome.action.setIcon({ imageData: { 16: drawn(16), 32: drawn(32) } }).then(() => step('setIcon done'), iconFailed);
+  step('setIcon asked');
 } catch (error) {
   iconFailed(error);
 }

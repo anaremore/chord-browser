@@ -131,6 +131,16 @@ app.enableSandbox();
 
 // Google is the default search engine (decided 2026-10-22). Tests override the
 // first page so CI never depends on the network.
+// measure (#413, never merged): what the extension's worker says and does, in every session.
+app.on('session-created', (ses) => {
+  try {
+    ses.serviceWorkers.on('console-message', (_e, d) => void ((globalThis as unknown as { __iconLog?: string[] }).__iconLog ??= []).push(`${Date.now()} worker says: ${d.message}`));
+    ses.serviceWorkers.on('running-status-changed', (d) => void ((globalThis as unknown as { __iconLog?: string[] }).__iconLog ??= []).push(`${Date.now()} worker ${d.versionId} ${d.runningStatus} ${ses.storagePath ?? 'mem'}`));
+    ses.serviceWorkers.on('registration-completed', (_e, d) => void ((globalThis as unknown as { __iconLog?: string[] }).__iconLog ??= []).push(`${Date.now()} worker registered ${d.scope}`));
+  } catch (error) {
+    ((globalThis as unknown as { __iconLog?: string[] }).__iconLog ??= []).push(`hook failed: ${String(error)}`);
+  }
+});
 const HOME_URL = (!app.isPackaged && process.env['CHORD_HOME_URL']) || 'https://www.google.com/';
 
 /** Development and tests only: a positive number from the environment (durations in ms, to archive and sleep in seconds rather than hours; counts, for performance runs). */

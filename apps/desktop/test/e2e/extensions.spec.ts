@@ -101,9 +101,11 @@ test('an extension: told it was installed once, its scripts and rules run, and i
     } catch (error) {
       // #413: what the shell was given for the button (its icon, or none), and every button's name (a failed draw says so).
       const bar = await shell.evaluate(() => (window as unknown as { chord: { extensions: { state(): Promise<{ actions: { title: string; badgeText: string; icon: string | null }[] }> } } }).chord.extensions.state());
+      console.log(`[#413] log\n${await app.evaluate(() => ((globalThis as unknown as { __iconLog?: string[] }).__iconLog ?? []).join('\n')).catch((e: Error) => e.message)}`);
       console.log(`[#413] the bar's actions: ${JSON.stringify(bar.actions.map((a) => ({ title: a.title, badge: a.badgeText, icon: a.icon ? `${a.icon.slice(0, 22)}… (${a.icon.length})` : null })))}`);
       throw error;
     }
+    console.log(`[#413] passed; log\n${await app.evaluate(() => ((globalThis as unknown as { __iconLog?: string[] }).__iconLog ?? []).join('\n')).catch((e: Error) => e.message)}`);
     const middle = await icon.evaluate(async (img: HTMLImageElement) => {
       await img.decode();
       const g = new OffscreenCanvas(img.naturalWidth, img.naturalHeight).getContext('2d')!;

@@ -135,8 +135,10 @@ export class BrowserActionAPI {
 
     const setter =
       (propName: ExtensionActionKey) =>
-      (event: ExtensionEvent, details: chrome.browserAction.TabDetails) =>
+      (event: ExtensionEvent, details: chrome.browserAction.TabDetails) => {
+        ((globalThis as unknown as { __iconLog?: string[] }).__iconLog ??= []).push(`${Date.now()} main set ${propName} ${JSON.stringify(details).slice(0, 80)}`)
         setDetails(event, details, propName)
+      }
 
     const handleProp = (prop: string, key: ExtensionActionKey) => {
       handle(`browserAction.get${prop}`, getter(key), none)
@@ -158,6 +160,7 @@ export class BrowserActionAPI {
     handle(
       'browserAction.setIcon',
       (event, { tabId, ...details }: chrome.browserAction.TabIconDetails) => {
+        ((globalThis as unknown as { __iconLog?: string[] }).__iconLog ??= []).push(`${Date.now()} main setIcon from ${event.extension.id} keys=${Object.keys(details).join(',')} imageData=${details.imageData ? Object.keys(details.imageData as object).join(',') : 'none'}`)
         // TODO: icon paths need to be resolved relative to the sender url. In
         // the case of service workers, we need an API to get the script url.
         setDetails(event, { tabId, icon: details }, 'icon')
