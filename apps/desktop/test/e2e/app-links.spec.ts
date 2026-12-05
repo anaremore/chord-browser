@@ -35,7 +35,8 @@ test.beforeAll(async () => {
       '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><a id="blank" target="_blank" rel="noreferrer" href="${OPENS}:blank">blank</a><button id="sized" onclick="window.open('${OPENS}:sized', 'n', 'width=200,height=200')">sized</button><a id="mail" href="mailto:a@example.com?subject=Hi,attachment=/etc/passwd&attach=/etc/passwd">mail</a><button id="where" onclick="navigator.geolocation.getCurrentPosition(() => {}, () => {})">where</button><button id="full" onclick="document.documentElement.requestFullscreen()">full</button>`,
       '/opens': `<title>Opens</title><button id="open" onclick="window.open('/join'); setTimeout(() => { location.href = '${OPENS}:opener'; }, 1500)">open</button>`,
       '/frames': `<title>Frames</title><iframe src="${other}/frame"></iframe>`,
-      '/pin': `<title>Pin</title><a id="away" href="${other}/peek" style="display:block;padding:40px">away</a>`,
+      // The pinned tab tries the same click's ask a moment after its link opened Peek (#904, Neon's B1): it's Peek's page's.
+      '/pin': `<title>Pin</title><a id="away" href="${other}/peek" style="display:block;padding:40px" onclick="setTimeout(() => { location.href = '${OPENS}:pin'; document.title = 'Asked'; }, 1000)">away</a>`,
       '/peek': `<title>Peek</title><button id="again">Join</button><script>const go = () => { location.href = '${OPENS}:peek'; }; go(); again.onclick = go;</script>`,
       '/frame': `<a id="own" href="${OPENS}:frame">own</a><br><a id="top" target="_top" href="${OPENS}:top">top</a><br><a id="blank" target="_blank" href="${OPENS}:blank">blank</a>`,
     };
@@ -561,7 +562,7 @@ test('Peek (#904): its page asks over Peek, sharing the click that opened it; a 
   try {
     const shell = await pageWhere(app, isShell);
     const overlay = await pageWhere(app, isOverlay);
-    await pageWhere(app, (url) => url === `${origin}/pin`);
+    const pinned = await pageWhere(app, (url) => url === `${origin}/pin`);
     await runAction(shell, 'tab.pin');
     await expect(shell.getByRole('tree', { name: 'Pinned', exact: true })).toContainText('Pin');
     // Your click: a pinned tab's link to another site opens in Peek, and that click is Peek's page's one ask.
@@ -575,6 +576,8 @@ test('Peek (#904): its page asks over Peek, sharing the click that opened it; a 
     const before = program.got().length;
     await card.getByRole('button', { name: `Open ${program.name}` }).click();
     await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:peek`]);
+    // The pinned tab asked with the same click: that click was Peek's page's one ask, so it has no card, under Peek or after.
+    await expect(pinned).toHaveTitle('Asked');
     // Peek closed: nothing waits over the tab, and Peek's page asks nothing more by itself.
     await overlay.keyboard.press('Escape');
     await expect(peek).toBeHidden();

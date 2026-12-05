@@ -470,6 +470,8 @@ interface FloatingPage {
   url: string;
   /** A private window's Peek: its visits never reach history. */
   private: boolean;
+  /** The tab whose link opened it, when no popup of its page did (Peek from a pinned tab's link): its click is this page's too (#904). */
+  by?: NodeId;
 }
 
 export class TabManager {
@@ -791,6 +793,11 @@ export class TabManager {
     return undefined;
   }
 
+  /** The tab whose link opened a floating page, when no popup did (Peek from a pinned tab's link, #904). */
+  floatingBy(nodeId: NodeId): NodeId | undefined {
+    return this.floating.get(nodeId)?.by;
+  }
+
   /** The id of a page that isn't a tab (yet): Peek's, or a mini window's. */
   floatingNodeFor(contents: WebContents): NodeId | undefined {
     for (const [id, page] of this.floating) if (page.view.webContents === contents) return id;
@@ -1041,7 +1048,7 @@ export class TabManager {
    * without reloading. Its reports to the store wait until then; its visits
    * still count as history unless it's private.
    */
-  createFloating(nodeId: NodeId, { session, url, private: isPrivate, guest }: { session: Session; url: string; private: boolean; guest?: WebContents }): WebContentsView {
+  createFloating(nodeId: NodeId, { session, url, private: isPrivate, guest, by }: { session: Session; url: string; private: boolean; guest?: WebContents; by?: NodeId }): WebContentsView {
     // A popup Chromium made (#606: Peek's, from a pinned tab's link): its view is made around it, and it loads itself.
     const view = guest
       ? guestView(guest)
@@ -1049,7 +1056,7 @@ export class TabManager {
           webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
         });
     // A popup its opener can still reach: about:blank till its first page commits, as an adopted tab (#605).
-    this.floating.set(nodeId, { view, private: isPrivate, url: guest?.opener ? 'about:blank' : url });
+    this.floating.set(nodeId, { view, private: isPrivate, url: guest?.opener ? 'about:blank' : url, ...(by ? { by } : {}) });
     // The page as made: the view forgets it once it's destroyed (view-page.ts), and the proxy may take a while.
     const contents = view.webContents;
     this.wire(nodeId, contents, false);

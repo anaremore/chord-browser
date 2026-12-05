@@ -7,6 +7,9 @@ After this, it's asked about as a tab's page is, with the same card, by the same
 The rules are [plan.md](plan.md)'s (*When it may ask*) and the [checklist](threat-checklist.md)'s, A to E. Nothing in them changes.
 What's new is where the card is, which page counts as *in front*, and what happens to an ask when the page moves.
 
+*Round 2, after Neon's review of a58690bf (3 B, 4 S, 1 N): **Peek is #905; mini windows come in a follow-up PR**, as the planner
+offered. Neon's B2, B3 and S4, and the mini half of S3 and S1, are all the mini window's card, and they're fixed there (below).*
+
 ## Which pages
 
 Peek's page and a mini window's are each a **floating page** with a node id of its own (`TabManager.floatingNodeFor`), kept as the
@@ -14,7 +17,10 @@ same id if the page becomes a tab ("Open as tab", "Open in ▾"). So `AppLinks` 
 
 - `attach` is called for them as their page is made, as it is for a tab's.
   - **Peek's** page has its opener's tab as `by`: it shares that tab's one ask, as a tab a page opened does, until the person clicks
-    in Peek.
+    in Peek. Peek from a pinned tab's ordinary link has no popup to name its maker (`madeBy`), so Peek passes that tab to
+    `createFloating` (`floatingBy`), and one click is never two asks (Neon's B1).
+  - **A page a floating page made** (a tab opened from Peek, a mini window's own new window) shares its maker's ask too:
+    `floatingNodeFor` names the maker as `nodeFor` does a tab (B1).
   - **A mini window's** page came from another app, which is the person's own doing: it starts with one ask, as a new tab does.
 - The person's clicks and keys there count (`pressed`), from the same listener a tab's page has (`watchYourHands`), never an
   agent's or the assistant's.
@@ -45,7 +51,7 @@ same id if the page becomes a tab ("Open as tab", "Open in ▾"). So `AppLinks` 
 
 ## *Always*
 
-- **Peek:** as a tab's, with the toast in Peek's window. It's kept for Peek's opener's chord's scope (a private window's are its own).
+- **Peek:** as a tab's, with the toast in Peek's window (and *Couldn't open*'s, S2). It's kept for Peek's opener's chord's scope (a private window's are its own).
 - **A mini window:** never used or offered. It has no toasts to say *Opened Zoom*, and *Always* opens nothing unseen. Its card has
   no box. Once the page goes to a chord, it's that chord's.
 
@@ -69,10 +75,28 @@ same id if the page becomes a tab ("Open as tab", "Open in ▾"). So `AppLinks` 
 
 About 250 lines and their tests.
 
+## The mini window's follow-up (Neon's round 1)
+
+What the mini window's card has to do that a58690bf didn't, all in the follow-up:
+
+- **On screen** follows the mini window itself: shown (an ask before its first `show()` waits for it), minimized and restored
+  (each resyncs, so the 500 ms starts again), focus (`refocused`, A3), and its page's own full screen (A4, as `inPageFullScreen`).
+- **Its page dialog and the card:** an ask during an alert comes once the alert's answered (`syncMiniAppLinks` from
+  `answerPageDialog` and `placeDialogCard`); a card under a dialog starts its 500 ms again when it's shown (B3); and main's 500 ms
+  starts at `dialog:drawn`, not before (S4).
+- **One card component** for the popover and the mini card, with the app's icon or its letter (S3).
+- Tests for each, and the mini rows of S1.
+
+The icon flip-flop between two cards at once (S3's second half) is #902's: it keeps each card's icon and path by the card's id
+(Neon's S4 there).
+
 ## Tests
 
 - **Units:**
-  - Peek's page shares its opener's ask until a click in it;
+  - Peek's page shares its opener's ask until a click in it, both ways (Peek first, or the tab first);
+  - the tab under Peek isn't on screen, and its card can't be answered there;
+  - opened as a tab with its card up: the same card;
+  - another site's frame in Peek is refused;
   - a mini window's has one;
   - on screen in each;
   - the card follows Peek opening and closing;

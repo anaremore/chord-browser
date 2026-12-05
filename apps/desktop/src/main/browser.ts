@@ -610,8 +610,10 @@ export class Browser {
         });
         // Your key or click in a tab of yours: the assistant stops acting there for this message (S18 M2e-2a, F1). Never
         // input Chord sends, and never a key Chord takes for itself (Stop's: #549).
+        // The page that made it, a tab's or a floating one's (Peek's, a mini window's), shares its click with it (#904, Neon's B1);
+        // Peek from a pinned tab's link has no maker but that tab.
         const maker = madeBy(contents);
-        this.appLinks.attach(contents, nodeId, maker && (this.tabs.nodeFor(maker) ?? null));
+        this.appLinks.attach(contents, nodeId, maker ? (this.tabs.nodeFor(maker) ?? this.tabs.floatingNodeFor(maker) ?? null) : this.tabs.floatingBy(nodeId));
         watchYourHands(contents, (why, asks) => {
           if (asks) this.appLinks.pressed(nodeId);
           this.userInput?.(nodeId, why);
@@ -917,7 +919,8 @@ export class Browser {
       tellAgent: (nodeId, kind) => this.agentHeld?.(nodeId, 'program', `the page tried to open another program (a ${kind} link); it wasn’t opened`),
       // A floating page is one that may become a tab.
       exists: (nodeId) => nodeOf(this.store.state, nodeId) !== undefined || this.tabs.floatingAddress(nodeId) !== undefined,
-      failed: (nodeId, program) => this.windowOfId(this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: `Chord couldn’t open ${program}.` }),
+      // Peek's page's window too (#904, Neon's S2).
+      failed: (nodeId, program) => this.windowOfId(this.peeks.windowOf(nodeId) ?? this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: `Chord couldn’t open ${program}.` }),
       changed: () => this.syncPopovers(),
     });
     this.extensions = new Extensions({
