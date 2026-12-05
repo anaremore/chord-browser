@@ -38,6 +38,7 @@ public static class ChordPointer {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
 }
 '@
 [void][ChordPointer]::SetProcessDPIAware()
@@ -48,6 +49,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     'move' { [void][ChordPointer]::SetCursorPos([int]$p[1], [int]$p[2]) }
     'down' { [ChordPointer]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
     'up' { [ChordPointer]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+    'park' { [void][ChordPointer]::SetCursorPos([ChordPointer]::GetSystemMetrics(0) - 1, [ChordPointer]::GetSystemMetrics(1) - 1) }
   }
   [Console]::Out.WriteLine('ok')
 }
@@ -99,7 +101,8 @@ export async function systemPointer(app: ElectronApplication): Promise<SystemPoi
       },
       down: () => driver.send('down'),
       up: () => driver.send('up'),
-      close: () => driver.close(),
+      // Left in the screen's far corner, as on X11 (below).
+      close: () => void driver.send('park').finally(() => driver.close()),
     };
   }
   const xdo = (...args: (string | number)[]) => execFileSync('xdotool', args.map(String));
