@@ -3780,6 +3780,7 @@ export class Browser {
     if (!held.length) return;
     const onScreen = (nodeId: NodeId) => [...this.windows.values()].some((w) => shownTabs(this.store.state, w.id).includes(nodeId));
     for (const nodeId of held) {
+      ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} holdTabs ${nodeId} contents=${this.tabs.get(nodeId)?.webContents.id} onScreen=${onScreen(nodeId)} awake=${this.awake(nodeId)}`);
       if (!onScreen(nodeId) && this.awake(nodeId)) {
         this.tabs.sleep(nodeId);
         this.histories.touch(nodeId, true);
@@ -3800,6 +3801,7 @@ export class Browser {
       this.histories.touch(nodeId, true);
     }
     for (const w of this.windows.values()) if (held.some((nodeId) => shownTabs(this.store.state, w.id).includes(nodeId))) this.showPanes(w);
+    ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} holdTabs after: ${held.map((n) => `${n}=${this.tabs.get(n)?.webContents.id ?? "none"}`).join(' ')}`);
   }
 
   /** A tab that stays awake on purpose, as IdleKeeper keeps it: its camera or microphone in use too (#650). */

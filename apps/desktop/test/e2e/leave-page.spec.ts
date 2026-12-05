@@ -533,7 +533,7 @@ test('the same for a split, a folder, a chord, a move to other sign-ins, its own
               const where = holders.map((w) => `win${w.id} visible=${w.isVisible()} kids=${w.contentView.children.length} bounds=${JSON.stringify(w.getBounds())}`).join(';') || 'in no window';
               const history = c.navigationHistory.getAllEntries().map((e) => e.url).join(' > ');
               const node = (globalThis as unknown as { __nodeFor?: (c: unknown) => unknown }).__nodeFor?.(c);
-              return `${c.id} ${c.mainFrame.url} loading=${c.isLoading()} value=${await c.mainFrame.executeJavaScript('document.getElementById("t")?.value ?? "no field"').catch((e: Error) => `err ${e.message}`)} | ${where} | node=${String(node)} | history ${history}`;
+              return `${c.id} ${c.mainFrame.url} loading=${c.isLoading()} value=${await c.mainFrame.executeJavaScript('document.getElementById("t")?.value ?? "no field"').catch((e: Error) => `err ${e.message}`)} nav=${await c.mainFrame.executeJavaScript('performance.getEntriesByType("navigation")[0]?.type + " age=" + Math.round(performance.now()) + "ms title=" + document.title').catch((e: Error) => `err ${e.message}`)} | ${where} | node=${String(node)} | history ${history}`;
             }),
         ),
       )
@@ -625,6 +625,8 @@ test('the same for a split, a folder, a chord, a move to other sign-ins, its own
         await edit(app, url);
         const before = await model();
         const { id } = (await at(url))!;
+        const ownContents = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().filter((c) => !c.isDestroyed() && c.mainFrame.url === u).map((c) => c.id).join(','), url);
+        console.log(`[step] ${what} node=${id} contents=${ownContents} t=${Date.now()}`);
         await go(id);
         await (await leaveCard(app)).keyboard.press('Enter');
         await noCard(app);
@@ -634,6 +636,7 @@ test('the same for a split, a folder, a chord, a move to other sign-ins, its own
         await go(id);
         await leave(await leaveCard(app));
         await noCard(app);
+        console.log(`[step] ${what} left t=${Date.now()}`);
         // Its page went: closed with its tab, or loaded again in its place (asleep till you look, behind another).
         await expect.poll(async () => (await titleOf(app, url)) === null || (await typed(app, url).catch(() => null)) === '').toBe(true).catch(async (e: unknown) => {
           await dump();
