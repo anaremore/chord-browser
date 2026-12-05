@@ -370,7 +370,7 @@ describe('holdPages with Peeks as they are (#461, #469)', () => {
 
 
 /** openFlaggedAsTab on a Browser with one Peek (w1) or one mini window showing the flagged page, marked `mark`. */
-function flag(where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'none', mark?: object, order: string[] = []) {
+function flag(where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'popup of a mini window' | 'popup of a tab that’s gone' | 'none', mark?: object, order: string[] = []) {
   const dispatch = vi.fn();
   const page = { id: 'page' };
   const mini = { window: { close: () => void order.push('mini window closed') } };
@@ -378,10 +378,10 @@ function flag(where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'none', mar
   const self = Object.assign(Object.create(Browser.prototype) as object, {
     tabs: { floatingSandbox: (id: string) => (id === 'f1' ? mark : undefined), get: () => undefined },
     peeks: { windowOf: (id: string) => (/eek/.test(where) && id === 'f1' ? 'w1' : undefined), close: () => void order.push('Peek closed') },
-    minis: { forContents: (c: object) => (where === 'mini' && c === page ? mini : undefined) },
+    minis: { forContents: (c: object) => (where === 'mini' && c === page ? mini : undefined), has: () => where === 'popup of a mini window' },
     windows: new Map([['w1', { id: 'w1', window: { focus: vi.fn() } }]]),
     store: { state: { windows: {}, nodes: {} }, dispatch },
-    normalWindowForLinks: () => (order.push('a window for it'), { id: 'w1', window: { focus: vi.fn() } }),
+    normalWindowForLinks: () => (order.push('a window for it'), { id: 'w1', window: { isMinimized: () => true, restore: () => void order.push('restored'), focus: () => void order.push('brought forward') } }),
     popupOpener: new Map(where.startsWith('popup') ? [[page, 'f1']] : []),
     windowShowing: () => (where === 'popup' ? 'w1' : undefined),
   });
@@ -389,7 +389,7 @@ function flag(where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'none', mar
   return dispatch.mock.calls.map(([c]) => c);
 }
 
-const flagged = (where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'none', order: string[]) => flag(where, undefined, order).length;
+const flagged = (where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'popup of a mini window' | 'popup of a tab that’s gone' | 'none', order: string[]) => flag(where, undefined, order).length;
 
 describe('Safe Browsing flags a popup’s page in Peek or a mini window (#606, SF2; #613 r1)', () => {
   it.each(['peek', 'mini'] as const)('%s: its tab keeps the mark, pending or marked; none, none', (where) => {
@@ -400,15 +400,18 @@ describe('Safe Browsing flags a popup’s page in Peek or a mini window (#606, S
 });
 
 describe('a page that’s no tab’s, flagged: what closes with it', () => {
-  const closes = (where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'none') => {
+  const closes = (where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'popup of a mini window' | 'popup of a tab that’s gone' | 'none') => {
     const order: string[] = [];
     return { opened: flagged(where, order), order };
   };
-  it('a popup: its window, whatever its page says; a mini window, once there’s a window to go to', () => {
+  it('a popup: its window, whatever its page says; a mini window, once there’s a window to go to, which comes forward', () => {
     expect(closes('popup')).toEqual({ opened: 1, order: ['its window destroyed', 'true'] });
     // A Peek's: in its window, and the Peek isn't the one that's closed for it.
     expect(closes('popup of a Peek')).toEqual({ opened: 1, order: ['its window destroyed', 'true'] });
-    expect(closes('mini')).toEqual({ opened: 1, order: ['a window for it', 'mini window closed', 'true'] });
+    // Its tab is gone, and it may be a private window's: never in another.
+    expect(closes('popup of a tab that’s gone')).toEqual({ opened: 0, order: ['its window destroyed', 'true'] });
+    expect(closes('popup of a mini window')).toEqual({ opened: 1, order: ['a window for it', 'its window destroyed', 'restored', 'brought forward', 'true'] });
+    expect(closes('mini')).toEqual({ opened: 1, order: ['a window for it', 'mini window closed', 'restored', 'brought forward', 'true'] });
   });
   it('none of those (a tab’s page on its way out, or Peek’s on its way to being one): never the window it was in', () => {
     expect(closes('none')).toEqual({ opened: 0, order: ['false'] });

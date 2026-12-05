@@ -17,7 +17,7 @@ import { byDeadline, HandedOver, laterContent, OpenCards, takeLater } from '../.
 import { INPUT_REDRAWN, actRefusal } from '../../src/main/control/act-steps';
 import { focusToGiveBack, shownFor } from '../../src/main/control/page';
 import { imageTokens } from '../../src/main/control/extract';
-import { cleanTitle } from '../../src/main/control/tool-call';
+import { cleanTitle, NEVER, refuse, warnedMeanwhile, type Call } from '../../src/main/control/tool-call';
 import { endUntil, holdSends, sendHoldDeps, failHeld, type SendAnswer, type SendWatch } from '../../src/main/control/sends';
 import { framesHold, othersFor } from '../../src/main/control/tools-outline';
 import { NOT_SHARED } from '../../src/main/agents/scope';
@@ -3511,6 +3511,176 @@ describe('acting through the gate (S18 M2c)', () => {
         expect(json ? (json.data?.refused ?? json.data?.error ?? json.refused ?? json.error) : out.text, tool).toBe(CONTROL_REFUSALS.asking);
         asking = false;
         expect((await t.call('read_tab', { tab_id: t.tab })).text ?? '', `${tool}, then read`).not.toContain(CONTROL_REFUSALS.asking);
+      }
+    });
+
+    /** Safe Browsing's warning comes up in the tab (n1) and its page is closed, as tabs.ts does it: right after its `at`th use from now, or at once. */
+    const warning = (t: Awaited<ReturnType<typeof acting>>, at = 0, of: { url: string; frameUrl: string | null } = { url: 'https://bad.test/', frameUrl: null }) => {
+      const { contents, events } = t.pages.get('n1')!;
+      const { active } = t.at;
+      const state = t.browser.store.state;
+      const now = { up: false, went: false, answered: false };
+      Object.defineProperty(t.browser.store, 'state', { configurable: true, get: () => ({ ...state, live: { n1: { threat: now.up && !now.answered ? of : null } } }) });
+      const { get, ensure } = t.browser.tabs;
+      Object.assign(t.browser.tabs, { get: (id: NodeId) => (now.up && !now.answered ? undefined : get(id)), ensure: (id: NodeId) => (now.up && !now.answered ? undefined : ensure(id)) });
+      const comes = () => {
+        now.up = true;
+        // A press, a text or a load; the pointer moving there does nothing.
+        now.went = t.at.text.length + t.at.loads.length > 0 || t.at.active !== active || (t.at.input as { type: string }[]).some((e) => e.type !== 'mouseMove');
+        t.at.emitDetach!();
+        events.emit('destroyed');
+      };
+      let uses = 0;
+      const still = contents as unknown as Record<string, unknown>;
+      const undo: (() => void)[] = [];
+      for (const part of [still, still['debugger'], still['navigationHistory']] as Record<string, unknown>[])
+        for (const [name, own] of Object.entries(part)) {
+          if (typeof own !== 'function') continue;
+          undo.push(() => void (part[name] = own));
+          part[name] = (...args: unknown[]) => {
+            // As events do: between two steps of the tool's, never in the middle of one.
+            if (!now.up && name !== 'isDestroyed' && ++uses === at) queueMicrotask(comes);
+            if (name === 'isDestroyed') return now.up;
+            if (now.up && !/^(on|once|off)$/.test(name)) throw new Error('Object has been destroyed');
+            return own.apply(part, args);
+          };
+        }
+      if (at === 0) comes();
+      return { now, answered: () => ((now.answered = true), undo.forEach((u) => u())) };
+    };
+    const WARNED_TOOLS: [string, Record<string, unknown>][] = [['read_tab', {}], ['read_selection', {}], ['snapshot', {}], ['tab_screenshot', {}], ['wait_for', { text: 'x', timeout_ms: 10 }], ['click', { ref: 'e1' }], ['type', { ref: 'e2', text: 'x' }], ['press_key', { ref: 'e2', key: 'Enter' }], ['navigate', { url: 'https://news.test/b' }], ['back', {}], ['read_form', {}], ['page_diagnostics', {}]];
+
+    it.each(WARNED_TOOLS)('Safe Browsing’s warning, %s: it’s said, whenever the page is closed; after the step’s input, that it may have gone in', { timeout: 60_000 }, async (tool, args) => {
+      const said = new Set<string>();
+      /** Whether it came before the call was over. */
+      const comesAt = async (at: number): Promise<boolean> => {
+        const t = await acting({ act: { siteAllowed: () => true } });
+        t.at.history = [{ url: 'https://news.test/' }, { url: 'https://news.test/a' }];
+        t.at.active = 1;
+        const w = warning(t, at);
+        const out = await t.call(tool, { tab_id: t.tab, ...args });
+        if (!w.now.up) return false;
+        // Its last look at the page: it has its answer.
+        if (!out.isError) return true;
+        const why = refusal(out).refused;
+        expect([CONTROL_REFUSALS.warned, CONTROL_REFUSALS.warnedAfter], `${tool} at ${at}: ${out.text}`).toContain(why);
+        expect(why === CONTROL_REFUSALS.warnedAfter, `${tool} at ${at}, ${w.now.went ? 'after' : 'before'} its input`).toBe(w.now.went);
+        said.add(why!);
+        w.answered();
+        expect((await t.call('read_tab', { tab_id: t.tab })).text ?? '').not.toContain('warning the user');
+        return true;
+      };
+      // At every moment there is.
+      for (let at = 0; (await Promise.all(Array.from({ length: 40 }, (_, i) => comesAt(at + i)))).every(Boolean); at += 40);
+      const acts = ['click', 'type', 'press_key', 'navigate', 'back'].includes(tool);
+      expect([...said].sort()).toEqual((acts ? [CONTROL_REFUSALS.warned, CONTROL_REFUSALS.warnedAfter] : [CONTROL_REFUSALS.warned]).sort());
+    });
+
+    it('Safe Browsing’s warning once a call has its answer: the answer stands', async () => {
+      const stood: string[] = [];
+      for (const [tool, args] of WARNED_TOOLS) {
+        const t = await acting({ act: { siteAllowed: () => true } });
+        t.at.history = [{ url: 'https://news.test/' }, { url: 'https://news.test/a' }];
+        t.at.active = 1;
+        let said = false;
+        t.scope.activity = async () => {
+          if (!said) warning(t);
+          said = true;
+        };
+        const out = await t.call(tool, { tab_id: t.tab, ...args });
+        if (said && !out.isError) stood.push(tool);
+      }
+      // An action looks at the page once more; this page has no text or form for the others.
+      expect(stood).toEqual(['snapshot', 'tab_screenshot', 'page_diagnostics']);
+    });
+
+    it.each([
+      ['stopped', CONTROL_REFUSALS.stopped, true],
+      ['paused', CONTROL_REFUSALS.paused, true],
+      ['no to the site', ACT_REFUSALS.siteDenied('news.test'), true],
+      ['no to the step', ACT_REFUSALS.stepDenied, true],
+      ['no to what it sent', ACT_REFUSALS.sendsDenied, true],
+      ['using the shared tab', ACT_REFUSALS.sharedPaused, true],
+      ['taken over', ACT_REFUSALS.takenOver, true],
+      ['no answer to what it sent: do it again', ACT_REFUSALS.sendsDropped, false],
+      ['a page that couldn’t be checked', ACT_REFUSALS.noCheck, false],
+      ['another page', ELEMENT_REFUSALS.stale, false],
+      ['a page that’s gone', 'That tab could not be loaded.', false],
+    ])('a refusal as Safe Browsing’s warning is up, %s: the user’s own stands, and nothing else does', async (_what, why, stands) => {
+      const t = await acting({});
+      warning(t);
+      const call = { scope: t.scope, browser: t.browser, on: 'n1', went: () => true } as unknown as Call;
+      expect(refusal(warnedMeanwhile(call, refuse(why))).refused).toBe(stands ? why : CONTROL_REFUSALS.warnedAfter);
+    });
+
+    it('Safe Browsing’s warning as the outline of where it went is taken: the answer says why there’s none', async () => {
+      let without = 0;
+      for (let at = 1; ; at++) {
+        const t = await acting({ act: { siteAllowed: () => true } });
+        (t.scope as { outlineOnGo?: boolean }).outlineOnGo = true;
+        const w = warning(t, at);
+        const out = await t.call('navigate', { tab_id: t.tab, url: 'https://news.test/b', snapshot: true });
+        if (!w.now.up) break;
+        const why = out.isError ? undefined : (JSON.parse(out.text!) as { data?: { no_outline?: string } }).data?.no_outline;
+        if (why === undefined) continue;
+        expect(why, `at ${at}`).toBe(CONTROL_REFUSALS.warnedAfter);
+        without++;
+      }
+      expect(without).toBeGreaterThan(0);
+    });
+
+    it('Safe Browsing’s warning in a tab the agent may not read: it hears that, and nothing of the warning; also when it came meanwhile', async () => {
+      for (const [tool, args] of WARNED_TOOLS)
+        for (const at of [0, 1]) {
+          const t = await acting({ act: { siteAllowed: () => true } });
+          (t.scope as { readable: (n: TabNode) => boolean }).readable = () => false;
+          warning(t, at);
+          const out = await t.call(tool, { tab_id: t.tab, ...args });
+          expect(out.isError, tool).toBe(true);
+          expect(out.text, tool).not.toContain('warning the user');
+        }
+    });
+
+    it.each([
+      ['on a site the user keeps private', { url: 'https://private.test/', frameUrl: null }, NEVER],
+      ['for a frame of such a site', { url: 'https://news.test/a', frameUrl: 'https://private.test/f' }, NEVER],
+      ['in a shared tab, on another site than it’s shared on', { url: 'https://bad.test/', frameUrl: null }, NOT_SHARED],
+    ] as const)('Safe Browsing’s warning %s: an agent hears what it would of any such page, whenever it comes', async (where, threat, said) => {
+      for (const [tool, args] of WARNED_TOOLS) {
+        let refused = 0;
+        for (const at of [0, 1, 5, 10, 20, 30]) {
+          const t = await acting({ act: { siteAllowed: () => true } });
+          t.at.history = [{ url: 'https://news.test/' }, { url: 'https://news.test/a' }];
+          t.at.active = 1;
+          if (where.includes('shared')) Object.assign(t.scope, { siteOk: (_n: TabNode, url: string) => siteOfUrl(url) === 'news.test', whyNot: () => NOT_SHARED });
+          // (The tab's own address is still the page's before it.)
+          const w = warning(t, at, threat);
+          const out = await t.call(tool, { tab_id: t.tab, ...args });
+          if (!w.now.up || !out.isError) continue;
+          refused++;
+          expect(refusal(out).refused, `${tool} at ${at}`).toBe(said);
+        }
+        expect(refused, tool).toBeGreaterThanOrEqual(2);
+      }
+    });
+
+    it('Safe Browsing’s warning in the tab you have on screen: read_selection names no tab, and asks nothing', async () => {
+      const t = await acting({ act: { siteAllowed: () => true } });
+      (t.scope as { needsCard: unknown }).needsCard = () => ({ kind: 'read', subject: 'read_selection' });
+      const cards = t.cards.length;
+      warning(t);
+      expect(refusal(await t.call('read_selection')).refused).toBe(CONTROL_REFUSALS.warned);
+      expect(t.cards.length).toBe(cards);
+    });
+
+    it('Safe Browsing’s warning while a card is up: the user’s no stands, and after a yes the warning is said', async () => {
+      for (const answer of ['deny', 'once'] as const) {
+        const t = await acting({});
+        const up: { w?: ReturnType<typeof warning> } = {};
+        t.scope.agent.ask = async () => ((up.w = warning(t)), answer);
+        const out = await t.call('click', { tab_id: t.tab, ref: 'e1' });
+        expect(up.w, answer).toBeDefined();
+        expect(refusal(out).refused, answer).toBe(answer === 'deny' ? ACT_REFUSALS.siteDenied('news.test') : CONTROL_REFUSALS.warned);
       }
     });
 

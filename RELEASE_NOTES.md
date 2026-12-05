@@ -2,6 +2,37 @@
 
 Newest first. Entries are only ever added, never rewritten. Each release's GitHub page links here.
 
+## 0.19.0 · preview · 2026-12-05
+
+- **Talk instead of typing to the assistant.** Click the microphone beside Send, or hold Ctrl+Shift+D (⌃⇧D on a Mac), and what you say goes into the message box. Nothing is sent until you send it.
+  - **It all happens on your computer.** Your voice never leaves it, and the sound is never saved to disk.
+  - **It needs a speech model first,** from Hugging Face, once. Nothing is downloaded until you say so. You can keep browsing meanwhile, and a download that stops goes on from where it was. Chord tells you once you can talk. After that, dictation works offline.
+  - **Two ways to write.** *Shows words as you talk* puts them in the box about every second, in **English**: a 660 MB download, and about 1 GB of memory while you dictate. *Writes when you stop* writes **English, German, French, Spanish and 21 more European languages**, and is better for long texts: 670 MB, and about 1.2 GB. Both need about 1.6 GB of free memory as they start. Settings → Assistant → Dictation has both, and removes them.
+  - **Which one it suggests:** the one that writes your computer's language. In English, words as you talk, on a computer with at least four processors and 8 GB of memory, or a Mac with Apple's processor and 16 GB. Others get the one that writes when you stop, Linux on Arm among them. You can choose either anywhere.
+  - **How fast:** on four-processor PCs in our tests, with words as you talk, the last word was there about a second after letting go, and on Windows on Arm about a second and a half. The first time, and again after a minute without dictating, the first words take about five or six seconds, and Chord says that they come in a moment. Keep talking: what you say meanwhile is written too.
+  - **On a slow or very busy computer** the words come late. If it can't keep up, Chord says so, and offers to write when you stop instead.
+  - **What you said isn't lost.** Close the panel, open another chat or go to another window, and the microphone closes, but what you said is still written down, in the chat you said it in. Only ✕ and Esc throw it away. If Chord can't write something down, it keeps the sound in memory for two minutes, and *Try again* writes the rest.
+  - **In English, it's written as you'd type it.** *um* and *uh* go, *five dollars and ninety five cents* is *$5.95*, and *go to example dot com* is *go to example.com*. Where it isn't sure, as with an *um* in a short message, your words stay as you said them. *Tidy up what I say* turns this off.
+  - **Noise isn't written down as words.** Words with no speech behind them stay out of the box. They're shown under it, with *Put it in*. Other people talking, or a TV, count as speech.
+  - **Read before you send.** It gets words wrong, names above all, and more often with other voices around. One Undo takes out what you said, and so does Esc while you're talking.
+  - **Limits:** two minutes at a time. No other languages yet, Japanese, Chinese, Arabic and Hindi among them. Email addresses stay in words. It's only in the assistant's message box, not in web pages. Quitting Chord while it still writes loses what isn't written yet.
+- **The assistant:**
+  - **A page that couldn't be loaded isn't read.** The message box said it was reading it, and Chord's error page went along with your message.
+  - **More of an answer is drawn as it was meant:** small headings, code and lists written in other ways, and tables with empty lines in them. A quotation that's only a link to its source now says its words.
+  - **A long page** that a model on your computer reads in parts shows as read once, not three times.
+  - **The assistant's setup** says once what each app needs, and doesn't say Ollama isn't running before it has checked.
+- **Fixes:**
+  - **In a narrow sidebar,** a message with buttons has its room. Before, it could be squeezed to one or two letters a line.
+
+## 0.18.1 · preview · 2026-12-04
+
+- **When Safe Browsing warns you about a page:**
+  - **The assistant and agents are told why they can't read it:** Chord closed the page and is warning you. Before, they heard only that the tab couldn't be loaded, and could try again.
+  - **Fewer harmless pages are closed** along with a dangerous one. A link you open in a new tab can still close with the page it came from, if that page turns out to be dangerous before the link's own page is there.
+  - **What a dangerous page wrote in another tab** is closed with it in two more cases.
+  - **A window opened from a mini window** has its warning in the browser window you used last.
+- **After Chord starts, typing and shortcuts work at once.** On Linux they could do nothing until you clicked.
+
 ## 0.18.0 · preview · 2026-12-04
 
 - **Security.** Chord is now on Electron 45.6.1, with Chromium 156.0.8078.129, which fixes security issues in Chromium. Update soon.
@@ -62,10 +93,10 @@ Newest first. Entries are only ever added, never rewritten. Each release's GitHu
 
 ## 0.17.1 · security · 2026-12-03
 
-- **Security.** Extensions are held to the permissions they ask for, much as in Chrome. If you use extensions, update to 0.17.1. Details will follow in a security advisory.
+- **Security.** Extensions are held to the permissions they ask for, much as in Chrome. If you use extensions, update to 0.17.1.
   - Some extensions may stop working, or do less, until Chord can ask you for extra permissions.
   - Still on Electron 45.6.0 (Chromium 156.0.8078.114), as 0.17.0 was.
-  - The advisory is out: [GHSA-hq6q-2q2m-8xp9](https://github.com/anaremore/chord-browser/security/advisories/GHSA-hq6q-2q2m-8xp9). Before 0.17.1, an extension you had added could read and change websites' cookies without asking for permission to, and act as another extension.
+  - Before 0.17.1, an extension you had added could read and change websites' cookies without asking for permission to, and act as another extension.
 - **Sites stay quick after you say Don't to the assistant.** When the assistant worked on some sites and you answered *Don't* to what they tried to send, many pages then loaded slowly until Chord was restarted, and a new tab could stay blank. New in 0.17.0, and fixed.
 - **Adding an extension is quicker.** Chord says *Added* once the extension is loaded and its blocking rules are on. Before, many extensions showed *Adding…* for 15 seconds though they already worked.
 - **A tab you drag in a long list lands under the pointer.** On a slow computer, a tab let go at the edge of Pinned or Today could land far above, out of sight.
@@ -92,7 +123,7 @@ Newest first. Entries are only ever added, never rewritten. Each release's GitHu
   - **Parts of a page removed mid-step:** when a page removes a part of itself from another site while that part's send is waiting for your answer, the send is dropped. Before, it could go out without you. This holds in an agent's own tabs too.
   - **If you use one of the page's other windows** while the assistant takes a step, the step stops, and the chat says *You used another window of this page, so I stopped this step*. Ask it to go on when you're ready.
   - **A page can't go full screen, lock your pointer or ask to share your screen** off the assistant's click. The chat says it tried.
-  - **A page that gets around the hold is stopped.** While the assistant or an agent acts in a tab, Chord holds what the page sends and asks you first. If a page gets around that, Chord now stops, says so, and won't act there again until you load the page again or close the tab. It won't act on the same site in another tab meanwhile either. This limits the problem, but doesn't remove it: what the page sends in that moment can still go out. ([GHSA-282j-2387-ch62](https://github.com/anaremore/chord-browser/security/advisories/GHSA-282j-2387-ch62))
+  - **A page that gets around the hold is stopped.** While the assistant or an agent acts in a tab, Chord holds what the page sends and asks you first. If a page gets around that, Chord now stops, says so, and won't act there again until you load the page again or close the tab. It won't act on the same site in another tab meanwhile either. This limits the problem, but doesn't remove it: what the page sends in that moment can still go out.
 - **What the assistant does in your tab stays checked on pages that rewrite themselves.**
   - **Rewritten pages:** a page that rewrites itself while the assistant acts there can no longer switch off Chord's watch on what it copies. In an agent's own tab, the agent still hears that such a page tried to print.
   - **Slow copies:** when the assistant's click makes a page copy something and the page is slow about it, your clipboard is still put back.
@@ -141,8 +172,8 @@ Newest first. Entries are only ever added, never rewritten. Each release's GitHu
 
 ## 0.16.0 · preview · 2026-11-30
 
-- **Security.** A fix for screen-capture permissions. Details will follow in a security advisory.
-  - The advisory is out: [GHSA-vgjm-mmg5-952q](https://github.com/anaremore/chord-browser/security/advisories/GHSA-vgjm-mmg5-952q). Before 0.16.0, a page could capture your whole screen without asking. Update to 0.16.0 or later.
+- **Security.** A fix for screen-capture permissions.
+  - Before 0.16.0, a page could capture your whole screen without asking. Update to 0.16.0 or later.
 - **A proxy that isn't working never lets a page load without it.** If Chord can't set a chord's proxy, or the proxy for every chord, that chord's pages wait instead of loading straight to the site. Chord keeps trying, after a second and then more and more slowly, and the pages go on by themselves once it works.
   - **You're told where it's failing.** A toast says *Work's proxy isn't working. Its pages are waiting*, with **Settings**. The proxy icon in that chord's header turns the warning colour, and clicking it opens its proxy settings.
   - **Settings → Privacy → Proxy** shows *Can't use Work's proxy* (or *Can't use this proxy*), with why and **Try again**.

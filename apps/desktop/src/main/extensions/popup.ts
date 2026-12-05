@@ -10,12 +10,14 @@
  */
 import type { Rect } from '@chord/ipc';
 import { radius } from '@chord/tokens';
-import { WebContentsView, type Session } from 'electron';
+import { BaseWindow, webContents, WebContentsView, type Event, type MouseInputEvent, type Session, type WebContents } from 'electron';
 import { toWindowRect, type AppWindow, type FloatingView } from '../window';
 import { POPUP_MAX, popupPosition, popupSize } from './geometry';
 import { openableFrom } from './links';
 import { parseSizeMessage, SIZER_SCRIPT, SIZER_WORLD } from './sizer';
+import { whileRunning } from './stuck';
 import { onlyOwnLoads } from '../own-loads';
+import { isAgentInput } from '../control/input';
 import { pageOf } from '../view-page';
 
 export interface ExtensionPopupOptions {
@@ -29,7 +31,18 @@ export interface ExtensionPopupOptions {
   onClosed(reason: 'blur' | 'other'): void;
   /** What its first load waits for in its session (its proxy, its chord's ad-blocking rules; tabs.ts' whenProxied). */
   proxyReady?(session: Session): Promise<void> | null;
+  /** It's being loaded, `came` once it's there. True: the extension was stuck and isn't now, and it can be loaded again (stuck.ts). Never rejects. */
+  freeIfStuck(came: () => boolean): Promise<boolean>;
+  /** Whether the extension's process has been ended for being stuck, which refuses what was being loaded in it. */
+  wasEnded(): boolean;
+  /** It was stuck, and still doesn't come. */
+  stillStuck(): void;
 }
+
+/** One whose process was ended for being stuck, how long its page is given to come then. */
+const AGAIN_MS = 10_000;
+/** How many waits of AGAIN_MS in which Chord hardly ran before it's said all the same: each is five late steps, so a few seconds at least. */
+const STARVED_ROUNDS = 6;
 
 /** How far outside the window a popup waits while it measures itself. */
 const OFFSTAGE_GAP = 100;
@@ -40,7 +53,13 @@ export class ExtensionPopup implements FloatingView {
   private closed = false;
   private shown = false;
   private size = { ...POPUP_MAX };
+  /** What had the keyboard as its button was pressed. */
+  private readonly from: WebContents | null;
+  /** Stops hearing presses meant for something else while it's still coming. */
+  private readonly unheard: (() => void)[] = [];
   private showTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Its page is asked for a second time. */
+  private again = false;
 
   constructor(
     private readonly host: AppWindow,
@@ -54,6 +73,8 @@ export class ExtensionPopup implements FloatingView {
         contextIsolation: true,
         nodeIntegration: false,
         webviewTag: false,
+        // It takes the keyboard as it's shown, and not before: it may not be wanted any more by then.
+        focusOnNavigation: false,
       },
     });
     this.view.setBorderRadius(radius.md);
@@ -65,6 +86,20 @@ export class ExtensionPopup implements FloatingView {
     host.showFloating(this);
 
     const contents = this.view.webContents;
+    // Until it's shown, a press anywhere else in the window says what it says once it is: you've moved on (#413). One in a page that
+    // hadn't the keyboard moves it there, which `show` sees.
+    this.from = webContents.getFocusedWebContents();
+    for (const at of new Set([pageOf(host.shell), this.from])) {
+      if (!at) continue;
+      // Never the assistant's or an agent's, acting in your page.
+      const pressed = (_event: Event, mouse: MouseInputEvent): void => {
+        if (mouse.type === 'mouseDown' && !isAgentInput(at)) this.close('blur');
+      };
+      at.on('before-mouse-event', pressed);
+      this.unheard.push(() => {
+        if (!at.isDestroyed()) at.off('before-mouse-event', pressed);
+      });
+    }
     // No other extension sends it anywhere (own-loads.ts).
     onlyOwnLoads(contents, { on: () => !contents.isDevToolsOpened() });
     // The page's size, from the sizer in Chord's own isolated world (see sizer.ts for why).
@@ -127,13 +162,71 @@ export class ExtensionPopup implements FloatingView {
           () => load(),
           () => load(pending),
         );
-      else void contents.loadURL(options.url).catch(() => this.close());
+      else this.ask(contents, load);
     };
     load();
   }
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  /**
+   * Its page, asked for; and once more, by `load`, if the extension was stuck and has been got going. What's known of it is each
+   * try's own: the first is refused as its process is ended, and that can be heard after the second has begun.
+   */
+  private ask(contents: WebContents, load: () => void): void {
+    const first = !this.again;
+    let came = false;
+    let refused = false;
+    let was: boolean | undefined;
+    // Its process was ended at an earlier press: a refusal now is an answer, and only no page at all is said to be stuck.
+    const endedBefore = this.options.wasEnded();
+    /** One whose process was ended has that long to come. No more is done for it then, so it's said. */
+    const say = (): void => {
+      this.close();
+      this.options.stillStuck();
+    };
+    const arrived = (): void => void (came = true);
+    contents.once('did-navigate', arrived);
+    contents.loadURL(this.options.url).catch(() => {
+      refused = true;
+      // Closing refuses it too. That says nothing of the extension, which is got going for the next press.
+      if (this.closed) return;
+      // Its process was ended for being stuck at this press: what comes of that is below, or, if that's been heard already and
+      // nothing came of it, it's said now. The same either way round.
+      if (first && !endedBefore && this.options.wasEnded()) {
+        if (was === false) say();
+        return;
+      }
+      came = true;
+      this.close();
+    });
+    const orSay = async (): Promise<void> => {
+      // A computer that gives Chord no time again and again (a sleep is one break, and the wait just starts again): said all the
+      // same, so the popup isn't left open and empty for good.
+      for (let starved = 0; !(await whileRunning(AGAIN_MS, () => came || this.closed)); ) {
+        if (came || this.closed) return;
+        if (++starved === STARVED_ROUNDS) break;
+      }
+      say();
+    };
+    if (!first) return void orSay();
+    void this.options.freeIfStuck(() => came).then((yes) => {
+      was = yes;
+      // It came meanwhile: one that joined a look, after the process was ended.
+      if (came || this.closed || contents.isDestroyed()) return;
+      if (yes) {
+        this.again = true;
+        contents.off('did-navigate', arrived);
+        load();
+      } else if (this.options.wasEnded()) {
+        // Its process was told to end at this press, and the rest didn't happen (it wasn't heard to, it was taken out): it's said.
+        // Refused at a later press, it was closed as it was refused.
+        if (refused && !endedBefore) say();
+        else if (!refused) void orSay();
+      } else if (refused) this.close();
+    });
   }
 
   private place(): void {
@@ -143,19 +236,54 @@ export class ExtensionPopup implements FloatingView {
     this.view.setBounds({ x, y, ...this.size });
   }
 
+  /**
+   * Whether you've moved on since its button was pressed: to another of Chord's windows, or to something else in this one that had
+   * no keyboard then. The sidebar counts only if the press didn't come from there: a click on the button gives it the keyboard on
+   * every platform, and a shortcut from a page doesn't. What you type where the keyboard was isn't seen: that's where it was when
+   * you asked for the popup.
+   */
+  private movedOn(): boolean {
+    const front = BaseWindow.getFocusedWindow();
+    if (front && front !== this.host.window) return true;
+    if (!front) return false;
+    const now = webContents.getFocusedWebContents();
+    return Boolean(now && now !== this.from && now !== pageOf(this.view));
+  }
+
   /** Move into place at the measured size (again whenever the page's size changes). */
   private show(): void {
     if (this.closed) return;
     clearTimeout(this.showTimer);
+    if (!this.shown && this.movedOn()) return this.close('blur');
     this.place();
-    const first = !this.shown;
+    // Shown already: it has moved, and the cards are placed again (#797).
+    if (this.shown) return this.host.popupShown(false);
     this.shown = true;
-    this.host.popupShown(first);
+    if (this.host.window.isFocused()) return this.takeKeyboard();
+    this.host.popupShown(false);
+    // In another app meanwhile: shown, as one already shown stays, but the keyboard isn't taken from there. It is once you're back
+    // in this window, unless you've moved on by then. A press there meanwhile still closes it, as until now.
+    const back = (): void => {
+      if (this.closed) return;
+      if (this.movedOn()) this.close('blur');
+      else this.takeKeyboard();
+    };
+    const win = this.host.window;
+    win.once('focus', back);
+    this.unheard.push(() => void (win.isDestroyed() || win.off('focus', back)));
+  }
+
+  /** It has the keyboard now, and hears no press elsewhere any more: its own losing the keyboard says that from here. */
+  private takeKeyboard(): void {
+    for (const stop of this.unheard.splice(0)) stop();
+    // Through the window: a page's card over it keeps the keyboard (#797).
+    this.host.popupShown(true);
   }
 
   close(reason: 'blur' | 'other' = 'other'): void {
     if (this.closed) return;
     this.closed = true;
+    for (const stop of this.unheard.splice(0)) stop();
     clearTimeout(this.showTimer);
     this.host.releaseFloating(this);
     const contents = pageOf(this.view);

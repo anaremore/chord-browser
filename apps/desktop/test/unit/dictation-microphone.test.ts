@@ -50,7 +50,7 @@ vi.mock('electron', async () => {
   };
 });
 
-const { mayUseMicrophone, openMicrophone, systemAllows } = await import('../../src/main/dictation/microphone');
+const { microphoneName, mayUseMicrophone, openMicrophone, systemAllows } = await import('../../src/main/dictation/microphone');
 const { session, systemPreferences } = await import('electron');
 
 const proxies = { exempt: (create: () => unknown) => create() } as never;
@@ -63,7 +63,7 @@ const page = () => (made.views.at(-1) as FakeView).page as FakeContents;
 
 function open(allows: () => Promise<boolean> = () => Promise.resolve(true)) {
   const said: string[] = [];
-  const capture = openMicrophone({ app: '/app', proxies, allows }, { started: () => said.push('started'), samples: (m) => said.push(`samples ${(m as Int16Array).length}`), finished: () => said.push('finished'), failed: (why) => said.push(`failed ${why}`) });
+  const capture = openMicrophone({ app: '/app', proxies, allows }, { named: (name) => said.push(`named ${name}`), started: () => said.push('started'), samples: (m) => said.push(`samples ${(m as Int16Array).length}`), finished: () => said.push('finished'), failed: (why) => said.push(`failed ${why}`) });
   return { capture, said };
 }
 
@@ -166,9 +166,42 @@ describe('its walls', () => {
   });
 });
 
+it.each([
+  ['Default - MacBook Pro Microphone (Built-in)', 'MacBook Pro Microphone'],
+  ['Microphone (Yeti Nano) (046d:0ab7)', 'Microphone (Yeti Nano)'],
+  ['Communications - Headset (My Headphones)', 'Headset (My Headphones)'],
+  // Another language's word for it stays: it's a name all the same.
+  ['Standard - Mikrofon (USB)', 'Standard - Mikrofon (USB)'],
+  ['Default', ''],
+  ['', ''],
+  [' \n\u202e ', ''],
+  ['One\u202e\nTwo\u0000  Three', 'One Two Three'],
+  ['𠮷'.repeat(70), `${'𠮷'.repeat(60)}…`],
+  // Only the word for the default one, with what came after it gone.
+  ['Default - ', ''],
+  ['Communications -', ''],
+  // Marks and joiners with no letter of their own go, and a pile of marks on one letter is cut to two.
+  ['\u0301\u0301Mic', 'Mic'],
+  ['Default - \u0301Mic', 'Mic'],
+  ['\u200d\u200c', ''],
+  [`M${'\u0336'.repeat(40)}ic`, 'M\u0336\u0336ic'],
+  // The cut never takes a letter from its mark, or an emoji from the ones it's joined to.
+  [`${'a'.repeat(59)}e\u0301xyz`, `${'a'.repeat(59)}e\u0301…`],
+  // Joiners make one letter of as many as you like: no more than twice a name's length is kept, in whole letters, and one too long goes.
+  ['\u{1f469}\u200d\u{1f469}\u200d\u{1f467}'.repeat(61), `${'\u{1f469}\u200d\u{1f469}\u200d\u{1f467}'.repeat(15)}…`],
+  [`a${'\u200d'.repeat(10_000)}`, 'a'],
+  [`${'\u{1f469}\u200d'.repeat(1000)}\u{1f469}`, ''],
+  [`Mic${'\u200d\u200c'.repeat(500)}phone`, 'Mic\u200dphone'],
+  // A joiner at either end joins nothing.
+  ['Default\u200c', ''],
+  ['Mic\u200d (Built-in)', 'Mic'],
+])('a microphone that says it’s %j is called %j', (label, name) => expect(microphoneName(label)).toBe(name));
+
 describe('what the view says', () => {
   it.each<[unknown, string]>([
     ['open', 'started'],
+    [{ named: 'Default - Yeti Nano (046d:0ab7)' }, 'named Yeti Nano'],
+    [{ named: 5 }, 'failed gone'],
     [new Int16Array(1600), 'samples 1600'],
     ['finished', 'finished'],
     ['refused', 'failed refused'],

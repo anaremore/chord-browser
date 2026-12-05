@@ -140,7 +140,9 @@ test('an extension: told it was installed once, its scripts and rules run, and i
     // never activates a window, and the popup stays open while Chord isn't the active app.
     if (process.env['XDG_SESSION_TYPE'] !== 'wayland') {
       await shelf.getByRole('button', { name: 'Chord Test, 7' }).click();
-      await pageWhere(app, isPopup);
+      const second = await pageWhere(app, isPopup);
+      // Once it's shown and has the keyboard itself: given away before that, there'd be nothing to see it leave (#413).
+      await expect.poll(() => second.evaluate(() => document.hasFocus())).toBe(true);
       await app.evaluate(({ webContents }, id) => webContents.fromId(id!)?.focus(), tabId);
       try {
         await expect.poll(() => app.windows().some((p) => isPopup(p.url()))).toBe(false);

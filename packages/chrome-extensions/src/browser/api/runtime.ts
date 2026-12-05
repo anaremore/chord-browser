@@ -24,6 +24,10 @@ export class RuntimeAPI extends EventEmitter {
     return await this.ctx.router.queueAndSendEvent(extensionId, 'runtime.onInstalled', details)
   }
 
+  hasNativeHost(extensionId: string) {
+    return this.hosts.has(extensionId)
+  }
+
   private connectNative = (event: ExtensionEvent, connectionId: unknown, application: unknown) =>
     this.hosts.connect(event, connectionId, application)
 

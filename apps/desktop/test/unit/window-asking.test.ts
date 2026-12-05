@@ -1291,7 +1291,7 @@ describe('an extension’s popup while it loads', () => {
   const box = (s: ReturnType<typeof world>) => (s.w.setPopoverOver(true), s.cardsOfSize(), s.w.setBoxes(newBox()));
   function open(s: ReturnType<typeof world>) {
     const closed = vi.fn();
-    const popup = new ExtensionPopup(s.w, { extensionId: 'x', session: {} as Session, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), onClosed: closed });
+    const popup = new ExtensionPopup(s.w, { extensionId: 'x', session: {} as Session, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), onClosed: closed, freeIfStuck: async () => false, wasEnded: () => false, stillStuck: vi.fn() });
     const view = popup.view as unknown as SimView;
     // Chromium gives a page that loads the keyboard, off the window or not.
     const takes = () => view.page.focus();

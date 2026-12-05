@@ -85,3 +85,10 @@ export const speechModelFor = (kind: DictationKind): SpeechModel => (kind === 'l
 
 /** How much of it is fetched. */
 export const speechDownload = (model: SpeechModel): number => model.source.files.reduce((sum, { size }) => sum + size, 0);
+
+/** What's made of the published files, beside them for a moment. */
+export const speechMade = ({ split, files }: SpeechModel): readonly SpeechModelFile[] => (split ? files.filter(({ name }) => name === split.graph || name === split.data) : []);
+/** Left free on the disk, whatever the model takes. */
+const SPARE = 200_000_000;
+/** The room on the disk it takes as it's fetched and made ready. `have`: how much of it is there already. */
+export const speechRoom = (model: SpeechModel, have = 0): number => speechDownload(model) - have + speechMade(model).reduce((sum, { size }) => sum + size, SPARE);

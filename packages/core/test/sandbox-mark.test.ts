@@ -126,6 +126,23 @@ describe('a sandboxed popup’s tab (#601)', () => {
     expect(t.tab('q')!.url).toBe('chord://archive/');
   });
 
+  it('an address typed over a warning (Safe Browsing) in its tab: in a new tab, without its limits; Visit anyway in its own, with them', () => {
+    const t = setup();
+    const threat = { kind: 'phishing' as const, url: 'https://pop.test/', frameUrl: null };
+    for (const sandbox of [MARKED, { state: 'pending' as const }]) {
+      const id = sandbox === MARKED ? 'q' : 'p';
+      t.run({ t: 'tab.open', windowId: 'w1', url: 'https://pop.test/', id, sandbox });
+      t.run({ t: 'tab.live', nodeId: id, live: { threat } });
+      t.run({ t: 'tab.navigate', nodeId: id, url: `https://typed.test/${id}` });
+      expect(t.state.live[id]?.threat).toEqual(threat);
+      const typed = Object.values(t.state.nodes).flatMap((b) => Object.values(b)).find((n) => n.kind === 'tab' && n.url === `https://typed.test/${id}`) as TabNode;
+      expect(typed.sandbox).toBeUndefined();
+      t.run({ t: 'tab.navigate', nodeId: id, url: threat.url });
+      expect(t.state.live[id]?.threat).toBeNull();
+      expect(t.tab(id)!.sandbox).toEqual(sandbox);
+    }
+  });
+
   it('sync: never sent (pending or marked), and what arrives for its id never takes it away', () => {
     const t = setup();
     t.run({ t: 'tab.open', windowId: 'w1', url: 'https://pop.test/', id: 'q', sandbox: MARKED });

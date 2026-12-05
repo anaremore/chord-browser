@@ -16,7 +16,7 @@ import { lstatSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SpeechModelState as ModelState, SpeechStoppedWhy as StoppedWhy } from '@chord/core';
-import { speechDownload, type SpeechModel } from '@chord/core/speech-models';
+import { speechDownload, speechMade, speechRoom, type SpeechModel } from '@chord/core/speech-models';
 import { fetchFile, SILENT_MS, type Ask, type Fetched } from './fetch-file';
 import { deleted, hasModel, kindOf, moved, takeAway } from './model-files';
 import type { ModelAnswer, ModelJob } from './model-job';
@@ -24,8 +24,6 @@ import type { ModelAnswer, ModelJob } from './model-job';
 /** Models an earlier Chord used: theirs to take away, once this one's is there. */
 const RETIRED: readonly string[] = [];
 
-/** Left free on the disk, whatever the model takes. */
-const SPARE = 200_000_000;
 /** How long it waits before each new try. */
 export const AGAIN_MS = [2000, 10_000, 30_000];
 
@@ -156,11 +154,9 @@ export class ModelStore {
     await ours(this.part, 'folder');
     await mkdir(this.part, { recursive: true });
     const made = join(this.part, 'made');
-    // What's made is there beside what it's made of, for a moment.
-    const result = split ? files.filter(({ name }) => name === split.graph || name === split.data) : [];
-    const extra = result.reduce((sum, { size }) => sum + size, 0);
+    const result = speechMade(model);
     /** What's missing of it, and what's made beside it. Once all of it is here, only that. */
-    const full = (needs = this.total - this.have() + extra + SPARE): ModelState => ({ is: 'room', needs, have: this.have() });
+    const full = (needs = speechRoom(model, this.have())): ModelState => ({ is: 'room', needs, have: this.have() });
     const room = async (): Promise<ModelState | null> => {
       const state = full();
       return state.is === 'room' && (await this.deps.free(this.part)) < state.needs ? state : null;
@@ -208,7 +204,7 @@ export class ModelStore {
       if (signal.aborted) return this.stopped('you');
       if ('failed' in answer) {
         await deleted(made);
-        return answer.failed === 'ENOSPC' || answer.failed === 'EDQUOT' ? full(extra + SPARE) : this.stopped('wrong');
+        return answer.failed === 'ENOSPC' || answer.failed === 'EDQUOT' ? full(speechRoom(model, this.total)) : this.stopped('wrong');
       }
       const off = await wrong(made, result);
       if (signal.aborted) return this.stopped('you');
