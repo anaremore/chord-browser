@@ -128,7 +128,7 @@ async function cardSayingAnywhere(app: ElectronApplication, words: string): Prom
     .toBe(true);
 }
 
-/** Every card that shows: the address of the page whose view is just under it, and whether its place is exactly that page's. */
+/** Every card that shows: the address of the page under it (the nearest view below of its size), and whether there's one. */
 const cardsUp = (app: ElectronApplication) =>
   app.evaluate(({ BaseWindow, BrowserWindow }) => {
     type V = Electron.View & { webContents?: Electron.WebContents };
@@ -136,10 +136,11 @@ const cardsUp = (app: ElectronApplication) =>
       const views = w.contentView.children as V[];
       return views.flatMap((view, i) => {
         if (!view.webContents?.getURL().includes('dialog') || !view.getVisible()) return [];
-        const under = views[i - 1];
+        // Chord's own views that lie on pages are between a card and its page (#797).
+        const under = views.slice(0, i).findLast((v) => JSON.stringify(v.getBounds()) === JSON.stringify(view.getBounds()));
         // A popup's own window has its page's view with no name for its page.
         const page = under && (under.webContents ?? BrowserWindow.fromId(w.id)?.webContents);
-        return [{ over: page?.getURL() ?? 'nothing', whole: JSON.stringify(under?.getBounds()) === JSON.stringify(view.getBounds()) }];
+        return [{ over: page?.getURL() ?? 'nothing', whole: Boolean(under) }];
       });
     });
   });
@@ -554,7 +555,8 @@ test('a tab behind waits: its row says so until you look, and the card is there 
     await shell.evaluate(() => (window as unknown as ChordGlobal).chord.overlay.open('new'));
     await expect.poll(() => focused(app)).toContain('overlay');
     question = ask(page, 'confirm', 'While you type');
-    await cardSaying(app, 'While you type');
+    // Not armed while it waits (#797).
+    await cardSayingAnywhere(app, 'While you type');
     await expect.poll(() => cardsUp(app)).toHaveLength(1);
     expect(await focused(app)).toContain('overlay');
     await pressReal(app, 'chord://overlay', 'Escape');
@@ -562,6 +564,7 @@ test('a tab behind waits: its row says so until you look, and the card is there 
     // The page is given the keyboard: the card has it.
     await giveKeys(app, page.url());
     await expect.poll(() => focused(app)).toContain('dialog');
+    await cardSaying(app, 'While you type');
     await card.keyboard.press('Enter');
     expect(await question.heard).toBe(true);
   } finally {
@@ -849,6 +852,9 @@ test('Peek, a popup and a private window: each has its own card, over its own pa
     const hiddenShell = app.windows().find((p) => isShell(p.url()) && p !== shell)!;
     await openTab(hiddenShell, `${site.origin}/second?private`);
     const hidden = await pageWhere(app, (u) => u.endsWith('/second?private'));
+    // A new private window starts with its command bar, still up over a tab opened this way: closed, or the card would
+    // wait under it (#797).
+    await app.windows().filter((p) => isOverlay(p.url())).at(-1)!.keyboard.press('Escape');
     question = ask(hidden, 'confirm', 'In private');
     card = await cardSaying(app, 'In private');
     await expect.poll(() => cardsUp(app)).toEqual([{ over: hidden.url(), whole: true }]);

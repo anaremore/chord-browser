@@ -16,6 +16,12 @@ const ui = vi.hoisted(() => ({ scale: 1 }));
 
 /** What AppWindow asks of a BaseWindow: on screen, 1280 × 820 unless a test resizes it. */
 class FakeWindow extends EventEmitter {
+  static focused: FakeWindow | null = null;
+  static getFocusedWindow = () => FakeWindow.focused;
+  constructor() {
+    super();
+    FakeWindow.focused = this;
+  }
   content = { x: 0, y: 0, width: 1280, height: 820 };
   readonly contentView = {
     children: [] as unknown[],
@@ -50,6 +56,7 @@ vi.mock('electron', async () => ({
   screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }), getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }) },
   systemPreferences: {},
   ipcMain: { handle: vi.fn(), on: vi.fn() },
+  webContents: { getFocusedWebContents: () => null },
 }));
 vi.mock('../../src/main/ipc', () => ({ registerCaller: vi.fn(), send: vi.fn() }));
 vi.mock('../../src/main/security', () => ({ lockToOrigins: vi.fn() }));
@@ -69,6 +76,10 @@ const { AppWindow, takeCardOff, toWindowRect } = await import('../../src/main/wi
 const { PEEK_MIN } = await import('@chord/core');
 
 const { send } = await import('../../src/main/ipc');
+
+/** Browser's word that a box asks for the keyboard (`setBoxes`): a new one each time, as ids are never used twice. */
+let boxIds = 0;
+const newBox = () => [`auth:${++boxIds}`];
 
 const info = { url: 'http://localhost/staff', host: 'localhost', title: '', origin: null };
 
@@ -464,14 +475,16 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
       return card;
     };
     const views = s.window.contentView.children;
-    const over = (page: FakeView) => views[views.indexOf(page) + 1];
-    return { ...s, cards, ask, views, over };
+    /** Whether the card is above each of these in the window's stack. */
+    const above = (card: FakeView, ...under: unknown[]) => views.includes(card) && under.every((view) => views.indexOf(card) > views.indexOf(view));
+    const own = s.w as unknown as { popover: FakeView; preview: FakeView; shell: FakeView; popoverMoves: number };
+    return { ...s, cards, ask, views, above, own };
   }
 
-  it('is just above its page and exactly its size, and follows the window; answered, it’s off', () => {
+  it('is above its page and exactly its size, and follows the window; answered, it’s off', () => {
     const s = asking();
     const card = s.ask(s.tab);
-    expect(s.over(s.tab)).toBe(card);
+    expect(s.above(card, s.tab)).toBe(true);
     expect(card.getVisible()).toBe(true);
     expect(card.getBounds()).toEqual(s.tab.getBounds());
     s.window.content = { x: 0, y: 0, width: 900, height: 600 };
@@ -489,9 +502,9 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     const beside = new FakeView();
     s.w.showTabs([s.tab, beside] as unknown as WebContentsView[], 0, { direction: 'row', sizes: [0.5, 0.5] }, []);
     const card = s.ask(beside);
-    expect(s.over(beside)).toBe(card);
+    expect(s.above(card, beside)).toBe(true);
     expect(card.getBounds()).toEqual(beside.getBounds());
-    expect(s.over(s.tab)).not.toBe(card);
+    expect(card.getBounds()).not.toEqual(s.tab.getBounds());
   });
 
   it('goes off screen with its tab, and comes back with it', () => {
@@ -502,7 +515,7 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     expect(s.views).not.toContain(card);
     expect(card.getVisible()).toBe(false);
     s.w.showTabs([s.tab as unknown as WebContentsView], 0, null, []);
-    expect(s.over(s.tab)).toBe(card);
+    expect(s.above(card, s.tab)).toBe(true);
     expect(card.getVisible()).toBe(true);
   });
 
@@ -512,8 +525,94 @@ describe('the card over a page that asks something (placeCards, #240)', () => {
     s.w.openPeek(s.view, info, 0);
     vi.runAllTimers();
     const card = s.ask(s.peek);
-    expect(s.over(s.peek)).toBe(card);
+    expect(s.above(card, s.peek, s.own.popover)).toBe(true);
     expect(card.getBounds()).toEqual(s.peek.getBounds());
+  });
+
+  it('who asks stays in view (#797): the popover and a hover preview are under it, whenever they come', () => {
+    const s = asking();
+    s.w.setPopoverSize(360, 200);
+    const card = s.ask(s.tab);
+    expect(s.above(card, s.tab, s.own.popover, s.own.preview)).toBe(true);
+    s.w.showTabs([s.tab as unknown as WebContentsView], 0, null, []);
+    expect(s.above(card, s.tab, s.own.popover, s.own.preview)).toBe(true);
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(false);
+  });
+
+  it.each(['new', 'extensions', 'downloads'] as const)('what you open goes over it and it waits (%s); closed, it has the keyboard again, wherever that was opened from', (mode) => {
+    const s = asking();
+    s.w.markOverlayReady();
+    const card = s.ask(s.tab);
+    const waits = () => s.w.cardWaits(s.tab.page as never);
+    expect(waits()).toBe(false);
+    s.w.openOverlay(mode, '', null, 'shell');
+    expect(s.above(s.overlay, card)).toBe(true);
+    expect(s.above(card, s.tab, s.own.popover, s.own.preview)).toBe(true);
+    expect(waits()).toBe(true);
+    card.page.focus.mockClear();
+    s.own.shell.page.focus.mockClear();
+    s.w.closeOverlay(undefined, true);
+    expect(waits()).toBe(false);
+    expect(card.page.focus).toHaveBeenCalled();
+    expect(s.own.shell.page.focus).not.toHaveBeenCalled();
+  });
+
+  it('an extension’s popup is over it, there before or opened after, and it waits where the popup meets it', () => {
+    const s = asking();
+    // As popup.ts has it while its page loads: its full size, off the window.
+    const earlier = new FakeView();
+    earlier.setBounds({ x: -900, y: 0, width: 800, height: 600 });
+    s.w.showFloating({ view: earlier as unknown as WebContentsView, close: vi.fn() });
+    const card = s.ask(s.tab);
+    expect(s.above(earlier, card)).toBe(true);
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(false);
+    const popup = new FakeView();
+    popup.setBounds({ x: 700, y: 60, width: 400, height: 500 });
+    const floating = { view: popup as unknown as WebContentsView, close: vi.fn(() => s.w.releaseFloating(floating)) };
+    s.w.showFloating(floating);
+    expect(s.above(popup, card)).toBe(true);
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(true);
+    s.w.cardPressed(s.tab.page as never, card.page as never);
+    expect(floating.close).toHaveBeenCalled();
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(false);
+    expect(s.above(card, s.tab, s.own.popover, s.own.preview)).toBe(true);
+  });
+
+  it('a list open as a page starts to ask goes', () => {
+    const s = asking();
+    s.w.markOverlayReady();
+    s.w.openOverlay('downloads', '');
+    s.ask(s.tab);
+    expect(s.overlay.getVisible()).toBe(false);
+  });
+
+  it('under the sidebar while it’s out over the pages, just above its page; back on top after', () => {
+    const s = asking();
+    const card = s.ask(s.tab);
+    s.w.setPeek(true);
+    expect(s.above(s.own.shell, card)).toBe(true);
+    expect(s.above(card, s.tab)).toBe(true);
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(true);
+    s.w.setPeek(false);
+    expect(s.w.cardWaits(s.tab.page as never)).toBe(false);
+    expect(s.above(card, s.tab, s.own.shell, s.own.popover, s.own.preview)).toBe(true);
+  });
+
+  it('the popover’s cards settle as they go under it and as they come out, and take the keyboard only once out', async () => {
+    const s = asking();
+    s.w.setPopoverSize(360, 200);
+    const before = s.own.popoverMoves;
+    const card = s.ask(s.tab);
+    expect(s.own.popoverMoves).toBeGreaterThan(before);
+    s.w.setBoxes(newBox());
+    expect(s.own.popover.page.focus).not.toHaveBeenCalled();
+    const under = s.own.popoverMoves;
+    s.cards.clear();
+    s.w.placeCards();
+    await Promise.resolve();
+    expect(card.getVisible()).toBe(false);
+    expect(s.own.popoverMoves).toBeGreaterThan(under);
+    expect(s.own.popover.page.focus).toHaveBeenCalled();
   });
 
   it('one that moved on to another window with its page is left there (takeCardOff)', () => {

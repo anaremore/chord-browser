@@ -74,6 +74,10 @@ vi.mock('../../src/main/platform', () => ({
 
 const { AppWindow } = await import('../../src/main/window');
 
+/** Browser's word that a box asks for the keyboard (`setBoxes`): a new one each time, as ids are never used twice. */
+let boxIds = 0;
+const newBox = () => [`auth:${++boxIds}`];
+
 function newWindow() {
   focus.platform = 'darwin';
   const w = new AppWindow({ id: 'w1' as WindowId, uiSession: {} as Session, bounds: null, sidebar: 'docked', sidebarWidth: 240, onBounds: vi.fn(), presenting: () => false });
@@ -106,7 +110,13 @@ function newWindow() {
     vi.runOnlyPendingTimers();
   };
   const cardUp = () => w.setPopoverSize(360, 200);
-  return { w, page, window, popover, shell, osFocuses, comesBack, cardUp };
+  /** A press in `c`, which is how you put the keyboard somewhere (window.ts, `chosen`): its focus comes with it. */
+  const press = (c: FakeContents) => {
+    focus.contents = c;
+    c.emit('before-mouse-event', {}, { type: 'mouseDown' });
+    c.emit('focus');
+  };
+  return { w, page, window, popover, shell, osFocuses, comesBack, cardUp, press };
 }
 
 const fake = () => {
@@ -140,29 +150,38 @@ describe('coming back to a window, never the keyboard on a floating view that do
     cardUp();
     w.focusPopover();
     page.page.focus.mockClear();
-    for (const visible of [true, false]) {
-      popover.setVisible(visible);
+    let moving = false;
+    Object.defineProperty((w as unknown as { snapshots: object }).snapshots, 'active', { get: () => moving });
+    for (moving of [false, true]) {
+      cardUp();
+      expect(popover.getVisible()).toBe(!moving);
       comesBack(popover.page);
-      expect(page.page.focus, String(visible)).not.toHaveBeenCalled();
+      expect(page.page.focus, String(moving)).not.toHaveBeenCalled();
     }
     done();
   });
 
   it('back to where the keyboard was as the window went behind: the shell (its address bar), not the page', () => {
     const done = fake();
-    const { page, popover, shell, comesBack } = newWindow();
-    focus.contents = shell.page;
+    const { page, popover, shell, comesBack, press } = newWindow();
+    press(shell.page);
     comesBack(popover.page);
     expect(shell.page.focus).toHaveBeenCalled();
     expect(page.page.focus).not.toHaveBeenCalled();
     done();
   });
 
-  it('only as the window comes back: parking a page never takes the focus off the popover', () => {
-    const { w, page, popover } = newWindow();
-    focus.contents = popover.page;
-    w.keepFocusOffParked();
-    expect(page.page.focus).not.toHaveBeenCalled();
+  it('a page parked here that takes the keyboard gives it back to your page', () => {
+    const done = fake();
+    const { w, page } = newWindow();
+    const agent = new FakeView();
+    w.park([agent as unknown as WebContentsView]);
+    page.page.focus.mockClear();
+    focus.contents = agent.page;
+    agent.page.emit('focus');
+    vi.runOnlyPendingTimers();
+    expect(page.page.focus).toHaveBeenCalled();
+    done();
   });
 });
 
@@ -229,9 +248,9 @@ describe('a card never takes the keyboard on its own (#200)', () => {
     const done = fake();
     const { w, page, popover, cardUp } = newWindow();
     cardUp();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     focus.contents = popover.page;
-    w.popoverDoneAsking();
+    w.setBoxes([]);
     vi.runOnlyPendingTimers();
     expect(page.page.focus).toHaveBeenCalled();
     done();
@@ -242,9 +261,10 @@ describe('a card never takes the keyboard on its own (#200)', () => {
     const hidden = newWindow();
     hidden.w.focusRegion('popover');
     hidden.cardUp();
-    hidden.page.page.focus.mockClear();
+    hidden.shell.page.focus.mockClear();
     hidden.osFocuses(hidden.popover.page);
-    expect(hidden.page.page.focus).toHaveBeenCalled();
+    // Back where that F6 left you: the shell.
+    expect(hidden.shell.page.focus).toHaveBeenCalled();
     const shown = newWindow();
     shown.cardUp();
     shown.w.focusRegion('popover');
@@ -260,8 +280,8 @@ describe('a card never takes the keyboard on its own (#200)', () => {
 
   it('back to where the keyboard was when the card came: the shell, not the page (B3)', () => {
     const done = fake();
-    const { page, popover, shell, osFocuses, cardUp } = newWindow();
-    focus.contents = shell.page;
+    const { page, popover, shell, osFocuses, cardUp, press } = newWindow();
+    press(shell.page);
     cardUp();
     osFocuses(popover.page);
     expect(shell.page.focus).toHaveBeenCalled();
@@ -307,10 +327,10 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
     const done = fake();
     const { w, page, popover, osFocuses, cardUp } = newWindow();
     cardUp();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     // You click into the save card beside it (a passphrase), then the page cancels the sign-in box.
     popover.page.emit('before-mouse-event', {}, { type: 'mouseDown' });
-    w.popoverDoneAsking();
+    w.setBoxes([]);
     osFocuses(popover.page);
     expect(page.page.focus).not.toHaveBeenCalled();
     done();
@@ -321,7 +341,7 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
     const { w, page, popover, osFocuses, cardUp } = newWindow();
     cardUp();
     w.focusPopover();
-    w.popoverDoneAsking();
+    w.setBoxes([]);
     osFocuses(popover.page);
     expect(page.page.focus).not.toHaveBeenCalled();
     done();
@@ -357,11 +377,10 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
 
   it('the keyboard going to the shell ends it too, without a blur (B2: blur may not come on macOS)', () => {
     const done = fake();
-    const { w, page, popover, shell, comesBack, cardUp } = newWindow();
+    const { w, page, popover, shell, comesBack, cardUp, press } = newWindow();
     cardUp();
     w.focusPopover();
-    focus.contents = shell.page;
-    shell.page.emit('focus');
+    press(shell.page);
     page.page.focus.mockClear();
     comesBack(popover.page);
     expect(shell.page.focus).toHaveBeenCalled();
@@ -399,7 +418,7 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
     // The old card closes (Browser says so), a new one asks while the popover reports the old one gone, late.
     w.setCards(false);
     popover.setVisible(false);
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     w.setCards(true);
     w.setPopoverSize(0, 0);
     cardUp();
@@ -429,7 +448,7 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
     w.openOverlay('new', '');
     cardUp();
     popover.page.focus.mockClear();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     expect(popover.page.focus).not.toHaveBeenCalled();
     w.closeOverlay();
     expect(popover.page.focus).toHaveBeenCalled();
@@ -442,7 +461,7 @@ describe('who owns the keyboard, and when that ends (#245, round 3)', () => {
     cardUp();
     w.setPageFullScreen(true);
     popover.page.focus.mockClear();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     expect(popover.page.focus).not.toHaveBeenCalled();
     w.setPageFullScreen(false);
     vi.runOnlyPendingTimers();
@@ -544,12 +563,12 @@ describe('the last push (#245, Opus’s round 3)', () => {
     const done = fake();
     const { w, page, popover, cardUp } = newWindow();
     cardUp();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     focus.contents = popover.page;
     page.page.focus.mockClear();
     // Browser's order: the cards are gone, then the ask is answered.
     w.setCards(false);
-    w.popoverDoneAsking();
+    w.setBoxes([]);
     vi.runOnlyPendingTimers();
     expect(page.page.focus).toHaveBeenCalled();
     done();
@@ -568,15 +587,16 @@ describe('the last push (#245, Opus’s round 3)', () => {
     done();
   });
 
-  it('a card asked for while the keyboard was in the shell gives it back to the shell when answered (noteKeysWere in focusPopover)', () => {
+  it('a card asked for while the keyboard was in the shell gives it back to the shell when answered', () => {
     const done = fake();
-    const { w, page, popover, shell, cardUp } = newWindow();
+    const { w, page, popover, shell, cardUp, press } = newWindow();
     focus.contents = null;
     cardUp();
-    focus.contents = shell.page;
-    w.focusPopover('ask');
+    press(shell.page);
+    page.page.focus.mockClear();
+    w.setBoxes(newBox());
     focus.contents = popover.page;
-    w.popoverDoneAsking();
+    w.setBoxes([]);
     vi.runOnlyPendingTimers();
     expect(shell.page.focus).toHaveBeenCalled();
     expect(page.page.focus).not.toHaveBeenCalled();
@@ -661,7 +681,7 @@ describe('the last push (#245, Opus’s round 3)', () => {
   it('an ask waiting for hidden cards still takes the keyboard after the command bar opened and closed over it (P2)', () => {
     const done = fake();
     const { w, popover, cardUp } = newWindow();
-    w.focusPopover('ask');
+    w.setBoxes(newBox());
     w.markOverlayReady();
     w.openOverlay('new', '');
     cardUp();
@@ -708,5 +728,23 @@ describe('a split with a pane that has no page (#609 r1, B2: a sandboxed popup�
     t.w.showTabs([left as unknown as WebContentsView, null], 1, { direction: 'row', sizes: [0.5, 0.5] }, []);
     expect(t.shell.page.focus).toHaveBeenCalled();
     expect(left.page.focus).not.toHaveBeenCalled();
+  });
+});
+
+describe('a box that asks as another tab comes (#797, Neon on ebac184c)', () => {
+  it('keeps the keyboard it’s given: a tab switch doesn’t take its claim', () => {
+    const done = fake();
+    const { w, popover, osFocuses, cardUp } = newWindow();
+    w.setPopoverOver(true);
+    w.setBoxes(newBox());
+    const other = new FakeView();
+    other.page.isFocused = () => focus.contents === other.page;
+    w.showTabs([other as unknown as WebContentsView], 0, null, []);
+    cardUp();
+    expect(popover.page.focus).toHaveBeenCalled();
+    other.page.focus.mockClear();
+    osFocuses(popover.page);
+    expect(other.page.focus).not.toHaveBeenCalled();
+    done();
   });
 });

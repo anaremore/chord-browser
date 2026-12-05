@@ -8,7 +8,8 @@
  * debugger's page says the same. page-dialogs.spec.ts looks at the screen itself.
  *
  * The keyboard goes to the card where the page had it, or where nothing of yours does, and to the page with the answer:
- * a page never takes it from the sidebar, the command bar or another page.
+ * a page never takes it from the sidebar, the command bar or another page. In a Chord window the window settles that
+ * (AppWindow.settleKeys); a card in a window of the page's own (a mini window's, a popup's) sees to it here.
  */
 import type { PageDialogState } from '@chord/ipc';
 import { nativeTheme, View, type BrowserWindow, type Session, type WebContents, type WebContentsView } from 'electron';
@@ -16,7 +17,8 @@ import { send } from './ipc';
 import type { DialogCard } from './page-dialogs';
 import { onUiScale, systemInfo } from './platform';
 import { pageOf } from './view-page';
-import { createUiView, putCardOn, takeCardOff } from './window';
+import { createUiView, putCardOn, takeCardOff, type AppWindow } from './window';
+import { isShortcut } from './window-keyboard';
 
 /** How often a card that shows looks whether its page was given the keyboard. */
 const KEYS_MS = 80;
@@ -25,12 +27,27 @@ export interface DialogCardDeps {
   uiSession: Session;
   /** The window that shows the page places its card, or takes it off: it asks `over`. */
   place(contents: WebContents): void;
-  /** Whether the card may take the keyboard: the page has it, or you're on that page and typing nowhere else. */
-  mayTakeKeys(contents: WebContents): boolean;
+  /** Settles the keyboard of the Chord window that shows this page; false in a window of the page's own. */
+  settle(contents: WebContents): boolean;
+  /** Whether something is over this page's card (#797): it takes no key and no click, and isn't armed. */
+  waits(contents: WebContents): boolean;
+  /** A mouse button went down on this page's card. */
+  pressed(contents: WebContents, card: WebContents): void;
   stateFor(contents: WebContents | undefined): Omit<PageDialogState, 'shown'>;
   /** Keys and right-click, as Chord's other views have. */
   wire(card: WebContents): void;
 }
+
+/** What a card asks of the Chord window that shows its page: nothing, for a mini window's page or a popup's. */
+export const windowCardDeps = (windowFor: (contents: WebContents) => AppWindow | undefined): Pick<DialogCardDeps, 'settle' | 'waits' | 'pressed'> => ({
+  settle: (contents) => {
+    const w = windowFor(contents);
+    w?.settleKeys();
+    return Boolean(w);
+  },
+  waits: (contents) => Boolean(windowFor(contents)?.cardWaits(contents)),
+  pressed: (contents, card) => windowFor(contents)?.cardPressed(contents, card),
+});
 
 export class PageDialogCards {
   /** Each card's own page: what it may see and answer. */
@@ -39,6 +56,8 @@ export class PageDialogCards {
   private readonly onScreen = new WeakMap<WebContents, number>();
   /** The cards that show, by their page. */
   private readonly shown = new Map<WebContents, WebContentsView>();
+  /** Each page's card's own look at whether it's on screen with nothing over it. */
+  private readonly looks = new WeakMap<WebContents, () => void>();
 
   constructor(private readonly deps: DialogCardDeps) {}
 
@@ -52,6 +71,23 @@ export class PageDialogCards {
     return this.shown.get(contents) ?? null;
   }
 
+  /**
+   * Whether this card may be answered now: not with something over it (#797). Asked of main too, since a finger's tap and
+   * a screen reader's press come by neither listener below.
+   */
+  mayAnswer(card: WebContents): boolean {
+    const contents = this.pages.get(card);
+    return Boolean(contents) && !this.deps.waits(contents!);
+  }
+
+  /**
+   * What's over this page's card may have changed (AppWindow). The card looks at once: covered and free again between
+   * two of its own looks, OK would never wait its moment anew.
+   */
+  look(contents: WebContents): void {
+    if (this.shown.has(contents)) this.looks.get(contents)?.();
+  }
+
   /** What this card shows: its own page's question. */
   stateOf(card: WebContents): PageDialogState {
     return { ...this.deps.stateFor(this.pages.get(card)), shown: this.onScreen.get(card) ?? 0 };
@@ -62,6 +98,16 @@ export class PageDialogCards {
     const card = view.webContents;
     this.pages.set(card, contents);
     this.deps.wire(card);
+    // Nobody answers a card they can't see: with something over it, no key and no click reaches it, however it got the
+    // keyboard. Chord's shortcuts, which have a modifier or are function keys, go on. Nor does an Esc that's still held
+    // from closing what was over it: only a press of its own cancels.
+    card.on('before-input-event', (event, input) => {
+      if ((input.key === 'Escape' && input.isAutoRepeat) || (this.deps.waits(contents) && !isShortcut(input))) event.preventDefault();
+    });
+    card.on('before-mouse-event', (event, mouse) => {
+      if (this.deps.waits(contents)) event.preventDefault();
+      if (mouse.type === 'mouseDown') this.deps.pressed(contents, card);
+    });
     view.setVisible(false);
     const shown = () => this.shown.get(contents) === view && Boolean(pageOf(view));
     const update = () => {
@@ -69,16 +115,17 @@ export class PageDialogCards {
     };
     let times = 0;
     /**
-     * It came on screen, or went (with its tab, by its window's own placing): told both, so OK is off as it goes, and waits
-     * its moment as it's back.
+     * It came on screen, or went (with its tab, by its window's own placing, or under something): told both, so OK is off
+     * as it goes, and waits its moment as it's back.
      */
     const look = () => {
-      const now = Boolean(pageOf(view)) && view.getVisible();
+      const now = Boolean(pageOf(view)) && view.getVisible() && !this.deps.waits(contents);
       if (now === this.onScreen.has(card)) return;
       if (now) this.onScreen.set(card, ++times);
       else this.onScreen.delete(card);
       update();
     };
+    this.looks.set(contents, look);
     /**
      * The page is given the keyboard while its card is up (its tab comes back, its window, the command bar closes), or
      * nobody you see has it (a view of Chord's out of sight, as the window starts): the card takes it. Looked at, not heard: a page whose script waits never says `focus` (measured, Electron 45.6, X11).
@@ -86,7 +133,11 @@ export class PageDialogCards {
     let watch: ReturnType<typeof setInterval> | undefined;
     const takeKeys = () => {
       look();
-      if (pageOf(view) && view.getVisible() && !contents.isDestroyed() && !card.isFocused() && this.deps.mayTakeKeys(contents)) card.focus();
+      if (pageOf(view) && view.getVisible() && !contents.isDestroyed()) give(card, () => contents.isFocused() && !this.deps.waits(contents));
+    };
+    /** A Chord window settles its own keyboard. In a window of the page's own, `to` takes it here, `when` it should. */
+    const give = (to: WebContents, when: () => boolean) => {
+      if (!this.deps.settle(contents) && when()) to.focus();
     };
     const system = () => send(pageOf(view), 'system:changed', systemInfo());
     nativeTheme.on('updated', system);
@@ -95,12 +146,13 @@ export class PageDialogCards {
       if (this.shown.get(contents) !== view) return;
       clearInterval(watch);
       const gone = contents.isDestroyed();
+      // In a window of the page's own, the keyboard the card or its page had is the page's.
       const had = !gone && (Boolean(pageOf(view)?.isFocused()) || contents.isFocused());
       this.shown.delete(contents);
       // Before its view goes, and after: taking a view off gives the keyboard to the window's first.
-      if (had) contents.focus();
+      if (!gone) give(contents, () => had);
       this.deps.place(contents);
-      if (had && !contents.isDestroyed()) contents.focus();
+      if (!contents.isDestroyed()) give(contents, () => had);
       look();
     };
     return {
@@ -108,11 +160,11 @@ export class PageDialogCards {
       show: () => {
         if (shown() || !pageOf(view) || contents.isDestroyed()) return;
         // Asked first: a popup's page view moves as its first card is placed, and the keyboard leaves it.
-        const keys = this.deps.mayTakeKeys(contents);
+        const had = contents.isFocused();
         this.shown.set(contents, view);
         this.deps.place(contents);
         look();
-        if (view.getVisible() && keys) card.focus();
+        give(card, () => had && view.getVisible() && !this.deps.waits(contents));
         clearInterval(watch);
         watch = setInterval(takeKeys, KEYS_MS);
       },

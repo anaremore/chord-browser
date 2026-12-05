@@ -4,7 +4,10 @@
   position: absolute;
   inset-block: var(--size-strip) var(--size-frame-inset);
   inset-inline-end: var(--size-frame-inset);
-  z-index: var(--z-raised);
+
+  /* In the smallest window it lies over part of the sidebar: nothing of the sidebar's (its resize edge, a row's hidden
+     close button) is hit through it. A peeking sidebar and what's dragged still go over it. */
+  z-index: calc(var(--z-sticky) + 1);
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -320,9 +323,11 @@
   font: var(--text-small);
 }
 
+/* In a window too short for all of it, the note's words give way (they scroll) before the message box and Send do. */
 .firstUse {
   display: flex;
-  flex: none;
+  flex: 0 100 auto;
+  min-block-size: 0;
   flex-direction: column;
   gap: var(--space-2);
   align-items: flex-start;
@@ -334,8 +339,14 @@
 }
 
 .firstUse p {
+  flex: 0 1 auto;
+  min-block-size: 3lh;
   margin: 0;
+  overflow: hidden auto;
+  scrollbar-color: var(--color-divider) transparent;
+  scrollbar-width: thin;
 }
+
 
 .scopeRow {
   position: relative;
@@ -389,6 +400,11 @@
   gap: var(--space-3);
   justify-content: safe center;
   padding: var(--space-6) var(--space-4);
+}
+
+/* With the first-use note above and no chat yet, the greeting gives way first: the note is for reading. */
+.firstUse ~ .empty {
+  min-block-size: var(--space-12);
 }
 
 .emptyTitle {

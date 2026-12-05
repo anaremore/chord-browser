@@ -83,6 +83,8 @@ test('at 150% in the smallest browser window, Chord’s cards, command bar, exte
     const prompt = popover.getByRole('alertdialog');
     await expect(prompt).toBeVisible();
     await cardFits('permission prompt');
+    // A press that skips the pointer waits the card's moment too (#797).
+    await expect(popover.locator('[data-settling]')).toHaveCount(0);
     await prompt.getByRole('button', { name: 'Block' }).dispatchEvent('click');
     await expect(prompt).toHaveCount(0);
 
@@ -108,6 +110,7 @@ test('at 150% in the smallest browser window, Chord’s cards, command bar, exte
     const save = popover.getByRole('dialog', { name: /^Save this password for/ });
     await expect(save).toBeVisible({ timeout: 15_000 });
     await cardFits('save password');
+    await expect(popover.locator('[data-settling]')).toHaveCount(0);
     await save.getByRole('button', { name: /Not now|Close/ }).first().dispatchEvent('click');
 
     await runAction(shell, 'tab.new');

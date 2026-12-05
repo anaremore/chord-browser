@@ -13,6 +13,12 @@ import { FakeView } from './fake-view';
 
 /** What AppWindow asks of a BaseWindow: on screen, 1280 × 820. */
 class FakeWindow extends EventEmitter {
+  static focused: FakeWindow | null = null;
+  static getFocusedWindow = () => FakeWindow.focused;
+  constructor() {
+    super();
+    FakeWindow.focused = this;
+  }
   readonly contentView = {
     children: [] as unknown[],
     addChildView: vi.fn((view: unknown, index?: number) => {
@@ -46,6 +52,7 @@ vi.mock('electron', async () => ({
   screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }), getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }) },
   systemPreferences: {},
   ipcMain: { handle: vi.fn(), on: vi.fn() },
+  webContents: { getFocusedWebContents: () => null },
 }));
 vi.mock('../../src/main/ipc', () => ({ registerCaller: vi.fn(), send: vi.fn() }));
 vi.mock('../../src/main/security', () => ({ lockToOrigins: vi.fn() }));

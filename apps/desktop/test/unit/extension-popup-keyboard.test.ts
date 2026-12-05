@@ -28,7 +28,8 @@ function open(from: 'sidebar' | 'page' = 'sidebar', { windowFocused = true } = {
   const own = Object.assign(new EventEmitter(), { isDestroyed: () => false, isFocused: () => focused.window === own });
   focused.window = windowFocused ? own : null;
   const onClosed = vi.fn();
-  const host = { shell, showFloating: vi.fn(), releaseFloating: vi.fn(), window: own, frameBounds: { x: 0, y: 0, width: 800, height: 600, frameTop: 40 } };
+  // The window gives the keyboard to the popup it's shown with, once the change is over (window.ts' popupShown, #797).
+  const host = { shell, showFloating: vi.fn(), releaseFloating: vi.fn(), window: own, frameBounds: { x: 0, y: 0, width: 800, height: 600, frameTop: 40 }, popupShown: (keys: boolean) => void (keys && contents.focus()) };
   const popup = new ExtensionPopup(host as never, { extensionId: 'x', session: {} as never, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), onClosed, freeIfStuck: async () => false, wasEnded: () => false, stillStuck: vi.fn() });
   const contents = (popup.view as unknown as FakeView).page;
   /** Its page says its size, and it's shown. */
@@ -71,18 +72,16 @@ describe('a popup that comes late', () => {
     expect(t.popup.isClosed).toBe(false);
   });
 
-  it('another app came in front meanwhile: shown, as a shown one stays, and the keyboard isn’t taken from it', () => {
-    const t = open();
-    focused.window = null;
+  it('its window behind as it shows (asked for while it was: the window closes one that goes behind as it loads, window-asking.test.ts): shown, and the keyboard isn’t taken from the app in front', () => {
+    const t = open('sidebar', { windowFocused: false });
     focused.now = null;
     t.comes();
     expect(t.popup.isClosed).toBe(false);
     expect(t.contents.focus).not.toHaveBeenCalled();
   });
 
-  it('shown while another app was in front: you come back, and it has the keyboard then', () => {
-    const t = open();
-    focused.window = null;
+  it('shown to a window that’s behind: you come back, and it has the keyboard then', () => {
+    const t = open('sidebar', { windowFocused: false });
     focused.now = null;
     t.comes();
     expect(t.contents.focus).not.toHaveBeenCalled();
@@ -94,18 +93,16 @@ describe('a popup that comes late', () => {
     expect(t.own.listenerCount('focus')).toBe(0);
   });
 
-  it('shown while another app was in front: a press in the sidebar or the page on the way back closes it', () => {
-    const t = open();
-    focused.window = null;
+  it('shown to a window that’s behind: a press in the sidebar or the page on the way back closes it', () => {
+    const t = open('sidebar', { windowFocused: false });
     t.comes();
     press(shell.page);
     expect(t.onClosed).toHaveBeenCalledWith('blur');
     expect(t.own.listenerCount('focus')).toBe(0);
   });
 
-  it('shown while another app was in front, and you come back to the page instead: closed, and nothing taken', () => {
-    const t = open();
-    focused.window = null;
+  it('shown to a window that’s behind, and you come back to the page instead: closed, and nothing taken', () => {
+    const t = open('sidebar', { windowFocused: false });
     t.comes();
     focused.window = t.own;
     focused.now = page;

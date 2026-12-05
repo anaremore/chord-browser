@@ -84,6 +84,7 @@
     "settings-layout.spec.ts": 4.5,
     "sharing.spec.ts": 162.5,
     "sidebar.spec.ts": 45.3,
+    "small-window-asking.spec.ts": 70,
     "small-window-cards.spec.ts": 25,
     "small-window-mini.spec.ts": 8,
     "small-window.spec.ts": 14,
