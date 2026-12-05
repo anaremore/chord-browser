@@ -1,7 +1,8 @@
 // What a local model is sent, simulated: whole chats with long pages, two pages in one question, pictures, follow-ups, Stop and failures,
 // against a stand-in for each kind of Ollama there is, with contexts from 8K to 32K and from 1 to 4.5 characters to a token. What has to
 // hold in all of them is the same. The first of it: nothing goes while all of the chat fits, and a page that fits is there whole.
-import { createServer, type Server, type ServerResponse } from 'node:http';
+import type * as Http from 'node:http';
+import { createServer, type RequestOptions, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { localInstructions, pageResult, restOfPage, userTurnText } from '@chord/core';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -11,9 +12,9 @@ import { OllamaSession, type OllamaMessage } from '../../src/main/assistant/olla
 // suite the system ran out of them: a request failed with ENOBUFS, and its message with "it stopped before it answered"
 // (#901). Here they share kept-alive connections; what's sent and answered is the same.
 vi.mock('node:http', async (load) => {
-  const http = await load<typeof import('node:http')>();
+  const http = await load<typeof Http>();
   const agent = new http.Agent({ keepAlive: true });
-  const request = ((options: import('node:http').RequestOptions, ...rest: unknown[]) => (http.request as (...args: unknown[]) => unknown)({ ...options, agent }, ...rest)) as typeof http.request;
+  const request = ((options: RequestOptions, ...rest: unknown[]) => (http.request as (...args: unknown[]) => unknown)({ ...options, agent }, ...rest)) as typeof http.request;
   return { ...http, default: { ...http, request }, request };
 });
 
