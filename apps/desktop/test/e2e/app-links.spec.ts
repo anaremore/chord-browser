@@ -592,7 +592,7 @@ test('Always (#899): ticked on the card, a later click opens the app with no car
     await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Site permissions' }).click();
     await expect(settings.getByText(`Opens ${program.name} links`)).toBeVisible();
     await settings.screenshot({ path: 'test-results/captures/app-link-always-settings.png' }).catch(() => undefined);
-    await settings.getByRole('button', { name: `Remove: ${host} opens ${program.name} links` }).click();
+    await settings.getByRole('button', { name: `Remove: ${origin} opens ${program.name} links` }).click();
     await expect(settings.getByText(`Opens ${program.name} links`)).toHaveCount(0);
     await settings.close();
     await tab.locator('#more').click();
