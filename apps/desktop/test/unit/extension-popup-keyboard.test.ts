@@ -188,7 +188,7 @@ describe('a popup that comes late', () => {
         t.popup.asks(false);
         await vi.advanceTimersByTimeAsync(2_000);
         const view = t.popup.view as unknown as FakeView;
-        const { width, height } = popupSize(POPUP_MAX, { x: 0, y: 0, width: 800, height: 600 });
+        const { width, height } = popupSize(POPUP_MAX, { width: 800, height: 600 });
         expect(view.getBounds()).toMatchObject({ width, height });
       } finally {
         vi.useRealTimers();
