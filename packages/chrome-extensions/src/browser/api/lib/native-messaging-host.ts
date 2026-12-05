@@ -210,7 +210,7 @@ const stopAll = () => {
 }
 
 /** One native host's process, from its launch to its end. `ended` is called once, whatever ends it. */
-export class NativeMessagingHost {
+class NativeMessagingHost {
   private process?: ReturnType<typeof spawn>
   /** What's waiting for it to start. */
   private pending: Buffer[] = []

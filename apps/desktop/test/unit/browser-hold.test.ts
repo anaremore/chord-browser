@@ -379,6 +379,8 @@ function flag(where: 'peek' | 'mini' | 'popup' | 'popup of a Peek' | 'popup of a
     tabs: { floatingSandbox: (id: string) => (id === 'f1' ? mark : undefined), get: () => undefined },
     peeks: { windowOf: (id: string) => (/eek/.test(where) && id === 'f1' ? 'w1' : undefined), close: () => void order.push('Peek closed') },
     minis: { forContents: (c: object) => (where === 'mini' && c === page ? mini : undefined), has: () => where === 'popup of a mini window' },
+    // A mini window closes by itself, asked as it does: this one goes whatever its page says (#144).
+    leaveGuard: { letGo: (c: object) => void order.push(c === page ? 'let go' : 'let another go') },
     windows: new Map([['w1', { id: 'w1', window: { focus: vi.fn() } }]]),
     store: { state: { windows: {}, nodes: {} }, dispatch },
     normalWindowForLinks: () => (order.push('a window for it'), { id: 'w1', window: { isMinimized: () => true, restore: () => void order.push('restored'), focus: () => void order.push('brought forward') } }),
@@ -411,7 +413,7 @@ describe('a page that’s no tab’s, flagged: what closes with it', () => {
     // Its tab is gone, and it may be a private window's: never in another.
     expect(closes('popup of a tab that’s gone')).toEqual({ opened: 0, order: ['its window destroyed', 'true'] });
     expect(closes('popup of a mini window')).toEqual({ opened: 1, order: ['a window for it', 'its window destroyed', 'restored', 'brought forward', 'true'] });
-    expect(closes('mini')).toEqual({ opened: 1, order: ['a window for it', 'mini window closed', 'restored', 'brought forward', 'true'] });
+    expect(closes('mini')).toEqual({ opened: 1, order: ['let go', 'a window for it', 'mini window closed', 'restored', 'brought forward', 'true'] });
   });
   it('none of those (a tab’s page on its way out, or Peek’s on its way to being one): never the window it was in', () => {
     expect(closes('none')).toEqual({ opened: 0, order: ['false'] });

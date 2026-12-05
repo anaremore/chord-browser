@@ -23,6 +23,8 @@ export interface PeekDeps {
   animates(): boolean;
   /** Peek's page became a tab in this window: give it what tabs get once they're shown. */
   adopted(contents: WebContents, nodeId: NodeId, w: AppWindow): void;
+  /** Esc in its page: it closes, unless it has unsaved changes and you stay (#144). */
+  dismiss(w: AppWindow): void;
   /** Peek opened or closed: the find bar follows the page that's in front. */
   changed(): void;
 }
@@ -80,7 +82,7 @@ export class Peeks {
       const command = process.platform === 'darwin' ? input.meta : input.control;
       if (input.key === 'Escape' && !input.meta && !input.control && !input.alt && !input.shift) {
         event.preventDefault();
-        this.close(w);
+        this.deps.dismiss(w);
       } else if (input.key === 'Enter' && command) {
         event.preventDefault();
         this.expand(w);

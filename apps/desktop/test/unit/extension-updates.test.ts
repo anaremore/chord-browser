@@ -146,7 +146,11 @@ function setup({ updateDeadlineMs = 30_000 } = {}) {
       else if (command.t === 'extension.forget') delete extensions[`${command.profileId}:${command.id}`];
       state = { ...state, extensions };
     },
+    onceMayDo: (_commands, work) => Promise.resolve(work()),
     profileSession: () => ({}) as never,
+    popupMade: vi.fn(),
+    ownWindowMade: vi.fn(),
+    cardHasKeys: () => false,
     root,
     preloadPath: 'unused',
     unpackWorkerPath: workerPath,

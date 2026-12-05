@@ -1,26 +1,4 @@
 import type { ExtensionEvent } from '../../router';
-/** One native host's process, from its launch to its end. `ended` is called once, whatever ends it. */
-export declare class NativeMessagingHost {
-    private extensionId;
-    private received;
-    private ended;
-    private process?;
-    /** What's waiting for it to start. */
-    private pending;
-    private pendingBytes;
-    private over;
-    private reader;
-    constructor(extensionId: string, application: unknown, received: (message: unknown) => void, ended: (error?: string) => void);
-    /**
-     * Stops it, and any launch still under way: nothing starts after. Its input is closed, which is how a host hears that it's
-     * over, after what was last said to it; one still there after that is made to stop. As Chrome does.
-     */
-    end(error?: string): void;
-    private launch;
-    send(message: unknown): void;
-    private write;
-    private receive;
-}
 /**
  * Chord: a session's native hosts. Each is its extension's, and the page's or service worker's that opened it: it ends when
  * that goes, when its extension unloads, or when it's closed. One listener watches for all of them.

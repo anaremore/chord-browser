@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
-import { systemPointer, systemPointerAvailable } from './system-pointer';
+import { systemPointer, systemPointerAvailable, type SystemPointer } from './system-pointer';
 import { installTestProgram, KIND as OPENS, type TestProgram } from './test-program';
 
 const appDir = resolve(import.meta.dirname, '../..');
@@ -455,11 +455,12 @@ for (const how of ['alert', 'print'] as const) test(`${how}() on the page made f
 test('the page keeps the keyboard after a click on such a link, though another page is made and closed', async () => {
   test.skip(process.platform !== 'linux' || !systemPointerAvailable, 'needs a key a test can press: X11 with xdotool');
   const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/links');
+  let pointer: SystemPointer | undefined;
   try {
     const tab = await pageWhere(app, (url) => url === `${origin}/links`);
     await tab.waitForLoadState('load');
     // Once there's a window to place it in.
-    const pointer = await systemPointer(app);
+    pointer = await systemPointer(app);
     const card = await cardsIn(app);
     await tab.evaluate(() => addEventListener('keydown', (e) => { document.title += e.key; }));
     const view = await app.evaluate(({ BaseWindow }, url) => {
@@ -482,6 +483,7 @@ test('the page keeps the keyboard after a click on such a link, though another p
       await expect(card, id).toHaveCount(0);
     }
   } finally {
+    pointer?.close();
     await app.close();
   }
 });
