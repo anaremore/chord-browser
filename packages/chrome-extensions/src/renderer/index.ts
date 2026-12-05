@@ -1,4 +1,4 @@
-// Modified by Chord contributors, 2026-12-03: what an extension's script can call is its own extension's alone, and gone from its world once the APIs are made; only the APIs it was granted; chrome.runtime.lastError. See CHORD-CHANGES.md in this package.
+// Modified by Chord contributors, 2026-12-05: no script of an extension's is run in an agent's tab by its ID (#920). 2026-12-03: what an extension's script can call is its own extension's alone, and gone from its world once the APIs are made; only the APIs it was granted; chrome.runtime.lastError. See CHORD-CHANGES.md in this package.
 import { ipcRenderer, contextBridge, webFrame } from 'electron'
 import { addExtensionListener, removeExtensionListener } from './event'
 
@@ -144,6 +144,37 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
         (error: any) => failWith(String(error?.message ?? error), callback),
       )
     }
+
+  /**
+   * Chord (#920): Electron's scripting finds a page by its ID, any page in the session. One that's no tab to extensions (an
+   * agent's, which no list has) is asked of main first, and refused as a tab that doesn't exist. What's checked is a copy,
+   * made once, and that copy is what Electron gets: an injection can't say one tab as it's checked and another as it runs.
+   * Reflect.apply is taken now, before the extension's own script runs, so nothing it changes later is called on the way.
+   */
+  const apply = Reflect.apply
+  // Electron's own words for a tab that doesn't exist (measured), so the two can't be told apart.
+  const noTab = (tabId: unknown) => `No tab with id: ${String(tabId)}`
+  const scriptable = (tabId: unknown): Promise<boolean> => electron.invoke('tabs.scriptable', [tabId])
+  const guardedInjection = (native: unknown, owner: unknown) => {
+    if (typeof native !== 'function') return native
+    return async (injection: unknown, ...rest: any[]) => {
+      const callback = typeof rest[rest.length - 1] === 'function' ? rest.pop() : undefined
+      const given = (typeof injection === 'object' && injection !== null ? injection : {}) as Record<string, unknown>
+      const target = (typeof given.target === 'object' && given.target !== null ? given.target : {}) as Record<string, unknown>
+      const copy = { ...given, target: { ...target } }
+      const tabId = copy.target.tabId
+      let result: unknown
+      try {
+        if (!(await scriptable(tabId))) throw new Error(noTab(tabId))
+        result = await apply(native, owner, [copy, ...rest])
+      } catch (error: any) {
+        if (!callback) throw error
+        return failWith(String(error?.message ?? error), callback)
+      }
+      if (!callback) return result
+      callback(result)
+    }
+  }
 
   // Chord: an ImageData (or one like it) and its pixels, which cross to main as they are.
   const isImageData = (value: unknown): value is ImageData =>
@@ -641,6 +672,17 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       },
     },
 
+    // Chord (#920): its own, with what runs in a tab asked of main first.
+    scripting: {
+      shouldInject: () => !isContentScript && granted('scripting'),
+      factory: (base) => ({
+        ...base,
+        executeScript: guardedInjection(base.executeScript, base),
+        insertCSS: guardedInjection(base.insertCSS, base),
+        removeCSS: guardedInjection(base.removeCSS, base),
+      }) as any,
+    },
+
     tabs: {
       shouldInject: () => !isContentScript,
       factory: (base) => {
@@ -663,11 +705,13 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
               })
               return api.executeScript(activeTab.id, arg1, arg2)
             } else {
-              return (base.executeScript as typeof chrome.tabs.executeScript)(
-                arg1 as number,
-                arg2 as chrome.tabs.InjectDetails,
-                arg3 as () => {},
-              )
+              // Chord (#920): not in a page that's no tab to extensions.
+              const callback = typeof arg3 === 'function' ? (arg3 as (result?: unknown) => void) : undefined
+              if (!(await scriptable(arg1))) {
+                if (!callback) throw new Error(noTab(arg1))
+                return failWith(noTab(arg1), callback)
+              }
+              return apply(base.executeScript as Function, base, [arg1, arg2, arg3])
             }
           },
           get: invokeExtension('tabs.get'),
