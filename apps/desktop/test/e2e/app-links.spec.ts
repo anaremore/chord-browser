@@ -540,11 +540,24 @@ test('no app for a link; a card that goes with its page and waits for its tab; a
 
     // Typed for a new tab: asked over this one, and no tab is left with it.
     const tabs = () => app.windows().length;
+    /** Each of Chord's pages: its address, and the view that shows it, in which window, whether visible (for a failure). */
+    const pages = () =>
+      app.evaluate(({ BaseWindow, webContents }) => {
+        const views = BaseWindow.getAllWindows().flatMap((w) => (w.contentView.children as Electron.WebContentsView[]).map((v) => ({ w: w.id, v })));
+        return webContents
+          .getAllWebContents()
+          .map((c) => {
+            const at = views.find(({ v }) => v.webContents === c);
+            return `${c.id} ${c.getType()} ${c.getURL() || '(blank)'} ${at ? `in window ${at.w}, ${at.v.getVisible() ? 'visible' : 'hidden'} at ${JSON.stringify(at.v.getBounds())}` : 'in no window'}${c.isDestroyed() ? ', destroyed' : ''}`;
+          })
+          .join('\n');
+      });
+    const pagesBefore = await pages();
     const had = tabs();
     await open(`${OPENS}:typed`);
     await expect(card).toContainText('You entered this address.');
     expect((await ids()).active).toBe(first);
-    expect(tabs()).toBe(had);
+    if (tabs() !== had) expect(tabs(), `Chord's pages before:\n${pagesBefore}\nand now:\n${await pages()}`).toBe(had);
     await card.page().waitForTimeout(MEANT_MS);
     await card.getByRole('button', { name: `Open ${program.name}` }).click();
     await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:typed`]);
