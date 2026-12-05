@@ -39,6 +39,12 @@ const BUDGET = { launchMs: 1500, launchWindowMs: 550, launchFirstPageMs: 750, co
  * to a page without a sign-in field, with it registered against without, alternated in one launch.
  */
 const SENTINEL = { sizeKb: 4, pageMemoryMb: 1.5, pageLoadMs: 2 } as const;
+/**
+ * The frame preloads in every frame (#922): what they add to a page with 20 other sites' frames, with them against
+ * without, alternated in one launch, a fresh window each load: the page's load, a frame's first script, and the
+ * memory of the page's processes. Budgets from CI's runs on Linux x64 X11 and Windows x64.
+ */
+const FRAME_PRELOADS = { pageLoadMs: 30, firstScriptMs: 30, memoryMb: 25 } as const;
 /** Long enough for the slowest functional spring (`gentle`, 417 ms) to settle. */
 const SETTLE_MS = 700;
 const VISITS = 2000;
@@ -64,7 +70,7 @@ interface Check {
 }
 
 interface Row {
-  group: 'launch' | 'command bar' | 'frames' | 'renders' | 'page view' | 'memory' | 'passwords' | 'export' | 'import' | 'sync' | 'snapshot';
+  group: 'launch' | 'command bar' | 'frames' | 'renders' | 'page view' | 'memory' | 'passwords' | 'export' | 'import' | 'sync' | 'snapshot' | 'preloads';
   name: string;
   scenario: string;
   motion: 'on' | 'off' | null;
@@ -250,6 +256,15 @@ function startSite(): Promise<{ server: Server; origin: string }> {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     // A sign-in page, for the passwords agent's cost when it wakes (S17 §8).
     if (req.url === '/signin') return void res.end('<title>Sign in</title><form><input name="email" type="email"><input name="password" type="password"><button>Sign in</button></form>');
+    // A page with 20 other sites' frames (localhost is another site than 127.0.0.1), each saying when its first
+    // script ran, for the frame preloads' cost (#922).
+    if (req.url === '/frames/20') {
+      const port = (server.address() as AddressInfo).port;
+      return void res.end(
+        `<title>Frames</title><script>window.firsts=[];addEventListener('message',(e)=>firsts.push(e.data))</script><h1>Frames</h1>${`<iframe src="http://localhost:${port}/frame-ad" style="width:300px;height:60px"></iframe>`.repeat(20)}`,
+      );
+    }
+    if (req.url === '/frame-ad') return void res.end(`<script>parent.postMessage(performance.now(),'*')</script><p>${'An ad. '.repeat(20)}</p>`);
     // Peek over a page that draws every frame, as a playing video does (the *peek:* test).
     if (req.url === '/peek-from') return void res.end('<title>Peek from</title><p><a id="playing" href="/playing">Playing</a></p>');
     if (req.url === '/playing') return void res.end(PLAYING);
@@ -756,6 +771,81 @@ test('passwords: the sentinel on a page without a sign-in field, and the agent w
       locked: null,
       checks: [],
       detail: { memoryMb: round(med(signIn, 'memoryMb')), overPlainOffMb: round(med(signIn, 'memoryMb') - med(plain.off, 'memoryMb')), loadMs: round(med(signIn, 'loadMs')) },
+    });
+  } finally {
+    await app.close();
+  }
+});
+
+/* ---------- Frame preloads ---------- */
+
+/**
+ * The session's frame preloads (Chord's page preload, the extensions' and the passwords sentinel) load in every frame
+ * of a tab, and each acts only where it's meant (#922). A page with 20 other sites' frames, loaded in a fresh hidden
+ * window on the tabs' session with them in subframes and without, ten of each, alternated: the page's load time, the
+ * median frame's time to its first script (a preload runs before it), and the memory of the processes the page's
+ * frames are in, once idle.
+ */
+test('frame preloads: a page with 20 other sites’ frames, with the preloads in subframes against without', async () => {
+  test.setTimeout(240_000);
+  const app = await launch({});
+  try {
+    await pageWhere(app, (u) => u.startsWith(site.origin));
+    await app.evaluate(({ webContents }, from) => {
+      const tabs = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+      (globalThis as unknown as { framesSession: Electron.Session }).framesSession = tabs;
+    }, site.origin);
+    const load = async (inSubframes: boolean) => {
+      const r = await app.evaluate(async ({ BrowserWindow }, [url, on]) => {
+        const session = (globalThis as unknown as { framesSession: Electron.Session }).framesSession;
+        const win = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: on } });
+        (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow = win;
+        await win.loadURL(url);
+        const read = () => win.webContents.executeJavaScript('({ firsts: window.firsts.slice(), load: (() => { const n = performance.getEntriesByType("navigation")[0]; return n ? n.loadEventEnd - n.startTime : NaN; })() })') as Promise<{ firsts: number[]; load: number }>;
+        let page = await read();
+        for (let i = 0; i < 50 && page.firsts.length < 20; i++) page = await new Promise((done) => setTimeout(() => done(read()), 100));
+        return { ...page, frames: win.webContents.mainFrame.framesInSubtree.length };
+      }, [`${site.origin}/frames/20`, inSubframes] as const);
+      await new Promise((done) => setTimeout(done, 1500));
+      const memoryMb = await app.evaluate(({ app: electronApp }) => {
+        const win = (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow;
+        const pids = new Set(win.webContents.mainFrame.framesInSubtree.map((f) => f.osProcessId));
+        return electronApp.getAppMetrics().filter((m) => pids.has(m.pid)).map((m) => ({ pid: m.pid, kb: m.memory.privateBytes ?? m.memory.workingSetSize }));
+      });
+      await app.evaluate(() => (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow.destroy());
+      const status = (pid: number, key: string) => Number(new RegExp(`^${key}:\\s+(\\d+) kB`, 'm').exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ?? NaN);
+      const mb = memoryMb.reduce((sum, { pid, kb }) => sum + (process.platform === 'linux' ? status(pid, 'RssAnon') + status(pid, 'VmSwap') : kb) / 1024, 0);
+      expect(r.frames).toBe(21);
+      expect(r.firsts).toHaveLength(20);
+      return { loadMs: r.load, firstScriptMs: median(r.firsts), memoryMb: mb, processes: memoryMb.length };
+    };
+    type One = Awaited<ReturnType<typeof load>>;
+    const runs = { off: [] as One[], on: [] as One[] };
+    // One of each first, not counted: the first loads warm the caches.
+    await load(false);
+    await load(true);
+    for (let pass = 0; pass < 10; pass++) for (const on of pass % 2 ? [true, false] : [false, true]) runs[on ? 'on' : 'off'].push(await load(on));
+    const med = (xs: One[], k: 'loadMs' | 'firstScriptMs' | 'memoryMb') => median(xs.map((x) => x[k]).filter(Number.isFinite));
+    const delta = (k: 'loadMs' | 'firstScriptMs' | 'memoryMb') => round(med(runs.on, k) - med(runs.off, k));
+    record({
+      group: 'preloads',
+      name: 'Frame preloads in subframes',
+      scenario: 'a page, 20 other sites’ frames',
+      motion: null,
+      locked: null,
+      checks: [
+        check('page load, on − off', delta('loadMs'), FRAME_PRELOADS.pageLoadMs, { locked: null }),
+        check('frame’s first script, on − off', delta('firstScriptMs'), FRAME_PRELOADS.firstScriptMs, { locked: null }),
+        check('page’s processes memory, on − off', delta('memoryMb'), FRAME_PRELOADS.memoryMb, { locked: null, unit: 'MB' }),
+      ],
+      detail: Object.fromEntries(
+        (['off', 'on'] as const).flatMap((side) => [
+          [`${side}LoadMs`, runs[side].map((x) => round(x.loadMs))],
+          [`${side}FirstScriptMs`, runs[side].map((x) => round(x.firstScriptMs))],
+          [`${side}MemoryMb`, runs[side].map((x) => round(x.memoryMb))],
+          [`${side}Processes`, runs[side].map((x) => x.processes)],
+        ]),
+      ),
     });
   } finally {
     await app.close();

@@ -1079,7 +1079,7 @@ test('extensions never list an agent’s tab in chrome.tabs (the owner, 2026-11-
   }
 });
 
-test('extensions can’t run scripts in an agent’s tab, nor act on it by its ID, from their pages and workers (#920; S24 checklist G4)', async () => {
+test('extensions can’t run scripts in an agent’s tab, nor act on it by its ID, from their pages, frames and workers (#920, #922; S24 checklist G4)', async () => {
   test.setTimeout(150_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   // The test extension with `scripting`, and the site among its host permissions, as one you allowed there. Its worker
@@ -1087,7 +1087,18 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
   const folder = join(profile, 'scripting-extension');
   cpSync(resolve(appDir, 'test/fixtures/extension'), folder, { recursive: true });
   const manifest = JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')) as { permissions: string[] };
-  writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ ...manifest, permissions: [...manifest.permissions, 'scripting'], host_permissions: ['http://127.0.0.1/*'] }));
+  writeFileSync(
+    join(folder, 'manifest.json'),
+    JSON.stringify({ ...manifest, permissions: [...manifest.permissions, 'scripting'], host_permissions: ['http://127.0.0.1/*'], web_accessible_resources: [{ resources: ['frame.html', 'frame.js'], matches: ['http://127.0.0.1/*'] }] }),
+  );
+  // A frame of its own page (#922): it asks as its first script runs, and keeps what came of it.
+  writeFileSync(join(folder, 'frame.html'), '<!doctype html><html><head><script src="frame.js"></script></head><body>frame</body></html>');
+  writeFileSync(
+    join(folder, 'frame.js'),
+    `const q = new URLSearchParams(location.search); chrome.scripting.executeScript({ target: { tabId: Number(q.get('tab')) }, func: () => location.pathname }).then(([r]) => ({ ran: r?.result ?? null }), (e) => ({ refused: String(e?.message ?? e) })).then((r) => chrome.storage.local.set({ ['frame-' + q.get('as')]: r }));`,
+  );
+  // …and one it puts in a page of yours, as a password manager does.
+  appendFileSync(join(folder, 'content.js'), `\nif (location.pathname === '/notes') addEventListener('chord-test-frame', (e) => { const f = document.createElement('iframe'); f.src = chrome.runtime.getURL('frame.html') + '?as=page&tab=' + e.detail; document.documentElement.append(f); });\n`);
   appendFileSync(
     join(folder, 'background.js'),
     `\nchrome.runtime.onMessage.addListener((m, _s, reply) => { if (typeof m?.script !== 'number') return; chrome.scripting.executeScript({ target: { tabId: m.script }, func: () => location.pathname }).then(([r]) => reply({ ran: r?.result ?? null }), (e) => reply({ refused: String(e?.message ?? e) })); return true; });\n`,
@@ -1171,13 +1182,24 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
       },
       [yours, theirs] as const,
     );
+    // Its frames (#922): one of its own page in its popup, and one it put in your page.
+    await popup.evaluate((tab) => {
+      const f = document.createElement('iframe');
+      f.src = `frame.html?as=popup&tab=${tab}`;
+      document.body.append(f);
+    }, theirs);
+    const notes = await pageWhere(app, (url) => url === `${site.origin}/notes`);
+    await notes.evaluate((tab) => dispatchEvent(new CustomEvent('chord-test-frame', { detail: tab })), theirs);
+    const framed = () => popup.evaluate(() => (globalThis as unknown as { chrome: { storage: { local: { get(k: string[]): Promise<Record<string, unknown>> } } } }).chrome.storage.local.get(['frame-popup', 'frame-page']));
+    await expect.poll(async () => Object.keys(await framed()).length, { message: 'both frames answered' }).toBe(2);
+    Object.assign(tries, await framed());
     console.log(`[#920] ${JSON.stringify(tries, null, 1)}`);
     // Your own tab: the call works, so each no below is this one's.
     expect(tries['yours']).toEqual({ ran: '/notes' });
     const noTab = (tries['none'] as { refused: string }).refused;
     expect(noTab, 'a tab that doesn’t exist').toBeTruthy();
     const asMissing = { refused: noTab.replace(String(2 ** 30), String(theirs)) };
-    for (const way of ['popup', 'insertCSS', 'worker', 'patched']) expect(tries[way], way).toEqual(asMissing);
+    for (const way of ['popup', 'insertCSS', 'worker', 'patched', 'frame-popup', 'frame-page']) expect(tries[way], way).toEqual(asMissing);
     expect(tries['switching'], 'a target that changes as it’s read').not.toHaveProperty('ran', '/act');
     expect(tries['tookTheFunction'], 'what its script took on the way').not.toHaveProperty('ran', '/act');
     for (const way of ['blank', 'srcdoc', 'deleted']) expect(tries[way], way).not.toHaveProperty('ran', '/act');

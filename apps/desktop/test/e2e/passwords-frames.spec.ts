@@ -100,6 +100,13 @@ function startSite(): Promise<Site> {
       });
       return;
     }
+    // #922: your own sign-in, and another site's in a frame (localhost: another site than 127.0.0.1).
+    if (req.url === '/cross-site-login') {
+      const port = (ads.address() as AddressInfo).port;
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><title>Sign in</title><form><input id="own" type="password" aria-label="Password"></form><iframe id="fr" src="http://localhost:${port}/login" style="width:420px;height:260px;border:0"></iframe>`);
+      return;
+    }
     const page = req.url === '/login' ? LOGIN : req.url === '/frame' ? FRAME : req.url === '/home' ? HOME : req.url === '/ads-login' ? ADS_LOGIN() : req.url === '/sandboxed-login' ? SANDBOXED_LOGIN : null;
     res.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
     res.end(page ?? 'not found');
@@ -118,9 +125,10 @@ let ads: Server;
 let adsOrigin = '';
 test.beforeAll(async () => {
   site = await startSite();
-  ads = createServer((_req, res) => {
+  ads = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end('<!doctype html><p>Ad</p>');
+    // #922: a sign-in in another site's frame.
+    res.end(req.url === '/login' ? FRAME_FORM('ok') : '<!doctype html><p>Ad</p>');
   });
   await new Promise<void>((done) => ads.listen(0, '127.0.0.1', () => done()));
   adsOrigin = `http://127.0.0.1:${(ads.address() as AddressInfo).port}`;
@@ -315,6 +323,54 @@ test('passwords: a top-level sign-in page served with a CSP sandbox header gets 
     await expect.poll(() => inAgentWorld(app, `${site.origin}/frame-form/ok`, 'typeof chordPasswords'), { timeout: 10_000 }).toBe('object');
     await signIn();
     await expect(save).toBeVisible({ timeout: 15_000 });
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('passwords: with the sentinel on, a sign-in in another site’s frame: Chord does nothing there, and hears nothing from it (#922)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-passwords-frames-cross-'));
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/cross-site-login`, CHORD_E2E_HOOKS: '1', CHORD_APPEARANCE: 'light', CHORD_E2E_NO_KEYRING: '1' }, { profile });
+  try {
+    await app.evaluate(() => (globalThis as unknown as { chordTestHooks: { passwordsEnabled(on: boolean): void } }).chordTestHooks.passwordsEnabled(true));
+    // Everything a frame below the top sends main.
+    await app.evaluate(({ webContents }) => {
+      const heard: string[] = [];
+      (globalThis as unknown as { framesHeard: string[] }).framesHeard = heard;
+      for (const c of webContents.getAllWebContents())
+        c.on('ipc-message', (event, channel) => {
+          if (event.senderFrame?.parent) heard.push(`${channel} ${event.senderFrame.url}`);
+        });
+    });
+    const page = await pageWhere(app, (u) => u.startsWith(`${site.origin}/`));
+    // Loaded again with the sentinel on: it takes effect from a load.
+    await page.goto(`${site.origin}/cross-site-login`);
+    await expect.poll(() => inAgentWorld(app, `${site.origin}/cross-site-login`, 'typeof chordPasswords'), { timeout: 10_000 }).toBe('object');
+    const frame = page.frameLocator('#fr');
+    await expect(frame.locator('#email')).toBeVisible();
+    // Your own field: the sentinel is on here, and says so.
+    await app.evaluate(() => (globalThis as unknown as { chordTestHooks: Hooks }).chordTestHooks.clearPasswordEvents());
+    await page.locator('#own').click();
+    await expect.poll(() => types(app)).toContain('focus');
+    // The frame's: nothing.
+    await app.evaluate(() => (globalThis as unknown as { chordTestHooks: Hooks }).chordTestHooks.clearPasswordEvents());
+    await frame.locator('#email').click();
+    await frame.locator('#email').fill(USER);
+    await frame.locator('#password').click();
+    await frame.locator('#password').fill(PASSWORD);
+    await frame.locator('#password').press('Enter');
+    await page.waitForTimeout(2000);
+    // Only your own field's blur, as the frame took the focus.
+    expect(await types(app)).toEqual(['blur']);
+    expect(await app.evaluate(() => (globalThis as unknown as { framesHeard: string[] }).framesHeard)).toEqual([]);
+    // And the frame's page has nothing of Chord's in its own world.
+    const world = await app.evaluate(({ webContents }, from) => {
+      const c = webContents.getAllWebContents().find((w) => w.getURL().startsWith(from))!;
+      return c.mainFrame.frames[0]!.executeJavaScript('({ chromeApp: typeof window.chrome?.app, require: typeof require, process: typeof process })');
+    }, `${site.origin}/cross-site-login`);
+    expect(world).toEqual({ chromeApp: 'undefined', require: 'undefined', process: 'undefined' });
   } finally {
     await app.close();
     rmSync(profile, { recursive: true, force: true });

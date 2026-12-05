@@ -892,9 +892,11 @@ export class TabManager {
             contextIsolation: true,
             nodeIntegration: false,
             webviewTag: false,
-            // An agent's tab: its preload runs in every frame of it too (sandboxed, as the page is), so its holds and
-            // its typing guard are in its frames as well (Neon's review of #110).
-            ...(this.deps.agentTab?.(nodeId) ? { disableDialogs: true, additionalArguments: [AGENT_TAB_ARG], nodeIntegrationInSubFrames: true } : {}),
+            // The session's frame preloads load in every frame (sandboxed, as the page is), and each acts only where it's
+            // meant (#922): an extension's own frames get its APIs and their checks, and a web page's frames nothing, but
+            // in an agent's tab, whose holds and typing guard are in its frames as well (Neon's review of #110).
+            nodeIntegrationInSubFrames: true,
+            ...(this.deps.agentTab?.(nodeId) ? { disableDialogs: true, additionalArguments: [AGENT_TAB_ARG] } : {}),
           },
         });
     // And its file pickers held for its whole life, at a layer no page reaches (agents/pickers.ts), armed before its
@@ -1051,7 +1053,8 @@ export class TabManager {
     const view = guest
       ? guestView(guest)
       : new WebContentsView({
-          webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
+          // As a tab's: the frame preloads in every frame, each acting only where it's meant (#922).
+          webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true },
         });
     // A popup its opener can still reach: about:blank till its first page commits, as an adopted tab (#605).
     this.floating.set(nodeId, { view, private: isPrivate, url: guest?.opener ? 'about:blank' : url });

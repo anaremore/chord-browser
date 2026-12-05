@@ -2,7 +2,7 @@
  * The passwords sentinel (S17 §8; M0 §1): a session-registered, sandboxed frame preload,
  * registered only while passwords are on (main/passwords/detector.ts,
  * `registerPreloadScript` / `unregisterPreloadScript`). It runs in the preload's own world,
- * in a tab's main frame only (Chord's tabs don't set `nodeIntegrationInSubFrames`), and adds
+ * in a tab's main frame only (and an agent's tab's frames: frame-reach.ts, #922), and adds
  * nothing to the page's DOM or its main world.
  *
  * It does nothing until the page shows a sign-in field: a password field once the document is
@@ -23,6 +23,7 @@
  */
 import { contextBridge, ipcRenderer, webFrame } from 'electron';
 import type { PasswordsAgentChannel } from '@chord/ipc';
+import { pageFrame } from './frame-reach';
 
 /** The agent's world: its own, so neither the page nor the assistant's (4400) can see it (S17 §8). */
 const WORLD = 4440;
@@ -186,9 +187,10 @@ function stopListening(): void {
   page.removeEventListener('input', onField, { capture: true });
 }
 
-// Web pages only: not an extension's pages, which share the session, nor a blank frame's.
+// Web pages only: not an extension's pages, which share the session, nor a blank frame's. And a tab's top frame, or an
+// agent's tab's frames, as before its frames had the preload (frame-reach.ts, #922).
 const { protocol } = page.location;
-if (protocol === 'https:' || protocol === 'http:') {
+if ((protocol === 'https:' || protocol === 'http:') && pageFrame(globalThis as unknown as { top: unknown }, process.argv)) {
   watcher.observe(page.document, { attributes: true, attributeFilter: ['sandbox'], subtree: true });
   page.addEventListener('focusin', onField, { capture: true, passive: true });
   page.addEventListener('input', onField, { capture: true, passive: true });

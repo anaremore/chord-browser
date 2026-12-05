@@ -26,6 +26,7 @@
  */
 import { contextBridge, ipcRenderer } from 'electron';
 import { installAgentGuard, installFrameGuard } from './agent-guard';
+import { AGENT_TAB_ARG } from './frame-reach';
 import { installCopyReport } from './copy-report';
 import { holdForAgent } from './agent-hold';
 import { keepListening } from './keep-listening';
@@ -130,7 +131,6 @@ function compatibility(report: (badge: Badge) => void): void {
  * Sandboxed preloads get Electron's `additionalArguments` in `process.argv`: `process` is the preload's own
  * (a variable of its scope, not a property of globalThis).
  */
-const AGENT_TAB_ARG = '--chord-agent-tab';
 const agentTab = typeof process !== 'undefined' && Array.isArray(process.argv) && process.argv.includes(AGENT_TAB_ARG);
 
 // Is this the tab's top frame (in an agent's tab, the preload runs in its frames too)?

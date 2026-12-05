@@ -1,5 +1,6 @@
-// Modified by Chord contributors, 2026-10-22: no debug logging into web pages' consoles, and no printIsolatedWorlds debug global. 2026-12-03: only an extension's own pages and service worker, and content scripts' worlds, get the APIs. See CHORD-CHANGES.md in this package.
+// Modified by Chord contributors, 2026-12-05: content scripts' worlds only in the frames they were before (#922). 2026-10-22: no debug logging into web pages' consoles, and no printIsolatedWorlds debug global. 2026-12-03: only an extension's own pages and service worker, and content scripts' worlds, get the APIs. See CHORD-CHANGES.md in this package.
 import { contextBridge, webFrame } from 'electron'
+import { contentScriptsHere } from './frame-gate'
 import { injectIntoContentScripts, injectIntoExtension } from './renderer'
 
 /** An extension's ID, from an origin that is its own. A sandboxed page of its has an opaque one. */
@@ -15,7 +16,7 @@ if (process.type === 'service-worker') {
   // The document's own origin, not its address's: a sandboxed page's is opaque, and it gets nothing.
   const extensionId = extensionIdOf(globalThis.origin)
   if (extensionId) injectIntoExtension(extensionId)
-} else if (webFrame && 'getIsolatedWorlds' in webFrame) {
+} else if (webFrame && 'getIsolatedWorlds' in webFrame && contentScriptsHere(globalThis as any, process.argv)) {
   // Scan for extensions isolated worlds and inject into them
   // Requires Electron 41+ (TBD)
   const injectIntoExtensionIsolatedWorld = (worldId: number) => {

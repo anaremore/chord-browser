@@ -161,3 +161,7 @@ window, whether it's active, loading or playing) is every extension's.
   and `chrome.tabs.executeScript` find a page by its ID, any page in the session. So the extension's world asks main first
   (`tabs.scriptable`), and a page the hook names is refused with the same error as a tab that doesn't exist. The library's
   own `chrome.tabs` calls never had such a page, as it's never added as a tab.
+- **`src/preload.ts`, `src/frame-gate.ts`** (new, #922): Chord's tabs load the session's frame preloads in every frame, so
+  an extension's own frames (in its popup, or in a page) get its APIs and the checks above, as its pages do. Content
+  scripts' worlds get the APIs where they did before: a tab's top frame, and every frame of an agent's tab
+  (`contentScriptsHere`).

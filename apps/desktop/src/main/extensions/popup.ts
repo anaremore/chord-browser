@@ -83,6 +83,8 @@ export class ExtensionPopup implements FloatingView {
         contextIsolation: true,
         nodeIntegration: false,
         webviewTag: false,
+        // Its frames get the extension's APIs, and their checks, as its page does (#922).
+        nodeIntegrationInSubFrames: true,
         // It takes the keyboard as it's shown, and not before: it may not be wanted any more by then.
         focusOnNavigation: false,
       },
