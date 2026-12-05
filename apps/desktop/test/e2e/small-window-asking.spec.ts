@@ -113,6 +113,21 @@ const onCard = (app: ElectronApplication) =>
 
 const keysIn = (app: ElectronApplication) => app.evaluate(({ webContents }) => webContents.getFocusedWebContents()?.getURL() ?? 'nothing');
 
+/**
+ * Chord's window in front, as a person's click puts it: the keyboard is moved only in a window that is (window-keyboard.ts'
+ * settleKeys). Settings, opened and closed, can leave none in front on Windows.
+ */
+const toFront = (app: ElectronApplication) =>
+  expect
+    .poll(() =>
+      app.evaluate(({ BaseWindow }) => {
+        const own = BaseWindow.getAllWindows()[0]!;
+        if (!own.isFocused()) own.focus();
+        return own.isFocused();
+      }),
+    )
+    .toBe(true);
+
 /** A key as the keyboard sends it, to whatever has the keyboard. */
 const press = (app: ElectronApplication, key: string) =>
   app.evaluate(({ webContents }, keyCode) => {
@@ -198,6 +213,7 @@ test('what you open goes over a page’s card and the card waits: the command ba
     ];
     for (const { what, before, open, close, over } of cases) {
       await before?.();
+      await toFront(app);
       let answer: unknown = 'waiting';
       void page.evaluate((m) => confirm(m), `asked under ${what}`).then((said) => (answer = said));
       const card = await cardSaying(app, `asked under ${what}`);
