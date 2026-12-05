@@ -93,6 +93,7 @@ import type { WebStore } from './extensions/webstore';
 import { FindInPage } from './find';
 import { send } from './ipc';
 import { PageDialogCards, placePopupCard } from './page-dialog-card';
+import { UpdatePrompt } from './update-prompt';
 import { PageDialogs, startsAfresh } from './page-dialogs';
 import { lastGestureIn } from './popup-cap';
 import { userTabCatching } from './control/user-watch';
@@ -1321,6 +1322,8 @@ export class Browser {
     };
     w.shell.webContents.on('did-finish-load', () => {
       if (this.windows.get(windowId) !== w) return;
+      // A shell that loaded again lost its toasts: a downloaded update's is sent again (#907, Neon's N2).
+      this.updatePrompt.shellLoaded(windowId);
       this.extensions.forget(windowId);
       this.extensions.sync();
       // A shell that loaded again asks for the card's media itself, and hears every change from now on.
@@ -1364,8 +1367,8 @@ export class Browser {
       });
     }
     w.window.on('closed', () => {
-      // A downloaded update's toast that wasn't answered there comes to the window used next (#893).
-      if (this.updateReady?.toastIn === windowId) queueMicrotask(() => this.toastUpdate());
+      // A downloaded update's toast that wasn't answered there comes to the window used next, once this one's out of the list (#893).
+      queueMicrotask(() => this.updatePrompt.windowClosed(windowId));
       this.assistant?.forgetWindow(windowId);
       // An agent's connect card there (S18) moves to the window used last, or is a no.
       this.agentWindowClosed?.(windowId);
@@ -1400,6 +1403,8 @@ export class Browser {
     });
     this.showPanes(w);
     if (commandBar) w.openOverlay('new', '');
+    // A downloaded update's toast that had no normal window to be in comes here (#907, Neon's B2).
+    if (!w.isPrivate) this.updatePrompt.windowOpened();
     return w;
   }
 
@@ -1761,6 +1766,8 @@ export class Browser {
     if (presenting === this.presentingOn || presenting !== (this.store.state.presenting !== null)) return;
     this.presentingOn = presenting;
     this.applyAppMenu();
+    // Presenting mode takes Chord's toasts down, a downloaded update's too: it's back as that ends (#907, Neon's S2).
+    this.updatePrompt.presenting(presenting);
     if (presenting) {
       for (const w of this.windows.values()) w.hidePreview();
       if (!this.store.state.settings.presentingHidesSidebar) return;
@@ -3087,32 +3094,29 @@ export class Browser {
   }
 
   /** A downloaded update (#893): its toast stays until it's answered, and every window's sidebar has its button until Chord restarts. */
-  private updateReady: { id: string; message: string; name: string; toastIn: WindowId | null; dismissed: boolean } | null = null;
+  private readonly updatePrompt = new UpdatePrompt({
+    target: () => {
+      const w = this.lastNormalWindow();
+      return w && !w.window.isDestroyed() ? w : undefined;
+    },
+    quitting: () => this.quitting,
+  });
 
   /** "Chord 0.2.0 is ready": a downloaded update, whose toast restarts into it. */
   announceUpdateReady(id: string, message: string, name: string): void {
-    this.updateReady = { id, message, name, toastIn: null, dismissed: false };
     for (const w of this.windows.values()) if (!w.window.isDestroyed()) send(w.shell.webContents, 'update:ready', { name });
-    this.toastUpdate();
+    this.updatePrompt.announce(id, message, name);
   }
 
   /** What a window's sidebar shows for it (#893), asked as its shell loads. */
   updateReadyNow(): UpdateReady | null {
-    return this.updateReady && { name: this.updateReady.name };
+    const name = this.updatePrompt.name;
+    return name === null ? null : { name };
   }
 
   /** Its toast was closed with its ✕: not brought back. The sidebar's button stays. */
   dismissUpdate(): void {
-    if (this.updateReady) this.updateReady.dismissed = true;
-  }
-
-  /** The toast, in the window used last; again in another if its window closes before it's answered. */
-  private toastUpdate(): void {
-    const ready = this.updateReady;
-    const w = this.lastNormalWindow();
-    if (!ready || ready.dismissed || !w) return;
-    ready.toastIn = w.id;
-    w.toast({ id: ready.id, message: ready.message, action: { label: 'Restart to update', update: 'restart' }, stays: true });
+    this.updatePrompt.dismiss();
   }
 
   /** What Safe Browsing's warnings need of Chord (safe-browsing/guard.ts). */

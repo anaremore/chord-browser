@@ -120,8 +120,16 @@ test('a signed update downloads in the background and waits for a restart', asyn
     await moved.getByRole('button', { name: 'Close' }).click();
     await expect(moved).toHaveCount(0);
     await expect(other.getByRole('button', { name: 'Restart to update: Chord 99.0.0 is ready' })).toBeVisible();
+    // Not brought back (#907, Neon's S1): another window opens, and the one it was closed in closes, and it isn't there.
+    await runAction(other, 'window.new');
+    const third = await newPage(app, isShell, [shell, other]);
+    await expect.poll(() => third.evaluate(() => document.readyState)).toBe('complete');
+    await runAction(other, 'window.close').catch(() => undefined);
+    await expect(third.getByRole('button', { name: 'Restart to update: Chord 99.0.0 is ready' })).toBeVisible();
+    await third.waitForTimeout(1000);
+    await expect(third.getByRole('group').filter({ hasText: 'Chord 99.0.0 is ready' })).toHaveCount(0);
 
-    await runAction(other, 'app.settings');
+    await runAction(third, 'app.settings');
     const settings = await pageWhere(app, isSettings);
     await settings.getByRole('button', { name: 'About' }).click();
     await expect(settings.getByText('Chord 99.0.0 is ready')).toBeVisible();

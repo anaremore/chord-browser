@@ -104,7 +104,8 @@ function ToastCard({
       <span id={messageId} className={styles.toastMessage}>
         {toast.message}
       </span>
-      {(toast.secondary || toast.action) && (
+      {/* One that stays has its ✕ whatever else it has (#907, Neon's N1). */}
+      {(toast.secondary || toast.action || toast.stays) && (
         <span className={styles.toastActions}>
           {[toast.secondary, toast.action].map(
             (action) =>
