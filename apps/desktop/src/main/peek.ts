@@ -70,7 +70,8 @@ export class Peeks {
       url,
       private: isPrivateChord(state, opener.chordId),
       // The popup Chromium made (#606): Peek shows it, keeping what its frame set on it, and it loads itself.
-      ...(guest ? { guest } : {}),
+      // A pinned tab's link, not a popup: its click is Peek's page's too, as a popup's maker's is (#904, Neon's B1).
+      ...(guest ? { guest } : { by: openerNodeId }),
     });
     this.open.set(w.id, { nodeId, chordId: opener.chordId });
     const contents = view.webContents;

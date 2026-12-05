@@ -247,16 +247,26 @@ describe('A popup that becomes a tab is the page Chromium made (#598)', () => {
       expect(guest.close).toHaveBeenCalledOnce();
     });
 
-    it('from a popup window of the tab’s, or a page in Peek or a mini window: refused, with a size or not', () => {
+    it('from a popup window of the tab’s: refused, with a size or not', () => {
       const t = setup();
       const popup = Object.assign(new FakeContents(), { session: t.page.session, opener: null });
       t.page.emit('did-create-window', Object.assign(new EventEmitter(), { webContents: popup, removeMenu: () => undefined, isDestroyed: () => false }));
+      const handler = popup.setWindowOpenHandler.mock.calls[0]![0] as (d: object) => unknown;
+      for (const size of [{ disposition: 'foreground-tab', features: '' }, { disposition: 'new-window', features: 'width=200,height=200' }]) expect(handler({ url: 'zoommtg:x', frameName: '', referrer: { url: '', policy: 'default' }, ...size })).toEqual({ action: 'deny' });
+      expect(t.mayProgramLink).not.toHaveBeenCalled();
+      expect(t.onProgramLink).not.toHaveBeenCalled();
+    });
+
+    it('from a page in Peek (#904, Neon’s verify S1): asked about as a tab’s, with a size or not; a mini window’s is AppLinks’ to refuse', () => {
+      const t = setup();
       const floating = t.manager.createFloating('peeked' as NodeId, { session: t.page.session as Session, url: 'https://news.example/a', private: false }) as unknown as FakeView;
       Object.assign(floating.page, { session: t.page.session });
-      for (const page of [popup, floating.page]) {
-        const handler = page.setWindowOpenHandler.mock.calls[0]![0] as (d: object) => unknown;
-        for (const size of [{ disposition: 'foreground-tab', features: '' }, { disposition: 'new-window', features: 'width=200,height=200' }]) expect(handler({ url: 'zoommtg:x', frameName: '', referrer: { url: '', policy: 'default' }, ...size })).toEqual({ action: 'deny' });
-      }
+      const handler = floating.page.setWindowOpenHandler.mock.calls[0]![0] as (d: object) => unknown;
+      const sizes = [{ disposition: 'foreground-tab', features: '' }, { disposition: 'new-window', features: 'width=200,height=200' }];
+      for (const size of sizes) expect(handler({ url: 'zoommtg:x', frameName: '', referrer: { url: '', policy: 'default' }, ...size })).toMatchObject({ action: 'allow' });
+      expect(t.mayProgramLink.mock.calls).toEqual([[floating.page, 'zoommtg:x'], [floating.page, 'zoommtg:x']]);
+      t.mayProgramLink.mockReturnValue(false);
+      for (const size of sizes) expect(handler({ url: 'zoommtg:x', frameName: '', referrer: { url: '', policy: 'default' }, ...size })).toEqual({ action: 'deny' });
       expect(t.onProgramLink).not.toHaveBeenCalled();
     });
 
