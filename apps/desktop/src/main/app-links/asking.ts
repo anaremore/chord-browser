@@ -226,6 +226,8 @@ export class Asking<Id> {
   ask(id: Id, due: Yes & { id: number }, program: string | null): void {
     const tab = this.tabs.get(id);
     if (!tab || tab.waiting || tab.quiet.has(program)) return;
+    // Once in a document, as `found` does: "No app opens this link" is said once, whatever is answered.
+    if (program === null && due.asker) tab.quiet.add(null);
     tab.waiting = { id: due.id, kind: due.link.kind, program, asker: due.asker, link: due.link, since: this.now(), auto: false };
   }
 

@@ -341,6 +341,19 @@ describe('used', () => {
     links.onScreen(new Set([T]));
     await settle();
     expect(links.promptFor(T)?.program).toBeNull();
+    // Said once in a document, even unanswered (Neon's N1): its tab behind for longer than a card waits, and the same again
+    // through *Always*'s way to a card, the app there as it's asked and gone as it's due. No second card.
+    links.onScreen(new Set());
+    now += 6 * 60_000;
+    expect(links.promptFor(T)).toBeNull();
+    name = 'Zoom';
+    click();
+    await asks();
+    name = '';
+    links.onScreen(new Set([T]));
+    await settle();
+    expect(links.promptFor(T)).toBeNull();
+    expect(deps.open).not.toHaveBeenCalled();
   });
 
   it('off screen again as it was looked up: never opened unseen, and due again once it’s back (S1)', async () => {
@@ -389,20 +402,30 @@ describe('two cards at once (S4)', () => {
     const U = 'u' as NodeId;
     const other = new Page();
     links.attach(other as never, U);
-    (links as unknown as { deps: AppLinksDeps }).deps.nodeFor = (contents) => ((contents as unknown) === other ? U : T);
+    const d = (links as unknown as { deps: AppLinksDeps }).deps;
+    d.nodeFor = (contents) => ((contents as unknown) === other ? U : T);
+    // Two kinds of link, each with its own app, icon and path.
+    const apps: Record<string, { name: string; icon: string; path: string }> = {
+      zoommtg: { name: 'Zoom', icon: 'data:image/png;base64,Wg==', path: ZOOM_PATH },
+      msteams: { name: 'Teams', icon: 'data:image/png;base64,VA==', path: '/opt/teams/teams.desktop' },
+    };
+    d.nameOf = async ({ kind }) => apps[kind]?.name ?? '';
+    d.pathOf = async ({ kind }) => apps[kind]?.path ?? null;
+    deps.iconOf.mockImplementation(async ({ kind }) => apps[kind]?.icon ?? null);
     links.onScreen(new Set([T, U]));
-    const icons: Record<string, string> = { zoommtg: 'data:image/png;base64,Wg==' };
-    deps.iconOf.mockImplementation(async ({ kind }) => icons[kind] ?? null);
     await asks();
-    other.go('zoommtg:y');
-    links.requested(other as never, 'zoommtg:y');
+    other.go('msteams:y');
+    links.requested(other as never, 'msteams:y');
     await settle();
-    path = '/elsewhere/zoom.desktop';
     links.promptFor(U);
     await settle();
-    expect(links.promptFor(T)?.always).toBe('Always open Zoom from a.example');
-    expect((links as unknown as { cardApps: Map<number, { path: string | null }> }).cardApps.get(links.promptFor(T)!.id)?.path).toBe(ZOOM_PATH);
-    expect((links as unknown as { cardApps: Map<number, { path: string | null }> }).cardApps.get(links.promptFor(U)!.id)?.path).toBe('/elsewhere/zoom.desktop');
+    const cardApps = (links as unknown as { cardApps: Map<number, { path: string | null }> }).cardApps;
+    const t = links.promptFor(T)!;
+    const u = links.promptFor(U)!;
+    expect(t).toMatchObject({ program: 'Zoom', icon: apps['zoommtg']!.icon, always: 'Always open Zoom from a.example' });
+    expect(u).toMatchObject({ program: 'Teams', icon: apps['msteams']!.icon, always: 'Always open Teams from a.example' });
+    expect(cardApps.get(t.id)?.path).toBe(ZOOM_PATH);
+    expect(cardApps.get(u.id)?.path).toBe('/opt/teams/teams.desktop');
   });
 });
 
