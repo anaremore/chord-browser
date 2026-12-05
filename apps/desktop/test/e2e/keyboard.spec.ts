@@ -10,7 +10,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { fakeClaude, focusedView, isOverlay, isSettings, isShell, launch, pageWhere, pressReal, runAction, setReducedMotion, startSite, type Site } from './a11y-kit';
+import { fakeClaude, focusedView, isOverlay, isPopover, isPreview, isSettings, isShell, launch, pageWhere, pressReal, runAction, setReducedMotion, startSite, type Site } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -263,6 +263,65 @@ test('the command bar, keyboard only: ↑ ↓ move the active result, ↵ opens 
   }
 });
 
+/** The chosen result, whole within the list's box and the window. */
+const chosenInView = (overlay: Page) =>
+  overlay.getByRole('option', { selected: true }).evaluate((option) => {
+    const row = option.getBoundingClientRect();
+    const list = option.parentElement!.getBoundingClientRect();
+    return row.top >= list.top - 1 && row.bottom <= list.bottom + 1 && row.bottom <= innerHeight + 1 ? 'in view' : `row ${Math.round(row.top)}–${Math.round(row.bottom)}, list ${Math.round(list.top)}–${Math.round(list.bottom)}, window ${innerHeight}`;
+  });
+
+test('the command bar in a short window: its results scroll, and the chosen one stays in view with the arrow keys', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    // The first page of a launch, which a busy machine can take a while over.
+    await expect(row(today(shell), 'First page')).toBeVisible({ timeout: 20_000 });
+    await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.setSize(720, 480));
+    await expect.poll(() => shell.evaluate(() => innerHeight)).toBeLessThanOrEqual(482);
+
+    // Centered (a new tab), and anchored on the address (editing it).
+    for (const action of ['tab.new', 'address.edit']) {
+      await runAction(shell, action);
+      const field = overlay.getByRole('combobox');
+      await expect(field).toBeFocused();
+      // Every action: more than a short window has room for, with nothing asked of a search engine.
+      await overlay.keyboard.type('@actions ');
+      await expect(overlay.getByTestId('scope-chip')).toBeVisible();
+      const options = overlay.getByRole('option');
+      await expect.poll(() => options.count()).toBeGreaterThan(12);
+      const count = await options.count();
+      const bar = overlay.getByRole('dialog');
+      const list = overlay.getByRole('listbox', { name: 'Results' });
+      // The bar ends inside the window, and what doesn't fit is a scroll away.
+      await expect.poll(() => bar.evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight), { message: action }).toBe(true);
+      expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+      for (let i = 1; i < count; i++) {
+        await overlay.keyboard.press('ArrowDown');
+        await expect(field).toHaveAttribute('aria-activedescendant', `result-${i}`);
+        await expect.poll(() => chosenInView(overlay), { message: `${action}, ↓ to row ${i}` }).toBe('in view');
+      }
+      // Around from the last to the first, and back; Shift+Tab steps the same way.
+      await overlay.keyboard.press('ArrowDown');
+      await expect.poll(() => chosenInView(overlay), { message: `${action}, around to the first` }).toBe('in view');
+      await overlay.keyboard.press('ArrowUp');
+      await expect(field).toHaveAttribute('aria-activedescendant', `result-${count - 1}`);
+      await expect.poll(() => chosenInView(overlay), { message: `${action}, ↑ to the last` }).toBe('in view');
+      // Typing chooses the first again, and the list is back at its top.
+      await overlay.keyboard.type('e');
+      await expect(field).toHaveAttribute('aria-activedescendant', 'result-0');
+      await expect.poll(() => list.evaluate((el) => el.scrollTop), { message: `${action}, typing` }).toBe(0);
+      await overlay.keyboard.press('Shift+Tab');
+      await expect.poll(() => chosenInView(overlay), { message: `${action}, Shift+Tab` }).toBe('in view');
+      await overlay.keyboard.press('Escape');
+      await expect(overlay.getByRole('dialog')).toBeHidden();
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test('Settings, keyboard only: change a setting, then put it back with its ↺, and the keyboard stays on the setting', async () => {
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
   try {
@@ -423,6 +482,42 @@ test('split view, keyboard only: Split with… from the command bar, move betwee
     await expect(split).toHaveCount(0);
     await expect(row(today(shell), 'First page')).toBeVisible();
     await expect(row(today(shell), 'Second page')).toBeVisible();
+  } finally {
+    await app.close();
+  }
+});
+
+test('a view of Chord’s that loads by itself never takes the keyboard: at launch, as each loads again, and in new windows (#848)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const home = `${site.origin}/`;
+    await pageWhere(app, (u) => u === home);
+    // The command bar, the popover and the preview load once the shell has painted, out of sight.
+    for (const view of [isPreview, isPopover, isOverlay]) await (await pageWhere(app, view)).waitForLoadState();
+    await keyboardIn(app, home);
+    // And each loading again (as after its renderer stops), while you're in the page.
+    for (const surface of ['preview', 'popover', 'overlay']) {
+      await app.evaluate(
+        ({ webContents }, start) =>
+          new Promise<void>((done) => {
+            const view = webContents.getAllWebContents().find((c) => c.getURL().startsWith(start) && !c.getURL().includes('menu'))!;
+            view.once('did-finish-load', () => done());
+            view.reload();
+          }),
+        `chord://${surface}`,
+      );
+      await shell.waitForTimeout(500);
+      await keyboardIn(app, home);
+    }
+    // A command bar opened before its view has loaded has the keyboard once it's there: a new window's, a private one's.
+    for (const action of ['window.new', 'window.newPrivate']) {
+      const shells = () => app.windows().filter((p) => !p.isClosed() && isShell(p.url())).length;
+      const before = shells();
+      await runAction(shell, action);
+      await expect.poll(shells).toBe(before + 1);
+      await keyboardIn(app, 'overlay');
+    }
   } finally {
     await app.close();
   }

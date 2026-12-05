@@ -14,10 +14,19 @@ import { cleanPageText, type AssistantToolName } from './control-tools';
 // Core compiles without DOM types; URL is a global in Node and every browser.
 declare const URL: new (url: string) => { protocol: string; host: string; hostname: string; origin: string; pathname: string; search: string; hash: string; href: string };
 
-export type AssistantProvider = 'claude' | 'codex';
-export const ASSISTANT_PROVIDERS: readonly AssistantProvider[] = ['claude', 'codex'];
+/** The apps Chord starts as a process. */
+export type AssistantCli = 'claude' | 'codex';
+export const ASSISTANT_CLIS: readonly AssistantCli[] = ['claude', 'codex'];
+/** Those, and Ollama: the models on this computer, over its own local API (docs/decisions/S21-local-model). */
+export type AssistantProvider = AssistantCli | 'ollama';
+export const ASSISTANT_PROVIDERS: readonly AssistantProvider[] = [...ASSISTANT_CLIS, 'ollama'];
+export const isAssistantProvider = (value: unknown): value is AssistantProvider => ASSISTANT_PROVIDERS.includes(value as AssistantProvider);
 /** Plain-text names (no logos, not part of our feature name: ARCHITECTURE.md §11.1). */
-export const ASSISTANT_PROVIDER_NAMES: Record<AssistantProvider, string> = { claude: 'Claude Code', codex: 'Codex' };
+export const ASSISTANT_PROVIDER_NAMES: Record<AssistantProvider, string> = { claude: 'Claude Code', codex: 'Codex', ollama: 'Ollama' };
+/** The longest model name Chord keeps: one from a model site can carry its maker, its name and its size. */
+export const ASSISTANT_MODEL_MAX = 200;
+/** As much of a chat's unsent text as is kept. */
+export const ASSISTANT_DRAFT_MAX = 20_000;
 
 /**
  * What the assistant may read without asking (Settings → Assistant, and per thread from the
@@ -76,6 +85,11 @@ export interface AssistantThread {
    * made here; never exported.
    */
   importedAt?: number | null;
+  /**
+   * With an app this Chord doesn't know: a newer Chord's chat, in a profile that went back to this one. It can be read,
+   * renamed and deleted, never gone on with. `provider` then says nothing, and neither it nor the model is saved over.
+   */
+  newer?: true;
 }
 
 /** A tab attached to a user message, as it was when sent (never its text). */
@@ -141,7 +155,8 @@ export interface AssistantActCard {
 }
 
 export type AssistantMessageBody =
-  | { role: 'user'; text: string; attachments: AssistantAttachment[]; images?: AssistantImage[] }
+  /** `local`: it was sent to a model on this computer (S21: `localPart`). Never in a file. */
+  | { role: 'user'; text: string; attachments: AssistantAttachment[]; images?: AssistantImage[]; local?: true }
   | {
       role: 'assistant';
       text: string;
@@ -150,6 +165,8 @@ export type AssistantMessageBody =
       error?: string;
       /** Images Codex made in this reply. */
       images?: AssistantImage[];
+      /** A local model's answer after a page with text that may be written for an AI (S21): the passages, as the page has them. */
+      planted?: string[];
       /** Images it's still making (while the reply streams). */
       making?: number;
       /**
@@ -276,9 +293,9 @@ export function contextPercent(usage: AssistantContextUsage): number {
  */
 export function contextLabel(provider: AssistantProvider, usage: AssistantContextUsage): string {
   const next =
-    provider === 'claude'
-      ? 'When it fills up, Claude Code compacts the conversation automatically and carries on.'
-      : 'When it fills up, Codex compacts the conversation automatically and carries on.';
+    provider === 'ollama'
+      ? 'When it fills up, the oldest parts of the chat make room for new ones.'
+      : `When it fills up, ${ASSISTANT_PROVIDER_NAMES[provider]} compacts the conversation automatically and carries on.`;
   const percent = contextPercent(usage);
   return `${percent === 0 && usage.used > 0 ? 'Under 1%' : `${percent}%`} of context used. ${next}`;
 }
@@ -329,6 +346,9 @@ export function splitCitations(text: string): AssistantSegment[] {
   return segments;
 }
 
+/** Nothing but space, citations and the mark for Codex's button. */
+const NO_WORDS = /^(?:\s|\[\[(?:t\d{1,4}:"[^"\]\n]{1,300}"|make-image)\]\])*$/;
+
 /** Verbs a quote follows ("Brownlee called it …"), with an optional "it as" or "that". */
 const REPORTING =
   /\b(?:said|says|say|saying|called|calls|calling|call|wrote|writes|writing|described|describes|describing|noted|notes|noting|put|puts|added|adds|argued|argues|concluded|concludes|told|tells|warned|warns|explained|explains|deemed|labelled|labeled|dubbed)(?:\s+(?:it|them|this|that|him|her))?(?:\s+(?:as|that))?$/i;
@@ -338,11 +358,17 @@ const REPORTING =
  * show and not just its number. That's right after a comma, a colon or an
  * opening quotation mark ("for most people, [[…]]."), or after a verb a quote
  * follows ("Gruber called it [[…]] rather than…"). A citation after a claim
- * ("prices rose 5% [[…]] and wages fell") is just its number.
+ * ("prices rose 5% [[…]] and wages fell") is just its number. In a quotation
+ * (`inQuotation`), one with no words before it is the words quoted.
  */
-export function citationIsQuoted(before: string): boolean {
-  const text = before.replace(/[ \t]+$/, '');
-  return /[,:“"‘']$/.test(text) || REPORTING.test(text);
+export function citationIsQuoted(before: string, inQuotation = false): boolean {
+  if (inQuotation && NO_WORDS.test(before)) return true;
+  // By hand: an expression for spaces at the end goes over a long run of them elsewhere again and again.
+  let end = before.length;
+  while (end > 0 && (before[end - 1] === ' ' || before[end - 1] === '\t')) end--;
+  const text = before.slice(0, end);
+  // The verb is at the very end: asked of the end alone, however long the sentence, and however many citations in it.
+  return /[,:“"‘']$/.test(text) || REPORTING.test(text.slice(-100));
 }
 
 /** A reply's words alone: no citations, and no mark for Codex's button (MAKE_IMAGE_MARK). */

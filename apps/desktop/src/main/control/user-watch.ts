@@ -38,10 +38,11 @@ function unpackaged(): boolean {
   }
 }
 import { withDebugger } from '../debugger-queue';
-import { reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
+import { isReleaseAlert } from '../dialog-release';
+import { navigationUnderWay, reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
+import { frameSessionsOf, onTrip, tabTripped, tripTab } from './frame-sends';
 import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
 import { WorkerHold } from './workers';
-import { frameSessionsOf } from './frame-sends';
 
 /** How long after the assistant's last action in the tab what the page sends is still asked about. */
 export const TAIL_MS = 1500;
@@ -74,7 +75,7 @@ const AUTO_ATTACH = {
 const NETWORK_BUFFERS = { maxTotalBufferSize: 64 * 1024, maxResourceBufferSize: 16 * 1024, maxPostDataSize: 0 };
 
 /** What the lease caught, for the chat (a muted row each). */
-export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone' | 'close' | 'memberClose' | 'asked';
+export type UserTabNote = 'file' | 'dialog' | 'popup' | 'clipboard' | 'unload' | 'external' | 'print' | 'related' | 'reach' | 'reachOpen' | 'reachSelf' | 'workerStopped' | 'workerLate' | 'frameGone' | 'frameLeft' | 'close' | 'memberClose' | 'memberFrame' | 'memberLoading' | 'asked';
 
 /** A download the assistant's click started: its name (made safe) and where it comes from (its redirects' end). */
 export interface UserTabDownload {
@@ -134,6 +135,9 @@ interface Lease {
   copyPending?: boolean;
   /** Another copy report came while one was being taken (#560 round 2, SF1). */
   copyAgain?: boolean;
+  /** Takings started, and the latest one whose copy is kept: an older one that ends later never replaces it (#653). */
+  copyTakings?: number;
+  copyTaken?: number;
   /**
    * #560 round 2, NB1: the page's copy report can't be trusted during this lease (its top document rewrote itself
    * before or during it). Kept on the lease: a navigation the page makes meanwhile never clears it for this lease.
@@ -307,15 +311,19 @@ function notePrint(lease: Lease): void {
 function noteMemberClose(lease: Lease, page: WebContents): void {
   if (lease.membersClosing.has(page)) return;
   lease.membersClosing.add(page);
-  // As noteUserTab's `fromPage` (#664 r1, Sonnet's S): a private or off chord's window, or one whose address can't be
-  // read, named by nothing.
-  let from: string | undefined;
+  lease.deps.note('memberClose', '', addressOf(page), page);
+}
+
+/**
+ * A window of the group's address, for its note, as noteUserTab's `fromPage` (#664 r1, Sonnet's S): a private or off
+ * chord's window, or one whose address can't be read, named by nothing.
+ */
+function addressOf(page: WebContents): string | undefined {
   try {
-    from = page.isDestroyed() ? undefined : page.getURL();
+    return page.isDestroyed() ? undefined : page.getURL();
   } catch {
-    from = undefined;
+    return undefined;
   }
-  lease.deps.note('memberClose', '', from, page);
 }
 
 /** #624: the page tried to close itself while held: said once a lease; the page is left open (Fable's review). */
@@ -520,6 +528,8 @@ function command(debug: Electron.Debugger, method: string, params: object = {}, 
  */
 export async function beginUserAction(contents: WebContents, owner: string, deps: UserTabDeps, going?: string): Promise<UserAction> {
   if (contents.isDestroyed()) return NOT_ON('no');
+  // GHSA-282j: a tab tripped (a frame moved on unfollowed while acting): nothing until its page is loaded anew.
+  if (tabTripped(contents)) return NOT_ON('no');
   // #607: a tab that can reach another window sharing a site with it acts nowhere: what its script would send through
   // that window goes out there, with no card. Asked at every action (a joined one too, the list loaded by its lease's
   // begin); the gates (userTabReachOpen, the reach gate) keep it so for the lease's whole life: no window joins, nothing
@@ -649,10 +659,11 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   // #608: its sites' background workers, on this debugger, apart from its frames.
   lease.workers = new WorkerHold({
     key: contents,
-    // A window of the group going: never said as a frame's (#627's frameGone).
-    failFrom: (sessions) => failHeldFrom(contents, sessions, false),
+    // A window of the group going: never said as a frame's (#627's frameGone); a frame of one is, as that window's.
+    failFrom: (sessions, said) => failHeldFrom(contents, sessions, said),
     ownSites: () => reachSites(contents),
     send: (method, params, sessionId) => command(debug, method, params ?? {}, sessionId),
+    late: timedOut,
     // Its own sites and its group's (S6: a member's workers are taken too).
     sites: () => {
       const sites = reachSites(contents);
@@ -774,7 +785,10 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       // #624: the page tried to close itself: it stayed, what it sends still held; left open after.
       if (method === 'Runtime.bindingCalled' && (params as { name?: unknown }).name === closeBinding(lease.closeToken)) return noteClose(lease);
       // Its frame's address, so a dialog from a site the user keeps private is never said (#348, Argon's SF3).
-      if (method === 'Page.javascriptDialogOpening') return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);
+      // Never Chord's own, which lets the page go on after a question whose frame went (dialog-release.ts).
+      if (method === 'Page.javascriptDialogOpening' && isReleaseAlert(contents, p.message)) return;
+      // The page's own, or a frame's of the tab: never one of a window just let go of.
+      if (method === 'Page.javascriptDialogOpening' && (!sessionId || lease.sessions.has(sessionId))) return deps.note('dialog', `${p.type ?? 'alert'}: “${String(p.message ?? '').slice(0, 120)}”`, typeof p.url === 'string' ? p.url : undefined);
     }
     // #620: a frame of the tab removed, or starting to navigate (it may move into the page's process): what's held from
     // its session, and its own frames', fails now, before its session detaches (which would send it).
@@ -791,7 +805,21 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       return;
     }
     if (method === 'Target.detachedFromTarget' && p.sessionId) {
-      frames.detached(p.sessionId);
+      // GHSA-282j: a frame that left in a way Chord can't follow, with what it sends the assistant's. Fail closed: the
+      // action stops, it's said, and the tab isn't acted in until its page is loaded anew.
+      const how = frames.detached(p.sessionId);
+      if (how && !lease.ended && handedOut && (lease.actions > 0 || Date.now() < lease.sendsUntil)) {
+        onTrip(frames, how, () => {
+          tripTab(contents);
+          // Said even when the lease has ended meanwhile: the next ask is refused, never unexplained.
+          deps.note('frameLeft', '');
+          if (lease.ended) return;
+          failHeld(contents);
+          // Lost once Chromium is done with the detach: torn down inside its message, the app crashed (SIGBUS,
+          // Electron 45.5, measured). Tripped meanwhile: nothing more is acted on there.
+          setImmediate(() => lose(contents, lease));
+        });
+      }
       leftovers.get(contents)?.delete(p.sessionId);
       lease.paused.delete(p.sessionId);
       return void lease.sessions.delete(p.sessionId);
@@ -840,8 +868,11 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
         await command(debug, 'Target.setAutoAttach', AUTO_ATTACH, frame);
         // Ended meanwhile: nothing more turned on there (Neon's SF2, round 2 of #346).
         if (lease.ended) return;
-        // What the frame's page sets off, caught too, before it runs.
-        await catching(frame);
+        // What the frame's page sets off, caught too, before it runs. Page is on as it's asked: one that runs already may
+        // have been on its way before that, unseen, so every frame is going until the tab stops.
+        const caught = catching(frame);
+        if (!waiting && !contents.isDestroyed() && navigationUnderWay(contents)) failHeldFrom(contents, frames.loadingAtBegin());
+        await caught;
       } catch {
         // A frame gone meanwhile (detached: no longer the lease's) isn't one that can't be held (Opus's note on #366).
         if (!handedOut && lease.sessions.has(frame)) lease.frameFailed = true;
@@ -915,9 +946,14 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       (lease.actions > 0 || Date.now() < lease.sendsUntil) &&
       (deps.siteOfPage(url) !== lease.going.site || (lease.going.https && /^http:/i.test(url))),
     // #620: a frame going with a send held: said.
-    frameGone: () => {
-      if (!lease.ended) deps.note('frameGone', '');
+    frameGone: (sessionId) => {
+      if (lease.ended) return;
+      const member = lease.workers.memberOf(sessionId);
+      if (!member) return deps.note('frameGone', '');
+      if (!member.frames.onlyLoading(sessionId)) deps.note('memberFrame', '', addressOf(member.page), member.page);
+      else if (lease.workers.sayLoading(member.page)) deps.note('memberLoading', '', addressOf(member.page), member.page);
     },
+    framesOf: (sessionId) => lease.workers.memberOf(sessionId)?.frames,
   });
   debug.on('message', lease.onMessage);
   // #608: the service workers' list asked for now, so it's in by the time the workers are taken.
@@ -1010,7 +1046,13 @@ function unloadKept(contents: WebContents): void {
  * permission): what it put there is taken a moment later, once it's written, to know it again (Claude's B2, round 2 of
  * #150). Your own copy never comes here: your key ends the lease first. One taking at a time (#560 round 1, Opus): a
  * report while one is under way puts it off another moment (round 2, SF1: the last copy is the one taken), up to
- * COPY_SETTLE_MAX_MS from the first, so a page that copies in a loop takes one timer at a time and one snapshot.
+ * COPY_SETTLE_MAX_MS from the first, so a page that copies in a loop takes one taking's timer at a time.
+ *
+ * Each copy is reported twice (preload/copy-report.ts). On most pages the second report comes within the first's moment,
+ * so there's one snapshot. A page listener slower than that has two: the first may hold what was there before the page
+ * wrote, until the second replaces it. It's taken all the same, since the second report may never come (the page gone).
+ * The two can overlap, so an older taking that ends later is dropped (#653). One that's only followed by another is
+ * kept: a page that copies in a loop would otherwise never have a copy to know it by.
  */
 export function userTabCopied(contents: object): void {
   const lease = leases.get(contents as WebContents);
@@ -1020,6 +1062,7 @@ export function userTabCopied(contents: object): void {
     return;
   }
   lease.copyPending = true;
+  const taking = (lease.copyTakings = (lease.copyTakings ?? 0) + 1);
   const first = Date.now();
   const settle = () =>
     new Promise<void>((done) => {
@@ -1037,7 +1080,11 @@ export function userTabCopied(contents: object): void {
     // Your own input ended the lease meanwhile: what's there is yours (#374, Neon's B2a).
     if (lease.userEnded) return;
     const copy = await takeClipboard(lease.deps);
-    if (!lease.userEnded) lease.pageCopy = copy;
+    // A newer taking that couldn't be read (undefined) counts as the one kept too, so an older good one that ends after it
+    // is dropped, and nothing is put back: as when the older ends first, and never anything wrong.
+    if (lease.userEnded || taking < (lease.copyTaken ?? 0)) return;
+    lease.copyTaken = taking;
+    lease.pageCopy = copy;
   });
 }
 

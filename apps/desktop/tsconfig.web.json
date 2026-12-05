@@ -9,5 +9,5 @@
     "jsx": "react-jsx",
     "types": ["vite/client"]
   },
-  "include": ["src/renderer", "test/web"]
+  "include": ["src/main/assistant/drafts.ts", "src/main/dictation/steps.ts", "src/renderer", "test/web", "test/fixtures/dictation/*.json"]
 }

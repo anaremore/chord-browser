@@ -34,6 +34,7 @@
 
 .add {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
   align-items: center;
   padding: var(--space-2) var(--space-4);
@@ -41,7 +42,7 @@
 
 .input {
   flex: 1;
-  min-inline-size: 0;
+  min-inline-size: min(100%, var(--size-setting-text));
   block-size: var(--size-icon-button);
   padding-inline: var(--space-3);
   border: 0;

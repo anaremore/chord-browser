@@ -2208,6 +2208,58 @@ async function chordDataMemory(app: ElectronApplication): Promise<number> {
 }
 
 /**
+ * Where the sync row is (#662): it hung once on Windows, and a timeout alone says nothing of where. Printed only when it
+ * times out: each step with its time, whether main and chord-data still answer, then whether Chord can quit and what's left.
+ */
+let syncSteps: { what: string; at: number }[] = [];
+let syncApp: ElectronApplication | undefined;
+const syncStep = (what: string) => void syncSteps.push({ what, at: Date.now() });
+test.afterEach(async () => {
+  const steps = syncSteps;
+  const app = syncApp;
+  syncSteps = [];
+  syncApp = undefined;
+  if (test.info().status !== 'timedOut' || steps.length === 0) return;
+  const answers = async (ask: () => Promise<unknown>, ms = 5000) => {
+    const t0 = Date.now();
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<string>((done) => (timer = setTimeout(() => done(`no answer in ${ms / 1000} s`), ms)));
+    const answer = ask().then(
+      (value) => `answers in ${Date.now() - t0} ms: ${JSON.stringify(value)}`,
+      (error: unknown) => `fails: ${String(error).slice(0, 300)}`,
+    );
+    return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+  };
+  const now = Date.now();
+  const lines = steps.map((s, i) => `  ${s.what}: ${(steps[i + 1]?.at ?? now) - s.at} ms${i === steps.length - 1 ? ' (stuck here)' : ''}`);
+  let processes: { pid: number; what: string }[] = [];
+  if (app) {
+    lines.push(
+      `  main ${await answers(async () => {
+        processes = await app.evaluate(({ app: electronApp }) => electronApp.getAppMetrics().map((m) => ({ pid: m.pid, what: m.name ?? m.type })));
+        return processes.map((p) => `${p.what} ${p.pid}`);
+      })}`,
+    );
+    lines.push(`  chord-data ${await answers(async () => slowest((await syncHook<SyncTimings>(app, 'syncTimings')).steps))}`);
+  }
+  if (app) {
+    // Quitting as a person would: main allows 2 s for each part of it, so 20 s is far past a slow one.
+    lines.push(`  quit ${await answers(() => app.close().then(() => 'closed'), 20_000)}`);
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        // Windows won't let us open a sandboxed process (EPERM): it's still there.
+        return (error as NodeJS.ErrnoException).code === 'EPERM';
+      }
+    };
+    lines.push(`  left running: ${processes.filter((p) => alive(p.pid)).map((p) => `${p.what} ${p.pid}`).join(', ') || (processes.length > 0 ? 'none' : 'unknown (main never answered)')}`);
+  }
+  console.log(`#662: the sync row timed out\n${lines.join('\n')}`);
+});
+
+/**
  * One change, from its stamp to its frame (S15 §7): a chord renamed, then
  * written to the folder at once (not 3 s later), each time; with a sidebar's
  * worth of tabs. Before: the same writes with sync off. After: the stamping
@@ -2219,7 +2271,10 @@ test('sync: one change, stamp to frame; chord-data’s memory with the sync work
   test.setTimeout(240_000);
   cpuBusy = await measureCpuBusy();
   const folder = mkdtempSync(join(tmpdir(), 'chord-perf-sync-'));
+  syncStep('launch');
   const app = await launch({ CHORD_PERF_TABS: String(EXPORT.tabs) });
+  syncApp = app;
+  syncStep('the window, and two tabs pinned');
   try {
     const shell = await pageWhere(app, isShell);
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toBeVisible();
@@ -2240,16 +2295,29 @@ test('sync: one change, stamp to frame; chord-data’s memory with the sync work
       await syncHook(app, 'syncWrite');
       return Date.now() - t0;
     };
+    syncStep('memory, sync off');
     const memoryOff = await chordDataMemory(app);
-    for (let i = 0; i < CHANGES; i++) await rename(i);
+    for (let i = 0; i < CHANGES; i++) {
+      syncStep(`sync off, change ${i + 1}`);
+      await rename(i);
+    }
+    syncStep('timings, sync off');
     const before = await syncHook<SyncTimings>(app, 'syncTimings');
 
+    syncStep('turning sync on');
     await turnOnSync(app, shell, folder);
+    syncStep('memory, sync on');
     const memoryOn = await chordDataMemory(app);
     const ends: number[] = [];
-    for (let i = 0; i < CHANGES; i++) ends.push(await rename(CHANGES + i));
+    for (let i = 0; i < CHANGES; i++) {
+      syncStep(`sync on, change ${i + 1}`);
+      ends.push(await rename(CHANGES + i));
+    }
+    syncStep('timings, sync on');
     const after = await syncHook<SyncTimings>(app, 'syncTimings');
+    syncStep('turning sync off');
     await syncHook(app, 'syncOff');
+    syncStep('memory, sync off again');
     const memoryAfter = await chordDataMemory(app);
 
     const writesOff = before.writeOff.slice(-CHANGES);
@@ -2292,6 +2360,7 @@ test('sync: one change, stamp to frame; chord-data’s memory with the sync work
       detail: { offMb: memoryOff, onMb: memoryOn, offAgainMb: memoryAfter, workerMb: round(memoryOn - memoryOff) },
     });
   } finally {
+    syncStep('closing');
     await app.close();
   }
 });

@@ -20,7 +20,7 @@ describe('your reloads go through tabs.reload (#287)', () => {
     const userNavigates = vi.fn();
     const self = Object.assign(Object.create(Browser.prototype) as object, { tabs: { get: () => ({ webContents: contents }), reload }, userNavigates, devtools: {} });
     (Browser.prototype as unknown as { runInDevtools(a: string, n: string, c: unknown): boolean }).runInDevtools.call(self, 'nav.hardReload', 'n1', contents);
-    expect(reload).toHaveBeenCalledWith(contents, { ignoreCache: true });
+    expect(reload).toHaveBeenCalledWith(contents, { ignoreCache: true, yours: true });
     expect(contents.reloadIgnoringCache).not.toHaveBeenCalled();
   });
 
@@ -29,15 +29,16 @@ describe('your reloads go through tabs.reload (#287)', () => {
     const reload = vi.fn();
     const self = Object.assign(Object.create(Browser.prototype) as object, { tabs: { get: () => ({ webContents: contents }), reload }, userNavigates: vi.fn(), devtools: {} });
     (Browser.prototype as unknown as { runInDevtools(a: string, n: string, c: unknown): boolean }).runInDevtools.call(self, 'nav.reload', 'n1', contents);
-    expect(reload).toHaveBeenCalledWith(contents, {});
+    expect(reload).toHaveBeenCalledWith(contents, { yours: true });
     expect(contents.reload).not.toHaveBeenCalled();
   });
 
   it.each<[string, string, unknown[]]>([
-    ['nav.reload', 'reload', [{}]],
-    ['nav.back', 'go', ['back']],
-    ['nav.forward', 'go', ['forward']],
-    ['nav.hardReload', 'reload', [{ ignoreCache: true }]],
+    // Yours (GHSA-282j: a load you asked for, the one that may clear a tripped tab).
+    ['nav.reload', 'reload', [{ yours: true }]],
+    ['nav.back', 'go', ['back', true]],
+    ['nav.forward', 'go', ['forward', true]],
+    ['nav.hardReload', 'reload', [{ ignoreCache: true, yours: true }]],
   ])('the keys and the app menu: %s through tabs.%s (round 1 of #292, SF1 and SF2)', (action, method, args) => {
     const history = { canGoBack: () => true, canGoForward: () => true, goBack: vi.fn(), goForward: vi.fn() };
     const contents = { isDestroyed: () => false, navigationHistory: history, reloadIgnoringCache: vi.fn() };
@@ -66,7 +67,7 @@ describe('your reloads go through tabs.reload (#287)', () => {
     const self = Object.assign(Object.create(Browser.prototype) as object, { tabs: { get: () => ({ webContents: contents }), reload }, userNavigates });
     Browser.prototype.reloadTab.call(self as never, 'n1');
     expect(userNavigates).toHaveBeenCalledWith(contents);
-    expect(reload).toHaveBeenCalledWith(contents, {});
+    expect(reload).toHaveBeenCalledWith(contents, { yours: true });
     expect(contents.reload).not.toHaveBeenCalled();
   });
 });

@@ -1,10 +1,9 @@
 // Modified by Chord contributors, 2026-10-22: getIcon(), public getState()/activateClick(), the openActionPopup hook, the browser-action-updated event, and a Uint8Array response body. 2026-10-25: icons drawn as pixels (setIcon's imageData), and the extension's own icon when a set one can't be read. See CHORD-CHANGES.md in this package.
-import { Menu, MenuItem, protocol, nativeImage, app } from 'electron'
+import { nativeImage } from 'electron'
 import { ExtensionContext } from '../context'
 import { PopupView } from '../popup'
 import { ExtensionEvent } from '../router'
 import {
-  getExtensionUrl,
   getExtensionManifest,
   getIconImage,
   getIconPath,
@@ -16,10 +15,6 @@ import debug from 'debug'
 import { closestSize, pixelsFrom, pngFromPixels } from './pixels'
 
 const d = debug('electron-chrome-extensions:browserAction')
-
-if (!app.isReady()) {
-  protocol.registerSchemesAsPrivileged([{ scheme: 'crx', privileges: { bypassCSP: true } }])
-}
 
 interface ExtensionAction {
   color?: string
@@ -34,11 +29,9 @@ interface ExtensionAction {
 type ExtensionActionKey = keyof ExtensionAction
 
 interface ActivateDetails {
-  eventType: string
   extensionId: string
   tabId: number
   anchorRect: { x: number; y: number; width: number; height: number }
-  alignment?: string
 }
 
 const getBrowserActionDefaults = (extension: Electron.Extension): ExtensionAction | undefined => {
@@ -74,11 +67,12 @@ export class BrowserActionAPI {
   private actionMap = new Map</* extensionId */ string, ExtensionActionStore>()
   private popup?: PopupView
 
-  private observers: Set<Electron.WebContents> = new Set()
   private queuedUpdate: boolean = false
 
   constructor(private ctx: ExtensionContext) {
     const handle = this.ctx.router.apiHandler()
+    const none = { permission: 'none' } as const
+    this.ctx.router.apiEvents()('browserAction.onClicked', { ...none, tabs: true })
 
     const getter =
       (propName: ExtensionActionKey) =>
@@ -109,6 +103,18 @@ export class BrowserActionAPI {
       const { tabId } = details
       let value = details[propName]
 
+      // Chord: its own page only, refused as it's set (an empty one means none).
+      if (propName === 'popup' && value) {
+        const own = `chrome-extension://${extension.id}/`
+        let href: string | undefined
+        try {
+          href = new URL(value, own).href
+        } catch {
+          // Not an address.
+        }
+        if (!href?.startsWith(own)) throw new Error('Popup URL must be within the extension.')
+      }
+
       if (typeof value === 'undefined' || value === null) {
         const defaults = getBrowserActionDefaults(extension)
         value = defaults ? defaults[propName] : value
@@ -133,8 +139,8 @@ export class BrowserActionAPI {
         setDetails(event, details, propName)
 
     const handleProp = (prop: string, key: ExtensionActionKey) => {
-      handle(`browserAction.get${prop}`, getter(key))
-      handle(`browserAction.set${prop}`, setter(key))
+      handle(`browserAction.get${prop}`, getter(key), none)
+      handle(`browserAction.set${prop}`, setter(key), none)
     }
 
     handleProp('BadgeBackgroundColor', 'color')
@@ -145,7 +151,7 @@ export class BrowserActionAPI {
     handle('browserAction.getUserSettings', (): chrome.action.UserSettings => {
       // TODO: allow extension pinning
       return { isOnToolbar: true }
-    })
+    }, none)
 
     // setIcon is unique in that it can pass in a variety of properties. Here we normalize them
     // to use 'icon'.
@@ -157,35 +163,10 @@ export class BrowserActionAPI {
         setDetails(event, { tabId, icon: details }, 'icon')
         setDetails(event, { tabId, iconModified: Date.now() }, 'iconModified')
       },
+      none,
     )
 
-    handle('browserAction.openPopup', this.openPopup)
-
-    // browserAction preload API
-    const preloadOpts = { allowRemote: true, extensionContext: false }
-    handle('browserAction.getState', this.getState.bind(this), preloadOpts)
-    handle('browserAction.activate', this.activate.bind(this), preloadOpts)
-    handle(
-      'browserAction.addObserver',
-      (event) => {
-        if (event.type != 'frame') return
-        const observer = event.sender
-        this.observers.add(observer)
-        observer.once?.('destroyed', () => {
-          this.observers.delete(observer)
-        })
-      },
-      preloadOpts,
-    )
-    handle(
-      'browserAction.removeObserver',
-      (event) => {
-        if (event.type != 'frame') return
-        const { sender: observer } = event
-        this.observers.delete(observer)
-      },
-      preloadOpts,
-    )
+    handle('browserAction.openPopup', this.openPopup, none)
 
     this.ctx.store.on('active-tab-changed', () => {
       this.onUpdate()
@@ -215,51 +196,9 @@ export class BrowserActionAPI {
     })
   }
 
-  handleCRXRequest(request: GlobalRequest): GlobalResponse {
-    d('%s', request.url)
-
-    try {
-      const url = new URL(request.url)
-      const { hostname: requestType } = url
-
-      switch (requestType) {
-        case 'extension-icon': {
-          const tabId = url.searchParams.get('tabId')
-
-          const fragments = url.pathname.split('/')
-          const extensionId = fragments[1]
-          const imageSize = parseInt(fragments[2], 10)
-          const resizeType = parseInt(fragments[3], 10) || ResizeType.Up
-
-          const iconImage = this.getIcon(extensionId, tabId, imageSize, resizeType)
-
-          if (iconImage) {
-            // Chord: a Uint8Array body (Buffer isn't a BodyInit in current Node typings).
-            return new Response(new Uint8Array(iconImage.toPNG()), {
-              status: 200,
-              headers: {
-                'Content-Type': 'image/png',
-              },
-            })
-          }
-
-          d('crx: no icon image for %s', extensionId)
-          return new Response(null, { status: 400 })
-        }
-        default: {
-          d('crx: invalid request %s', requestType)
-          return new Response(null, { status: 400 })
-        }
-      }
-    } catch (e) {
-      console.error(e)
-      return new Response(null, { status: 500 })
-    }
-  }
-
   /**
    * Chord: the action's current icon for a tab (or its default) at a size, as
-   * the crx:// protocol serves it. Undefined when there's none.
+   * the app's buttons show it. Undefined when there's none.
    */
   getIcon(
     extensionId: string,
@@ -297,7 +236,7 @@ export class BrowserActionAPI {
       }
 
       if (iconImage?.isEmpty()) {
-        d('crx: icon image is empty', iconDetails)
+        d('icon image is empty', iconDetails)
         iconImage = undefined
       }
     }
@@ -344,21 +283,14 @@ export class BrowserActionAPI {
       popupPath = actionPopupValue
     }
 
-    let url: string | undefined
-
-    // Allow absolute URLs
+    // Chord: its own page only, as Chrome: never another extension's, nor a website.
+    const own = `chrome-extension://${extensionId}/`
     try {
-      url = popupPath && new URL(popupPath).href
-    } catch {}
-
-    // Fallback to relative path
-    if (!url) {
-      try {
-        url = popupPath && new URL(popupPath, `chrome-extension://${extensionId}`).href
-      } catch {}
+      const url = popupPath && new URL(popupPath, own).href
+      return url && url.startsWith(own) ? url : undefined
+    } catch {
+      return undefined
     }
-
-    return url
   }
 
   // TODO: Make private for v4 major release.
@@ -393,28 +325,9 @@ export class BrowserActionAPI {
     return { activeTabId: activeTab?.id, actions }
   }
 
-  private activate({ type, sender }: ExtensionEvent, details: ActivateDetails) {
-    if (type != 'frame') return
-    const { eventType, extensionId, tabId } = details
-
-    d(
-      `activate [eventType: ${eventType}, extensionId: '${extensionId}', tabId: ${tabId}, senderId: ${sender?.id}]`,
-    )
-
-    switch (eventType) {
-      case 'click':
-        this.activateClick(details)
-        break
-      case 'contextmenu':
-        this.activateContextMenu(details)
-        break
-      default:
-        console.debug(`Ignoring unknown browserAction.activate event '${eventType}'`)
-    }
-  }
-
-  activateClick(details: ActivateDetails) {
-    const { extensionId, tabId, anchorRect, alignment } = details
+  /** Chord: `yours`: you clicked it, rather than the extension opening its own popup. */
+  activateClick(details: ActivateDetails, yours = false) {
+    const { extensionId, tabId, anchorRect } = details
 
     if (this.popup) {
       const toggleExtension = !this.popup.isDestroyed() && this.popup.extensionId === extensionId
@@ -431,6 +344,8 @@ export class BrowserActionAPI {
     if (!tab) {
       throw new Error(`Unable to get active tab`)
     }
+
+    if (yours) this.ctx.permissions.clickedOn(extensionId, tab)
 
     const popupUrl = this.getPopupUrl(extensionId, tab.id)
 
@@ -452,7 +367,6 @@ export class BrowserActionAPI {
         parent: win,
         url: popupUrl,
         anchorRect,
-        alignment,
       })
 
       d(`opened popup: ${popupUrl}`)
@@ -462,70 +376,8 @@ export class BrowserActionAPI {
       d(`dispatching onClicked for ${extensionId}`)
 
       const tabDetails = this.ctx.store.tabDetailsCache.get(tab.id)
-      this.ctx.router.sendEvent(extensionId, 'browserAction.onClicked', tabDetails)
+      this.ctx.router.sendEvent(extensionId, 'browserAction.onClicked', tabDetails && this.ctx.permissions.tabFor(extensionId, tabDetails))
     }
-  }
-
-  private activateContextMenu(details: ActivateDetails) {
-    const { extensionId, anchorRect } = details
-
-    const sessionExtensions = this.ctx.session.extensions || this.ctx.session
-    const extension = sessionExtensions.getExtension(extensionId)
-    if (!extension) {
-      throw new Error(`Unregistered extension '${extensionId}'`)
-    }
-
-    const manifest = getExtensionManifest(extension)
-    const menu = new Menu()
-    const append = (opts: Electron.MenuItemConstructorOptions) => menu.append(new MenuItem(opts))
-    const appendSeparator = () => menu.append(new MenuItem({ type: 'separator' }))
-
-    append({
-      label: extension.name,
-      click: () => {
-        const homePageUrl =
-          manifest.homepage_url || `https://chrome.google.com/webstore/detail/${extension.id}`
-        this.ctx.store.createTab({ url: homePageUrl })
-      },
-    })
-
-    appendSeparator()
-
-    // TODO(mv3): need to build 'action' menu items?
-    const contextMenuItems: MenuItem[] = this.ctx.store.buildMenuItems(
-      extensionId,
-      'browser_action',
-    )
-    if (contextMenuItems.length > 0) {
-      contextMenuItems.forEach((item) => menu.append(item))
-      appendSeparator()
-    }
-
-    const optionsPage = manifest.options_page || manifest.options_ui?.page
-    const optionsPageUrl = optionsPage ? getExtensionUrl(extension, optionsPage) : undefined
-
-    append({
-      label: 'Options',
-      enabled: typeof optionsPageUrl === 'string',
-      click: () => {
-        this.ctx.store.createTab({ url: optionsPageUrl })
-      },
-    })
-
-    if (process.env.NODE_ENV === 'development' && process.env.DEBUG) {
-      append({
-        label: 'Remove extension',
-        click: () => {
-          d(`removing extension "${extension.name}" (${extension.id})`)
-          sessionExtensions.removeExtension(extension.id)
-        },
-      })
-    }
-
-    menu.popup({
-      x: Math.floor(anchorRect.x),
-      y: Math.floor(anchorRect.y + anchorRect.height),
-    })
   }
 
   private openPopup = (event: ExtensionEvent, options?: chrome.action.OpenPopupOptions) => {
@@ -545,7 +397,6 @@ export class BrowserActionAPI {
     const anchorSize = 64
 
     this.activateClick({
-      eventType: 'click',
       extensionId: event.extension.id,
       tabId: activeTab?.id,
       // TODO(mv3): get anchor position
@@ -560,13 +411,6 @@ export class BrowserActionAPI {
       this.queuedUpdate = false
       // Chord: the app renders action buttons from getState(), so it needs every change.
       this.ctx.emit('browser-action-updated')
-      if (this.observers.size === 0) return
-      d(`dispatching update to ${this.observers.size} observer(s)`)
-      Array.from(this.observers).forEach((observer) => {
-        if (!observer.isDestroyed()) {
-          observer.send?.('browserAction.update')
-        }
-      })
     })
   }
 }

@@ -29,7 +29,10 @@ async function allowing(app: ElectronApplication, mcp: ReturnType<typeof relay>)
       const card = popover.getByRole('alertdialog').first();
       const next = await Promise.race([calling.then(() => 'done' as const), card.waitFor({ state: 'visible', timeout: 30_000 }).then(() => 'card' as const)]);
       if (next === 'done') return calling;
-      if (/^Send data to /.test((await card.getAttribute('aria-label')) ?? (await card.textContent()) ?? '')) return calling;
+      // Read at once, not waited for: the test may have closed the tab the moment the card was up, and the card with it.
+      const says = await popover.getByRole('alertdialog').evaluateAll((all) => (all[0] ? (all[0].getAttribute('aria-label') ?? all[0].textContent ?? '') : null));
+      if (says === null) continue;
+      if (says.startsWith('Send data to ')) return calling;
       await popover.waitForTimeout(600);
       for (const label of ['Allow once', 'Allow for now', 'Allow']) {
         const button = card.getByRole('button', { name: label, exact: true });
@@ -224,6 +227,41 @@ test('an agent’s tab never prints: every way a page asks is refused, the page 
     const copy = JSON.parse((await allowed('open_tab', { url: `${site.origin}/print-ways?c=copy`, snapshot: true })).text) as { tab_id: string; content: string };
     await allowed('click', { tab_id: copy.tab_id, ref: /button "Try" \[ref=(e\d+)\]/.exec(copy.content)![1]! });
     expect((JSON.parse((await mcp.call('read_tab', { tab_id: copy.tab_id })).text) as { content: string }).content).toContain('copy=true');
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('a link that opens another program, in an agent’s tab: no card, nothing opened, and the agent hears the kind, once, never the address (#712, F1)', async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, { CHORD_AGENTS: '1' });
+  try {
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const allowed = await allowing(app, mcp);
+    await app.evaluate(({ shell }) => {
+      const opened: string[] = ((globalThis as unknown as { opened712: string[] }).opened712 = []);
+      shell.openExternal = (url) => (opened.push(url), Promise.resolve());
+    });
+    const opened = await allowed('open_tab', { url: `${site.origin}/app-link`, snapshot: true });
+    const tab = JSON.parse(opened.text) as { tab_id: string };
+    const held = [...opened.held];
+    await expect
+      .poll(async () => {
+        const read = await mcp.call('read_tab', { tab_id: tab.tab_id });
+        held.push(...read.held);
+        return (JSON.parse(read.text) as { content: string }).content;
+      })
+      .toContain('tried');
+    const said = held.join(' | ');
+    expect(said).toContain('the page tried to open another program (a zoommtg link); it wasn’t opened');
+    expect(said).not.toContain('secret');
+    await expect((await pageWhere(app, isPopover)).getByRole('alertdialog')).toHaveCount(0);
+    expect(await app.evaluate(() => (globalThis as unknown as { opened712: string[] }).opened712)).toEqual([]);
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {

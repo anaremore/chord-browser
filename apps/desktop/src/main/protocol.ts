@@ -5,7 +5,7 @@
  */
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { net, protocol, type Session } from 'electron';
+import { net, type Session } from 'electron';
 import { CHORD_SCHEME, resolveChordUrl } from './urls';
 
 const rendererRoot = resolve(import.meta.dirname, '../renderer');
@@ -55,13 +55,6 @@ export function serveAssistantImages(serve: (url: string) => Promise<Response>):
 let readerImages: ((url: string) => Promise<Response>) | null = null;
 export function serveReaderImages(serve: (url: string) => Promise<Response>): void {
   readerImages = serve;
-}
-
-/** Must run before `ready`. */
-export function registerSchemes(): void {
-  protocol.registerSchemesAsPrivileged([
-    { scheme: CHORD_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
-  ]);
 }
 
 export function handleChordProtocol(ses: Session): void {

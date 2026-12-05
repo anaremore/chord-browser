@@ -85,9 +85,10 @@ export class ContextMenusAPI {
 
   constructor(private ctx: ExtensionContext) {
     const handle = this.ctx.router.apiHandler()
-    handle('contextMenus.create', this.create)
-    handle('contextMenus.remove', this.remove)
-    handle('contextMenus.removeAll', this.removeAll)
+    this.ctx.router.apiEvents()('contextMenus.onClicked', { permission: 'contextMenus', tabs: true })
+    handle('contextMenus.create', this.create, { permission: 'contextMenus' })
+    handle('contextMenus.remove', this.remove, { permission: 'contextMenus' })
+    handle('contextMenus.removeAll', this.removeAll, { permission: 'contextMenus' })
 
     const sessionExtensions = ctx.session.extensions || ctx.session
     sessionExtensions.on('extension-unloaded', (event, extension) => {
@@ -134,17 +135,20 @@ export class ContextMenusAPI {
   private buildMenuItemsFromTemplate = (menuItemTemplates: ContextItemConstructorOptions[]) => {
     const itemMap = new Map<string, MenuItemConstructorOptions>()
 
+    // Chord: an ID is its extension's own, and two can have the same.
+    const keyOf = ({ extension }: ContextItemConstructorOptions, id: unknown) => `${extension.id} ${String(id)}`
+
     // Group by ID
     for (const item of menuItemTemplates) {
       const menuItem = this.buildMenuItem(item)
-      itemMap.set(item.props.id, menuItem)
+      itemMap.set(keyOf(item, item.props.id), menuItem)
     }
 
     // Organize in tree
     for (const item of menuItemTemplates) {
-      const menuItem = itemMap.get(item.props.id)
+      const menuItem = itemMap.get(keyOf(item, item.props.id))
       if (item.props.parentId) {
-        const parentMenuItem = itemMap.get(`${item.props.parentId}`)
+        const parentMenuItem = itemMap.get(keyOf(item, item.props.parentId))
         if (parentMenuItem) {
           const submenu = (parentMenuItem.submenu || []) as Electron.MenuItemConstructorOptions[]
           submenu.push(menuItem!)
@@ -173,7 +177,7 @@ export class ContextMenusAPI {
       // Items with parents will be handled recursively
       if (item.props.parentId) continue
 
-      const menuItem = itemMap.get(item.props.id)!
+      const menuItem = itemMap.get(keyOf(item, item.props.id))!
       menuItems.push(buildFromTemplate(menuItem))
     }
 
@@ -345,6 +349,8 @@ export class ContextMenusAPI {
       srcUrl: params?.srcURL,
     }
 
-    this.ctx.router.sendEvent(extensionId, 'contextMenus.onClicked', data, tab)
+    // Chord: your click, so `activeTab` is this tab's from here. The addresses above are the menu's own, as in Chrome.
+    this.ctx.permissions.clickedOn(extensionId, webContents)
+    this.ctx.router.sendEvent(extensionId, 'contextMenus.onClicked', data, this.ctx.permissions.tabFor(extensionId, tab))
   }
 }

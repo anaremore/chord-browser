@@ -8,6 +8,7 @@ import {
   EFFECT_PRESET_IDS,
   EFFECTS_LIMITS,
   MAX_PROXY_BYPASS,
+  NEVER_ENTRY_MAX,
   PROXY_SCHEMES,
   READER_FONTS,
   READER_SIZES,
@@ -21,7 +22,18 @@ import {
   passphraseProblem,
   ASSISTANT_FORM_AREA_MAX,
   ASSISTANT_FORM_MAX_FIELDS,
+  ASSISTANT_DRAFT_MAX,
+  ASSISTANT_MODEL_MAX,
+  ASSISTANT_PROVIDERS,
   ASSISTANT_SCOPES,
+  DICTATION_ACTIONS,
+  DICTATION_KINDS,
+  SPEECH_MODEL_ACTIONS,
+  type DictationAction,
+  type DictationKind,
+  type SpeechModelAction,
+  type SpeechModelsView,
+  type DictationSign,
   type ActionId as CoreActionId,
   type ArchiveAfter,
   type ArchivedTab,
@@ -61,6 +73,7 @@ import {
   type ChordThemeSpec,
   type ProxySettings as CoreProxySettings,
   type State,
+  type LateWords,
 } from '@chord/core';
 import type { LoginSummary, PasswordImportChoices, PasswordImportResult, PasswordImportSummary, PasswordImportUndone } from '@chord/core';
 import { z } from 'zod';
@@ -70,9 +83,10 @@ export * from './passwords';
 /**
  * `internal` is the Settings window; `archive` is the archive page (it alone sees archived tabs); `preview` draws hover
  * previews; `mini` is a mini window's bar; `reader` is a tab's reader view (it sees that tab's article and nothing else);
- * `devtools` is the bar of a tab's developer tools in a window of their own (it sees that tab's site, and docks them).
+ * `devtools` is the bar of a tab's developer tools in a window of their own (it sees that tab's site, and docks them);
+ * `dialog` is the card over a page that asks something (it sees that page's question, and answers it).
  */
-export type Role = 'shell' | 'overlay' | 'popover' | 'internal' | 'archive' | 'preview' | 'mini' | 'reader' | 'devtools';
+export type Role = 'shell' | 'overlay' | 'popover' | 'internal' | 'archive' | 'preview' | 'mini' | 'reader' | 'devtools' | 'dialog';
 
 const Platform = z.enum(['darwin', 'win32', 'linux']);
 type Platform = z.infer<typeof Platform>;
@@ -331,16 +345,19 @@ const SettingsPatch = z.strictObject({
   assistant: z
     .strictObject({
       enabled: z.boolean(),
-      provider: z.enum(['claude', 'codex']).nullable(),
-      model: z.string().max(100).nullable(),
+      provider: z.enum(ASSISTANT_PROVIDERS).nullable(),
+      model: z.string().max(ASSISTANT_MODEL_MAX).nullable(),
+      localModels: z.boolean(),
       keep: z.enum(['forever', '90d', '30d']),
       scope: assistantScope,
       readsNothing: z.boolean(),
-      neverSites: z.array(z.string().max(300)).max(500),
       offChords: z.array(z.string().max(64)).max(500),
       codexImages: z.boolean(),
       acting: z.boolean(),
       actSites: z.array(z.string().max(253)).max(100),
+      dictate: z.boolean(),
+      dictation: z.enum(DICTATION_KINDS).nullable(),
+      tidyDictation: z.boolean(),
     })
     .partial()
     .optional(),
@@ -409,6 +426,16 @@ export interface SettingsSnapshot {
   effects: EffectsSite[];
   /** Whether this build lets the assistant click and type (S18 M2e): Settings → Assistant's *Acting on pages* shows. */
   assistantActing: boolean;
+  /** This build has dictation: Settings → Assistant's *Dictation* shows. */
+  dictation: boolean;
+}
+
+/** The speech models, for the message box's card and Settings. */
+export interface SpeechModelsApi {
+  view(): Promise<SpeechModelsView | null>;
+  /** Whether it counted: fetching one takes a press of yours. */
+  act(kind: DictationKind, action: SpeechModelAction): Promise<boolean>;
+  onChanged(listener: (view: SpeechModelsView) => void): () => void;
 }
 
 /** A site with Effects, as Settings → Effects lists it. */
@@ -589,6 +616,19 @@ export interface PermissionPrompt {
   id: number;
   host: string;
   permissions: SitePermission[];
+}
+
+/** A link that opens another program (#712): the card that asks, or says there's none. Its address stays in main. */
+export interface AppLinkPrompt {
+  id: number;
+  /** The program's own name, or null: nothing on this computer opens it. */
+  program: string | null;
+  /** The kind of link (`zoommtg`). */
+  kind: string;
+  /** The site that asks, with `http://` when it isn't secure; null for an address you entered. */
+  site: string | null;
+  /** The program's icon, as a data: address, once there is one. */
+  icon: string | null;
 }
 
 /**
@@ -929,11 +969,46 @@ export interface PasswordSaveCard {
   code?: 'trimmed' | 'kept';
 }
 
+/** The longest text a page's `prompt` can get back: what Chromium lets a page send the other way, and some. */
+export const DIALOG_TEXT_MAX = 100_000;
+
+/** What a page asks (#240): its `alert`, `confirm` or `prompt`, in Chord's own card over it. */
+export interface PageDialog {
+  id: number;
+  kind: 'alert' | 'confirm' | 'prompt';
+  /**
+   * Who asks, as main sees the frame it came from, never as the page says: a site's host (with its port), an
+   * extension's name, the page itself when it has no site (a file), or a part of the page with none (a sandboxed frame).
+   */
+  who: { site: string } | { extension: string } | 'page' | 'part';
+  /** The page's own words, cut to a length that can be read. */
+  message: string;
+  /** `prompt`: the answer the page suggests. */
+  text: string;
+  /** The page asked before since it loaded: the card offers to stop it. */
+  again: boolean;
+}
+
+/** The card over a page (its own view, on that page's alone). */
+export interface PageDialogState {
+  theme: ChordThemeSpec | null;
+  interface: InterfaceSettings;
+  /** The OS asks for less motion, and Settings → Motion follows it. */
+  reducedMotion: boolean;
+  /** Null once it's answered: the view goes. */
+  dialog: PageDialog | null;
+  /** Its time on screen, by its number: OK waits its moment from each. 0 while it's off (its tab is behind). */
+  shown: number;
+}
+
 export interface PopoverState {
+  /** Goes up as the cards are moved or come out from under something: they take no clicks for a moment, as when one comes or goes (#765). */
+  moves: number;
   theme: ChordThemeSpec | null;
   interface: InterfaceSettings;
   find: FindState | null;
   permission: PermissionPrompt | null;
+  appLink: AppLinkPrompt | null;
   share: SharePrompt | null;
   auth: AuthPrompt | null;
   passkey: PasskeyPrompt | null;
@@ -1210,10 +1285,18 @@ const ReaderSettingsPatch = z
  * Settings a Chord file brings (S15 §5), checked in main against the same
  * schema Settings' own changes pass: only the ones that travel (never the
  * interface's size or update checks, which are this computer's), with the
- * two no Settings row sets alone: Safe Browsing's notice answered, and reader
- * view's look.
+ * three no Settings row sets alone: Safe Browsing's notice answered, reader
+ * view's look, and the whole *Never read* list. That one at any length: two
+ * computers' lists make a longer one, and one refused is sites read again.
  */
-export const ImportedSettings = SettingsPatch.omit({ uiScale: true, checkForUpdates: true }).extend({ safeBrowsingAsked: z.boolean().optional(), reader: ReaderSettingsPatch.optional() });
+export const ImportedSettings = SettingsPatch.omit({ uiScale: true, checkForUpdates: true }).extend({
+  safeBrowsingAsked: z.boolean().optional(),
+  reader: ReaderSettingsPatch.optional(),
+  assistant: SettingsPatch.shape.assistant
+    .unwrap()
+    .extend({ neverSites: z.array(z.string().max(NEVER_ENTRY_MAX)).optional() })
+    .optional(),
+});
 
 /** The archive page's entries, newest first (chord-data's ArchivePage). */
 export interface ArchiveList {
@@ -1355,7 +1438,7 @@ export interface StatePatchEvent {
 
 /* ---------- Assistant (ARCHITECTURE.md §11) ---------- */
 
-const AssistantProviderSchema = z.enum(['claude', 'codex']);
+const AssistantProviderSchema = z.enum(ASSISTANT_PROVIDERS);
 
 /** What the panel asks main to do. Everything is checked again in main (scope, private, never-sites). */
 export const AssistantAction = z.discriminatedUnion('do', [
@@ -1368,7 +1451,9 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('chordOff'), off: z.boolean() }),
   z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }),
   z.object({ do: z.literal('refresh') }),
-  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000) }),
+  // `threadId`: the chat it was written in. One that isn't shown any more never gets it, nor does the one that is.
+  /** `threadId`: the chat it was written in (the view's `chat`), whichever is shown by the time it comes. */
+  z.object({ do: z.literal('send'), text: z.string().min(1).max(50_000), threadId: z.string().max(100).nullable().optional(), late: z.number().int().min(0).optional() }),
   z.object({ do: z.literal('stop') }),
   z.object({ do: z.literal('retry') }),
   z.object({ do: z.literal('unqueue'), index: z.number().int().min(0).max(100) }),
@@ -1381,13 +1466,19 @@ export const AssistantAction = z.discriminatedUnion('do', [
   z.object({ do: z.literal('delete'), threadId: id }),
   z.object({ do: z.literal('rename'), threadId: id, title: z.string().min(1).max(80) }),
   z.object({ do: z.literal('scope'), scope: assistantScope }),
-  z.object({ do: z.literal('model'), provider: AssistantProviderSchema, model: z.string().max(100).nullable() }),
+  z.object({ do: z.literal('model'), provider: AssistantProviderSchema, model: z.string().max(ASSISTANT_MODEL_MAX).nullable() }),
   z.object({ do: z.literal('attach'), nodeId: id }),
   z.object({ do: z.literal('detach'), nodeId: id }),
   z.object({ do: z.literal('unattachImage'), id: z.string().regex(/^[0-9a-f]{24}$/) }),
   /** Edit and send again: that message's images go back in the composer. */
   z.object({ do: z.literal('reuseImages'), messageId: id }),
-  z.object({ do: z.literal('draft'), text: z.string().max(20_000) }),
+  /** `late`: the last of the view's `late` that's in it. */
+  z.object({
+    do: z.literal('draft'),
+    text: z.string().max(ASSISTANT_DRAFT_MAX),
+    threadId: z.string().max(100).nullable().optional(),
+    late: z.number().int().min(0).optional(),
+  }),
   z.object({ do: z.literal('citation'), messageId: id, n: z.number().int().min(1).max(500) }),
   /** An image in the chat: copy it, or save it to Downloads. */
   z.object({ do: z.literal('image'), id: z.string().regex(/^[0-9a-f]{24}$/), what: z.enum(['copy', 'save']) }),
@@ -1422,6 +1513,14 @@ export interface AssistantProviderInfo {
   tooOld: boolean;
   /** Installed only inside WSL: the distro it runs in ("Claude Code in WSL (Ubuntu)"). */
   wsl: string | null;
+  /** Ollama: the models on this computer, or null when it isn't running. Nothing else has them. */
+  models?: AssistantLocalModel[] | null;
+}
+
+/** A model Ollama has on this computer: its name, and its size on disk in bytes. */
+export interface AssistantLocalModel {
+  name: string;
+  bytes: number;
 }
 
 /** What one window's assistant panel shows (pushed as `assistant:state`). */
@@ -1434,20 +1533,33 @@ export interface AssistantView {
   chordOff: boolean;
   /** Settings → Assistant's "Nothing": no tabs, pages or images, and no scope to choose per chat. */
   readsNothing: boolean;
-  /** The transparency card hasn't been dismissed yet. */
+  /** The transparency card hasn't been dismissed yet: one for the apps, and one for a model on this computer. */
   firstUse: boolean;
-  thread: { id: string | null; title: string; scope: AssistantScope; provider: AssistantProvider; model: string | null } | null;
+  /** Models on this computer are on (Settings → Assistant): the model menu has them. */
+  localModels: boolean;
+  /** `newer`: with an app this Chord doesn't know, so it's only shown (AssistantThread). */
+  thread: { id: string | null; title: string; scope: AssistantScope; provider: AssistantProvider; model: string | null; newer: boolean } | null;
+  /** The chat the message box writes in, for `send` and `draft`: its id, or for a new one a name of its chord's own. Empty where there's none. */
+  chat: string;
+  /** What `chat` was before its first message, if it has just been given its id: the box goes on as it is. */
+  was: string | null;
   continueFrom: { id: string; title: string } | null;
+  /** Over a new chat: why it's a new one (a cloud app picked in a chat that stayed on this computer). */
+  note: string | null;
   threads: { id: string; title: string; lastUsedAt: number }[];
   messages: AssistantMessage[];
   busy: boolean;
   startedAt: number | null;
+  /** A model on this computer is being loaded for the reply under way, before it can start: which, and its size if known. */
+  loading: { model: string; bytes: number | null } | null;
   queue: string[];
   attachments: { nodeId: string; title: string; url: string; current: boolean }[];
   attachable: { nodeId: string; title: string; url: string }[];
   readTabIds: string[];
   error: { kind: string; message: string } | null;
   draft: string;
+  /** Words main has put at that text's end itself: what you dictated before you left the chat, written down after. Each once, by its number. */
+  late: (LateWords & { n: number })[];
   /** How full the chat's context is, when the provider's CLI reports it (null hides the meter). */
   context: AssistantContextUsage | null;
   /** Images waiting in the composer, to go with the next message (a pasted image, a screenshot). */
@@ -1463,6 +1575,8 @@ export interface AssistantView {
   tabNames: Record<string, AssistantTabName>;
   /** Providers Setup is still looking for inside WSL (Windows). */
   lookingInWsl: AssistantProvider[];
+  /** The message box has a microphone: this build has dictation, and it's on. */
+  dictation: boolean;
   /** It clicks and types when asked (S18 M2e: a build with it, Settings' switch on, not *Nothing*): the first-use note says so. */
   acting: boolean;
 }
@@ -1828,6 +1942,14 @@ export const invokeChannels = {
   'importFile:undo': { roles: ['internal'], request: z.strictObject({ importId: id }), response: z.void() },
   'assistant:view': { roles: ['shell'], request: z.void(), response: z.custom<AssistantView>() },
   'assistant:do': { roles: ['shell'], request: AssistantAction, response: z.void() },
+  /** The box has saved its text with the words that came as you talk, as far as that number. */
+  'dictation:has': { roles: ['shell'], request: z.number().int().nonnegative(), response: z.void() },
+  /** The message box's microphone (S21, main/dictation). Starting one takes a press of yours that main heard itself. */
+  'dictation:do': { roles: ['shell'], request: z.enum(DICTATION_ACTIONS), response: z.enum(['started', 'busy', 'no', 'model']).nullable() },
+  /** The speech models, for the box's card and Settings. Null in a build without dictation. `now`: only what main has of them already. */
+  'dictation:models': { roles: ['shell', 'internal'], request: z.literal('now').optional(), response: z.custom<SpeechModelsView | null>() },
+  /** One of them: fetched, stopped and taken away, or removed. Fetching and removing take a press of yours: one that main heard, or `yours`, the preload's, which no script in the page can make or use twice (preload/press.ts). Whether it counted. */
+  'dictation:model': { roles: ['shell', 'internal'], request: z.strictObject({ kind: z.enum(DICTATION_KINDS), action: z.enum(SPEECH_MODEL_ACTIONS), yours: z.boolean() }), response: z.boolean() },
   /** The command bar's @chats. */
   'assistant:search': { roles: ['overlay'], request: z.strictObject({ query: z.string().max(200) }), response: z.custom<AssistantHit[]>() },
   'assistant:openHit': { roles: ['overlay'], request: z.strictObject({ chordId: id, threadId: id }), response: z.void() },
@@ -1857,7 +1979,7 @@ export const invokeChannels = {
     request: z.discriminatedUnion('do', [z.object({ do: z.literal('detect') }), z.object({ do: z.literal('signIn'), provider: AssistantProviderSchema }), z.object({ do: z.literal('clearAll') })]),
     response: z.custom<AssistantProviderInfo[]>(),
   },
-  'system:info': { roles: ['shell', 'overlay', 'popover', 'internal', 'archive', 'preview', 'mini', 'reader', 'devtools'], request: z.void(), response: SystemInfo },
+  'system:info': { roles: ['shell', 'overlay', 'popover', 'internal', 'archive', 'preview', 'mini', 'reader', 'devtools', 'dialog'], request: z.void(), response: SystemInfo },
   'preview:hover': { roles: ['shell'], request: PreviewTarget, response: z.void() },
   'preview:size': { roles: ['preview'], request: z.object({ width: z.number().min(0).max(2000), height: z.number().min(0).max(2000) }), response: z.void() },
   'state:snapshot': { roles: ['shell', 'overlay'], request: z.void(), response: z.custom<StateSnapshot>() },
@@ -2049,6 +2171,8 @@ export const invokeChannels = {
     request: z.strictObject({ origin: siteOrigin, permission: z.enum(SITE_PERMISSIONS), decision: z.enum(['allow', 'block']).nullable() }),
     response: z.void(),
   },
+  /** Settings → Assistant: one entry put on the *Never read* list, or taken off it. Never the whole list, which may have changed. */
+  'settings:neverSite': { roles: ['internal'], request: z.strictObject({ site: z.string().min(1).max(NEVER_ENTRY_MAX), on: z.boolean() }), response: z.void() },
   'settings:forgetSite': { roles: ['internal'], request: z.strictObject({ origin: siteOrigin }), response: z.void() },
   /** Settings → General → Link routes: send a site's links to a chord, or (null) stop. */
   'settings:linkRoute': { roles: ['internal'], request: z.strictObject({ host: z.string().min(1).max(1000), chordId: id.nullable() }), response: z.void() },
@@ -2091,6 +2215,16 @@ export const invokeChannels = {
   /** What the frame of the tab that plays in Chord Player shows; null when no tab does. */
   'player:view': { roles: ['shell'], request: z.void(), response: z.custom<PlayerFrame | null>() },
   'media:do': { roles: ['shell'], request: z.strictObject({ nodeId: id, action: MediaAction }), response: z.void() },
+  // The card over a page that asks something (#240): each card's view gets its own page's question, and answers only that.
+  'dialog:state': { roles: ['dialog'], request: z.void(), response: z.custom<PageDialogState>() },
+  /** This question is drawn: main shows the card, which takes the keyboard if the page had it. */
+  'dialog:drawn': { roles: ['dialog'], request: z.strictObject({ id: z.number().int().min(1) }), response: z.void() },
+  /** OK (`ok`, with what was typed for a `prompt`) or Cancel; `stop`: no more from this page until it loads again. */
+  'dialog:answer': {
+    roles: ['dialog'],
+    request: z.strictObject({ id: z.number().int().min(1), ok: z.boolean(), text: z.string().max(DIALOG_TEXT_MAX), stop: z.boolean() }),
+    response: z.void(),
+  },
   // The popover: find bar and permission prompts, over the page (ARCHITECTURE.md §5).
   'popover:state': { roles: ['popover'], request: z.void(), response: z.custom<PopoverState>() },
   /** The popover's content size, so main can fit the view to its cards (0 × 0 hides it). */
@@ -2102,6 +2236,8 @@ export const invokeChannels = {
     request: z.object({ id: z.number().int().min(1), decision: z.enum(['allow', 'block', 'dismiss']) }),
     response: z.void(),
   },
+  /** A link to another program: open it, or not now (or just OK, with no program for it). Main has its address. */
+  'appLink:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), open: z.boolean() }), response: z.void() },
   /**
    * A sign-in box's answer: what was typed, a saved sign-in by its place in the box's `accounts` (main sends its
    * password), or null to cancel (the site then shows its own "unauthorized" page). `remember`: save what was typed
@@ -2157,6 +2293,7 @@ interface EventPayloads {
   /** Settings → Agents changed (an agent connected, went, stopped or continued): ask for its view again. */
   'settings:agentsChanged': null;
   'popover:state': PopoverState;
+  'dialog:state': PageDialogState;
   /** What the hover preview shows, or null to clear it. */
   'preview:card': PreviewCard | null;
   'toast:show': Toast;
@@ -2192,6 +2329,12 @@ interface EventPayloads {
   /** Peek's page moved on (title, address), or its card or page area changed (the window resized, the sidebar docked). */
   'peek:state': PeekState;
   'assistant:state': AssistantView;
+  /** What the message box shows of a dictation started in it, ten times a second while it listens. */
+  'dictation:sign': DictationSign;
+  /** Something about the speech models changed (while one is fetched, once for each megabyte). */
+  'dictation:changed': SpeechModelsView;
+  /** Words for the box: all of them at the cursor, more after the last ones as you talk, the whole of those as it ends, or those taken out again (you cancelled). `period`: one belongs at their end, if nothing comes after them in the box. `n`: their number, for those that come as you talk; 0 for the others. */
+  'dictation:words': { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean; n: number };
   /** The frame changes size by its snapshot (ARCHITECTURE.md §5): pictures of the pages to show, move, then drop. */
   'frame:snapshot': FrameSnapshotEvent;
   /** An import from another browser, to the view that started it. */
@@ -2335,6 +2478,17 @@ export interface ShellApi {
   defaultBrowser: { status(): Promise<DefaultBrowserStatus>; make(): Promise<DefaultBrowserStatus> };
   /** The assistant's panel in this window (ARCHITECTURE.md §11). */
   assistant: { view(): Promise<AssistantView>; act(action: AssistantAction): Promise<void>; onState(listener: (view: AssistantView) => void): () => void };
+  /** The message box's microphone. */
+  dictation: {
+    /** `model`: there's none here yet. */
+    act(action: DictationAction): Promise<'started' | 'busy' | 'no' | 'model' | null>;
+    /** It has saved the words that came as you talk, as far as number `n`. After the save itself: it goes the same way. */
+    has(n: number): Promise<void>;
+    onSign(listener: (sign: DictationSign) => void): () => void;
+    onWords(listener: (words: { text: string; how: 'all' | 'more' | 'whole' | 'back'; period: boolean; n: number }) => void): () => void;
+    /** `now`: as they are, with nothing loaded or looked at for it. Null with nothing loaded: then none is being fetched. */
+    models: SpeechModelsApi & { now(): Promise<SpeechModelsView | null> };
+  };
   /** Stop a tab's share (its sidebar row shows it's sharing), or the shares of a tab that's being shared. */
   share: { stop(nodeId: string): Promise<void> };
   /** Reload a tab's page from its sidebar row. */
@@ -2424,6 +2578,7 @@ export interface SettingsApi {
     /** Whether Chord opens web links from other apps; `unavailable` in development builds. */
     /** Change one remembered decision for a site (null asks again), or forget the site entirely. */
     sitePermission(origin: string, permission: SitePermission, decision: 'allow' | 'block' | null): Promise<void>;
+    neverSite(site: string, on: boolean): Promise<void>;
     forgetSite(origin: string): Promise<void>;
     /** Send a site's links to a chord, or (null) stop. */
     linkRoute(host: string, chordId: string | null): Promise<void>;
@@ -2443,6 +2598,8 @@ export interface SettingsApi {
     /** Settings → Agents' *Add to Antigravity*, and its Undo. */
     antigravity(request: AntigravityRequest): Promise<AntigravityAnswer>;
     onAgentsChange(listener: () => void): () => void;
+    /** Settings → Assistant → Dictation. */
+    speechModels: SpeechModelsApi;
     openUrl(url: string): Promise<void>;
     /** Settings → Privacy → Safe Browsing: available in this build, and how its lists are doing. */
     safeBrowsing(): Promise<SafeBrowsingStatus>;
@@ -2573,6 +2730,20 @@ export interface MiniApi {
   };
 }
 
+/** `window.chord` in the card over a page that asks something (#240). */
+export interface PageDialogApi {
+  system: {
+    info(): Promise<SystemInfo>;
+    onChange(listener: (info: SystemInfo) => void): () => void;
+  };
+  dialog: {
+    state(): Promise<PageDialogState>;
+    onState(listener: (state: PageDialogState) => void): () => void;
+    drawn(id: number): Promise<void>;
+    answer(id: number, answer: { ok: boolean; text: string; stop: boolean }): Promise<void>;
+  };
+}
+
 /** `window.chord` in the bar of a tab's developer tools in a window of their own (DESIGN.md §7.16). */
 export interface DevtoolsBarApi {
   system: {
@@ -2648,6 +2819,7 @@ export interface PopoverApi {
     close(): Promise<void>;
   };
   permission: { respond(id: number, decision: 'allow' | 'block' | 'dismiss'): Promise<void> };
+  appLink: { respond(id: number, open: boolean): Promise<void> };
   /** The screen-share picker: a source to share (or SYSTEM_SHARE_SOURCE, the system's picker), or null to cancel. */
   share: { respond(id: number, sourceId: string | null, audio: boolean): Promise<void> };
   /** A sign-in box: a username and password, or null to cancel. */

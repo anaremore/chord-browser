@@ -60,3 +60,92 @@ New files, not from upstream: `package.json`, `tsconfig.json`, `build-types.mjs`
   when that extension unloads, and resolves `false` (not sent). Before, it waited on, so a later load of the same ID (an
   update, or a Remove then Add again) heard it: an update heard its old version's unheard `runtime.onInstalled`, and
   an Add again heard `install` twice. `waitForListener()` takes an optional `AbortSignal`.
+
+## 2026-12-03
+
+Extensions are told apart, and given what they ask for, as in Chrome.
+
+- **`src/browser/sender.ts`** *(new)*: which extension a message is from, by its sender: a page's own origin or a service worker's
+  scope, as the browser process has it.
+- **`src/browser/router.ts`**:
+  - Every message's extension comes from `sender.ts`. Content scripts run in websites' frames, so theirs is the one they say, and
+    they have only what an extension opens to them (`storage.session`, after its `setAccessLevel`).
+  - **Every handler and event declares what it needs** (`Rule`): a permission, or `none` in so many words. One that doesn't can't be
+    registered, and an undeclared event isn't sent. `test/rules.test.ts` holds the whole table.
+  - A listener is one document's, sent to its own frame, with its extension's ID first, and asked for its permission at each send.
+  - `crx-msg-remote` is gone, with the option to call for another session.
+- **`src/browser/api/site-access.ts`** *(new)*: whether host permissions cover a site, by the address's own parts (http and https).
+- **`src/browser/api/cookies.ts`**: the `cookies` permission and access to the cookie's site, for each call and each change. There's one
+  store, and partitioned cookies can't be told apart: any other store, or a `partitionKey` with a site in it, is refused. `getAll()` leaves
+  out what the extension can't reach; the others fail, as in Chrome.
+- **`src/browser/api/permissions.ts`**: `has()` and `canReach()`, for the other APIs. In Manifest V3, sites are `host_permissions` alone.
+- **`src/browser/api/web-navigation.ts`, `notifications.ts`, `context-menus.ts`**: need their permission. Context menu items are kept by
+  extension and ID, so two extensions can use the same one.
+- **`src/browser/api/browser-action.ts`**: a popup is a page of the extension's own. The parts for the library's own toolbar element are
+  gone: `activate`, the observers, `activateContextMenu` and the `crx://` protocol (Chord draws its own buttons).
+- **`src/browser/api/tabs.ts`**: `insertCSS` needs access to the site; removing a tab that isn't there sends nothing.
+- **`src/browser/store.ts`, `api/tabs.ts`** (#745): which tab is in front is the app's to say. A tab that's added isn't taken for the one
+  shown, and the app's `selectTab` is called only when an extension asks for a tab to be shown (`tabs.update({ active: true })`). Before, each
+  added tab was made the active one and the app was told to show it.
+- **`src/browser/api/common.ts`**: tabs and windows open websites, their source (`view-source:` with http or https), the extension's own
+  pages, and `data:`, `about:` and `blob:` addresses. Not files, nor a file's source, nor `mailto:` and other apps' addresses
+  (Chord has no prompt for opening another app, and refuses them in every tab).
+- **`src/browser/api/storage.ts`**, **`lib/storage-area/index.ts`**: `storage.session.setAccessLevel` works. What changed before it is said first, so it goes only to those who could hear it then. What's still waiting as the extension unloads is never said.
+- **`src/browser/api/lib/native-messaging-host.ts`**, **`runtime.ts`**: a native host is its page's or service worker's: it hears only from
+  it, and stops when that goes or its extension unloads, also while still starting: its input is closed, so it still reads
+  what was said last, and it's made to stop after 2 s. One still there as Chord quits is told
+  to stop then. Its manifest has to be of the name asked for, and on Windows its path can be from
+  the manifest's folder. What it wrote as
+  it exited is still heard, and at most 64 MB waits for one that doesn't read. A service worker is kept running while a port is
+  open. `sendNativeMessage` fails when its host exits without an answer; before, it waited for good. Chrome's own messages say why.
+- **`src/preload.ts`**, **`src/renderer/index.ts`**, **`event.ts`**: only an extension's own pages and service worker, and content scripts'
+  worlds, get the APIs, each tied to its extension, with nothing of the library's left for the extension's script. An API that isn't
+  granted isn't there. Content scripts no longer get `action`, `commands`, `runtime.openOptionsPage` or native messaging. A call that
+  fails with a callback sets `chrome.runtime.lastError`. Two extensions' content scripts in one page each hear their own events.
+- **Removed:** `src/browser-action.ts` (`<browser-action-list>`) and `src/browser/partition.ts`: Chord used neither.
+
+**Limits, until Chord can ask for more permissions.** Chord refuses every `permissions.request`, and gives nothing for `activeTab`
+(Chrome lets an extension at the tab you click it on) but that tab's address (below). So some extensions do less than in Chrome:
+
+- one with `cookies` whose sites are optional, or that has only `activeTab`, can't reach any cookies;
+- a Manifest V2 one with only `activeTab` can't use `tabs.insertCSS`;
+- in a window an extension made or its action's popup (Chord opens those pages' links itself, `apps/desktop/src/main/extensions/links.ts`):
+  - a page another extension lists for websites only (`matches`) isn't opened, nor any extension's from a website shown there;
+  - a website framed inside the extension's own page can have that extension's own pages opened: which frame asked isn't known;
+- an API behind an optional permission (`contextMenus`, `notifications`, `webNavigation`, `cookies`, native messaging) isn't there.
+
+### A tab's address, title and icon (#743)
+
+They're for an extension with `tabs`, with host access to that site, or whose own page it is, as in Chrome. The rest of a tab (its ID,
+window, whether it's active, loading or playing) is every extension's.
+
+- **`src/browser/api/tab-access.ts`** *(new)*: the rule, for a whole tab and for a change; which address a tab has; and `activeTab`'s clicks.
+- **`src/browser/api/permissions.ts`**: `tabFor()`, which every tab that goes out goes through, and `clickedOn()`.
+- **`src/browser/router.ts`**: `sendToEach()` sends each extension what it may hear, or nothing. A rule says `tabs` when an answer or an event
+  has tabs in it. `test/tab-access.test.ts` runs each of them as an extension with no permissions, and checks that the rules say which.
+- **`src/browser/api/tabs.ts`**:
+  - `query()` by address or title finds only tabs it may see.
+  - `url` is the page that's there, as before: Electron's `getURL()` is the last address that came, and it doesn't say one still to come. So there's
+    no `pendingUrl`, and `tabs.create()` answers with an empty `url`.
+  - An icon is kept with the site it's from, and given only while the tab is there. Electron tells of a page's icons only when they aren't the
+    last it told of, and tells nothing for a page that failed to load.
+  - `onUpdated` says a new address together with `status`, as Chrome does, also for `pushState`.
+- **`src/browser/api/windows.ts`**: tabs only with `populate`, and from `create()`, as in Chrome.
+- **`src/browser/api/browser-action.ts`, `context-menus.ts`**: the tab sent with a click is as the extension may see it. With `activeTab`, your
+  click on its button or menu item shows it that tab's address, title and icon until the tab goes to another site, or fails to. It gives nothing more
+  (#744). A menu item's own `pageUrl`, `frameUrl`, `linkUrl` and `srcUrl` are given with the click, as in Chrome.
+- **A limit:** an extension's item on its own button's menu counts for the tab the library has as the active one. That can be a tab of yours that
+  lies under an agent's.
+- **Not changed, as in Chrome:** the tab in a message's `sender` is whole. It's Chromium's own, and is of the page or script that's
+  talking to its extension.
+
+**Later that day:**
+
+- **`src/browser/index.ts`, `src/renderer/index.ts`** (#686): `enableStaticRulesets()` and the service workers'
+  `chord.enableStaticRulesets` listener, both Chord's own (2026-10-22, above), are gone. They needed a service worker, and
+  answered before Chromium had. Chord turns the rulesets on from a page of the extension instead (`main/extension-page.ts`).
+
+## 2026-12-04
+
+- **`src/browser/index.ts`, `src/browser/api/runtime.ts`, `src/browser/api/lib/native-messaging-host.ts`** (#836): `hasNativeHost()`,
+  whether an extension has a native host open. Chord never ends the process of one that has.

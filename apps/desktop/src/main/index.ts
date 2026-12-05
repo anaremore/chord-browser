@@ -19,9 +19,12 @@ import {
   uuidv7,
   nodeList,
   sortedChords,
+  dictationBuilt,
   type Command,
+  type DictationKind,
   type Repaired,
   type WindowId,
+  type SpeechModelsView,
 } from '@chord/core';
 import type { AntigravityAnswer, ProxyFailingChord, RendererCommand } from '@chord/ipc';
 import { defaultChordStops, hexToRgb, rgbToOklch } from '@chord/tokens';
@@ -39,6 +42,11 @@ import { AfterLaunch } from './after-launch';
 import { showDevelopmentDockIcon } from './app-icon';
 import { Browser } from './browser';
 import { AssistantService } from './assistant/service';
+import { modelInUse, modelsHere, modelWanted } from './dictation/model';
+import { tidyModels } from './dictation/model-files';
+import { Presses } from './dictation/press';
+import type { DictationService } from './dictation/service';
+import type { AppWindow } from './window';
 import { watchAgents, type AgentSwitch } from './agents/switch';
 import type { AntigravityUndos } from './agents/antigravity';
 import type { ConnectCards } from './agents/connect';
@@ -56,6 +64,8 @@ import { handle, send } from './ipc';
 import { DownloadManager } from './downloads';
 import { WebStore } from './extensions/webstore';
 import { observeContextMenusForTests, type ObservedItem } from './context-menu';
+import { linuxIcon, linuxProgram } from './app-links/linux-program';
+import { openLink } from './app-links/open';
 import { PermissionBroker } from './permissions';
 import { ScreenShareBroker, systemPickerFor } from './screen-share';
 import { AuthBroker } from './http-auth';
@@ -68,7 +78,8 @@ import { Persistence, removeUnusedPartitions } from './persistence';
 import { foldersInUse, launchProfiles, migratePartitions, partitionFsFailingFor } from './partitions';
 import { ProxyAlerts, proxyStatus, type ProxyChord } from './proxy-alerts';
 import { platform, systemInfo, uiScale } from './platform';
-import { handleChordProtocol, registerSchemes, serveAssistantImages, serveReaderImages } from './protocol';
+import { handleChordProtocol, serveAssistantImages, serveReaderImages } from './protocol';
+import { registerSchemes } from './schemes';
 import { appBadgeShown, watchAppBadge } from './app-badge';
 import { SAFE_BROWSING_KEY } from './safe-browsing/key';
 import { listsFile, SafeBrowsing, safeBrowsingEndpoint } from './safe-browsing/service';
@@ -82,6 +93,7 @@ import { PasswordService } from './passwords/service';
 import { PasswordTransfers } from './passwords/transfer';
 import { createPasswordDetector } from './passwords/detector';
 import { proxies } from './proxy';
+import { quitInOrder } from './quit';
 import { pageGate } from './page-gate';
 import { followSessions } from './sessions-follow';
 import { Screenshots } from './screenshots/service';
@@ -158,6 +170,89 @@ function proxyToasts(): void {
 }
 let persistence: Persistence | undefined;
 let assistant: AssistantService | undefined;
+/** Your presses in each shell: main's own proof for a dictation's start (S21). */
+const presses = new Presses();
+/** The message box's dictation, once it has been used; null in a build without it. */
+let dictation: Promise<DictationService | null> | undefined;
+/** The speech models' folder. A development build can be given another, and other pages for its engine and microphone (the tests' own). */
+const speechModels = () => devEnv('CHORD_SPEECH_MODELS') ?? join(app.getPath('userData'), 'speech-models');
+const speechModelNow = (at = modelsHere(speechModels())) => {
+  const chosen = browser?.store.state.settings.assistant.dictation ?? null;
+  return { used: modelInUse(chosen, at), wants: modelWanted(chosen, at) };
+};
+const chooseSpeechModel = (kind: DictationKind) => void browser?.store.dispatch({ t: 'settings.set', settings: { assistant: { dictation: kind } } });
+const dictationOn = () => {
+  const settings = browser?.store.state.settings.assistant;
+  return dictationBuilt({ packaged: app.isPackaged }) && Boolean(settings?.enabled && settings.dictate);
+};
+const speechModelsView = (service: DictationService): SpeechModelsView => {
+  // One look at the disk: this is made for every megabyte that comes.
+  const at = modelsHere(speechModels());
+  return { states: service.modelStates, ...speechModelNow(at), unwritten: at.unwritten, writing: service.writing, short: service.short };
+};
+const makeDictation = () =>
+  import('./dictation/service').then(({ DictationService }) => {
+    const test = devEnv('CHORD_SPEECH_TEST');
+    const notAll = (windowId: string | null, why: 'engine' | 'memory') =>
+      (browser?.allWindows.find((w) => w.id === windowId) ?? browser?.allWindows.find((w) => !w.isPrivate))?.toast({
+        id: 'dictation:lost',
+        message: why === 'memory' ? 'There wasn’t enough free memory to write down all you said.' : 'Chord couldn’t write down all you said.',
+      });
+    const service: DictationService | null = DictationService.make({
+      proxies,
+      presses,
+      window: (id) => browser?.allWindows.find((w) => w.id === id),
+      chat: (windowId) => assistant?.chatIn(windowId) ?? null,
+      on: dictationOn,
+      models: speechModels(),
+      model: () => speechModelNow().used,
+      wants: () => speechModelNow().wants,
+      tidies: () => Boolean(browser?.store.state.settings.assistant.tidyDictation),
+      keep: (chat, words) => assistant?.dictated(chat, words) === false && notAll(null, 'engine'),
+      lost: (windowId, why) => notAll(windowId, why),
+      choose: chooseSpeechModel,
+      here: (kind, first) => {
+        chooseSpeechModel(kind);
+        // The box says so (Dictate.tsx), where there's one.
+        const windows = browser?.allWindows.filter((w) => !w.isPrivate) ?? [];
+        if (!windows.some((w) => assistant?.chatIn(w.id))) windows[0]?.toast({ id: 'dictation:here', message: first ? 'You can talk to the assistant now: there’s a microphone in its message box.' : 'Dictation uses the model you downloaded now.' });
+      },
+      // With neither here, the card offers the one you'd chosen.
+      removed: (kind) => {
+        const other = modelsHere(speechModels()).here.find((here) => here !== kind);
+        if (other) chooseSpeechModel(other);
+      },
+      changed: () => tellModels(),
+      choices: () => browser?.openSettings('assistant/dictation'),
+      worker: join(app.getAppPath(), 'out/main/speech-model.js'),
+      engine: devEnv('CHORD_DICTATION_ENGINE') ?? join(app.getAppPath(), 'out/main/dictation-engine'),
+      microphone: devEnv('CHORD_DICTATION_MICROPHONE') ?? join(app.getAppPath(), 'out/main/dictation-microphone'),
+      ...(test && { test: JSON.parse(test) as NonNullable<Parameters<typeof DictationService.make>[0]['test']> }),
+    });
+    return service;
+  });
+/** Every box and Settings show the same. */
+const tellModels = () =>
+  tellDictation((service) => {
+    const view = speechModelsView(service);
+    for (const contents of [...(browser?.allWindows.filter((w) => !w.isPrivate).map((w) => w.shell.webContents) ?? []), browser?.settingsContents]) {
+      if (contents && !contents.isDestroyed()) send(contents, 'dictation:changed', view);
+    }
+  });
+/** What happens to a window or to Chord, for a dictation there may be. */
+const tellDictation = (tell: (service: DictationService) => void) => void dictation?.then((service) => service && tell(service));
+/** Not for a build that has none (DICTATION_RELEASED), which loads nothing of it. */
+const watchDictation = (w: AppWindow) => {
+  if (!dictationBuilt({ packaged: app.isPackaged }) || w.isPrivate) return;
+  const contents = w.shell.webContents;
+  presses.watch(contents);
+  const gone = () => tellDictation((d) => d.gone(w.id));
+  contents.on('did-start-loading', gone);
+  contents.on('render-process-gone', gone);
+  w.window.on('closed', gone);
+  w.window.on('blur', () => tellDictation((d) => d.blur(w.id)));
+  w.window.on('focus', () => tellDictation((d) => d.focus(w.id)));
+};
 /** Outside agents (S18): null in packaged builds, which have none yet. */
 let agents: AgentSwitch | null = null;
 /** The connect card (S18 M1d), made with the agents' service. */
@@ -232,8 +327,11 @@ const safeBrowsing = new SafeBrowsing(
  * they never need the network, and otherwise keep the lists they were built with.
  */
 const adBlockingServer = app.isPackaged ? undefined : process.env['CHORD_AD_BLOCKING_URL']?.replace(/\/+$/, '') || undefined;
-/** What a page's first load waits for in its session: its proxy being set, and its chord's ad-blocking rules being on (#189). */
-const pageReady = pageGate<Session>({ proxy: (ses) => proxies.ready(ses), rules: (ses) => adBlocking.pending(ses) });
+/**
+ * What a page's first load waits for in its session: its proxy being set, its chord's ad-blocking rules being on (#189), and
+ * its extensions having their content scripts (#714).
+ */
+const pageReady = pageGate<Session>({ proxy: (ses) => proxies.ready(ses), rules: (ses) => adBlocking.pending(ses), scripts: (ses) => browser?.extensions.scriptsPending(ses) ?? null });
 const adBlocking = new AdBlocking(
   {
     bundledDir: join(import.meta.dirname, 'ad-blocking'),
@@ -389,9 +487,12 @@ function registerIpc(): void {
     if (command.t === 'agents.closeAll') return agents?.service?.chords?.closeAll(command.chordId);
     if (command.t === 'agents.undoClose') return agents?.service?.chords?.undoClose(command.token);
     if (command.t === 'agents.unshare') return agents?.service?.shares?.unshare(command.nodeId);
+    // An address that opens another program (#712): a card asks, and nothing is loaded.
+    if ((command.t === 'tab.navigate' || command.t === 'tab.open') && browser!.enteredProgram(w, command.url)) return;
     // An address you typed for an agent's tab: where it goes is yours (a site you keep private makes it a tab of yours),
     // and you take the tab over (S18 M2e-1), as a reload of yours does.
     if (command.t === 'tab.navigate') {
+      browser!.appLinks.left(command.nodeId);
       agents?.service?.chords?.takeOver(command.nodeId, undefined, { url: command.url });
       assistant?.userUsedTab(command.nodeId, 'an address you typed');
     }
@@ -407,21 +508,25 @@ function registerIpc(): void {
   });
   handle('nav:command', ({ action }, sender) => {
     // The page itself, behind its reader view if it has one open.
-    const contents = browser!.pageIn(senderWindow(sender));
-    if (!contents) return;
+    const w = senderWindow(sender);
+    const contents = browser!.pageIn(w);
+    if (!contents) {
+      if (action === 'back') browser!.backToSafety(w);
+      return;
+    }
     const history = contents.navigationHistory;
     // The toolbar's buttons: an agent's tab is yours from here (S18 M2e-1), when one moves it.
     if (action === 'back' && history.canGoBack()) {
       browser!.userNavigates?.(contents, 'back');
       // A load still waiting for its session is dropped first (#287).
-      browser!.tabs.go(contents, 'back');
+      browser!.tabs.go(contents, 'back', true);
     } else if (action === 'forward' && history.canGoForward()) {
       browser!.userNavigates?.(contents, 'forward');
-      browser!.tabs.go(contents, 'forward');
+      browser!.tabs.go(contents, 'forward', true);
     } else if (action === 'reload') {
       browser!.userNavigates?.(contents);
       // A page stopped before it ever loaded: its tab's address (round 1 of #282).
-      browser!.tabs.reload(contents);
+      browser!.tabs.reload(contents, { yours: true });
     }
     else if (action === 'stop') {
       // Your Stop is your hand on the page: the assistant's lease there ends (Claude's B2 on #147).
@@ -570,6 +675,9 @@ function registerIpc(): void {
     await makeDefaultBrowser();
     return defaultBrowserStatus();
   });
+  handle('dialog:state', (_request, sender) => browser!.pageDialogState(sender));
+  handle('dialog:drawn', ({ id }, sender) => browser!.pageDialogDrawn(sender, id));
+  handle('dialog:answer', ({ id, ...answer }, sender) => browser!.answerPageDialog(sender, id, answer));
   handle('popover:state', (_request, sender) => browser!.popoverStateFor(sender, senderWindow(sender)));
   handle('popover:size', ({ width, height }, sender) => {
     const w = senderWindow(sender);
@@ -582,9 +690,34 @@ function registerIpc(): void {
   handle('find:query', ({ text, forward }, sender) => browser!.findFor(sender)?.query(text, forward));
   handle('find:close', (_request, sender) => browser!.findFor(sender)?.close());
   handle('permission:respond', ({ id, decision }) => permissions.respond(id, decision));
+  handle('appLink:respond', ({ id, open }, sender) => browser!.answerAppLink(sender, id, open));
   handle('assistant:view', (_request, sender) => assistant!.view(senderWindow(sender).id, true));
   handle('assistant:ask', ({ text, image }, sender) => assistant!.askAboutImage(senderWindow(sender).id, text, { mime: 'image/jpeg', ...image }));
   handle('assistant:do', (action, sender) => assistant!.act(senderWindow(sender).id, action));
+  handle('dictation:do', async (action, sender) => {
+    if (!dictationBuilt({ packaged: app.isPackaged })) return null;
+    const service = await (dictation ??= makeDictation());
+    return service?.act(senderWindow(sender).id, action) ?? null;
+  });
+  handle('dictation:has', async (n, sender) => (await dictation)?.has(senderWindow(sender).id, n));
+  handle('dictation:models', async (request, sender) => {
+    if (!dictationBuilt({ packaged: app.isPackaged })) return null;
+    if (request === 'now') {
+      const loaded = await dictation;
+      return loaded ? speechModelsView(loaded) : null;
+    }
+    // Settings' own presses, as a shell's: fetching a model takes one.
+    if (sender === browser!.settingsContents) presses.watch(sender);
+    const service = await (dictation ??= makeDictation());
+    service?.lookAgain();
+    return service && speechModelsView(service);
+  });
+  handle('dictation:model', async ({ kind, action, yours }, sender) => {
+    // Settings, or the card in a window's own box: no other page of Chord's.
+    if (sender !== browser!.settingsContents && !browser!.allWindows.some((w) => w.shell.webContents === sender)) return false;
+    const service = await (dictation ??= makeDictation());
+    return (await service?.model(sender, sender !== browser!.settingsContents && fromPrivateWindow(sender), kind, action, yours)) ?? false;
+  });
   handle('assistant:search', async ({ query }, sender) => {
     if (fromPrivateWindow(sender) || presenting()) return [];
     const hits = await assistant!.search(query);
@@ -728,6 +861,7 @@ function registerIpc(): void {
   handle('settings:sitePermission', ({ origin, permission, decision }) =>
     browser!.store.dispatch({ t: 'permission.set', origin, permissions: [permission], decision }),
   );
+  handle('settings:neverSite', ({ site, on }) => browser!.store.dispatch({ t: 'assistant.neverSite', site, on }));
   handle('settings:forgetSite', ({ origin }) => browser!.store.dispatch({ t: 'permission.forget', origin }));
   handle('settings:linkRoute', ({ host, chordId }) => browser!.setLinkRoute(host, chordId));
   // A reader view: only its own tab's article and look; closing it brings the page back.
@@ -798,8 +932,10 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   // Links from other apps (Chord as the default browser) can arrive before the window does.
   const pendingUrls = urlsFromArgv(process.argv);
+  let windowsOpen = false;
   const openUrls = (urls: string[]) => {
-    if (browser) browser.openExternalUrls(urls);
+    // Not while its extensions load: the page would be without their content scripts (#721 r1, N1).
+    if (browser && windowsOpen) browser.openExternalUrls(urls);
     else pendingUrls.push(...urls);
   };
   app.on('second-instance', (_event, argv) => {
@@ -836,7 +972,7 @@ if (!app.requestSingleInstanceLock()) {
     if (browser?.windowCount === 0) browser.start();
   });
 
-  // Flush unsaved changes before quitting (capped at 2 s inside close()).
+  // Every part of Chord ends, then unsaved changes are written, before quitting (each with a limit: quit.ts, and close()).
   let flushed = false;
   app.on('before-quit', (event) => {
     // Every window open now comes back next launch, so their closing isn't forgetting them.
@@ -850,19 +986,28 @@ if (!app.requestSingleInstanceLock()) {
     if (flushed || !persistence) return;
     event.preventDefault();
     flushed = true;
-    // An import stops, and its copies of another browser's files go; an export stops, and its unfinished file goes (at most 2 s, like the rest).
-    // Sync writes what's waiting to its folder.
-    const imports = Promise.race([Promise.all([importer?.quit(), exporter?.quit(), fileImporter?.quit(), syncService?.quit()]).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 2000))]);
-    // The assistant first: replies in flight are kept as interrupted, and provider processes end. Ad blocking
-    // finishes a change under way (no control page may be open as Electron tears down) and ends its workers.
     // Chord Player quits by itself once Chord's channel closes: nothing to wait for.
     browser?.player.stopUpdates();
     browser?.effects.stop();
-    void Promise.all([assistant?.quit(), adBlocking.stop(), agents?.quit()])
-      .catch(() => undefined)
-      .then(() => imports)
-      .then(() => persistence!.close())
-      .finally(() => app.quit());
+    // The assistant's replies in flight are kept as interrupted, and its provider processes end. Ad blocking finishes a
+    // change under way (no control page may be open as Electron tears down) and ends its workers. Agents can act no more
+    // from here. An import stops, and its copies of another browser's files go; an export stops, and its unfinished file
+    // goes. Sync writes what's waiting to its folder. One limit for all of them, then chord-data's close (quit.ts).
+    void quitInOrder({
+      parts: {
+        assistant: () => assistant?.quit(),
+        'ad blocking': () => adBlocking.stop(),
+        agents: () => agents?.quit(),
+        // Over as this is called, its microphone first, and none is made from here on; then the engine's process is waited for.
+        dictation: async () => (await (dictation ??= Promise.resolve(null)))?.quit(),
+        import: () => importer?.quit(),
+        export: () => exporter?.quit(),
+        'file import': () => fileImporter?.quit(),
+        sync: () => syncService?.quit(),
+      },
+      close: () => persistence!.close(),
+      quit: () => app.quit(),
+    });
   });
 
   watchLaunch();
@@ -1049,8 +1194,9 @@ if (!app.requestSingleInstanceLock()) {
         // Its pages close and come back from their history on the new route (round 1 of #525: a reload left a page
         // with a beforeunload handler, or a POST's answer, on the old one), and its extensions' running workers start
         // again on it.
-        browser?.reroutePages(ses);
+        // First, so that the pages coming back wait for their content scripts (#714).
         void browser?.extensions.restartIn(ses);
+        browser?.reroutePages(ses);
       },
       failed: (ses) => {
         browser?.holdPages(ses);
@@ -1105,6 +1251,16 @@ if (!app.requestSingleInstanceLock()) {
       uiSession: ui,
       profileSession,
       permissions,
+      programs: {
+        own: app.getName(),
+        nameOf: ({ kind }) => (process.platform === 'linux' ? linuxProgram(kind).then((program) => program?.name ?? '') : app.getApplicationNameForProtocol(`${kind}:x`)),
+        iconOf: async ({ kind }) => {
+          if (process.platform === 'linux') return await linuxIcon((await linuxProgram(kind))?.icon ?? null);
+          const { icon } = await app.getApplicationInfoForProtocol(`${kind}:x`);
+          return icon.isEmpty() ? null : icon.toDataURL();
+        },
+        open: (link) => openLink(link, shell),
+      },
       screenShare,
       httpAuth,
       passkeys,
@@ -1143,6 +1299,7 @@ if (!app.requestSingleInstanceLock()) {
         // The switch or the extension rule may have turned passwords off for a chord: its save cards go.
         if (change.before && (change.before.settings.passwords !== change.state.settings.passwords || change.before.extensions !== change.state.extensions)) browser?.passwordAssist.switched();
       },
+      windowMade: watchDictation,
       windowFocused: () => syncService?.focused(),
       // Behind: once no Chord window has the focus a moment later (it went to another app, not to another of Chord's).
       windowBlurred: () => setTimeout(() => (BaseWindow.getFocusedWindow() ? undefined : syncService?.blurred()), 250),
@@ -1193,6 +1350,8 @@ if (!app.requestSingleInstanceLock()) {
       },
       extensions: {
         root: join(app.getPath('userData'), 'Extensions'),
+        // A test is of the order, never of how fast the machine is (#721 r1, S2).
+        scriptsLimitMs: dev('CHORD_E2E_HOOKS') ? 60_000 : undefined,
         preloadPath: join(import.meta.dirname, '../preload/extensions.cjs'),
         unpackWorkerPath: join(import.meta.dirname, 'extension-unpack.js'),
         webStore: new WebStore({
@@ -1217,6 +1376,12 @@ if (!app.requestSingleInstanceLock()) {
     // Chord's icon shows its tabs' counts added up.
     watchAppBadge(browser.store);
     browser.store.subscribe((change) => {
+      if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant' && p.path[2] === 'dictation')) {
+        tellDictation((d) => d.modelChanged());
+        // The box's card offers the one you chose now.
+        tellModels();
+      }
+      if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'assistant') && !dictationOn()) tellDictation((d) => d.off());
       if (change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'colorScheme')) followScheme();
       // Spelling settings (and where dictionaries come from) apply to every profile's session at once,
       // and to Chord's own: its text fields are checked too, so in Google-free mode they mustn't download.
@@ -1269,6 +1434,8 @@ if (!app.requestSingleInstanceLock()) {
       save: async (filename, bytes, mime) => void (await downloads.addFile(filename, bytes, mime, '', null)),
     });
     browser.assistant = assistant;
+    browser.hasDictation = dictationBuilt({ packaged: app.isPackaged });
+    assistant.dictation = { has: dictationOn, shown: (windowId) => tellDictation((d) => d.shown(windowId)) };
     // Outside agents (S18): Settings → Agents off (the default), nothing; on, one pipe and one token file, started without
     // waiting for it; the rest (the connect card's code, the gate, the agents' chords) waits for an agent to connect.
     const agentBrowser = browser;
@@ -1353,6 +1520,8 @@ if (!app.requestSingleInstanceLock()) {
     browser.agentContents = (contents, nodeId) => agents?.service?.chords?.wire(contents, nodeId);
     browser.agentHeld = (nodeId, what, detail, from) => agents?.service?.chords?.note(nodeId, what, detail, from);
     browser.userNavigates = (contents, going) => {
+      const nodeId = browser!.tabs.nodeFor(contents);
+      if (nodeId) browser!.appLinks.left(nodeId);
       agents?.service?.chords?.takeOverPage(contents, going);
       assistant?.userMovedPage(contents, going === 'back' ? 'Back' : going === 'forward' ? 'Forward' : typeof going === 'object' ? 'a page you opened' : going === 'stay' ? 'your answer to a warning' : 'a reload');
     };
@@ -1363,6 +1532,7 @@ if (!app.requestSingleInstanceLock()) {
     browser.stopAll = () => {
       agents?.service?.stopAll();
       void assistant?.stopAll();
+      tellDictation((d) => d.stopAll());
     };
     afterLaunch.run(() => void assistant!.afterLaunch());
     // The tabs-with-an-icon index reads every tab, so no navigation waits for it: a slice of buckets a turn, the first
@@ -1395,6 +1565,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     // Copies of another browser's files an import left when Chord was killed go, once launch is long over.
     setTimeout(() => void importer?.sweep(), 60_000).unref();
+    if (dictationBuilt({ packaged: app.isPackaged })) setTimeout(() => void tidyModels(speechModels()), 60_000).unref();
     // Passwords in and out (S17 §10): the import process reads a CSV and stages it in chord-data, which alone compares and writes.
     passwordTransfers = new PasswordTransfers({
       workerPath: join(import.meta.dirname, 'import-file.js'),
@@ -1765,6 +1936,8 @@ if (!app.requestSingleInstanceLock()) {
         safeBrowsingCheck: (urls: string[]) => safeBrowsing.check(urls, 'frame'),
         /** Effects: the saved sites, what each page has, and how long applying and checking took (ms). */
         effects: () => browser!.effects.inspect(),
+        /** An extension's rulesets turned on again, while its worker answers for its pages (#686). */
+        extensionRulesets: (id: string, rulesets: string[]) => browser!.extensions.turnOnForTests('default', id, rulesets),
         /** Sync: write what's waiting now (not 3 s after the last change), and look at the folder now (not at the next watch or poll). */
         syncWrite: async () => {
           await store.flush();
@@ -1829,6 +2002,7 @@ if (!app.requestSingleInstanceLock()) {
       browser.extensions.start((dev('CHORD_LOAD_EXTENSION') ?? '').split(delimiter).filter(Boolean)).then(() => mark('extensions loaded')),
       adBlocking.loaded().then(() => mark('ad blocking loaded (or its 3 s cap)')),
     ]);
+    windowsOpen = true;
     // Launched to open a link: just its mini window, quickly; your windows come back when you want them.
     if (pendingUrls.length > 0) browser.openExternalUrls(pendingUrls.splice(0));
     else browser.start();

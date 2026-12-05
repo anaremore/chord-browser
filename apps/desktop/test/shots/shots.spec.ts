@@ -8,19 +8,24 @@
  * at the screen's top left, so a picture is 2880 × 1800. A picture is the whole window as the
  * screen shows it: the shell, the pages over it and the caption buttons, from desktopCapturer's
  * copy of the screen cropped to the window, taken once two copies in a row agree (loads, fonts
- * and animations done). The assistant's answer comes from demo-claude.mjs.
+ * and animations done). The assistant's answer comes from demo-claude.mjs, and a local model's
+ * from demoOllama, here: neither is a real model's. Nor are the words it hears: SPEECH is in place of the speech model's.
  *
  * Writes test-results/shots/<name>.png. The screen must hold the window at 2×: shots.mjs sets
  * CHORD_E2E_SCREEN for that.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { appDir, dispatch, isOverlay, isPopover, isSettings, isShell, launch, pageWhere, runAction, type ChordGlobal } from '../e2e/a11y-kit';
+import { DICTATION_MODEL_IDS } from '@chord/core';
+import { speechModelFor } from '@chord/core/speech-models';
+import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { appDir, closeSettings, dispatch, isOverlay, isPopover, isSettings, isShell, launch, pageWhere, runAction, type ChordGlobal } from '../e2e/a11y-kit';
 import { failOnMainErrors } from '../e2e/main-errors';
 
 failOnMainErrors();
@@ -507,5 +512,148 @@ test('light: the assistant clicks and types in your tab, and asks before it pays
   } finally {
     await app.close();
     server.close();
+  }
+});
+
+/** What the stand-in for a model on this computer writes, about the article on screen. */
+const LOCAL_ANSWER = `Here’s one for your group’s page:
+
+“Tonight I finally read up on what makes a chord a chord. Two notes or more at the same time, and most often three: a triad. Who wants to try naming them by ear on Thursday?”
+
+I used only what the article says. Change it so it sounds like you.`;
+
+/** A small server that speaks Ollama's API, with one model in memory: it reads the page with Chord's own tool, then writes LOCAL_ANSWER. */
+async function demoOllama(): Promise<{ port: number; close(): void }> {
+  let context = 0;
+  const server = createHttpServer((req, res) => {
+    let text = '';
+    req.setEncoding('utf8');
+    req.on('data', (d: string) => (text += d));
+    req.on('end', () => {
+      const answer = (value: unknown) => void res.end(JSON.stringify(value));
+      if (req.url === '/api/tags') return answer({ models: [{ name: 'reader:4b', size: 6_150_000_000, capabilities: ['completion', 'tools', 'thinking'] }] });
+      if (req.url === '/api/version') return answer({ version: '0.40.19' });
+      if (req.url === '/api/show') return answer({ capabilities: ['completion', 'tools', 'thinking'], model_info: { 'x.context_length': 131_072 } });
+      if (req.url === '/api/ps') return answer({ models: context ? [{ name: 'reader:4b', context_length: context }] : [] });
+      const body = JSON.parse(text) as { messages: { role: string; content: string }[]; options?: { num_ctx: number } };
+      if (req.url === '/api/generate') {
+        context = body.options!.num_ctx;
+        return answer({ done: true, done_reason: 'load' });
+      }
+      const line = (chunk: unknown) => res.write(`${JSON.stringify(chunk)}\n`);
+      const tab = /Attached: tab (t\d+)/.exec(body.messages.at(-1)!.content);
+      if (body.messages.at(-1)!.role === 'user' && tab) line({ message: { content: '', tool_calls: [{ function: { name: 'read_tab', arguments: { tab_id: tab[1] } } }] } });
+      else line({ message: { content: LOCAL_ANSWER } });
+      line({ message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', prompt_eval_count: 900, eval_count: 80 });
+      res.end();
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  return { port: (server.address() as AddressInfo).port, close: () => server.close() };
+}
+
+test('light: the assistant on a model on this computer', async () => {
+  const ollama = await demoOllama();
+  const { app, shell } = await session('light', { CHORD_ASSISTANT_CLAUDE: join(tmpdir(), 'no-claude'), OLLAMA_HOST: `127.0.0.1:${ollama.port}` });
+  try {
+    await runAction(shell, 'assistant.toggle');
+    const panel = shell.getByRole('complementary', { name: 'Assistant' });
+    await panel.getByRole('button', { name: 'Use this' }).first().click();
+    await panel.getByRole('button', { name: 'Got it' }).click();
+    await panel.getByRole('button', { name: /^Local · / }).waitFor();
+    const input = panel.getByRole('textbox', { name: 'Message' });
+    await input.fill('Write a short post about this for my music group.');
+    await input.press('Enter');
+    await panel.getByText('so it sounds like you').waitFor({ timeout: 30_000 });
+    await rest(shell);
+    await capture(app, 'Chord', 'assistant-local');
+  } finally {
+    await app.close();
+    ollama.close();
+  }
+});
+
+/** What's "heard" in the dictation picture, a piece for each 1.1 s of sound: what Chromium's own microphone plays is beeps. */
+const SPEECH = [['▁Which'], ['▁of', '▁these', '▁chords'], ['▁would', '▁I', '▁play'], ['▁for', '▁a', '▁sad'], ['▁song', ',', '▁and'], ['▁why', '?']];
+const SPEECH_TOKENS = [...SPEECH.flat(), '<blk>'].map((token, i) => `${token} ${i}`).join('\n');
+/** In the place of the engine's worker: which words each piece is. */
+const SPEECH_WORKER = `postMessage('up'); const pieces = ${JSON.stringify(SPEECH)}; let next = 0; const at = pieces.map((p) => p.map(() => next++));
+addEventListener('message', (e) => { const port = e.ports[0]; port.onmessage = ({ data }) => {
+  if (data.forget) return;
+  if (!data.samples) return port.postMessage({ says: 'ready' });
+  port.postMessage({ says: 'tokens', session: data.session, piece: data.piece, tokens: Uint16Array.from(at[data.piece] ?? []), speech: true });
+}; }, { once: true });`;
+
+/** Chord with the assistant open beside the article, a microphone, and the model that writes as you talk: here, or still to be downloaded. */
+async function dictation(here: boolean) {
+  const root = mkdtempSync(join(tmpdir(), 'chord-shots-speech-'));
+  const engine = join(root, 'main/dictation-engine');
+  cpSync(join(appDir, 'out/main/dictation-engine'), engine, { recursive: true });
+  mkdirSync(join(root, 'preload'));
+  cpSync(join(appDir, 'out/preload/dictation-port.cjs'), join(root, 'preload/dictation-port.cjs'));
+  writeFileSync(join(engine, 'engine.js'), SPEECH_WORKER);
+  const model = join(root, 'models', DICTATION_MODEL_IDS.live);
+  mkdirSync(join(root, 'models'));
+  const pinned = (kind: 'live' | 'after') => ({ ...speechModelFor(kind), files: [{ name: 'tokens.txt', size: Buffer.byteLength(SPEECH_TOKENS), sha256: createHash('sha256').update(SPEECH_TOKENS).digest('hex'), parts: [] }] });
+  if (here) {
+    mkdirSync(model);
+    for (const { name } of speechModelFor('live').files) writeFileSync(join(model, name), name === 'tokens.txt' ? SPEECH_TOKENS : '');
+  }
+  const { app, shell } = await session(
+    'light',
+    { CHORD_SPEECH_MODELS: join(root, 'models'), CHORD_DICTATION_ENGINE: engine, ...(here && { CHORD_SPEECH_TEST: JSON.stringify({ origin: 'http://127.0.0.1:9', models: { live: pinned('live'), after: pinned('after') } }) }) },
+    ['--use-fake-device-for-media-stream'],
+  );
+  // The one most computers are offered: the container's may be offered the other.
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  await settings.evaluate(() => (window as unknown as { chord: { settings: { set(patch: unknown): Promise<void> } } }).chord.settings.set({ assistant: { dictation: 'live' } }));
+  await closeSettings(app);
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((w) => w.getTitle() === 'Chord')!.focus());
+  await runAction(shell, 'assistant.toggle');
+  const panel = shell.getByRole('complementary', { name: 'Assistant' });
+  await panel.getByRole('button', { name: 'Use this' }).first().click();
+  await panel.getByRole('button', { name: 'Got it' }).click();
+  return { app, shell, panel };
+}
+
+/** A click as main hears yours: it opens the microphone, and Playwright's own never reach main. */
+async function realClick(app: ElectronApplication, button: Locator): Promise<void> {
+  const at = (await button.boundingBox())!;
+  await app.evaluate(
+    ({ webContents }, p) => {
+      const shell = webContents.getAllWebContents().find((c) => c.getURL().includes('shell'))!;
+      shell.focus();
+      for (const type of ['mouseDown', 'mouseUp'] as const) shell.sendInputEvent({ type, ...p, button: 'left', clickCount: 1 });
+    },
+    { x: Math.round(at.x + at.width / 2), y: Math.round(at.y + at.height / 2) },
+  );
+}
+
+test('light: dictation, your words in the message box as you talk', async () => {
+  const { app, shell, panel } = await dictation(true);
+  try {
+    await realClick(app, panel.getByRole('button', { name: 'Dictate' }));
+    await panel.getByText('Listening').waitFor();
+    await panel.getByText('a sad song, and why?').first().waitFor({ timeout: 20_000 });
+    await rest(shell);
+    await capture(app, 'Chord', 'dictation');
+    if (!(await panel.getByText('Listening').isVisible())) throw new Error('It stopped listening before the picture was taken');
+  } finally {
+    await app.close();
+  }
+});
+
+test('light: dictation, the card that asks before it downloads a speech model', async () => {
+  const { app, shell, panel } = await dictation(false);
+  try {
+    await realClick(app, panel.getByRole('button', { name: 'Dictate' }));
+    const card = panel.getByRole('group', { name: 'Talk instead of typing' });
+    await card.getByText('Your words show as you talk').waitFor();
+    await sleep(800);
+    await rest(shell);
+    await capture(app, 'Chord', 'dictation-model');
+  } finally {
+    await app.close();
   }
 });

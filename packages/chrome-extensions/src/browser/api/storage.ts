@@ -15,14 +15,27 @@ import { SessionStorageArea } from './lib/storage-area/session'
  */
 export class StorageAPI {
   private sessionAreas = new Map<string, SessionStorageArea>()
+  /** Chord: extensions that have opened storage.session to their content scripts, until they unload. Closed until then. */
+  private openToContent = new Set<string>()
 
   constructor(private ctx: ExtensionContext) {
-    registerStorageAreaHandlers('session', this.ctx.router, this.getSessionArea)
+    registerStorageAreaHandlers('session', this.ctx.router, this.getSessionArea, {
+      isOpen: (extensionId) => this.openToContent.has(extensionId),
+      set: ({ extension }, options) => {
+        const level = (options as { accessLevel?: unknown } | null | undefined)?.accessLevel
+        if (level === 'TRUSTED_AND_UNTRUSTED_CONTEXTS') this.openToContent.add(extension.id)
+        else if (level === 'TRUSTED_CONTEXTS') this.openToContent.delete(extension.id)
+        else throw new Error('Invalid access level')
+      },
+    })
 
     const sessionExtensions = ctx.session.extensions || ctx.session
     sessionExtensions.on('extension-unloaded', (_event, extension) => {
+      this.openToContent.delete(extension.id)
       const sessionArea = this.sessionAreas.get(extension.id)
       if (sessionArea) {
+        // Chord: what it changed last isn't said to its next load.
+        sessionArea.removeAllListeners()
         sessionArea.resetCache()
         this.sessionAreas.delete(extension.id)
       }

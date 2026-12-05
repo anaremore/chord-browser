@@ -4,7 +4,7 @@
  * the chat's scope (Settings → Assistant, or the panel's menu), the tabs
  * attached to its messages, and readNeedsApproval, as they always were.
  */
-import { nodeList, nodeOf, readNeedsApproval, splitOf, type AssistantScope, type AssistantThread, type AssistantToolName, type NodeId, type TabNode, type TabRefs, type WindowId } from '@chord/core';
+import { CONTROL_REFUSALS, nodeList, nodeOf, readNeedsApproval, splitOf, type AssistantScope, type AssistantThread, type AssistantToolName, type NodeId, type TabNode, type TabRefs, type WindowId } from '@chord/core';
 import type { ControlAgent } from '../control/gate';
 import type { ActHost, ControlScope, FillProposals, ToolMemory } from '../control/scope';
 import type { ControlBrowser } from '../control/tools';
@@ -36,6 +36,8 @@ export interface DuetChat extends ToolMemory {
    * it types, and every address it goes to, is shown first from then on.
    */
   elsewhere: boolean;
+  /** The page Chord reads on in by itself, its card answered with the first part (service.ts, runTool). */
+  readingOn?: { nodeId: NodeId; url: string } | null;
 }
 
 /** What the assistant's service gives its scope. */
@@ -90,6 +92,8 @@ export const USER_TAB_REFUSALS = {
   /** What was seen (the owner's preview: a refusal must say which, so a real switch is told from anything else). */
   switched: (seen: string) =>
     `That tab left the screen while you were working on this message (${seen}), so acting stopped for it. Stop, and tell the user that: they switched away while you were working, what you did and what’s left, and that if they ask again with the tab on screen you’ll pick up from there.`,
+  /** #240: a page's question, in Chord's card over it: yours to answer, and the page waits. */
+  asking: CONTROL_REFUSALS.asking,
   split: 'Acting works on a tab shown alone, not in a split. Ask the user to show the tab on its own.',
   tookOver: 'The user took over the tab. Stop, and tell them what you did and what’s left.',
   /** #635 and #652's one rule: your input in a window of the acted tab's group: this message's acting ends, the hold kept. */
@@ -107,6 +111,8 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
   /** An agent's tab the user hasn't pointed at: left out of everything the chat sees. */
   const unpointed = (node: TabNode) => host.agentOf(node) !== null && !chat.pointed.has(node.id);
   const readable = (node: TabNode) => host.readable(node) && !unpointed(node);
+  /** The last read's row: what it was called, and its address or a PDF's pages. */
+  let lastRead: string | null = null;
   return {
     agent: chat.control,
     actions,
@@ -139,6 +145,7 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
     neverSites: () => host.settings().neverSites,
     // The chat's grants are per tool ("Allow for this chat"), as they always were.
     needsCard: (tool, node) =>
+      !(tool === 'read_tab' && node && chat.readingOn?.nodeId === node.id && chat.readingOn.url === node.url) &&
       readNeedsApproval({
         scope: chat.thread?.scope ?? 'ask',
         attached: node ? chat.attached.has(node.id) : false,
@@ -176,6 +183,8 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
                 chat.actEnded = USER_TAB_REFUSALS.switched(seen);
                 return chat.actEnded;
               }
+              // Not latched: it goes on once you've answered.
+              if (state().live[node.id]?.asking) return USER_TAB_REFUSALS.asking;
               return null;
             },
             siteOf: acting.siteOf,
@@ -215,7 +224,15 @@ export function duetScope(chat: DuetChat, host: DuetHost, actions = false, goOut
         ? "Only the tab on screen's problems can be read. Ask the user to switch to it, then to ask again."
         : 'Forms are filled only on the tab on screen. Ask the user to switch to it, then to ask again.';
     },
-    activity: (tool, summary, detail, ok) => host.activity(chat, tool, summary, detail, ok),
+    activity: async (tool, summary, detail, ok) => {
+      // One page Chord reads on in by itself is one read, with the row it has (#819). Anything else it read shows.
+      if (tool === 'read_tab' && ok) {
+        const row = `${summary}\n${detail}`;
+        if (chat.readingOn && row === lastRead) return;
+        lastRead = row;
+      }
+      await host.activity(chat, tool, summary, detail, ok);
+    },
     search: (tool, query) => {
       chat.elsewhere = true;
       return host.search(chat, tool, query);

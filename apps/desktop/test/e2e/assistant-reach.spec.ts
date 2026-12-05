@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
-import { closeSettings, dispatch, isSettings, runAction, tabIdByTitle, where } from './a11y-kit';
+import { GONE, closeSettings, dispatch, isSettings, runAction, tabIdByTitle, where } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -132,7 +132,7 @@ test('a tab that can reach another window of a site it has: never acted in; whil
     // A site the user keeps private (pay.test), for the refusal that names nothing of it.
     await runAction(shell, 'app.settings');
     await expect.poll(() => app.windows().some((p) => isSettings(p.url()))).toBe(true);
-    await app.windows().find((p) => isSettings(p.url()))!.evaluate((sites) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ assistant: { neverSites: sites } }), ['pay.test']);
+    await app.windows().find((p) => isSettings(p.url()))!.evaluate((sites) => Promise.all(sites.map((site) => (window as unknown as { chord: { settings: { neverSite(site: string, on: boolean): Promise<void> } } }).chord.settings.neverSite(site, true))), ['pay.test']);
     await closeSettings(app);
     await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('assistant.toggle'));
     const panel: Locator = shell.getByRole('complementary', { name: 'Assistant' });
@@ -190,10 +190,10 @@ test('a tab that can reach another window of a site it has: never acted in; whil
       while (Date.now() < until && actingTurns(config) <= turns) {
         for (const [group, label] of [[/^Send data to /, /^Allow( once)?$/], [/^Let the assistant click and type on /, 'Allow for this chat']] as const) {
           const b = panel.getByRole('group', { name: group }).last().getByRole('button', { name: label }).last();
-          if ((await b.isVisible().catch(() => false)) && (await b.getAttribute('aria-disabled').catch(() => 'true')) !== 'true') {
+          if ((await b.isVisible().catch(() => false)) && (await b.getAttribute('aria-disabled', GONE).catch(() => 'true')) !== 'true') {
             if (group.source.startsWith('^Send')) card = true;
             await shell.waitForTimeout(700);
-            await b.click().catch(() => undefined);
+            await b.click(GONE).catch(() => undefined);
           }
         }
         await shell.waitForTimeout(250);
@@ -411,9 +411,9 @@ test('a tab that can reach another window of a site it has: never acted in; whil
       const until = Date.now() + 30_000;
       while (Date.now() < until && actingTurns(config) <= turns) {
         const allow = panel.getByRole('button', { name: /^Allow( once| for this chat)?$/ }).last();
-        if ((await allow.isVisible().catch(() => false)) && (await allow.getAttribute('aria-disabled').catch(() => 'true')) !== 'true') {
+        if ((await allow.isVisible().catch(() => false)) && (await allow.getAttribute('aria-disabled', GONE).catch(() => 'true')) !== 'true') {
           await shell.waitForTimeout(700);
-          await allow.click().catch(() => undefined);
+          await allow.click(GONE).catch(() => undefined);
         }
         await shell.waitForTimeout(250);
       }

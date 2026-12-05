@@ -31,7 +31,8 @@ import {
   isInternalUrl,
   favoritesFor,
   splitMembers,
-  sumCounts,
+  rowMark,
+  sumMarks,
   tabForFavorite,
   unreadWords,
   uuidv7,
@@ -44,11 +45,12 @@ import {
   type SidebarNode,
   type SplitNode,
   type State,
-  type TabCount,
+  type RowMark,
   type TabNode,
 } from '@chord/core';
 import { CollisionPriority } from '@dnd-kit/abstract';
-import { Accessibility, AutoScroller, KeyboardSensor, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom';
+import { pointerIntersection } from '@dnd-kit/collision';
+import { Accessibility, AutoScroller, type Draggable, KeyboardSensor, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom';
 import { DragDropProvider, useDraggable, useDragDropMonitor, useDroppable } from '@dnd-kit/react';
 import { isSortable, useSortable } from '@dnd-kit/react/sortable';
 import type { SystemInfo } from '@chord/ipc';
@@ -73,7 +75,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { useRoving } from '../shared/a11y';
 import { Favicon } from '../shared/Favicon';
 import { AssistantIcon } from '../shared/icons';
@@ -91,7 +93,7 @@ import { useKeys } from './keys';
 import { SPLIT_DROP, splitDropFor, type SplitDrop } from './split-drop';
 import { CHORD_DROP, flattenPinned, type Nodes, levelsFor, MAX_VISUAL_DEPTH, projectDrop, type Drop, type FlatRow } from './tree';
 import { useListWindow } from './useListWindow';
-import { grow, inOrder, inSpan, moveId, OVERSCAN, pieces, reconcile, rowChanges, visibleSpan, WINDOW_ABOVE, type Placed, type RowChanges } from './virtual';
+import { grow, inOrder, inSpan, landsAt, moveId, OVERSCAN, pieces, reconcile, rowChanges, visibleSpan, WINDOW_ABOVE, type Placed, type RowChanges } from './virtual';
 
 const PINNED_ZONE = 'pinned-zone';
 const FAVORITES_ZONE = 'favorites-zone';
@@ -149,6 +151,18 @@ function orderOf(order: ListOrder | null, section: Section, chordId: string, bas
   return order?.chordId === chordId && order.section === section ? reconcile(order.ids, base, order.moved) : base;
 }
 
+/** Whether an element, as it's drawn now, has this point in it. */
+function holds(element: Element | undefined, at: { x: number; y: number }): boolean {
+  const box = element?.getBoundingClientRect();
+  return Boolean(box && at.x >= box.left && at.x < box.right && at.y >= box.top && at.y < box.bottom);
+}
+
+/** The sidebar, if it's there to be seen: docked, or peeking over the page. */
+const sidebarShown = (): HTMLElement | undefined => {
+  const sidebar = document.querySelector<HTMLElement>('[data-region="sidebar"]');
+  return sidebar && !sidebar.inert ? sidebar : undefined;
+};
+
 const DragContext = createContext<DragState>({ active: null, projected: null, order: null });
 const useDrag = () => useContext(DragContext);
 
@@ -164,6 +178,7 @@ export function SidebarDnd({
   windowId,
   frame,
   onLift,
+  onDragging,
   current,
   children: content,
 }: {
@@ -172,6 +187,8 @@ export function SidebarDnd({
   windowId: string;
   frame: HTMLElement | null;
   onLift(lifted: boolean): void;
+  /** Something of the sidebar's is dragged; then it's let go, with the pointer in the sidebar or not. */
+  onDragging(on: boolean, inside: boolean): void;
   /** The state as the mirror has it now, drawn or not (`mirror.get`): whether a newer one is waiting to be drawn. */
   current(): State;
   children: ReactNode;
@@ -273,6 +290,43 @@ export function SidebarDnd({
     const at = orderOf(d.order, 'pinned', c, pinnedRows().map((r) => r.id)).indexOf(sourceId);
     return at >= 0 ? at : fallback;
   };
+  /**
+   * A drop within a list: where the row lands, and the order the rows keep until main has the move. Where the drag shows it,
+   * in the drag's own order; else, when that's out of view, under the pointer (`landsAt`). The list is measured here, once,
+   * never as the pointer moves.
+   * `draw` draws that order. For a row under the pointer, there and then: drawn later, dnd-kit would first fly it to the
+   * place left behind. And with no scroll anchoring: it would follow the rows that close up there, a row up, and leave the
+   * dropped one just out of view.
+   */
+  const dropWithin = (source: Draggable, section: Section, ids: readonly string[], shown: number, y: number): { place: number; held: ListOrder | null; draw(): void } => {
+    const { drag: d, chordId: c } = latest.current;
+    const id = String(source.id);
+    const list = source.element?.closest<HTMLElement>('[data-edge-scroll]');
+    const box = list?.getBoundingClientRect();
+    const place = list && box ? landsAt(shown, ids.length, size.row, { top: list.scrollTop, height: box.height }, y - box.top) : shown;
+    const hold = (order: ListOrder) => setDrag((now) => ({ ...now, order }));
+    if (place === shown || !list) {
+      const held = d.order?.chordId === c && d.order.section === section ? d.order : null;
+      return { place, held, draw: () => held && hold(held) };
+    }
+    const held: ListOrder = { chordId: c, section, ids: moveId(ids, id, ids[place]!), moved: id, hiding: d.active?.type === 'folder' ? id : null };
+    const draw = () => {
+      list.style.overflowAnchor = 'none';
+      // Chromium keeps the row it was already following, and would make up for all of this the moment anchoring is back on
+      // (a row's scroll, half a second later; seen on Wayland). A scroll by script makes it forget: there and back, never drawn.
+      const top = list.scrollTop;
+      list.scrollTop = top - 1;
+      list.scrollTop = top;
+      flushSync(() => hold(held));
+      // Until dnd-kit is done with the drop (its placeholder holds the new place while the row flies there), and that's laid out.
+      const settle = () => {
+        if (list.isConnected && list.querySelector(DND_BUSY)) requestAnimationFrame(settle);
+        else requestAnimationFrame(() => requestAnimationFrame(() => list.style.removeProperty('overflow-anchor')));
+      };
+      requestAnimationFrame(settle);
+    };
+    return { place, held, draw };
+  };
   /** Where a row dragged within Pinned lands, from its live index and how far it moved sideways. */
   const projectWithin = (sourceId: string, index: number, dx: number): Drop | null => {
     const rows = pinnedRows();
@@ -303,6 +357,7 @@ export function SidebarDnd({
           setDrag({ active: { id: String(source.id), type, member: type === 'tab' && !isSortable(source) }, projected: null, order: null });
           // A tab can be dropped on the page, so the shell goes over it to show where.
           if (type === 'tab') onLift(true);
+          onDragging(true, true);
         }}
         onDragMove={(event) => {
           const { source, position } = event.operation;
@@ -367,13 +422,18 @@ export function SidebarDnd({
           const lastX = projectedX.current;
           projectedX.current = null;
           if (latest.current.drag.active?.type === 'tab') onLift(false);
+          onDragging(false, holds(sidebarShown(), event.operation.position.current));
           setDrag({ active: null, projected: null, order: null });
           clearSpring();
           if (event.canceled) return;
           const { source, target, position } = event.operation;
           if (!source) return;
           const { state: s, chordId: c, windowId: w } = latest.current;
-          const targetId = target ? String(target.id) : '';
+          // On the page or a chord only if the pointer's last move left it there, as it's drawn now. dnd-kit's own target can be
+          // an older move's: on a slow computer it can still be the one before. Seen in #699's test, where the system's pointer,
+          // at rest over the page, is heard between the test's moves.
+          const seen = !(target?.type === 'frame' || target?.type === 'chord') || holds(target.element, position.current);
+          const targetId = target && seen ? String(target.id) : '';
           const below = () => {
             const box = target?.shape?.boundingRectangle;
             return box ? position.current.y > box.top + box.height / 2 : false;
@@ -392,7 +452,8 @@ export function SidebarDnd({
 
           // Onto the page: beside the tab shown there, in a split (or to another place in the split shown).
           if (targetId === SPLIT_DROP) {
-            const box = target?.shape?.boundingRectangle;
+            // As it's drawn, as its highlight is (SplitDropZone).
+            const box = target?.element?.getBoundingClientRect();
             const drop = box
               ? splitDropFor(s, w, nodeId, { x: position.current.x - box.left, y: position.current.y - box.top }, { width: box.width, height: box.height })
               : null;
@@ -435,11 +496,13 @@ export function SidebarDnd({
           if (isSortable(source) && from === 'pinned' && (to === 'pinned' || to === null)) {
             // Where the drag shows it, at the depth its indent shows: the projection drawn. It's kept current by every
             // move (onDragMove, from where the move goes and the shown place) and every reorder (onDragOver), so a move
-            // that gave the row its place, let go right after, lands there (#503), at the depth drawn (#508 r1).
-            const held = order?.chordId === c && order.section === 'pinned' ? order : null;
-            const drop = projected ?? projectWithin(nodeId, shownAt(nodeId, source.index), (lastX ?? position.current.x) - position.initial.x);
+            // that gave the row its place, let go right after, lands there (#503), at the depth drawn (#508 r1). A place
+            // out of view isn't where it shows: under the pointer then, projected from there (#699).
+            const shown = shownAt(nodeId, source.index);
+            const { place, held, draw } = dropWithin(source, 'pinned', orderOf(order, 'pinned', c, pinnedRows().map((r) => r.id)), shown, position.current.y);
+            const drop = (place === shown ? projected : null) ?? projectWithin(nodeId, place, (lastX ?? position.current.x) - position.initial.x);
             if (!drop) return;
-            if (held) setDrag((d) => ({ ...d, order: held }));
+            draw();
             void api.state
               .dispatch({ t: 'node.move', nodeId, section: 'pinned', index: drop.index, parentId: drop.parentId })
               .finally(() => {
@@ -447,14 +510,16 @@ export function SidebarDnd({
               });
             return;
           }
-          // Within Today: where it made room. The rows stay in that order until main has the move, so nothing jumps back.
+          // Within Today: where it made room, or under the pointer if that's out of view (#699). The rows stay in that order
+          // until main has the move, so nothing jumps back.
           if (isSortable(source) && from === 'today' && (to === 'today' || to === null)) {
-            const at = order?.chordId === c && order.section === 'today' ? order.ids.indexOf(nodeId) : -1;
-            if (order && at >= 0) setDrag((d) => ({ ...d, order }));
+            const ids = orderOf(order, 'today', c, todayIds(s, c));
+            const { place, held, draw } = dropWithin(source, 'today', ids, ids.indexOf(nodeId), position.current.y);
+            draw();
             void api.state
-              .dispatch({ t: 'node.move', nodeId, section: 'today', index: at >= 0 ? at : source.index })
+              .dispatch({ t: 'node.move', nodeId, section: 'today', index: held && place >= 0 ? place : source.index })
               .finally(() => {
-                if (order && at >= 0) letGo(order);
+                if (held) letGo(held);
               });
             return;
           }
@@ -487,16 +552,37 @@ export function SidebarDnd({
  * go fills with the accent at 12%, ringed at 50%.
  */
 function SplitDropZone({ state, windowId, host }: { state: State; windowId: string; host: HTMLElement }) {
-  const { ref, isDropTarget } = useDroppable({ id: SPLIT_DROP, type: 'frame', accept: FRAME_ACCEPTS });
+  // Only with the pointer over the page. By dnd-kit's default the row's own shape touching it is enough when the pointer is on
+  // no target, and a tab grabbed by its left end sticks out over the page.
+  const { ref, isDropTarget } = useDroppable({ id: SPLIT_DROP, type: 'frame', accept: FRAME_ACCEPTS, collisionDetector: pointerIntersection });
   const [drop, setDrop] = useState<SplitDrop | null>(null);
   const latest = useRef(state);
   latest.current = state;
+  // Peeking, the sidebar is over the page's start: the zones share what's beside it, so each has a part to drop on and to be seen,
+  // in the smallest window too, where it covers more than half (#761).
+  const zones = useRef<HTMLDivElement | null>(null);
+  const zonesRef = useCallback(
+    (element: HTMLDivElement | null) => {
+      zones.current = element;
+      ref(element);
+    },
+    [ref],
+  );
+  const [covered, setCovered] = useState(0);
+  useLayoutEffect(() => {
+    const sidebar = sidebarShown();
+    // Not where it's drawn this moment: it may still be sliding in.
+    setCovered(sidebar ? Math.max(0, sidebar.offsetLeft + sidebar.offsetWidth - host.getBoundingClientRect().left) : 0);
+  });
   useDragDropMonitor({
     onDragMove(event) {
       const { source, position } = event.operation;
-      if (!source) return;
-      const box = host.getBoundingClientRect();
-      const point = { x: position.current.x - box.left, y: position.current.y - box.top };
+      const box = zones.current?.getBoundingClientRect();
+      if (!source || !box) return;
+      // Where this move goes, as the drop will have it: position.current is one move behind (as in SidebarDnd's onDragMove).
+      const x = event.to?.x ?? position.current.x + (event.by?.x ?? 0);
+      const y = event.to?.y ?? position.current.y + (event.by?.y ?? 0);
+      const point = { x: x - box.left, y: y - box.top };
       const inside = point.x >= 0 && point.y >= 0 && point.x <= box.width && point.y <= box.height;
       const next = inside ? splitDropFor(latest.current, windowId, String(source.id), point, { width: box.width, height: box.height }) : null;
       setDrop((d) => (JSON.stringify(d?.rect) === JSON.stringify(next?.rect) ? d : next));
@@ -504,7 +590,7 @@ function SplitDropZone({ state, windowId, host }: { state: State; windowId: stri
   });
   const shown = isDropTarget ? drop : null;
   return createPortal(
-    <div ref={ref} className={styles.dropTarget} data-testid="split-drop" data-zone={shown ? JSON.stringify(shown.rect) : undefined}>
+    <div ref={zonesRef} className={styles.dropTarget} style={{ insetInlineStart: covered }} data-testid="split-drop" data-zone={shown ? JSON.stringify(shown.rect) : undefined}>
       {shown && (
         <span
           className={styles.dropZone}
@@ -665,10 +751,10 @@ const indent = (depth: number) => ({ '--depth': Math.min(depth, MAX_VISUAL_DEPTH
  * row's title: a number in a small pill ("99+" past 99), or a dot when it has
  * no number. Screen readers hear it in the row's name ("Telegram, 3 unread").
  */
-function Count({ unread }: { unread: TabCount }) {
+function Count({ unread }: { unread: RowMark }) {
   if (unread === null) return null;
-  return unread === 'dot' ? (
-    <span className={styles.countDot} data-count aria-hidden />
+  return unread === 'dot' || unread === 'asks' ? (
+    <span className={styles.countDot} data-count data-asks={unread === 'asks' || undefined} aria-hidden />
   ) : (
     <span className={styles.count} data-count aria-hidden>
       {countText(unread)}
@@ -677,7 +763,7 @@ function Count({ unread }: { unread: TabCount }) {
 }
 
 /** The count's words, for screen readers: the row's description ("3 unread"), as its other states are. */
-function UnreadWords({ id, unread }: { id: string; unread: TabCount }) {
+function UnreadWords({ id, unread }: { id: string; unread: RowMark }) {
   return unread === null ? null : (
     <span id={`count-${id}`} hidden>
       {unreadWords(unread)}
@@ -686,10 +772,10 @@ function UnreadWords({ id, unread }: { id: string; unread: TabCount }) {
 }
 
 /** A row's description: its state (sound, picture-in-picture, sharing), then its count. */
-const describedBy = (state: string | undefined, id: string, unread: TabCount) => [state, unread === null ? undefined : `count-${id}`].filter(Boolean).join(' ') || undefined;
+const describedBy = (state: string | undefined, id: string, unread: RowMark) => [state, unread === null ? undefined : `count-${id}`].filter(Boolean).join(' ') || undefined;
 
 /** A tile's name with its count's words: "Telegram, 3 unread" (a row's are in its text). */
-const withCount = (name: string, unread: TabCount) => (unread === null ? name : `${name}, ${unreadWords(unread)}`);
+const withCount = (name: string, unread: RowMark) => (unread === null ? name : `${name}, ${unreadWords(unread)}`);
 
 function TabFace({ tab, live, appearance }: { tab: TabNode; live: LiveTab | undefined; appearance: Appearance }) {
   return (
@@ -807,8 +893,8 @@ const TabRow = memo(function TabRow({ tab, live, index, shows, section, depth, p
   const stopLabel = live?.sharing ? 'Stop sharing' : 'Stop sharing this tab';
   // It's making sound (muted, it still is, silently): the slot shows a speaker, unless one of those is there.
   const audible = Boolean(live?.audible) && !sharing && !popped;
-  // The count its page gives itself (unread messages); a sleeping tab has none.
-  const unread = live?.badge ?? null;
+  // The count its page gives itself (unread messages), or that it waits for your answer; a sleeping tab has none.
+  const unread = rowMark(live, isActive);
   const dispatch = api.state.dispatch;
   const close = () => void dispatch({ t: 'tab.close', windowId, nodeId: tab.id });
   // Only a tab whose page is loaded has something to reload.
@@ -934,7 +1020,7 @@ const TabRow = memo(function TabRow({ tab, live, index, shows, section, depth, p
 interface FolderRowProps extends RowBase {
   folder: FolderNode;
   /** Closed, the counts of the tabs inside it, added up. */
-  unread: TabCount;
+  unread: RowMark;
   index: number;
   moving: boolean;
   projected: Drop | null;
@@ -1013,7 +1099,7 @@ const FolderRow = memo(function FolderRow({ folder, unread, index, depth, pos, s
 interface SplitRowProps extends RowBase {
   split: SplitNode;
   /** Its tabs' counts, added up (closed; opened, each tab shows its own). */
-  unread: TabCount;
+  unread: RowMark;
   /** As TabRowProps.shows. */
   shows: boolean;
   /** Its tabs, left to right. */
@@ -1102,7 +1188,7 @@ const SplitMemberRow = memo(function SplitMemberRow({ tab, live, depth, pos, siz
   const { windowId, appearance } = ctx;
   const close = () => void api.state.dispatch({ t: 'tab.close', windowId, nodeId: tab.id });
   const audible = Boolean(live?.audible);
-  const unread = live?.badge ?? null;
+  const unread = rowMark(live, focused);
   return (
     <li
       ref={ref}
@@ -1222,7 +1308,7 @@ function FavoriteTile({
   active: boolean;
   sound: TileSound;
   /** Its tab's count (unread messages), on the tile's top corner. */
-  unread: TabCount;
+  unread: RowMark;
   appearance: Appearance;
   windowId: string;
 }) {
@@ -1247,7 +1333,7 @@ function FavoriteTile({
       >
         <Favicon url={favorite.url} title={favorite.title} favicon={favorite.favicon} appearance={appearance} />
         {unread !== null && (
-          <span className={unread === 'dot' ? styles.favoriteCountDot : styles.favoriteCount} data-count aria-hidden>
+          <span className={unread === 'dot' || unread === 'asks' ? styles.favoriteCountDot : styles.favoriteCount} data-count aria-hidden>
             {countText(unread)}
           </span>
         )}
@@ -1290,7 +1376,7 @@ export function FavoritesRow({ state, windowId, activeId, appearance }: { state:
       {favorites.map((favorite, index) => {
         const tab = chordId ? tabForFavorite(state, chordId, favorite.url) : undefined;
         const sound: TileSound = tab && state.live[tab.id]?.audible ? (tab.muted ? 'muted' : 'playing') : null;
-        const unread = (tab && state.live[tab.id]?.badge) ?? null;
+        const unread = rowMark(tab && state.live[tab.id], Boolean(activeId && tab?.id === activeId));
         return (
           <FavoriteTile
             key={favorite.id}
@@ -1816,7 +1902,8 @@ export function SidebarTabs({
           <SplitRow
             key={e.id}
             split={node}
-            unread={sumCounts(panes.map((p) => state.live[p.id]?.badge))}
+            // On screen, its pages' questions are in front of you.
+            unread={sumMarks(panes.map((p) => rowMark(state.live[p.id], panes.some((q) => q.id === activeId))))}
             panes={panes}
             index={e.index}
             shows={shows}

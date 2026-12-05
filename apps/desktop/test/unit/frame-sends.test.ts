@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('electron', () => ({}));
 const { failHeldFrom, holdSends, sendHoldDeps, takeDroppedAfter, watchSends } = await import('../../src/main/control/sends');
 const { askHeld, FRAME_WENT } = await import('../../src/main/control/act-steps');
-const { FrameSessions, frameSessionsOf } = await import('../../src/main/control/frame-sends');
+const { FrameSessions, frameSessionsOf, onTrip, yourLoadStarts, siteTripped, tabTripped, tripTab, TOP_CHAIN_MS, TOP_GRACE_MS } = await import('../../src/main/control/frame-sends');
 const { HandedOver, OpenCards } = await import('../../src/main/control/handed-over');
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -509,5 +509,169 @@ describe('a step handed over when a frame went (#627 r2, Opus’s S)', () => {
     expect(gone.why).toContain('a frame of the page went away or moved on first, so it wasn’t sent.');
     expect(gone.why).not.toContain('allowed');
     expect(handed(null).why).toContain('the user allowed it');
+  });
+});
+
+describe('the tripwire (GHSA-282j)', () => {
+  type Step = (f: InstanceType<typeof FrameSessions>) => unknown;
+  const own: Step = (f) => f.going('Page.frameStartedNavigating', { frameId: 'A', navigationType: 'differentDocument', loaderId: 'L1' }, 'a');
+  const top: Step = (f) => f.going('Page.frameStartedNavigating', { frameId: 'TOP', navigationType: 'differentDocument', loaderId: 'T1' }, undefined);
+  it.each<[string, Step[], string, 'own' | 'top' | false]>([
+    ['its own navigation', [own], 'a', 'own'],
+    ['not on its way', [], 'a', false],
+    ['the top on its way: the grace’s', [top], 'a', 'top'],
+    ['the top and its own', [top, own], 'a', 'own'],
+    ['taken on while the tab loaded: the grace’s', [(f) => f.loadingAtBegin()], 'a', 'top'],
+    ['a frame under one on its way', [own], 'b', 'own'],
+    ['committed first', [own, (f) => f.committed({ frame: { id: 'A', loaderId: 'L1' } }, 'a')], 'a', false],
+    ['removed', [(f) => f.going('Page.frameDetached', { frameId: 'A', reason: 'remove' }, undefined)], 'a', false],
+    ['the tab stopped first', [own, (f) => f.stopped()], 'a', false],
+    ['the debugger let go', [own, (f) => f.clear(), (f) => f.attached('a', 'A', undefined)], 'a', false],
+  ])('%s', (_what, steps, session, trips) => {
+    const f = new FrameSessions();
+    f.setTop('TOP');
+    f.attached('a', 'A', undefined);
+    f.attached('b', 'B', 'a');
+    for (const step of steps) step(f);
+    expect(f.detached(session)).toBe(trips);
+    // Forgotten: a second detach never trips.
+    expect(f.detached(session)).toBe(false);
+  });
+
+  it('a trip: an own one at once; a top one only if the top hasn’t committed within the grace', () => {
+    vi.useFakeTimers();
+    try {
+      const f = new FrameSessions();
+      f.setTop('TOP');
+      let trips = 0;
+      onTrip(f, false, () => trips++);
+      onTrip(f, 'own', () => trips++);
+      expect(trips).toBe(1);
+      onTrip(f, 'top', () => trips++);
+      vi.advanceTimersByTime(TOP_GRACE_MS - 1);
+      f.committed({ frame: { id: 'TOP' } }, undefined);
+      vi.advanceTimersByTime(10);
+      expect(trips, 'committed in time').toBe(1);
+      onTrip(f, 'top', () => trips++);
+      vi.advanceTimersByTime(TOP_GRACE_MS);
+      expect(trips, 'not committed').toBe(2);
+      // A gate on the grace's value, 100 ms: a commit 101 ms on is late.
+      f.stepBegins();
+      onTrip(f, 'top', () => trips++);
+      vi.advanceTimersByTime(101);
+      f.committed({ frame: { id: 'TOP' } }, undefined);
+      expect(trips, 'a commit 101 ms on').toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('one grace a step, counted by the step', () => {
+    vi.useFakeTimers();
+    try {
+      const f = new FrameSessions();
+      f.setTop('TOP');
+      let trips = 0;
+      const navigate = () => {
+        onTrip(f, 'top', () => trips++);
+        f.committed({ frame: { id: 'TOP' } }, undefined);
+        vi.advanceTimersByTime(TOP_GRACE_MS);
+      };
+      navigate();
+      expect(trips, 'the first passes').toBe(0);
+      navigate();
+      expect(trips, 'the second in the step trips').toBe(1);
+      f.stepBegins();
+      navigate();
+      expect(trips, 'a new step: passes').toBe(1);
+      vi.advanceTimersByTime(TOP_CHAIN_MS + 1);
+      navigate();
+      expect(trips, 'past TOP_CHAIN_MS: passes').toBe(1);
+      // A second navigation inside the first grace.
+      f.stepBegins();
+      onTrip(f, 'top', () => trips++);
+      f.committed({ frame: { id: 'TOP' } }, undefined);
+      vi.advanceTimersByTime(10);
+      onTrip(f, 'top', () => trips++);
+      expect(trips, 'a second within the first grace').toBe(2);
+      vi.advanceTimersByTime(TOP_GRACE_MS);
+      expect(trips, 'its first passed').toBe(2);
+      trips = 1;
+      // Two frames of one navigation: both pass (neither counts against the other).
+      f.stepBegins();
+      onTrip(f, 'top', () => trips++);
+      onTrip(f, 'top', () => trips++);
+      f.committed({ frame: { id: 'TOP' } }, undefined);
+      vi.advanceTimersByTime(TOP_GRACE_MS);
+      expect(trips, 'one navigation’s frames').toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Another start comes in a later task than yours (a microtask flushed in between: `tick`).
+  const tick = () => Promise.resolve();
+  it.each<[string, (c: EventEmitter) => unknown, boolean]>([
+    ['the page’s own start', (c) => (yourLoadStarts(c as never), c.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, initiator: {} })), true],
+    ['a start nobody asked for', (c) => c.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }), true],
+    ['your load', (c) => (yourLoadStarts(c as never), c.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })), false],
+    ['your load that never started, then another start', async (c) => (yourLoadStarts(c as never), vi.advanceTimersByTime(1001), await tick(), c.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })), true],
+    ['your load that moved a frame, then another start', async (c) => (yourLoadStarts(c as never), c.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false }), await tick(), c.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })), true],
+    ['your in-page load, then another start', async (c) => (yourLoadStarts(c as never), c.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true }), await tick(), c.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })), true],
+  ])('a tripped tab, then %s and a commit: still tripped %s', async (_what, start, still) => {
+    vi.useFakeTimers();
+    try {
+      const contents = Object.assign(new EventEmitter(), { getURL: () => 'https://shop.example/cart' }) as unknown as WebContents & EventEmitter;
+      tripTab(contents);
+      tripTab(contents);
+      await start(contents);
+      contents.emit('did-navigate');
+      expect(tabTripped(contents)).toBe(still);
+      if (!still) expect(contents.listenerCount('did-navigate')).toBe(0);
+      contents.emit('destroyed');
+      expect(tabTripped(contents), 'closed').toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a trip that comes after your load was armed, before its start: that start still clears it', () => {
+    vi.useFakeTimers();
+    try {
+      const contents = Object.assign(new EventEmitter(), { getURL: () => 'https://shop.example/cart' }) as unknown as WebContents & EventEmitter;
+      // Armed first: its own listener runs before the trip's on that start, and the mark stays for the trip's to read.
+      yourLoadStarts(contents);
+      tripTab(contents);
+      contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+      contents.emit('did-navigate');
+      expect(tabTripped(contents)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the arm is spent before any later task: a start in the next one never reads it', async () => {
+    const contents = Object.assign(new EventEmitter(), { getURL: () => 'https://shop.example/cart' }) as unknown as WebContents & EventEmitter;
+    tripTab(contents);
+    yourLoadStarts(contents);
+    // The first start spends it; the next comes a task later.
+    contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+    await new Promise((r) => setTimeout(r, 0));
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    contents.emit('did-navigate');
+    expect(tabTripped(contents)).toBe(true);
+    contents.emit('destroyed');
+  });
+
+  it('a tripped tab’s site: refused elsewhere while it’s open', () => {
+    const contents = Object.assign(new EventEmitter(), { getURL: () => 'https://shop.example/cart' }) as unknown as WebContents & EventEmitter;
+    const siteOf = (u: string) => { try { return new URL(u).hostname.split('.').slice(-2).join('.'); } catch { return null; } };
+    expect(siteTripped('https://www.shop.example/', siteOf)).toBe(false);
+    tripTab(contents);
+    expect(siteTripped('https://www.shop.example/', siteOf)).toBe(true);
+    expect(siteTripped('https://other.example/', siteOf)).toBe(false);
+    expect(siteTripped('nonsense', siteOf)).toBe(false);
+    contents.emit('destroyed');
+    expect(siteTripped('https://www.shop.example/', siteOf)).toBe(false);
   });
 });

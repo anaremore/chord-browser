@@ -13,11 +13,11 @@ import type { TabManager } from './tabs';
 
 /**
  * A tab its state keeps awake, whatever its idle time: an agent working on it or holding it (S18), sound, picture in
- * picture, sharing its screen or shared, a count (unread messages) that would go stale, or its developer tools open (as
+ * picture, sharing its screen or shared, a count (unread messages) that would go stale, its page waiting for your answer (#240), or its developer tools open (as
  * in Chrome, sleeping would close them). Anything else that closes pages (a proxy change, #525) reloads these instead.
  */
 export function keptAwake(live: LiveTab | undefined): boolean {
-  return !!(live?.agent || live?.audible || live?.pip || live?.sharing || live?.shared || live?.badge != null || live?.devtools);
+  return !!(live?.agent || live?.audible || live?.pip || live?.sharing || live?.shared || live?.badge != null || live?.asking || live?.devtools);
 }
 
 export interface IdleTiming {

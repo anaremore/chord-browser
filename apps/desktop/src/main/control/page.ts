@@ -12,6 +12,7 @@
 import { BaseWindow, webContents as allContents, webFrameMain, type WebContents } from 'electron';
 import { readDiagnostics, type DiagnosticsRead } from './diagnostics';
 import { readPage, screenshot, type PageRead } from './extract';
+import { pictureWithoutNever } from './pictured';
 import { fillFormPage, readFormPage, undoFillPage, type FillHighlight, type FillOutcome, type FormPage } from './forms';
 import { fetchPdf } from './pdf';
 import { ACT_LOAD_MS, type FillWrite, type SnapshotRead } from '@chord/core';
@@ -20,6 +21,7 @@ import { dropSessionGuard, openDeep, type DeepSession } from './deep';
 import { pickersLost, pickersUnsecured, retryPickers } from '../agents/pickers';
 import { takeDroppedAfter, watchSends, type Allowed, type SendWatch } from './sends';
 import { userLeaseLost, userStoppedFromMember } from './user-watch';
+import { frameSessionsOf, tabTripped } from './frame-sends';
 import { pageCall } from '../page-call';
 import { windowShown } from '../window-shown';
 import { sendAgentInput, type AgentInputEvent } from './input';
@@ -39,7 +41,8 @@ export interface ControlPage {
   /** The page went (its tab closed, slept or crashed). */
   gone(): boolean;
   read(): Promise<PageRead | null>;
-  screenshot(): Promise<{ data: string; mimeType: string; width: number; height: number } | null>;
+  /** What the tab shows; `'never-frame'` if part of it is a *Never read* site's frame (`never`, as it is at each look: #734). */
+  screenshot(never: () => readonly string[]): Promise<{ data: string; mimeType: string; width: number; height: number } | 'never-frame' | null>;
   diagnostics(): Promise<DiagnosticsRead>;
   readForm(token: string): Promise<FormPage | null>;
   /** The page's accessibility outline (S18 M2b), its acted-on elements kept in the page as `owner`'s latest, under `token`. */
@@ -109,6 +112,10 @@ export interface ControlPage {
   unsecured(): boolean;
   /** An agent's tab whose hold isn't on now (agents/pickers.ts): nothing goes there until it is. */
   lost(): boolean;
+  /** GHSA-282j: a frame moved on unfollowed while acting: nothing is acted on until the page is loaded anew. */
+  tripped?(): boolean;
+  /** GHSA-282j: a step begins in the tab (a top navigation's grace counts once a step: frame-sends.ts). */
+  stepBegins?(): void;
   /** Its page crashed (#115 PR 2): why its hold is lost, said as that. */
   crashed?(): boolean;
   /** #635: its step stopped by your input in a window of its group (said in those words). */
@@ -362,7 +369,7 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
     url: () => (contents.isDestroyed() ? '' : contents.getURL()),
     gone: () => contents.isDestroyed(),
     read: () => readPage(contents),
-    screenshot: () => screenshot(contents),
+    screenshot: (never) => pictureWithoutNever(contents, never, () => screenshot(contents)),
     diagnostics: () => readDiagnostics(contents),
     readForm: (token) => readFormPage(contents, token),
     snapshot: (owner, token, pinned, boxes, frameRefs, others) => snapshotPage(contents, owner, token, pinned, boxes, {}, frameRefs, others),
@@ -427,10 +434,13 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
     deep: (owner, token, key) => openDeep(contents, owner, token, key),
     unsecured: () => pickersUnsecured(contents),
     // An agent's tab whose hold is down, or a tab of yours whose lease was lost (S18 M2e-2a): nothing goes there.
-    lost: () => pickersLost(contents) || userLeaseLost(contents),
+    lost: () => pickersLost(contents) || userLeaseLost(contents) || tabTripped(contents),
     crashed: () => !contents.isDestroyed() && contents.isCrashed(),
     stoppedByYou: () => userStoppedFromMember(contents),
-    retryHold: () => retryPickers(contents),
+    // GHSA-282j: a tripped tab comes back only with a new page, never by trying again.
+    tripped: () => tabTripped(contents),
+    stepBegins: () => frameSessionsOf(contents).stepBegins(),
+    retryHold: async () => (await retryPickers(contents)) && !tabTripped(contents),
     watchSends: (allowed) => watchSends(contents, allowed),
     droppedAfter: () => takeDroppedAfter(contents),
     // Within a moment, as every step: a hung page doesn't hold the action (the guard comes down after it anyway).

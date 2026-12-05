@@ -22,7 +22,7 @@ vi.mock('../../src/main/window', async () => {
 });
 vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 const { guardRelatedNavigations, openedBy, relatedGroup, relatedPages } = await import('../../src/main/tabs');
-const { reachReady } = await import('../../src/main/control/reach');
+const { navigationUnderWay, reachReady } = await import('../../src/main/control/reach');
 const { beginUserAction } = await import('../../src/main/control/user-watch');
 
 type Page = { name: string; opener: null; isDestroyed(): boolean; close(): void };
@@ -106,6 +106,21 @@ describe('Navigations under way, as tabs.ts hears them (#610 r2: the wiring, whi
   }
   const deps = { siteOf: (u: string) => new URL(u).origin, ask: async () => 'deny' as const, note: () => undefined, askDownload: async () => false, siteOfPage: (u: string) => new URL(u).hostname };
   const begin = async (p: object) => (await beginUserAction(p as WebContents, 'chat:1', deps)).begun;
+
+  it('each page counts its navigations under way from its first (did-start-navigation), in any frame, until each has come (did-frame-navigate)', () => {
+    const p = Object.assign(webPage('counts', 'https://shop.test', 803), { isLoading: () => true });
+    const under = () => navigationUnderWay(p as unknown as WebContents);
+    const start = (isMainFrame: boolean, isSameDocument = false) => p.emit('did-start-navigation', { url: 'https://shop.test/next', isSameDocument, isMainFrame, frame: p.mainFrame, initiator: p.mainFrame });
+    p.emit('did-stop-loading');
+    start(true, true);
+    expect(under()).toBe(false);
+    start(true);
+    start(false);
+    p.emit('did-frame-navigate');
+    expect(under()).toBe(true);
+    p.emit('did-frame-navigate');
+    expect(under()).toBe(false);
+  });
 
   it('a member’s navigation started (did-start-navigation) or redirected (did-redirect-navigation) into the acted tab’s site refuses the begin, till it stops loading', async () => {
     await reachReady();

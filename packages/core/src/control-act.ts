@@ -264,6 +264,9 @@ export const ACT_REFUSALS = {
   cantGuardAfterText: 'The text went in, but Chord can’t guard the key after it on this page now (it rewrote itself, or listens to keys before Chord can), so Enter wasn’t pressed. Call snapshot and check the field, then ask the user to submit it.',
   // #635 and #652's one rule: the user used a window of this page's group mid-step; the step stopped, the hold kept.
   usedWindow: 'The user used another window of this page, so this step stopped. The step may have gone in. Stop, and tell them what you did and what’s left.',
+  // GHSA-282j: a frame of the page moved on in a way Chord couldn't follow while acting: stopped, the tab refused until
+  // its page is loaded anew (frame-sends.ts' tripTab). The step may have gone in.
+  frameLeft: 'A frame of this page moved on in a way Chord couldn’t follow, so Chord stopped acting here. The step may have gone in. Nothing more can be done on this site, in this tab or a new one, until the user reloads this tab or closes it: ask the user to.',
   noCheck: 'Chord couldn’t check that page right now (is its DevTools window busy?). The step may have gone in: call snapshot before you try it again.',
   // The tab's page crashed (#115 PR 2): an outside agent's own tab is never reloaded by Chord, so its own way first
   // (#336, Fable's S2: a new tab of the address, then this one closed, works at once), or the user's reload.

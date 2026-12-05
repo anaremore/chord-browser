@@ -8,15 +8,17 @@ import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
 import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabCopyUnheard, userTabGroupJoined, userTabMemberGoing, userTabNewDocument, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
-import { reachAddress, reachPending, reachSettled, setReachGroup } from './control/reach';
+import { navigationCame, navigationStarted, reachAddress, reachPending, reachSettled, setReachGroup } from './control/reach';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
 import { WebContentsView, webContents as electronContents, type BrowserWindow, type BrowserWindowConstructorOptions, type HandlerDetails, type Session, type WebContents, type WebFrameMain, type WindowOpenHandlerResponse } from 'electron';
 import { windowIcon } from './app-icon';
+import { handedOver } from './load-gate';
 import { trimNavState } from './nav';
 import { platform } from './platform';
 import { pageCall } from './page-call';
 import { failHeld } from './control/sends';
+import { yourLoadStarts } from './control/frame-sends';
 import { pickFavicon } from './favicon-pick';
 import type * as PasswordSites from '@chord/core/password-sites';
 
@@ -36,7 +38,9 @@ import { defaultHost, remakeGuest } from './sandbox-remake';
 import { iconOn, TabIconIndex } from './site-icons';
 import { holdFilePickers, bypassServiceWorkers, firstLoadPending, holdFailed, setFirstLoadPending } from './agents/pickers';
 import { agentGuardUp } from './control/page';
+import { followFrames } from './control/pictured';
 import { heldFromFrame } from './agents/held';
+import { blankedOut, onlyOwnLoads, unaskedLoad } from './own-loads';
 
 const MAX_FAVICON_BYTES = 64 * 1024;
 /** Sites whose icon each session keeps (TabManager.siteIcons). */
@@ -75,6 +79,8 @@ function noteMade(guest: WebContents, fallback: WebContents | undefined): void {
   const by = (guest.opener ? electronContents.fromFrame(guest.opener) : undefined) ?? fallback;
   if (by) startedBy.set(guest, by);
 }
+/** The page that made this one, `noopener` or not; undefined for one no page did. */
+export const madeBy = (contents: WebContents): WebContents | undefined => startedBy.get(contents);
 /** The page a popup's chain began with (#632 r1, B1): its maker's maker, and so on; itself if nothing made it. */
 export function openerRoot(contents: WebContents): WebContents {
   let root = contents;
@@ -213,8 +219,10 @@ export function guardRelatedNavigations(contents: WebContents): void {
     // A click, a key, or a touch (#605 r3): yours.
     if (input.type === 'mouseDown' || input.type === 'keyDown' || input.type === 'rawKeyDown' || input.type === 'touchStart') yourInput.set(contents, Date.now());
   });
+  contents.on('did-frame-navigate', () => navigationCame(contents));
   contents.on('did-start-navigation', (details) => {
     if (details.isSameDocument) return;
+    navigationStarted(contents);
     // #607: where each frame is going counts among the page's sites till it stops loading (#610 r1, Fable's B4); an
     // about: or blob: address by the origin it will have (#610 r2, Fable's S1). A frame's with no initiator (an empty
     // iframe's first page) by its parent's, whose origin it takes (#610 r3, Fable's A); a main frame's stays unknown.
@@ -267,11 +275,20 @@ export function guardRelatedNavigations(contents: WebContents): void {
 }
 
 /**
+ * A page that's to be closed opens nothing till then: Electron lets one with no handler open real windows, with no cap, and its opener
+ * can call its `open` at once (#779).
+ */
+function opensNothing(guest: WebContents): void {
+  guest.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
+/**
  * A popup Electron made that won't be a tab (#598): handed back, as Electron wants, and closed once it has it. Its first
  * request may have gone out by then, in its opener's session (with its opener's proxy and rules): a request the opener's
  * page could have made itself (#605 r1, N2).
  */
 function closeLater(guest: WebContents): WebContents {
+  opensNothing(guest);
   setImmediate(() => {
     if (!guest.isDestroyed()) guest.close();
   });
@@ -422,12 +439,26 @@ export interface TabManagerDeps {
   agentTab?(nodeId: NodeId): boolean;
   /** Something an agent's tab tried that Chord refused (a popup or a new tab), for the agent's next result. */
   onAgentRefused?(nodeId: NodeId, what: AgentHeld, detail: string): void;
+  /** Whether one that wants a new tab could be asked about now, for this tab's page. */
+  mayProgramLink?(contents: WebContents, url: string): boolean;
+  /** A tab's page, or a frame in it (`by`, null when it's gone), wants a link to another program in a new tab (#712). */
+  onProgramLink?(contents: WebContents, url: string, by: WebFrameMain | null): void;
   /** A navigation asked of a tab waits for its session (Safe Browsing's guard: Neon's NSF1b, round 1 of #323). */
   navigationQueued?(contents: WebContents): void;
 }
 
 /** What an agent's tab held or refused: a page dialog, a file picker, a popup or new tab, a download. */
-export type AgentHeld = 'dialog' | 'file' | 'print' | 'popup' | 'download' | 'signin' | 'frame';
+export type AgentHeld = 'dialog' | 'file' | 'print' | 'popup' | 'download' | 'signin' | 'frame' | 'program' | 'moved';
+
+/** A page made for a link to another program starts at once (within 20 ms, measured): one that doesn't is closed. */
+const PROGRAM_LINK_MS = 2000;
+
+/** What an agent hears of something else sending its tab elsewhere. Never where to: an extension chose that. */
+const MOVED = {
+  stayed: 'something other than the page itself tried to load this tab again or send it elsewhere (an extension of the user’s, or a link in a PDF); Chord kept the page. A load of yours in the tab may have been cut off: check its address',
+  back: 'something other than the page itself put a blank page in this tab (an extension of the user’s, most likely); Chord went back, so the page was loaded again. Take a new snapshot',
+  blank: 'something other than the page itself put a blank page in this tab (an extension of the user’s, most likely), and there was no page to go back to. If one was loading, it didn’t: open it again',
+};
 
 /** What an agent's tab's preload looks for in its arguments (preload/page.ts has the same). */
 const AGENT_TAB_ARG = '--chord-agent-tab';
@@ -462,6 +493,8 @@ export class TabManager {
    * when the tab is sent somewhere (`navigate`, round 1 of #537): only a page coming back where it was keeps it.
    */
   private readonly savedTitles = new WeakMap<WebContents, { url: string; title: string }>();
+  /** Pages that stopped working and show it, until another comes. */
+  private readonly stoppedWorking = new WeakSet<WebContents>();
   /** Tabs showing one of Chord's own pages, on Chord's UI session. */
   private readonly internal = new Set<NodeId>();
   /** Pages that aren't tabs yet, by the id they'll have as one. */
@@ -570,9 +603,25 @@ export class TabManager {
     return drop;
   }
 
-  /** `url` in the page, as queueLoad does. */
-  load(contents: WebContents, url: string): void {
-    this.queueLoad(contents, () => void contents.loadURL(url).catch(() => {}));
+  /** `url` in the page, as queueLoad does. `yours`: a load you asked for (GHSA-282j: frame-sends.ts' yourLoadStarts). */
+  load(contents: WebContents, url: string, yours = false): void {
+    this.queueLoad(contents, () => {
+      if (yours) yourLoadStarts(contents);
+      this.start(contents, url);
+    });
+  }
+
+  /**
+   * An address loaded now, its session ready. Load failures surface through did-fail-load; one that was refused before it
+   * started (load-gate.ts) has no events, so the tab is told what its page is really doing: never loading for good, and a
+   * newer load's spinner stays (#749 r1, Opus's S1).
+   */
+  private start(contents: WebContents, url: string): void {
+    void contents.loadURL(url).catch(() => {
+      if (contents.isDestroyed() || !handedOver(url, contents.session)) return;
+      const nodeId = this.nodeFor(contents);
+      if (nodeId) this.deps.dispatch({ t: 'tab.live', nodeId, live: { loading: this.waiting.has(contents) || contents.isLoading() } });
+    });
   }
 
   /**
@@ -612,7 +661,7 @@ export class TabManager {
    * reload, so its address loads, as a navigation; any other page reloads. A tab's, and a mini window's or a Peek's
    * (Opus's SF1, round 1 of #323: from its window's Reload, or the page's menu).
    */
-  reload(contents: WebContents, options: { ignoreCache?: boolean } = {}): void {
+  reload(contents: WebContents, options: { ignoreCache?: boolean; yours?: boolean } = {}): void {
     // A page already gone (its menu can outlive it: Neon's SF3, round 1 of #292).
     if (contents.isDestroyed()) return;
     const nodeId = this.nodeFor(contents);
@@ -640,13 +689,17 @@ export class TabManager {
         this.whenProxied(contents, () => this.restoreInto(contents, restoring.nav, url), undefined, true);
         return;
       }
-      if (nodeId) return this.navigate(nodeId, url);
+      if (nodeId) return this.navigate(nodeId, url, options.yours);
       // Load failures show in the page itself, as they would in a tab.
-      return this.load(contents, url);
+      return this.load(contents, url, options.yours);
     }
     // Once its session is ready, like any load (Neon's B2): never over the old connection, nor before its rules are on.
     // A load waiting already is overtaken by this one. Hard Reload too (round 1 of #292, SF2).
-    this.queueLoad(contents, () => (options.ignoreCache ? contents.reloadIgnoringCache() : contents.reload()));
+    this.queueLoad(contents, () => {
+      // GHSA-282j: your Reload, as Chord calls it (never a crash's: frame-sends.ts' yourLoadStarts).
+      if (options.yours) yourLoadStarts(contents);
+      return options.ignoreCache ? contents.reloadIgnoringCache() : contents.reload();
+    });
   }
 
   /**
@@ -673,7 +726,7 @@ export class TabManager {
    * Your Back or Forward (#287): a load still waiting for its session is dropped first (stopWaiting), so it never lands
    * over the page you went to.
    */
-  go(contents: WebContents, way: 'back' | 'forward'): void {
+  go(contents: WebContents, way: 'back' | 'forward', yours = false): void {
     if (contents.isDestroyed()) return;
     const can = () => (way === 'back' ? contents.navigationHistory.canGoBack() : contents.navigationHistory.canGoForward());
     // Nowhere to go: nothing, and a load waiting isn't dropped for it (round 2 of #292).
@@ -688,6 +741,7 @@ export class TabManager {
         if (nodeId) this.deps.dispatch({ t: 'tab.live', nodeId, live: { loading: false } });
         return;
       }
+      if (yours) yourLoadStarts(contents);
       if (way === 'back') contents.navigationHistory.goBack();
       else contents.navigationHistory.goForward();
     });
@@ -790,6 +844,8 @@ export class TabManager {
     if (existing) return existing;
     const node = nodeOf(this.deps.state(), nodeId);
     if (node?.kind !== 'tab') return undefined;
+    // A warning is up (Safe Browsing): nothing makes the tab a page till you've answered it.
+    if (this.deps.state().live[nodeId]?.threat) return undefined;
     const guest = this.adopting.get(nodeId);
     if (guest) {
       // A popup made into this tab (openFrom): its view, around the page Chromium made, which loads itself.
@@ -841,6 +897,21 @@ export class TabManager {
     // Only an agent's tab waits: any other loads at once, as before (a load asked for right after, an image search's
     // POST, must come after this one, never be overtaken by it).
     const armed = !internal && this.deps.agentTab?.(nodeId) ? holdFilePickers(view.webContents, (detail) => this.deps.onAgentRefused?.(nodeId, 'file', detail)) : null;
+    // Only Chord, you, the agent and the page itself send it anywhere, while it's an agent's (own-loads.ts). DevTools do too, while
+    // they're open on it.
+    if (armed) {
+      const page = view.webContents;
+      onlyOwnLoads(page, {
+        on: () => Boolean(this.deps.agentTab?.(nodeId)) && !page.isDevToolsOpened(),
+        told: (what) => {
+          this.deps.onAgentRefused?.(nodeId, 'moved', MOVED[what]);
+          // A page that stopped working still has: a refused load only gave it an empty renderer (did-start-loading cleared the mark).
+          if (this.stoppedWorking.has(page)) this.deps.dispatch({ t: 'tab.live', nodeId, live: { crashed: true, loading: false } });
+          // Its first page, if that was on its way, was cut off: nothing waits for it, and Reload loads it.
+          if (!this.waiting.has(page) && !this.priming.has(page)) setFirstLoadPending(page, false);
+        },
+      });
+    }
     view.setBorderRadius(frameRadius[platform]);
     this.views.set(nodeId, view);
     if (internal) this.internal.add(nodeId);
@@ -874,9 +945,7 @@ export class TabManager {
       if (nav) {
         this.restoreInto(contents, nav, url);
       } else {
-        void contents.loadURL(url).catch(() => {
-          // Load failures surface through did-fail-load; nothing to do here.
-        });
+        this.start(contents, url);
       }
     };
     // An agent's tab: a blank page first, for a renderer to bypass service workers in (agents/pickers.ts), then its
@@ -951,7 +1020,9 @@ export class TabManager {
   /** Back where it was: same page, same back/forward list, same scroll position; its address if that fails. */
   private restoreInto(contents: WebContents, nav: NavState, url: string): void {
     const turn = this.loadTurns.get(contents);
-    contents.navigationHistory.restore({ entries: nav.entries, index: nav.index }).catch(() => {
+    // A history with an address no page shows was never Chord's to save (load-gate.ts): as one that can't be restored.
+    const never = nav.entries.some((entry) => handedOver(entry.url, contents.session));
+    (never ? Promise.reject(new Error('Not restored')) : contents.navigationHistory.restore({ entries: nav.entries, index: nav.index })).catch(() => {
       // Its address instead, once the session is ready (Neon's NN2, round 1 of #323); never over a load asked for
       // since, waiting or already loading (round 2).
       if (contents.isDestroyed() || contents.navigationHistory.length() > 0 || this.loadTurns.get(contents) !== turn) return;
@@ -960,7 +1031,7 @@ export class TabManager {
         const nodeId = this.nodeFor(contents);
         return nodeId ? this.tripped(nodeId, contents) : undefined;
       }
-      this.whenProxied(contents, () => void contents.loadURL(url).catch(() => {}));
+      this.whenProxied(contents, () => this.start(contents, url));
     });
   }
 
@@ -1060,7 +1131,7 @@ export class TabManager {
     contents?.close();
   }
 
-  navigate(nodeId: NodeId, url: string): void {
+  navigate(nodeId: NodeId, url: string, yours = false): void {
     const view = this.views.get(nodeId);
     if (!view) return;
     // Chord's pages and web pages live in different sessions: crossing over needs a new view.
@@ -1075,7 +1146,7 @@ export class TabManager {
     if (!contents || isInternalUrl(url)) return;
     // An asleep tab sent elsewhere has its view made just before this (view.ensure, then view.navigate): never kept.
     this.savedTitles.delete(contents);
-    this.load(contents, url);
+    this.load(contents, url, yours);
   }
 
   /** Silence the tab's page, or let it be heard. A tab without a page is silenced when it gets one (ensure). */
@@ -1133,6 +1204,23 @@ export class TabManager {
     // a fresh one.
     this.destroy(nodeId);
     this.restoreHistoryOnLoad(nodeId, nav);
+  }
+
+  /** Close the tab's page for a warning (Safe Browsing), keeping only the pages before it. */
+  warned(nodeId: NodeId, nav: NavState | null): void {
+    this.destroy(nodeId);
+    this.restoreHistoryOnLoad(nodeId, nav);
+  }
+
+  /** A page for `url`, after the pages the tab kept (`warned`), so Back goes to them. */
+  openOver(nodeId: NodeId, url: string): void {
+    const nav = this.pendingHistory.get(nodeId);
+    // One that isn't from the web is loaded by its address, as a restored history has none.
+    this.pendingHistory.delete(nodeId);
+    if (nav && /^https?:/i.test(url)) this.restoreHistoryOnLoad(nodeId, { entries: [...nav.entries.slice(0, nav.index + 1), { url, title: '' }], index: nav.index + 1 });
+    // Another page: never with the last one's title.
+    const page = pageOf(this.ensure(nodeId));
+    if (page) this.savedTitles.delete(page);
   }
 
   destroy(nodeId: NodeId): void {
@@ -1207,6 +1295,9 @@ export class TabManager {
       return;
     }
 
+    // Which sites' frames came in it, from its start: what a picture of it may have in it (#734).
+    followFrames(contents);
+
     // History: one visit per page a tab shows. In-page navigations count when they reach a
     // different place (pushState routing), not when only the fragment changes.
     let visited: string | null = null;
@@ -1220,8 +1311,9 @@ export class TabManager {
     contents.on('did-navigate', (_event, url, code) => {
       // Another document at the top: its copy report is heard again (#560 round 1, B1).
       userTabNewDocument(contents);
-      // An agent's tab's blank first page (createView): never its address.
-      if (this.priming.has(contents)) return;
+      // An agent's tab's blank first page (createView), or one nobody asked for (own-loads.ts): never its address.
+      if (this.priming.has(contents) || blankedOut(contents)) return;
+      this.stoppedWorking.delete(contents);
       // A new page: the last one's count goes with it.
       const had = this.badges.delete(nodeId);
       const shown = this.shownBadge(nodeId, url);
@@ -1260,7 +1352,8 @@ export class TabManager {
       visit(url);
     });
     contents.on('did-start-navigation', (details) => {
-      if (!details.isMainFrame || details.isSameDocument || this.priming.has(contents)) return;
+      // One that's refused (own-loads.ts) replaces nothing: what the tab says of its page stays.
+      if (!details.isMainFrame || details.isSameDocument || this.priming.has(contents) || unaskedLoad(contents)) return;
       // The icon waits for the page to commit (did-navigate): a navigation can still be cancelled, or download.
       live({ error: null });
     });
@@ -1329,6 +1422,7 @@ export class TabManager {
           this.reload(contents);
         }
       } else {
+        this.stoppedWorking.add(contents);
         live({ crashed: true, loading: false });
       }
       if (this.badges.delete(nodeId)) live({ badge: null });
@@ -1400,6 +1494,53 @@ export class TabManager {
     return node?.kind === 'tab' && node.section === 'pinned' && !node.sandbox && this.views.get(nodeId)?.webContents === contents && isCrossSite(contents.getURL(), url);
   }
 
+  /** Pages with a page made for a link of theirs that's still there (programLink). */
+  private readonly linkPages = new WeakSet<WebContents>();
+  /** The pages made for them. */
+  private readonly linkGuests = new WeakSet<WebContents>();
+
+  /** Whether this page was made only to see whose link to another program it is: never shown, and soon closed. */
+  forProgramLink(contents: WebContents): boolean {
+    return this.linkGuests.has(contents);
+  }
+
+  /**
+   * A link to another program that wants a new tab or window (`target=_blank`, `window.open`: many mail links). The handler isn't
+   * told which frame asks, and it can be another site's. So the page Chromium makes for it is let be made, never shown: its first
+   * navigation says who started it (measured on Linux and Windows, with `noopener` and `noreferrer` too), and it's closed then.
+   *
+   * One at a time for a page, within the popup cap (`capped`), and only while the page itself could ask. Until it's closed its
+   * opener can write in it, as in any popup, but it opens nothing, shows no dialog, and isn't heard. A limit: another site's frame
+   * can keep that one place for PROGRAM_LINK_MS, by a navigation it calls off, as often as the cap lets it.
+   */
+  private programLink(opener: WebContents, url: string): WindowOpenHandlerResponse {
+    if (this.linkPages.has(opener) || !this.deps.mayProgramLink?.(opener, url)) return { action: 'deny' };
+    return {
+      action: 'allow',
+      outlivesOpener: true,
+      overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, disableDialogs: true } },
+      createWindow: (options) => {
+        const guest = (options as { webContents: WebContents }).webContents;
+        this.linkPages.add(opener);
+        this.linkGuests.add(guest);
+        // Its opener can reach it: of one group for the assistant, whatever the page does to its `opener` (#605 r2, SF1).
+        if (guest.opener) recordOpener(guest, opener);
+        guest.once('destroyed', () => this.linkPages.delete(opener));
+        opensNothing(guest);
+        guest.setAudioMuted(true);
+        const done = () => void closeLater(guest);
+        const late = setTimeout(done, PROGRAM_LINK_MS);
+        guest.once('did-start-navigation', (details) => {
+          clearTimeout(late);
+          // First: it goes whatever comes of the asking, and only once this event is over.
+          done();
+          if (!opener.isDestroyed()) this.deps.onProgramLink?.(opener, details.url, details.initiator ?? null);
+        });
+        return guest;
+      },
+    };
+  }
+
   /**
    * window.open from a tab, or from a popup it opened. Real popups (window
    * features given: OAuth, payments) stay windows at the size they asked for,
@@ -1428,6 +1569,9 @@ export class TabManager {
       noteUserTab(opener, 'popup', url.slice(0, 4096));
       return { action: 'deny' };
     }
+    // A link to another program (#712), with a size or not: no window and no tab, whatever comes of it.
+    // By the page that asks: a floating page's and a popup's are refused, with a size too (Electron would show an empty window).
+    if (from && handedOver(url, from.session)) return from === opener ? this.programLink(opener, url) : { action: 'deny' };
     if (!intent && disposition === 'new-window' && features) {
       return {
         action: 'allow',
@@ -1640,6 +1784,8 @@ export class TabManager {
   retrySandboxed(nodeId: NodeId): boolean {
     const node = nodeOf(this.deps.state(), nodeId);
     if (node?.kind !== 'tab' || !node.sandbox || this.views.has(nodeId) || this.remaking.has(nodeId) || isInternalUrl(node.url)) return false;
+    // Nor over a warning (ensure).
+    if (this.deps.state().live[nodeId]?.threat) return false;
     this.remake(nodeId, node);
     return true;
   }

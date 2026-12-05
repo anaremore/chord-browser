@@ -28,12 +28,15 @@ export interface AgentSwitch {
 export function watchAgents(deps: AgentSwitchDeps): AgentSwitch {
   let service: AgentService | null = null;
   let queue = Promise.resolve();
+  let quitting = false;
   const apply = (on: boolean) => {
     queue = queue
       .then(async () => {
         if (on) {
+          if (quitting) return;
           service ??= await deps.make();
-          await service.start();
+          // Quitting began while it was made: it never starts.
+          if (!quitting) await service.start();
         } else await service?.stop();
       })
       .catch((error: unknown) => console.warn('[chord] agents:', error instanceof Error ? error.message : error));
@@ -52,7 +55,11 @@ export function watchAgents(deps: AgentSwitchDeps): AgentSwitch {
     },
     settled: () => queue,
     quit: async () => {
+      quitting = true;
+      // Agents can act no more from this moment, whatever is still under way (#684); then what that leaves is ended too.
+      const stopped = service?.stop(true);
       await queue;
+      await stopped;
       await service?.stop(true);
     },
   };

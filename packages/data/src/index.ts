@@ -26,7 +26,7 @@ import type {
   WindowModel,
 } from '@chord/core';
 import type { DataRecord, ExportCounts, FolderInspection, SyncApply, SyncStatus } from '@chord/core';
-import { bucketOf, localChordFields, localFavoriteFields, localNodeFields, localRouteFields, same, nodeIdsOfPatch, nodeList, nodeOf } from '@chord/core';
+import { bucketOf, localChordFields, localFavoriteFields, localNodeFields, localRouteFields, neverChange, neverKeys, same, nodeIdsOfPatch, nodeList, nodeOf } from '@chord/core';
 import type { AssistantOp, AssistantResult } from './assistant';
 import type { PasswordOp, PasswordResult } from './passwords';
 import type { SyncTimings } from './sync';
@@ -48,6 +48,8 @@ export const originOf = (command: { t: string } | undefined): Origin => (command
  * The latest value of one saved entity, or null to delete it, and who it's
  * from (`origin`, `user` when not said). `removed`: for the themes' list,
  * the themes you took out of it (it's written whole): only those are deleted.
+ * For the assistant's settings, the sites you took off its *Never read* list,
+ * and `added` the ones you put on it (#736).
  * `took`: for a write of yours that leaves the entity out of sync (gone, or a
  * tab out of Pinned), whether your change is what took it out: false when it
  * was already out before it (sync moved it to Today, say), so it's no deletion
@@ -81,7 +83,7 @@ export type WriteOp = (
   | { k: 'effect'; id: string; value: SavedEffects | null }
   /** An open tab's back/forward history, by node id: what brings it back where it was after a restart or a crash. */
   | { k: 'nav'; id: string; value: NavState | null }
-) & { origin?: Origin; removed?: string[]; took?: boolean; at?: number; synced?: false; back?: true; before?: WriteStep[] };
+) & { origin?: Origin; removed?: string[]; added?: string[]; took?: boolean; at?: number; synced?: false; back?: true; before?: WriteStep[] };
 
 export const opOrigin = (op: WriteOp): Origin => op.origin ?? 'user';
 
@@ -98,6 +100,7 @@ interface WriteStep {
   back?: true;
   took?: boolean;
   removed?: string[];
+  added?: string[];
 }
 
 /**
@@ -128,7 +131,7 @@ const STEPPED: ReadonlySet<string> = new Set(['chord', 'node', 'favorite', 'link
 export function coalesceOps(earlier: WriteOp | undefined, later: WriteOp): WriteOp {
   if (!earlier) return later;
   if (STEPPED.has(later.k) && opOrigin(earlier) === 'user' && opOrigin(later) === 'user' && later.synced !== false && earlier.at !== undefined && later.at !== undefined && later.at - earlier.at > STEP_MS) {
-    const step: WriteStep = { value: earlier.value, at: earlier.at, ...(earlier.back ? { back: true as const } : {}), ...(earlier.took !== undefined ? { took: earlier.took } : {}), ...(earlier.removed ? { removed: earlier.removed } : {}) };
+    const step: WriteStep = { value: earlier.value, at: earlier.at, ...(earlier.back ? { back: true as const } : {}), ...(earlier.took !== undefined ? { took: earlier.took } : {}), ...(earlier.removed ? { removed: earlier.removed } : {}), ...(earlier.added ? { added: earlier.added } : {}) };
     let before = [...(earlier.before ?? []), step, ...(later.before ?? [])];
     if (before.length > MAX_STEPS) before = [before[0]!, ...before.slice(-(MAX_STEPS - 1))];
     return { ...later, before } as WriteOp;
@@ -144,6 +147,14 @@ export function coalesceOps(earlier: WriteOp | undefined, later: WriteOp): Write
     const removed = [...new Set([...earlier.removed, ...(op.removed ?? [])])].filter((id) => !back.has(id));
     const { removed: _removed, ...rest } = op;
     op = (removed.length > 0 ? { ...rest, removed } : rest) as WriteOp;
+  }
+  if (op.k === 'setting' && op.id === 'assistant' && (earlier.removed || earlier.added)) {
+    // Off, and on again, or the other way round, with none written between: as the list is now.
+    const on = neverKeys((op.value as Settings['assistant'] | null)?.neverSites);
+    const { removed: _removed, added: _added, ...rest } = op;
+    const removed = [...new Set([...(earlier.removed ?? []), ...(op.removed ?? [])])].filter((key) => !on.has(key));
+    const added = [...new Set([...(earlier.added ?? []), ...(op.added ?? [])])].filter((key) => on.has(key));
+    op = { ...rest, ...(removed.length > 0 ? { removed } : {}), ...(added.length > 0 ? { added } : {}) } as WriteOp;
   }
   if (later.synced === false) {
     const { synced: _synced, at: _at, ...rest } = op;
@@ -482,7 +493,9 @@ export function opsFromPatches(patches: readonly PathPatch[], state: State, befo
       for (const key of keys) {
         // The themes' list is written whole: what was taken out of it is said, so only that is deleted (S15 §13).
         const removed = key === 'themes' && before ? before.settings.themes.filter((t) => !state.settings.themes.some((n) => n.id === t.id)).map((t) => t.id) : [];
-        add({ k: 'setting', id: key, value: state.settings[key] ?? null, ...(removed.length > 0 ? { removed } : {}) });
+        // So is the *Never read* list, which is a record for each site in sync (#736).
+        const never = key === 'assistant' && before ? neverChange(before.settings.assistant.neverSites, state.settings.assistant.neverSites) : { added: [], removed: [] };
+        add({ k: 'setting', id: key, value: state.settings[key] ?? null, ...(removed.length + never.removed.length > 0 ? { removed: [...removed, ...never.removed] } : {}), ...(never.added.length > 0 ? { added: never.added } : {}) });
       }
       continue;
     }

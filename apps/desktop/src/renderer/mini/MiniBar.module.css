@@ -31,7 +31,9 @@
   flex: 1;
   gap: var(--space-1);
   align-items: center;
-  min-inline-size: 0;
+
+  /* Which site you're on is the last thing to give way (#737). */
+  min-inline-size: var(--size-mini-site);
   padding-inline: var(--space-1);
   color: var(--color-fg-muted);
   font: var(--text-label);
@@ -74,13 +76,17 @@
 
 .split {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  min-inline-size: 0;
   align-items: center;
   border-radius: var(--radius-sm);
   background: var(--color-item-hover);
 }
 
 .promote {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  white-space: nowrap;
   padding-inline: var(--space-2) var(--space-1);
   border-start-end-radius: 0;
   border-end-end-radius: 0;
@@ -96,7 +102,14 @@
   display: inline-flex;
   gap: var(--space-1);
   align-items: center;
+  min-inline-size: 0;
   font-weight: 600;
+}
+
+/* A long chord name gives way before the site's. */
+.chordName {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .chevron {

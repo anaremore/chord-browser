@@ -32,7 +32,7 @@ function setup(impl: Record<string, unknown>) {
     tabToWindow: new Map(),
     tabDetailsCache: new Map(),
   })
-  const ctx = { router: { apiHandler: () => (name: string, fn: (...args: unknown[]) => unknown) => void (handlers[name] = fn), broadcastEvent: vi.fn() }, store }
+  const ctx = { router: { apiHandler: () => (name: string, fn: (...args: unknown[]) => unknown) => void (handlers[name] = fn), apiEvents: () => () => undefined, broadcastEvent: vi.fn(), sendToEach: vi.fn() }, store, permissions: { tabFor: (_id: string, tab: object) => tab } }
   new TabsAPI(ctx as never)
   const event = { extension: { id: 'ext', url: 'chrome-extension://ext/' } }
   return { tab, handlers, event }

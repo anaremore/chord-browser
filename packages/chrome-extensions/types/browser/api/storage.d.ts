@@ -12,6 +12,8 @@ import { ExtensionContext } from '../context';
 export declare class StorageAPI {
     private ctx;
     private sessionAreas;
+    /** Chord: extensions that have opened storage.session to their content scripts, until they unload. Closed until then. */
+    private openToContent;
     constructor(ctx: ExtensionContext);
     private getSessionArea;
 }

@@ -4,7 +4,7 @@
  * an agent's tool call that a load is on its way (agents/pickers.ts' firstLoadPending, which pageLoaded waits on).
  */
 import { EventEmitter } from 'node:events';
-import { nodesFrom, type Command, type NodeId, type SidebarNode, type State } from '@chord/core';
+import { nodeOf, nodesFrom, type Command, type NodeId, type SidebarNode, type State } from '@chord/core';
 import type { Session, WebContents, WebContentsView } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeView, type FakeContents } from './fake-view';
@@ -26,6 +26,7 @@ vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi
 const { TabManager } = await import('../../src/main/tabs');
 const { pageGate } = await import('../../src/main/page-gate');
 const { SafeBrowsingGuard } = await import('../../src/main/safe-browsing/guard');
+const { gateLoads } = await import('../../src/main/load-gate');
 const { firstLoadPending } = await import('../../src/main/agents/pickers');
 const NODE = 'n1' as NodeId;
 const FIRST = 'https://first.test/';
@@ -471,21 +472,6 @@ describe('a page’s load waiting for its session (#189)', () => {
     expect(t.loaded()).toEqual([]);
   });
 
-  it('a load waiting, then Back to safety (it drops the load and leaves), then the session ready (Opus’s N2): no stale load', async () => {
-    const rules = held();
-    const t = setup([rules]);
-    t.page.loadURL.mockClear();
-    const goBack = vi.fn();
-    Object.assign(t.page.navigationHistory, { canGoBack: () => true, goBack });
-    // Safe Browsing's own guard, its stopWaiting the tab manager's (as browser.ts wires it).
-    const guard = new SafeBrowsingGuard({ state: () => ({ live: {} }), dispatch: vi.fn(), enabled: () => true, check: vi.fn(), isTab: () => true, contentsOf: () => undefined, handOver: vi.fn(), closeTab: vi.fn(), stopWaiting: (c: WebContents) => void t.manager.stopWaiting(c) } as never);
-    (guard as unknown as { leave(c: unknown, w: object): void }).leave(t.page, { own: false });
-    rules.resolve();
-    await tick();
-    expect(goBack).toHaveBeenCalledOnce();
-    expect(t.loaded()).toEqual([]);
-  });
-
   it('a restored history that fails while the session changes (Neon’s NN2 on #323): its address loads once the session is ready', async () => {
     const waits: Array<ReturnType<typeof held>> = [];
     const t = setup(waits);
@@ -505,6 +491,90 @@ describe('a page’s load waiting for its session (#189)', () => {
     expect(page.loadURL).not.toHaveBeenCalled();
     proxy.resolve();
     await tick();
+    expect(page.loadURL.mock.calls.map(([url]) => url)).toEqual([FIRST]);
+  });
+
+  // #749 r1 (Opus's S1): a load refused before it started (load-gate.ts) has no events to take the tab's loading off.
+  describe('an address for another program, refused', () => {
+    const OTHER = 'zoommtg:x';
+    const loadings = (commands: Command[]) => commands.flatMap((c) => (c.t === 'tab.live' && 'loading' in c.live ? [c.live.loading] : [])); // prettier-ignore
+    const gate = (page: FakeContents) => {
+      (page as unknown as { session: unknown }).session = { protocol: { isProtocolHandled: () => false } };
+      const native = page.loadURL;
+      gateLoads(page as never);
+      return native;
+    };
+    /** The tab again, with that address as its own, its session not ready yet. */
+    const again = (nav?: { url: string; title: string }[]) => {
+      const t = setup([]);
+      t.manager.destroy(NODE);
+      if (nav) t.manager.restoreHistoryOnLoad(NODE, { entries: nav, index: 0 } as never);
+      const state = (t.manager as unknown as { deps: { state(): State } }).deps.state();
+      state.nodes = nodesFrom([{ kind: 'tab', id: NODE, url: OTHER, title: '', section: 'today', chordId: 'c1' } as SidebarNode]);
+      const rules = held();
+      t.proxyReady.mockImplementation(() => (rules.over ? null : rules.promise));
+      return { ...t, rules, page: (t.manager.ensure(NODE) as unknown as FakeView).page as FakeContents };
+    };
+
+    it('sent there while its session waits: the tab isn’t loading for good', async () => {
+      const waits: Array<ReturnType<typeof held>> = [];
+      const t = setup(waits);
+      const native = gate(t.page);
+      const rules = held();
+      waits.push(rules);
+      t.manager.navigate(NODE, OTHER);
+      expect(loadings(t.commands).at(-1)).toBe(true);
+      rules.resolve();
+      await tick();
+      expect(native.mock.calls.map(([url]) => url)).toEqual([FIRST]);
+      expect(loadings(t.commands).at(-1)).toBe(false);
+    });
+
+    it.each([
+      ['its own address, from the first', undefined],
+      ['its own address, after a history that’s never restored', [{ url: OTHER, title: '' }]],
+    ])('%s: the same', async (_, nav) => {
+      const t = again(nav);
+      const native = gate(t.page);
+      t.rules.resolve();
+      await tick();
+      await tick();
+      expect(native).not.toHaveBeenCalled();
+      expect(loadings(t.commands).at(-1)).toBe(false);
+    });
+
+    it('with a newer load on its way: that one’s loading stays', async () => {
+      const t = setup([]);
+      gate(t.page);
+      t.page.isLoading = () => true;
+      t.manager.navigate(NODE, OTHER);
+      await tick();
+      expect(loadings(t.commands).at(-1)).toBe(true);
+    });
+
+    it('with a newer load waiting for the session: the same', async () => {
+      const waits: Array<ReturnType<typeof held>> = [];
+      const t = setup(waits);
+      gate(t.page);
+      t.manager.navigate(NODE, OTHER);
+      waits.push(held());
+      t.manager.navigate(NODE, SECOND);
+      await tick();
+      expect(loadings(t.commands).at(-1)).toBe(true);
+    });
+  });
+
+  it('a saved history with an address for another program in it (#712): never restored, the tab’s own address loads', async () => {
+    const t = setup([]);
+    t.manager.destroy(NODE);
+    t.manager.restoreHistoryOnLoad(NODE, { entries: [{ url: FIRST, title: '' }, { url: 'zoommtg:x', title: '' }], index: 1 } as never);
+    const rules = held();
+    t.proxyReady.mockImplementation(() => (rules.over ? null : rules.promise));
+    const page = (t.manager.ensure(NODE) as unknown as FakeView).page as FakeContents;
+    (page as unknown as { session: unknown }).session = { protocol: { isProtocolHandled: () => false } };
+    rules.resolve();
+    await tick();
+    expect(page.navigationHistory.restore).not.toHaveBeenCalled();
     expect(page.loadURL.mock.calls.map(([url]) => url)).toEqual([FIRST]);
   });
 
@@ -548,7 +618,7 @@ describe('a page’s load waiting for its session (#189)', () => {
     const stop = vi.fn();
     Object.assign(t.page, { stop, session: { isPersistent: () => true } });
     let answer!: (v: unknown) => void;
-    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: (c: Command) => void t.commands.push(c), enabled: () => true, check: () => new Promise((r) => (answer = r)), isTab: () => true, contentsOf: () => t.page, handOver: vi.fn(), closeTab: vi.fn(), stopWaiting: (c: WebContents) => void t.manager.stopWaiting(c), navigate: (n: NodeId, u: string) => t.manager.navigate(n, u) } as never);
+    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: (c: Command) => void t.commands.push(c), enabled: () => true, check: () => new Promise((r) => (answer = r)), isTab: () => true, warn: vi.fn(), madeBy: () => undefined, handOver: vi.fn(), closeTab: vi.fn() } as never);
     (t.manager as unknown as { deps: { navigationQueued: unknown } }).deps.navigationQueued = (c: WebContents) => guard.navigationQueued(c);
     guard.attach(t.page as never, NODE);
     // The page heads to an address whose check is still out.
@@ -571,12 +641,51 @@ describe('a page’s load waiting for its session (#189)', () => {
     expect(t.loaded()).toEqual([SECOND]);
   });
 
+  it('a tab with a warning (Safe Browsing) is made no page, till it’s gone; then the pages before it come back', async () => {
+    const t = setup([]);
+    const nav = { entries: [{ url: FIRST, title: '' }], index: 0 };
+    const live = t.manager['deps'].state().live as Record<string, unknown>;
+    live[NODE] = { threat: { url: SECOND } };
+    t.manager.warned(NODE, nav as never);
+    expect([t.manager.get(NODE), t.manager.ensure(NODE), t.manager.history(NODE)]).toEqual([undefined, undefined, nav]);
+    t.manager.sleep(NODE);
+    expect(t.manager.history(NODE)).toEqual(nav);
+    live[NODE] = { threat: null };
+    expect(t.manager.ensure(NODE)).toBeDefined();
+  });
+
+  it('an address opened over a warning never has the title of the page before it', async () => {
+    const t = setup([]);
+    const node = nodeOf(t.manager['deps'].state(), NODE) as { title: string; url: string };
+    node.title = 'Your bank';
+    t.manager.warned(NODE, { entries: [{ url: FIRST, title: 'Your bank' }], index: 0 } as never);
+    node.url = SECOND;
+    t.manager.openOver(NODE, SECOND);
+    const page = (t.manager.get(NODE) as unknown as FakeView).page as FakeContents;
+    Object.assign(page, { getTitle: () => '', getURL: () => SECOND });
+    t.commands.length = 0;
+    page.emit('did-navigate', {}, SECOND, 200);
+    expect(JSON.stringify(t.commands)).not.toContain('Your bank');
+  });
+
+  it('an address opened over a warning comes after the pages before it; a file, or with none, by itself', () => {
+    const nav = { entries: [FIRST, 'https://later.test/'].map((url) => ({ url, title: '' })), index: 0 };
+    for (const [url, kept, after] of [[SECOND, nav, [FIRST, SECOND]], ['file:///a.html', nav, null], [SECOND, null, null]] as const) {
+      const t = setup([]);
+      t.manager.warned(NODE, kept as never);
+      let given: unknown = 'none';
+      vi.spyOn(t.manager, 'ensure').mockImplementation((id) => void (given = t.manager.history(id)));
+      t.manager.openOver(NODE, url);
+      expect(given).toEqual(after ? { entries: after.map((u) => ({ url: u, title: '' })), index: 1 } : null);
+    }
+  });
+
   it('your navigation waiting when the page before has arrived (nothing in flight): nothing stopped', async () => {
     const waits: Array<ReturnType<typeof held>> = [];
     const t = setup(waits);
     const stop = vi.fn();
     Object.assign(t.page, { stop, session: { isPersistent: () => true } });
-    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: vi.fn(), enabled: () => true, check: async () => ({ verdict: 'safe' }), isTab: () => true, contentsOf: () => t.page, handOver: vi.fn(), closeTab: vi.fn(), navigate: vi.fn() } as never);
+    const guard = new SafeBrowsingGuard({ state: () => t.manager['deps'].state(), dispatch: vi.fn(), enabled: () => true, check: async () => ({ verdict: 'safe' }), isTab: () => true, warn: vi.fn(), madeBy: () => undefined, handOver: vi.fn(), closeTab: vi.fn() } as never);
     (t.manager as unknown as { deps: { navigationQueued: unknown } }).deps.navigationQueued = (c: WebContents) => guard.navigationQueued(c);
     guard.attach(t.page as never, NODE);
     t.page.emit('did-start-navigation', { url: FIRST, isMainFrame: true, isSameDocument: false });

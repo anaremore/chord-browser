@@ -572,8 +572,8 @@ test('a profile whose id has upper case keeps its sign-ins across the launch tha
     db.exec('PRAGMA foreign_keys = OFF');
     db.prepare('UPDATE profile SET id = ?, partition = ? WHERE id = ?').run(upper, `persist:p-${upper}`, id);
     db.prepare('UPDATE chord SET profile_id = ? WHERE profile_id = ?').run(upper, id);
-    // And what later migrations added (26, #601), so the ones after 24 run again as they would on that build's file.
-    db.exec('DROP TABLE partition_move; ALTER TABLE tab DROP COLUMN sandbox; ALTER TABLE archive_item DROP COLUMN sandbox; PRAGMA user_version = 24');
+    // And what later migrations added (26, #601; 27, #686), so the ones after 24 run again as they would on that build's file.
+    db.exec('DROP TABLE partition_move; ALTER TABLE tab DROP COLUMN sandbox; ALTER TABLE archive_item DROP COLUMN sandbox; ALTER TABLE extension DROP COLUMN rulesets; PRAGMA user_version = 24');
   } finally {
     db.close();
   }
@@ -593,7 +593,7 @@ test('a profile whose id has upper case keeps its sign-ins across the launch tha
   // Migration 25 ran (the row holds its new partition) and the profile came off the move list once moved.
   const after = new DatabaseSync(join(profile, 'chord.db'), { readOnly: true });
   try {
-    expect(after.prepare('PRAGMA user_version').get()).toEqual({ user_version: 26 });
+    expect(after.prepare('PRAGMA user_version').get()).toEqual({ user_version: 28 });
     expect(after.prepare('SELECT partition FROM profile WHERE id = ?').get(upper)).toEqual({ partition: `persist:p-${upper.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}` });
     expect(after.prepare('SELECT id FROM partition_move').all()).toEqual([]);
   } finally {
@@ -650,8 +650,8 @@ test('a twin whose sign-ins canâ€™t be moved runs in memory, never on its twinâ€
     db.exec('PRAGMA foreign_keys = OFF');
     db.prepare("INSERT INTO profile (id, name, partition, is_default, created_at) VALUES (?, 'Twin', ?, 0, 1)").run(twin, `persist:p-${twin}`);
     db.prepare("INSERT INTO chord (id, profile_id, name, icon, theme, rank, created_at, updated_at) SELECT 'twin-chord', ?, 'Twin', icon, theme, rank || 'z', created_at, updated_at FROM chord WHERE profile_id = ?").run(twin, id);
-    // And what later migrations added (26, #601), so the ones after 24 run again as they would on that build's file.
-    db.exec('DROP TABLE partition_move; ALTER TABLE tab DROP COLUMN sandbox; ALTER TABLE archive_item DROP COLUMN sandbox; PRAGMA user_version = 24');
+    // And what later migrations added (26, #601; 27, #686), so the ones after 24 run again as they would on that build's file.
+    db.exec('DROP TABLE partition_move; ALTER TABLE tab DROP COLUMN sandbox; ALTER TABLE archive_item DROP COLUMN sandbox; ALTER TABLE extension DROP COLUMN rulesets; PRAGMA user_version = 24');
   } finally {
     db.close();
   }

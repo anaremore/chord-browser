@@ -45,6 +45,7 @@ const { AssistantService } = await import('../../src/main/assistant/service');
 const { USER_TAB_REFUSALS } = await import('../../src/main/assistant/scope');
 const { actCard } = await import('../../src/main/assistant/service');
 const { Store } = await import('../../src/main/store');
+const { quitInOrder, QUIT_LIMIT_MS } = await import('../../src/main/quit');
 
 const theme = { stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' as const };
 const dirs: string[] = [];
@@ -70,6 +71,7 @@ interface Inner {
   tailCard(s: unknown, nodeId: string, contents: unknown): (sites: string[], why: string | null, signal: AbortSignal, going?: string, by?: 'worker' | 'window') => Promise<string>;
   tools(): readonly { name: string; inputSchema: { properties: Record<string, unknown> } }[];
   scopeOf(s: unknown): { outlineOnGo?: boolean };
+  reachRefusal(reach: { member: unknown; url: string; inFrame: boolean; site: string | null; bySite: boolean }): string;
 }
 
 /** `more`: other chords (a private one: `private: true`). */
@@ -106,7 +108,7 @@ function setup(acting = true, more: Record<string, { private?: boolean }> = {}) 
   /** A turn under way for the message just sent (no provider: the state is as send left it). */
   const turn = async () => {
     const s = await inner.stateFor('c1');
-    s.streaming = { id: 'reply' };
+    s.streaming = { id: 'reply', body: { role: 'assistant', text: '', citations: [], status: 'streaming' } };
     s.actTab = acting ? { nodeId: mine, windowId: 'w1' } : null;
     s.actEnded = null;
     return s;
@@ -115,6 +117,15 @@ function setup(acting = true, more: Record<string, { private?: boolean }> = {}) 
 }
 
 describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () => {
+  it('a page it can reach that was only made for a link to another app: no window is named, and it’s said to try again (#779)', () => {
+    const t = setup();
+    const member = { isDestroyed: () => false, getURL: () => '', getTitle: () => '' };
+    const reach = { member, url: 'about:blank', inFrame: false, site: 'game.example', bySite: true };
+    Object.assign(t.browser.tabs, { forProgramLink: (contents: unknown) => contents === member });
+    expect(t.inner.reachRefusal(reach)).toBe('This page is opening a link to another app, which Chord can’t watch while the assistant acts here. Try this step again in a moment.');
+    expect(t.inner.reachRefusal({ ...reach, member: { ...member } })).toContain('close that window');
+  });
+
   it('navigate’s snapshot: true, in a development build: its tool takes it and its scope honours it (round 1 of #232, SF3)', async () => {
     const t = setup();
     const navigate = t.inner.tools().find((x) => x.name === 'navigate')!;
@@ -233,7 +244,8 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     const resumed = await t.inner.load('th1', 'c1');
     expect(resumed.elsewhere).toBe(true);
     expect((await t.inner.load('th2', 'c1')).elsewhere).toBe(false);
-    // An import drops what's loaded (Claude's review of #151): loaded again, it's the same.
+    // An import drops a chat that came from a file (Claude's review of #151): loaded again, it's the same.
+    (thread as { importedAt?: number }).importedAt = 5;
     await t.inner.importChanged();
     const again = await t.inner.load('th1', 'c1');
     expect(again).not.toBe(resumed);
@@ -276,6 +288,29 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
       expect(s.sendGrants.get(t.mine)?.size ?? 0, end).toBe(0);
       expect(s.sendGrants.get(t.other)?.size ?? 0, end).toBe(end === 'used' ? 1 : 0);
     }
+  });
+
+  it('a chat from a file that an import reads again: a card left after its reply is a no, its lease ends, and so does Allow for this chat (#772)', async () => {
+    const t = setup();
+    const thread = { id: 'th1', chordId: 'c1', title: 'From a file', provider: 'claude', createdAt: 0, updatedAt: 0, lastUsedAt: 0, importedAt: 5 };
+    const kept: { body: { role: string; decision?: string } }[] = [];
+    (t.service as unknown as { persistence: unknown }).persistence = {
+      assistant: async (q: { op: string; message?: (typeof kept)[number] }) => {
+        if (q.op === 'saveMessage') kept.push(structuredClone(q.message!));
+        return q.op === 'thread' ? { thread, messages: [] } : { threads: [] };
+      },
+    };
+    const s = (await t.inner.load('th1', 'c1')) as unknown as Awaited<ReturnType<typeof t.turn>> & { control: { id: string; ask(card: unknown, signal: AbortSignal): Promise<string> }; pending: Map<string, unknown> };
+    s.leased.add(t.mine);
+    leases.owners.set(t.page(t.mine), s.control.id);
+    s.sendGrants.set(t.mine, new Set(['https://game.example']));
+    const answer = s.control.ask({ kind: 'send', subject: 'x', tool: 'click', description: 'x', target: [], tab: t.mine }, new AbortController().signal);
+    await vi.waitFor(() => expect(s.pending.size).toBe(1));
+    await t.inner.importChanged();
+    expect(await answer).toBe('deny');
+    await vi.waitFor(() => expect(kept.at(-1)!.body).toMatchObject({ role: 'approval', decision: 'denied' }));
+    expect(leases.ended).toEqual([t.page(t.mine)]);
+    expect(s.sendGrants.get(t.mine)!.size).toBe(0);
   });
 
   it('a queued message acts where it was sent: its tab dequeued with it, and one sent with no tab on screen stays with none (Claude’s S7 on #147)', async () => {
@@ -437,7 +472,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
   it('a message queued while acting is off has no tab; acted is cleared for each message (Neon’s S4 and Claude’s nit, round 2)', async () => {
     const t = setup(false);
     const s = (await t.inner.stateFor('c1')) as unknown as { streaming: unknown; queuedTab: unknown[] };
-    s.streaming = { id: 'reply' };
+    s.streaming = { id: 'reply', body: { role: 'assistant', text: '', citations: [], status: 'streaming' } };
     await t.inner.send('w1', s, 'and raise');
     expect(s.queuedTab).toEqual([null]);
   });
@@ -471,7 +506,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
       finishTurn(state: unknown, outcome: { status: 'done' }): Promise<void>;
       scopeOf(state: unknown): { act?: { mayAct(node: unknown): string | null } };
     };
-    inner.sessionFor = async () => ({ send: () => undefined, alive: true, busy: false, provider: 'claude' });
+    inner.sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false, seen: true, sessionId: null } });
     const node = () => nodeOf(t.store.state, t.mine);
     // The read-only turn: the fill card up and answered, the page writing to itself, its title and icon changing.
     await t.inner.send('w1', s, 'fill this form for me');
@@ -490,7 +525,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     const t = setup();
     const s = (await t.inner.stateFor('c1')) as unknown as { actEnded: string | null; streaming: unknown; actTab: unknown; thread: unknown; messages: { body: { role: string; summary?: string } }[] };
     s.thread = { id: 'th1', chordId: 'c1', title: 't', provider: 'claude', model: null, scope: 'ask', createdAt: 0, updatedAt: 0, lastUsedAt: 0, providerSessionId: null };
-    s.streaming = { id: 'reply' };
+    s.streaming = { id: 'reply', body: { role: 'assistant', text: '', citations: [], status: 'streaming' } };
     s.actTab = { nodeId: t.mine, windowId: 'w1' };
     (t.service as unknown as { acted: WeakSet<object> }).acted.add(s);
     t.service.userUsedTab(t.mine, 'a key: KeyA');
@@ -503,7 +538,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
       const t = setup();
       const s = (await t.inner.stateFor('c1')) as unknown as { actEnded: string | null; streaming: unknown; actTab: unknown; thread: unknown; messages: { body: { role: string; summary?: string } }[] };
       s.thread = { id: 'th1', chordId: 'c1', title: 't', provider: 'claude', model: null, scope: 'ask', createdAt: 0, updatedAt: 0, lastUsedAt: 0, providerSessionId: null };
-      s.streaming = { id: 'reply' };
+      s.streaming = { id: 'reply', body: { role: 'assistant', text: '', citations: [], status: 'streaming' } };
       s.actTab = { nodeId: t.mine, windowId: 'w1' };
       if (acting) (t.service as unknown as { acted: WeakSet<object> }).acted.add(s);
       t.service.userUsedTab(t.mine);
@@ -530,7 +565,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
       finishTurn(state: unknown, outcome: { status: 'done' }): Promise<void>;
       scopeOf(state: unknown): { act?: { mayAct(node: unknown): string | null } };
     };
-    inner.sessionFor = async () => ({ send: () => undefined, alive: true, busy: false, provider: 'claude' });
+    inner.sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false, seen: true, sessionId: null } });
     const node = () => nodeOf(t.store.state, t.mine);
     const away = () => t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: t.other });
     const back = () => t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: t.mine });
@@ -553,7 +588,7 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     const t = setup();
     t.store.dispatch({ t: 'settings.set', settings: { assistant: { provider: 'claude' } } });
     const s = (await t.inner.stateFor('c1')) as unknown as { actTab: unknown; streaming: unknown; queuedTab: unknown[] };
-    (t.service as unknown as { sessionFor(state: unknown): Promise<unknown> }).sessionFor = async () => ({ send: () => undefined, alive: true, busy: false, provider: 'claude' });
+    (t.service as unknown as { sessionFor(state: unknown): Promise<unknown> }).sessionFor = async () => ({ session: { send: () => undefined, alive: true, busy: false, provider: 'claude' }, turn: { reply: null, dropped: false, seen: true, sessionId: null } });
     await t.service.act('w1', { do: 'toggle', open: false } as never);
     await t.inner.send('w1', s, 'click reset');
     expect(s.actTab).toBeNull();
@@ -1263,5 +1298,129 @@ describe('The service’s side of acting (S18 M2e-2a; the reviews of #147)', () 
     expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([print, 'The page tried to open a file picker; it wasn’t shown']);
     leases.deps!.note('print', '');
     expect(host.caught({ id: t.mine }, Infinity).earlier).toEqual([print]);
+  });
+});
+
+describe('Quitting with replies in flight (#684)', () => {
+  /** Two chats, each with a reply in flight and a provider process; `save` answers chord-data's side of a save. */
+  const replying = async (save: () => Promise<unknown>) => {
+    const t = setup(true, { c2: {} });
+    const order: string[] = [];
+    const inner = t.service as unknown as { persistence: { assistant(op: { op: string; message?: { id: string; body: { status?: string; text: string } } }): Promise<unknown> }; live: Map<string, unknown>; finishTurn(s: unknown, o: unknown): Promise<void> };
+    const states = [await t.inner.stateFor('c1'), await t.inner.stateFor('c2')] as unknown as { streaming: unknown; thread: unknown; messages: { id: string }[]; queue: string[] }[];
+    inner.persistence = {
+      assistant: (op) => {
+        if (op.op !== 'saveMessage') return Promise.resolve({ threads: [] });
+        order.push(`save ${op.message!.id} ${op.message!.body.status}`);
+        return save().then((r) => (order.push(`saved ${op.message!.id}`), r));
+      },
+    };
+    states.forEach((s, i) => {
+      s.thread = { id: `th${i}`, provider: 'codex' };
+      s.streaming = { id: `reply${i}`, threadId: `th${i}`, createdAt: 0, body: { role: 'assistant', text: 'Half an ans', status: 'streaming' } };
+      inner.live.set(`th${i}`, {
+        idle: undefined,
+        turn: { reply: `reply${i}`, dropped: false },
+        // A process killed says so as a failed exit, as Codex's does.
+        session: { close: () => (order.push(`ended th${i}`), void inner.finishTurn(s, { status: 'error', error: { kind: 'other', message: 'exited' } })) },
+      });
+    });
+    const quit = () => quitInOrder({ parts: { assistant: () => t.service.quit() }, close: async () => void order.push('close'), quit: () => void order.push('quit') });
+    return { order, states, quit };
+  };
+  const asked = ['save reply0 interrupted', 'save reply1 interrupted', 'ended th0', 'ended th1'];
+
+  it('chord-data answers: each reply is saved as interrupted, once, before it closes', async () => {
+    const t = await replying(async () => ({}));
+    await t.quit();
+    expect(t.order).toEqual([...asked, 'saved reply0', 'saved reply1', 'close', 'quit']);
+    // On screen as it was until the window goes.
+    expect(t.states[0]!.messages.at(-1)!.id).toBe('reply0');
+  });
+
+  it('a provider being started as quitting begins is never run: no process outlives Chord', async () => {
+    const t = setup();
+    const s = (await t.inner.stateFor('c1')) as unknown as { thread: unknown };
+    s.thread = { id: 'th', provider: 'codex', model: null, providerSessionId: null };
+    const inner = t.service as unknown as { statuses: unknown; launches: unknown; live: Map<string, unknown>; opened: Promise<void>; sessionFor(s: unknown): Promise<unknown> };
+    await inner.opened;
+    inner.statuses = { codex: { installed: true } };
+    inner.launches = { codex: { command: process.execPath, args: ['-e', ''], env: {} } };
+    const starting = inner.sessionFor(s);
+    await t.service.quit();
+    expect(await starting).toBeNull();
+    expect(inner.live.size).toBe(0);
+  });
+
+  /** A chat whose provider could start, and every message saved, by role and status; `hold` keeps one save unanswered until it's let go. */
+  const chatting = async (hold: (body: { role: string; status?: string }) => boolean) => {
+    const t = setup();
+    const state = (await t.inner.stateFor('c1')) as unknown as { thread: unknown; windowId: string | null; streaming: unknown; queue: string[]; messages: { body: { role: string; status?: string; error?: string } }[] };
+    state.thread = { id: 'th', provider: 'codex', model: null, providerSessionId: null };
+    const inner = t.service as unknown as { persistence: unknown; statuses: unknown; launches: unknown; opened: Promise<void>; finishTurn(s: unknown, o: unknown): Promise<void> };
+    await inner.opened;
+    inner.statuses = { codex: { installed: true } };
+    inner.launches = { codex: { command: process.execPath, prefix: [], args: [], env: {} } };
+    const saves: string[] = [];
+    let letGo: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    let holding = false;
+    inner.persistence = {
+      assistant: async (op: { op: string; message?: { body: { role: string; status?: string; error?: string } } }) => {
+        if (op.op !== 'saveMessage') return { threads: [] };
+        const { role, status, error } = op.message!.body;
+        saves.push([role, status, error].filter(Boolean).join(' '));
+        if (!holding && hold(op.message!.body)) {
+          holding = true;
+          await held;
+        }
+        return {};
+      },
+    };
+    return { t, state, inner, saves, letGo, holding: () => holding };
+  };
+
+  it('a message sent as quitting begins, still being saved: its reply is interrupted, never saved as a provider that couldn’t start', async () => {
+    const c = await chatting((body) => body.role === 'user');
+    const sending = c.t.inner.send('w1', c.state, 'Hello');
+    await vi.waitFor(() => expect(c.holding()).toBe(true));
+    await c.t.service.quit();
+    c.letGo();
+    await sending;
+    expect(c.saves).toEqual(['user', 'assistant interrupted']);
+    expect(c.state.messages.at(-1)!.body).toMatchObject({ role: 'assistant', status: 'interrupted' });
+  });
+
+  it('a reply being saved as quitting begins, with a follow-up queued: the follow-up isn’t sent', async () => {
+    const c = await chatting((body) => body.role === 'assistant');
+    c.state.windowId = 'w1';
+    c.state.queue.push('And then?');
+    c.state.streaming = { id: 'reply', threadId: 'th', createdAt: 0, body: { role: 'assistant', text: 'Done.', status: 'streaming' } };
+    const finishing = c.inner.finishTurn(c.state, { status: 'done' });
+    await vi.waitFor(() => expect(c.holding()).toBe(true));
+    await c.t.service.quit();
+    c.letGo();
+    await finishing;
+    // A send not awaited would have saved its message by now.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(c.saves).toEqual(['assistant done']);
+    expect(c.state.messages.map((m) => m.body.role)).toEqual(['assistant']);
+  });
+
+  it('chord-data never answers: every save is asked for and every process ended at once, and Chord still closes it and quits, at the limit', async () => {
+    const t = await replying(() => new Promise(() => undefined));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      void t.quit();
+      expect(t.order).toEqual(asked);
+      await vi.advanceTimersByTimeAsync(QUIT_LIMIT_MS - 1);
+      expect(t.order).toEqual(asked);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(t.order).toEqual([...asked, 'close', 'quit']);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 });

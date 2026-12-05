@@ -13,10 +13,11 @@ import type { MiniState, Rect } from '@chord/ipc';
 import { size } from '@chord/tokens';
 import { BaseWindow, clipboard, Menu, nativeTheme, screen, type Session, type WebContents, type WebContentsView } from 'electron';
 import { send } from './ipc';
+import { atLeastWide, miniMinSize } from './bounds';
 import { miniWindowChromeOptions, onUiScale, platform, systemInfo, titleBarOverlay, trafficLightPosition, uiScale } from './platform';
 import type { TabManager } from './tabs';
 import { pageOf } from './view-page';
-import { createUiView } from './window';
+import { createUiView, putCardOn, takeCardOff } from './window';
 
 export interface MiniDeps {
   state(): State;
@@ -32,6 +33,8 @@ export interface MiniDeps {
   promote(nodeId: NodeId, chordId: ChordId, page: WebContents): void;
   /** The mini window's size changed: remember it for the next one. */
   rememberSize(width: number, height: number): void;
+  /** The card over a page that asks something (#240), while it shows. */
+  cardOver(page: WebContents): WebContentsView | null;
   /** Keys and right-click for the bar, as Chord's other views have. */
   wire(bar: WebContents): void;
 }
@@ -65,14 +68,15 @@ class MiniWindow {
   ) {
     this.target = from ? from.target : deps.defaultChord();
     const remembered = deps.state().settings.miniWindowSize;
-    const width = remembered?.width ?? size.miniWidth;
+    const min = miniMinSize(uiScale(), screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea);
+    const width = Math.max(remembered?.width ?? size.miniWidth, min.width);
     const height = remembered?.height ?? size.miniHeight;
     this.window = new BaseWindow({
       width,
       height,
       ...this.position(width, height, index),
-      minWidth: 420,
-      minHeight: 320,
+      minWidth: min.width,
+      minHeight: min.height,
       title: hostOf(url) ?? 'Chord',
       show: false,
       ...miniWindowChromeOptions(),
@@ -110,6 +114,7 @@ class MiniWindow {
       if (this.window.isDestroyed()) return;
       if (platform === 'darwin') this.window.setWindowButtonPosition(trafficLightPosition(size.miniBar, 12));
       else this.window.setTitleBarOverlay?.(titleBarOverlay(null, size.miniBar));
+      this.fitSmallestSize();
       onTheme();
       this.layout();
     });
@@ -126,6 +131,15 @@ class MiniWindow {
       this.window.show();
       contents.focus();
     });
+  }
+
+  /** The smallest size for the interface size, on the screen the window is on; a window now under it grows. */
+  private fitSmallestSize(): void {
+    const now = this.window.getBounds();
+    const area = screen.getDisplayMatching(now).workArea;
+    const min = miniMinSize(uiScale(), area);
+    this.window.setMinimumSize(min.width, min.height);
+    if (now.width < min.width && !this.window.isMaximized() && !this.window.isFullScreen()) this.window.setBounds(atLeastWide(now, min.width, area));
   }
 
   /** Centered on the display you're using, cascaded; on Wayland the compositor decides. */
@@ -157,6 +171,19 @@ class MiniWindow {
     const top = this.fullScreen ? 0 : bar;
     this.bar.setBounds({ x: 0, y: 0, width, height: bar });
     this.page.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) });
+    this.placeCard();
+  }
+
+  /** Its page asks something (#240): the card over it, while it's here. */
+  private card: WebContentsView | null = null;
+  placeCard(): void {
+    if (this.window.isDestroyed()) return;
+    const root = this.window.contentView;
+    const contents = this.promoted ? undefined : pageOf(this.page);
+    const card = contents ? this.deps.cardOver(contents) : null;
+    if (this.card && this.card !== card) takeCardOff(root, this.card);
+    this.card = card;
+    if (card) putCardOn(root, this.page, card, 0);
   }
 
   state(): MiniState {
@@ -301,6 +328,7 @@ export class MiniWindows {
     if (!mini || !target || !page || mini.promoted) return;
     mini.promoted = true;
     // Out of the mini window first: a view has one parent, and the tab's window takes it next.
+    mini.placeCard();
     if (!mini.window.isDestroyed()) mini.window.contentView.removeChildView(mini.page);
     this.deps.promote(mini.nodeId, target, page);
     mini.fadeAndClose();
@@ -342,16 +370,16 @@ export class MiniWindows {
       // Through the tab manager's, as a tab's are (#300): a load waiting for its session is dropped first, and these wait
       // for it too; Back and Forward look again once it's ready.
       case 'nav.back':
-        this.deps.tabs.go(page, 'back');
+        this.deps.tabs.go(page, 'back', true);
         return true;
       case 'nav.forward':
-        this.deps.tabs.go(page, 'forward');
+        this.deps.tabs.go(page, 'forward', true);
         return true;
       case 'nav.reload':
-        this.deps.tabs.reload(page, {});
+        this.deps.tabs.reload(page, { yours: true });
         return true;
       case 'nav.hardReload':
-        this.deps.tabs.reload(page, { ignoreCache: true });
+        this.deps.tabs.reload(page, { ignoreCache: true, yours: true });
         return true;
       case 'address.copy':
         clipboard.writeText(page.getURL());

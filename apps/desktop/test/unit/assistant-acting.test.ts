@@ -13,6 +13,7 @@ import type { SendHoldDeps } from '../../src/main/control/sends';
 const devtoolsPages = vi.hoisted(() => new Map<string, object>());
 vi.mock('electron', () => ({ app: { getPath: () => '', isPackaged: false }, shell: {}, clipboard: {}, BrowserWindow: class {}, WebContentsView: class {}, net: {}, nativeImage: {}, ClipboardItem: class {}, webContents: { fromDevToolsTargetId: (id: string) => devtoolsPages.get(id) } }));
 const { AGENT_TAB_REFUSALS, duetScope, USER_TAB_REFUSALS } = await import('../../src/main/assistant/scope');
+const { releaseToken } = await import('../../src/main/dialog-release');
 const { ControlAgent } = await import('../../src/main/control/gate');
 const { Store } = await import('../../src/main/store');
 const watch = await import('../../src/main/control/user-watch');
@@ -102,6 +103,7 @@ describe('Where the assistant may act (S18 M2e-2a, A1)', () => {
       ['you switched to another tab', (t) => t.store.dispatch({ t: 'tab.activate', windowId: 'w1', nodeId: t.other }), (t) => t.mine, () => USER_TAB_REFUSALS.switched('another tab is on screen in its window')],
       ['you used the tab', (t) => void (t.chat.actEnded = USER_TAB_REFUSALS.tookOver), (t) => t.mine, () => USER_TAB_REFUSALS.tookOver],
       // The M2 coverage audit: shown in a split, never acted in (said, not latched: you may close the split).
+      ['the tab’s page asking you something (#240): not for good', (t) => t.store.dispatch({ t: 'tab.live', nodeId: t.mine, live: { asking: true } }), (t) => t.mine, () => USER_TAB_REFUSALS.asking],
       ['the message’s tab in a split', (t) => t.store.dispatch({ t: 'split.add', windowId: 'w1', withId: t.mine, nodeId: t.other }), (t) => t.mine, () => USER_TAB_REFUSALS.split],
     ];
     for (const [what, arrange, which, expected] of rows) {
@@ -284,7 +286,11 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     await beginUserAction(t.contents, 'chat:1', t.deps());
     t.debug.emit('message', {}, 'Page.fileChooserOpened', { mode: 'selectSingle' });
     t.debug.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Leave the table?' });
+    // Chord's own, after a question whose frame went (#240): never said. A page's words that look like one are.
+    const release = releaseToken(t.contents);
+    t.debug.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'alert', message: release });
     await tick();
+    expect(t.notes).toHaveLength(2);
     expect(t.notes).toEqual(['file: a file picker', 'dialog: confirm: “Leave the table?”']);
     // FedCM is left alone (Electron has no UI for it, and the page's request fails by itself): never enabled, never
     // dismissed (dismissing takes the app down: Neon's B2 on #150, checked in the build's E2E).
@@ -591,6 +597,59 @@ describe('The lease on a tab of yours (S18 M2e-2a, C1)', () => {
     await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
     expect(t.clip.get()).toBe('yours');
     expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+  });
+
+  it('a slow copy whose first snapshot ends after its second: the second is the page’s copy, and put back (#653)', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      const d = t.deps();
+      const snapshot = d.clipboard.snapshot;
+      let calls = 0;
+      // The lease's own snapshot, then the copy's two: the first of those is read at once, but answers 500 ms later.
+      d.clipboard.snapshot = async () => {
+        const slow = ++calls === 2;
+        const taken = await snapshot();
+        if (slow) await new Promise((done) => setTimeout(done, 500));
+        return taken;
+      };
+      await beginUserAction(t.contents, 'chat:1', d);
+      watch.userTabCopied(t.contents);
+      await vi.advanceTimersByTimeAsync(150);
+      t.clip.set('the page’s, written late');
+      watch.userTabCopied(t.contents);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(calls).toBe(3);
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(t.clip.get()).toBe('yours');
+      expect(t.notes.filter((n) => n.startsWith('clipboard:'))).toEqual(['clipboard: put back']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a copy reported twice, as the preload does, the second within the moment main waits: one snapshot (#653)', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = yourTab();
+      const d = t.deps();
+      const snapshot = d.clipboard.snapshot;
+      let calls = 0;
+      d.clipboard.snapshot = async () => (calls++, snapshot());
+      await beginUserAction(t.contents, 'chat:1', d);
+      const before = calls;
+      t.pageCopies('the page’s');
+      await vi.advanceTimersByTimeAsync(5);
+      watch.userTabCopied(t.contents);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(calls - before).toBe(1);
+      endUserAction(t.contents);
+      await vi.advanceTimersByTimeAsync(AFTER_MS + 10);
+      expect(t.clip.get()).toBe('yours');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a page that copies in a loop: one clipboard snapshot under way at a time (#560 round 1, Opus)', async () => {
@@ -2503,6 +2562,8 @@ describe('What the print note says (#338)', () => {
 describe('What the frame note says (#620; #627 r2, Fable’s N; Opus’s gate G25)', () => {
   it('a frame that went away or moved on (a 204 leaves it there): never only “went away”', async () => {
     const { USER_TAB_NOTES } = await import('../../src/main/assistant/service');
+    expect(USER_TAB_NOTES.memberLoading('')).toBe('A frame in a window of this page tried to send something while that window was still going to a page; Chord stopped it');
+    expect(USER_TAB_NOTES.memberFrame('')).toBe('A frame in a window of this page went away or moved on while what it was sending was held, so it wasn’t sent');
     expect(USER_TAB_NOTES.frameGone('')).toBe('A frame of the page went away or moved on while what it was sending was held, so it wasn’t sent');
   });
 });

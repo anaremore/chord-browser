@@ -5,11 +5,21 @@
  * and text don't, the edges and corners resize it.
  */
 import { describe, expect, it } from 'vitest';
-import { clampPeekCard, dragPeekCard, PEEK_GRIP, PEEK_MIN, peekGripAt, type PeekBox, type PeekGrip, type PeekTarget } from '../src/peek';
+import { clampPeekCard, dragPeekCard, PEEK_GRIP, PEEK_MIN, peekArea, peekGripAt, type PeekBox, type PeekGrip, type PeekTarget } from '../src/peek';
 
 const area: PeekBox = { x: 248, y: 44, width: 1000, height: 700 };
 const card: PeekBox = { x: 400, y: 150, width: 600, height: 400 };
 const inside = (b: PeekBox, a: PeekBox) => b.x >= a.x && b.y >= a.y && b.x + b.width <= a.x + a.width && b.y + b.height <= a.y + a.height;
+
+describe('peekArea', () => {
+  it.each<[string, PeekBox, number, PeekBox]>([
+    ['a page area wide enough: itself', area, 1252, area],
+    ['just wide enough', { x: 248, y: 40, width: 360, height: 400 }, 612, { x: 248, y: 40, width: 360, height: 400 }],
+    ['too narrow for a card (720 wide at 150%): the window’s width', { x: 248, y: 40, width: 228, height: 436 }, 480, { x: 4, y: 40, width: 472, height: 436 }],
+  ])('%s', (_name, page, windowWidth, expected) => {
+    expect(peekArea(page, windowWidth, 4)).toEqual(expected);
+  });
+});
 
 describe('clampPeekCard', () => {
   it.each<[string, PeekBox, PeekBox, PeekBox]>([

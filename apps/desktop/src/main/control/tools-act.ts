@@ -5,13 +5,14 @@ import { type NodeId, ACT_SENDS_WAITING, addressWhy, BOX_REF, VALUE_TYPES, value
 import type { ActAnswer, ActOp } from './act';
 import type { DeepSession } from './deep';
 import { normalUrl, type SendWatch } from './sends';
+import { siteTripped } from './frame-sends';
 import type { AgentInputEvent } from './input';
 import type { CaughtNotes, ToolOutput } from './scope';
 import { stamp } from './stamp';
 import { PART_REFUSALS } from './tools-read';
 import { byDeadline, countAllows, HandedOver, OpenCards } from './handed-over';
 import { FRAME_WENT, INPUT_REDRAWN, KEY_REDRAWN, KEY_SEEN_MS, PRESS_SEEN_MS, PRESS_TRIES, RETRY_CHECKS, actRefusal, allowedBy, askHeld, deepRefusal, redrawn, stepOf, stepShape, stepSubmits, targetOf } from './act-steps';
-import { type Call, NEVER, blockedAfter, blockedNow, crashedWhy, heldStep, isOutput, loadedPage, notTheirNo, originOf, refuse, resolveTab, unreadable } from './tool-call';
+import { type Call, NEVER, blockedAfter, blockedNow, crashedWhy, heldStep, isOutput, loadedPage, notTheirNo, originOf, refusalOf, refuse, resolveTab, unreadable, warnedMeanwhile, withRefused } from './tool-call';
 import { emptyDiff, pageChanges, saidOnce, snapshotTool } from './tools-outline';
 
 /* ---------- Acting (S18 M2c) ---------- */
@@ -40,7 +41,7 @@ export async function actTool(call: Call, tool: ActTool, args: Record<string, un
   if (out.isError && !call.scope.findFlat && refusalOf(out) === ACT_REFUSALS.ambiguous) out = withRefused(out, ACT_REFUSALS.ambiguousPlain);
   // With snapshot: true, the page it went to, as snapshot gives it (S18 M2g-2 slice 3a, #204): once the action is over
   // and its hold let go of, by snapshot's own call, every read rule with it.
-  if (tool === 'navigate' && args['snapshot'] === true && call.scope.outlineOnGo && !out.isError) out = await withOutline(out, 'navigate', () => snapshotTool(call, { tab_id: args['tab_id'] }, true));
+  if (tool === 'navigate' && args['snapshot'] === true && call.scope.outlineOnGo && !out.isError) out = await withOutline(out, 'navigate', async () => warnedMeanwhile(call, await snapshotTool(call, { tab_id: args['tab_id'] }, true)));
   // #348: what the page did there, taken last, on the answer the call gives: a result or a refusal (a step refused after
   // it acted, a page gone to a blob:; or before, one never read), never one Stop answered instead (Argon's B3; Neon's
   // SF2 on #374: a navigate's outline can take seconds).
@@ -83,17 +84,6 @@ function noteFields(notes: CaughtNotes | null): Record<string, string[]> {
   return { ...(notes?.caught.length ? { caught: notes.caught } : {}), ...(notes?.earlier.length ? { earlier: notes.earlier } : {}) };
 }
 
-/** A refusal's sentence changed, everything else it says kept (its notes, its envelope). */
-function withRefused(out: ToolOutput, why: string): ToolOutput {
-  try {
-    const parsed = JSON.parse(out.text ?? '') as { trust?: string; data?: Record<string, unknown> };
-    if (!parsed.data) return refuse(why);
-    return { ...out, text: toolResult({ ...parsed.data, refused: why }, parsed.trust === 'untrusted') };
-  } catch {
-    return refuse(why);
-  }
-}
-
 /** No outline for a page still loading when the action answered: never a second wait (open_tab's limit stands). */
 export const STILL_LOADING = 'The page was still loading, so its outline wasn’t taken: call snapshot in a moment.';
 
@@ -124,22 +114,12 @@ export async function withOutline(action: ToolOutput, tool: 'open_tab' | 'naviga
  * right after a click on Buy must never invite the agent to click again). Not crashed: Chord couldn't check the page,
  * which says the step may have gone in, whatever went (the conservative answer, meant).
  */
-function lostWhy(call: Call, nodeId: NodeId, page: { crashed?(): boolean; stoppedByYou?(): boolean }, went: boolean): string {
+function lostWhy(call: Call, nodeId: NodeId, page: { crashed?(): boolean; tripped?(): boolean; stoppedByYou?(): boolean }, went: boolean): string {
   if (page.crashed?.()) return crashedWhy(call, nodeId, went);
+  // GHSA-282j: a frame moved on unfollowed (frame-sends.ts' tripTab): first, as it holds till the page is loaded anew.
+  if (page.tripped?.()) return ACT_REFUSALS.frameLeft;
   // #635: your input in a window of its group stopped it (the lease kept).
   return page.stoppedByYou?.() ? ACT_REFUSALS.usedWindow : ACT_REFUSALS.noCheck;
-}
-
-/** A refusal's sentence: the shared layer's `{data: {refused}}`, or an agent's plain text (toPlain). */
-function refusalOf(out: ToolOutput): string {
-  try {
-    const data = (JSON.parse(out.text ?? '') as { data?: { refused?: unknown; error?: unknown } }).data;
-    if (typeof data?.refused === 'string') return data.refused;
-    if (typeof data?.error === 'string') return data.error;
-  } catch {
-    // Plain words already.
-  }
-  return out.text || 'That page could not be read.';
 }
 
 async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, leased: Leased): Promise<ToolOutput> {
@@ -158,6 +138,10 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   const page = await loadedPage(browser, node.id, call.signal);
   if (!page) return refuse('That tab could not be loaded.');
   if (page.unsecured()) return refuse(ACT_REFUSALS.unsecured);
+  page.stepBegins?.();
+  // GHSA-282j: the page acted on is on a site whose tab tripped (another tab of it, or one a link or
+  // a redirect took there): refused every step, as the tripped tab is, till that tab is reloaded or closed.
+  if (siteTripped(page.url(), (u) => host.siteOf(u))) return refuse(ACT_REFUSALS.frameLeft);
   if (call.stopped()) return refuse(CONTROL_REFUSALS.stopped);
   const loaded = blockedNow(call, node.id, page, 'That tab could not be loaded.');
   if (loaded) return refuse(loaded);
@@ -281,6 +265,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
     const goingTo = tool === 'navigate' ? target : (back?.url ?? '');
     const goingSite = host.siteOf(goingTo);
     if (!goingSite) return refuse(ACT_REFUSALS.noSite);
+    // GHSA-282j: a site whose tab tripped, still open: not again elsewhere till the user reloads or closes it.
+    if (siteTripped(goingTo, (u) => host.siteOf(u))) return refuse(ACT_REFUSALS.frameLeft);
     // Leaving the site (the assistant in a tab of yours): one card, the leaving card with the whole address, below. Going
     // to a page isn't acting on it: never that site's own card, nor its grant; acting on its page later asks it then (the
     // owner's test of the 0.15 preview). An outside agent's own tabs: the site card for where it goes, as before.
@@ -389,6 +375,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
       let allowedNow = false;
       /** Its load started (the gate let it go): from then on it may have gone (lostWhy). */
       let started = false;
+      call.went = () => started;
       const halt = (opened?: unknown) =>
         call.stopped()
           ? CONTROL_REFUSALS.stopped
@@ -568,6 +555,7 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
   let holds = false;
   /** Input reached the page (a key, a press: typing's click comes first, a value): a look-alike's refusal after it says it may have worked, and so does a crash (lostWhy). */
   let inputWent = false;
+  call.went = () => inputWent;
   /** The text itself went in (typing's insertion, not its click): what a later key's refusal says is in (#368 round 2). */
   let textWent = false;
   /**
@@ -596,6 +584,8 @@ async function actOn(call: Call, tool: ActTool, args: Record<string, unknown>, l
    * no, sends dropped, the page moved on, the tab no longer one it may act in, a Never site.
    */
   const crashAnswer = (refused: string | null): string | null => {
+    // GHSA-282j: a check that failed because the tab tripped (a frame moved on unfollowed) says that, whenever it came.
+    if (refused === ACT_REFUSALS.noCheck && !page.crashed?.() && page.tripped?.()) return ACT_REFUSALS.frameLeft;
     // #635: a check that failed because your input in a window of its group stopped the step says that.
     if (refused === ACT_REFUSALS.noCheck && !page.crashed?.() && page.stoppedByYou?.()) return ACT_REFUSALS.usedWindow;
     if (!refused || !page.crashed?.()) return refused;

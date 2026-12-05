@@ -41,6 +41,8 @@ Typecheck and the unit tests pass locally (AGENTS.md: read the exit codes).
 - **On main:** the last full run on that commit: the nightly, or `gh workflow run ci.yml --ref main` (a pull request's `ready` run is the merge tier, only some platforms), and no open *Nightly full tier failed on main* issue. The release commit merges like any PR: `ready`, then `gh pr merge <n> --merge` on `E2E` success.
 - **And the release workflow itself, on that commit:** `gh workflow run release.yml --ref <main or release/<A.B>.x> -f platform=all`, then `gh run list --workflow release.yml --limit 1`. It packages all six builds and runs the packaged smoke tests (`apps/desktop/test/packaged`), which no CI tier runs, without drafting a release. Every Package and Smoke job must be green. v0.15.0's tag was used up by a smoke test that only this workflow runs (#233).
 
+- **Dictation with its real models,** when the release touches dictation, ONNX Runtime or a speech model: `gh workflow run dictation-models.yml --ref <main or release/<A.B>.x>`. No other run has the models. Linux and Windows must be green. GitHub's virtual Mac may be too slow for the live model: then its rows say so, and a real Mac decides.
+
 Not green: fix it, or rerun the failed jobs once to rule out a flake. Never tag a red commit.
 
 ## 4. Tag only

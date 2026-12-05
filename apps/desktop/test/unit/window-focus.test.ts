@@ -52,7 +52,7 @@ vi.mock('electron', async () => ({
   },
   MessageChannelMain: class {},
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
-  screen: {},
+  screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }), getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 860 } }) },
   systemPreferences: {},
   ipcMain: { handle: vi.fn(), on: vi.fn() },
 }));
@@ -669,6 +669,17 @@ describe('the last push (#245, Opus’s round 3)', () => {
     w.closeOverlay();
     expect(popover.page.focus).toHaveBeenCalled();
     done();
+  });
+});
+
+describe('a view of Chord’s that loads out of sight (#848)', () => {
+  it('never takes the keyboard with it: the command bar, the popover, the menu under a field, the preview; the shell, first on screen, may', () => {
+    const { w, popover, shell } = newWindow();
+    const takes = (view: unknown) => (view as FakeView).options?.webPreferences?.['focusOnNavigation'];
+    w.ensureMenuView();
+    const menu = (w as unknown as { menuView: FakeView }).menuView;
+    expect([popover, w.overlay, w.preview, menu].map(takes)).toEqual([false, false, false, false]);
+    expect(takes(shell)).toBe(true);
   });
 });
 

@@ -29,12 +29,6 @@ export interface ChromeExtensionOptions extends ChromeExtensionImpl {
 export declare class ElectronChromeExtensions extends EventEmitter {
     /** Retrieve an instance of this class associated with the given session. */
     static fromSession(session: Electron.Session): ElectronChromeExtensions | undefined;
-    /**
-     * Handles the 'crx://' protocol in the session.
-     *
-     * This is required to display <browser-action-list> extension icons.
-     */
-    static handleCRXProtocol(session: Electron.Session): void;
     private ctx;
     private api;
     constructor(opts: ChromeExtensionOptions);
@@ -43,6 +37,8 @@ export declare class ElectronChromeExtensions extends EventEmitter {
     private checkWebContentsArgument;
     /** Add webContents to be tracked as a tab. */
     addTab(tab: Electron.WebContents, window: Electron.BaseWindow): void;
+    /** Chord: whether the extension has a native host open. */
+    hasNativeHost(extensionId: string): boolean;
     /** Remove webContents from being tracked as a tab. */
     removeTab(tab: Electron.WebContents): void;
     /** Notify extension system that the active tab has changed. */
@@ -108,21 +104,6 @@ export declare class ElectronChromeExtensions extends EventEmitter {
     }): void;
     /** Chord: the extension's own items for its action button's context menu. */
     getActionMenuItems(extensionId: string): Electron.MenuItem[];
-    /**
-     * Chord: turn on static declarativeNetRequest rulesets from the extension's
-     * service worker, as Chrome does at install (Electron skips that step).
-     * Resolves once the worker has been sent the request.
-     */
-    enableStaticRulesets(extensionId: string, rulesetIds: string[]): Promise<boolean>;
-    /**
-     * Handles the 'crx://' protocol in the session.
-     *
-     * @deprecated Call `ElectronChromeExtensions.handleCRXProtocol(session)`
-     * instead. The CRX protocol is no longer one-to-one with
-     * ElectronChromeExtensions instances. Instead, it should now be handled only
-     * on the sessions where <browser-action-list> extension icons will be shown.
-     */
-    handleCRXProtocol(session: Electron.Session): void;
     /**
      * Add extensions to be visible as an extension action button.
      *

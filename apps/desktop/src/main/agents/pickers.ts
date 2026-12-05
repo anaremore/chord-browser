@@ -18,8 +18,8 @@
  * find it attached and use it as it is, never detaching it.
  */
 import type { WebContents } from 'electron';
-import { frameSessionsOf as framesOfTab } from '../control/frame-sends';
-import { failHeldFrom, holdSends, sendsOn } from '../control/sends';
+import { frameSessionsOf as framesOfTab, onTrip, tripTab } from '../control/frame-sends';
+import { failHeld, failHeldFrom, holdSends, sendsOn } from '../control/sends';
 import { PAGE_LACKS, WORKER_READS_ONLY } from './agent-scripts';
 import { AGENT_GUARD_SCRIPT, AGENT_GUARD_WORLD, armedBorn } from '../control/guard-world';
 import { withDebugger } from '../debugger-queue';
@@ -333,7 +333,12 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
       const gone = String((params as { sessionId?: string }).sessionId);
       sessions.get(contents)?.delete(gone);
       frameSessions.get(contents)?.delete(gone);
-      frames.detached(gone);
+      // GHSA-282j: a frame that left in a way Chord can't follow. An agent's tab is the agent's throughout: what's held
+      // fails, and nothing is acted on there until its page is loaded anew (tools-act.ts says why).
+      onTrip(frames, frames.detached(gone), () => {
+        tripTab(contents);
+        failHeld(contents);
+      });
     }
     else if (method === 'Target.attachedToTarget') {
       const attached = params as { sessionId?: string; targetInfo?: { type?: string; targetId?: string } };

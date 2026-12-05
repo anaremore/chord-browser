@@ -18,14 +18,15 @@ export class WindowsAPI {
 
   constructor(private ctx: ExtensionContext) {
     const handle = this.ctx.router.apiHandler()
-    handle('windows.get', this.get.bind(this))
+    this.ctx.router.apiEvents()(['windows.onCreated', 'windows.onRemoved', 'windows.onFocusChanged', 'windows.onBoundsChanged'], { permission: 'none' })
+    handle('windows.get', this.get.bind(this), { permission: 'none', tabs: true })
     // TODO: how does getCurrent differ from getLastFocused?
-    handle('windows.getCurrent', this.getLastFocused.bind(this))
-    handle('windows.getLastFocused', this.getLastFocused.bind(this))
-    handle('windows.getAll', this.getAll.bind(this))
-    handle('windows.create', this.create.bind(this))
-    handle('windows.update', this.update.bind(this))
-    handle('windows.remove', this.remove.bind(this))
+    handle('windows.getCurrent', this.getLastFocused.bind(this), { permission: 'none', tabs: true })
+    handle('windows.getLastFocused', this.getLastFocused.bind(this), { permission: 'none', tabs: true })
+    handle('windows.getAll', this.getAll.bind(this), { permission: 'none', tabs: true })
+    handle('windows.create', this.create.bind(this), { permission: 'none', tabs: true })
+    handle('windows.update', this.update.bind(this), { permission: 'none' })
+    handle('windows.remove', this.remove.bind(this), { permission: 'none' })
 
     this.ctx.store.on('window-added', this.observeWindow.bind(this))
   }
@@ -52,14 +53,17 @@ export class WindowsAPI {
     d(`Observing window[${windowId}]`)
   }
 
-  private createWindowTabsDetails(win: Electron.BaseWindow) {
+  /** Chord: a window's tabs, each as an extension may see it. */
+  private tabsFor(extensionId: string, win: Electron.BaseWindow) {
     return Array.from(this.ctx.store.tabs)
       .filter((tab) => {
         const ownerWindow = this.ctx.store.tabToWindow.get(tab)
         return ownerWindow?.isDestroyed() ? false : ownerWindow?.id === win.id
       })
-      .map((tab) => this.ctx.store.tabDetailsCache.get(tab.id) as chrome.tabs.Tab)
-      .filter(Boolean)
+      .flatMap((tab) => {
+        const details = this.ctx.store.tabDetailsCache.get(tab.id)
+        return details ? [this.ctx.permissions.tabFor(extensionId, details)] : []
+      })
   }
 
   private createWindowDetails(win: Electron.BaseWindow) {
@@ -70,7 +74,6 @@ export class WindowsAPI {
       left: win.getPosition()[0],
       width: win.getSize()[0],
       height: win.getSize()[1],
-      tabs: this.createWindowTabsDetails(win),
       incognito: !this.ctx.session.isPersistent(),
       type: 'normal', // TODO
       state: getWindowState(win),
@@ -84,15 +87,16 @@ export class WindowsAPI {
 
   private getWindowDetails(win: Electron.BaseWindow) {
     if (this.ctx.store.windowDetailsCache.has(win.id)) {
-      const cachedDetails = this.ctx.store.windowDetailsCache.get(win.id)
-      // Update the cached details with the latest tabs, otherwise it will be stale.
-      if (cachedDetails) {
-        cachedDetails.tabs = this.createWindowTabsDetails(win)
-      }
-      return cachedDetails
+      return this.ctx.store.windowDetailsCache.get(win.id)
     }
     const details = this.createWindowDetails(win)
     return details
+  }
+
+  /** Chord: a window as an extension asked for it: its tabs only with `populate`, as in Chrome. */
+  private windowFor(event: ExtensionEvent, win: Electron.BaseWindow, options?: chrome.windows.QueryOptions) {
+    const details = this.getWindowDetails(win)
+    return options?.populate === true ? { ...details, tabs: this.tabsFor(event.extension.id, win) } : details
   }
 
   private getWindowFromId(id: number) {
@@ -103,19 +107,19 @@ export class WindowsAPI {
     }
   }
 
-  private get(event: ExtensionEvent, windowId: number) {
+  private get(event: ExtensionEvent, windowId: number, options?: chrome.windows.QueryOptions) {
     const win = this.getWindowFromId(windowId)
     if (!win) return { id: WindowsAPI.WINDOW_ID_NONE }
-    return this.getWindowDetails(win)
+    return this.windowFor(event, win, options)
   }
 
-  private getLastFocused(event: ExtensionEvent) {
+  private getLastFocused(event: ExtensionEvent, options?: chrome.windows.QueryOptions) {
     const win = this.ctx.store.getLastFocusedWindow()
-    return win ? this.getWindowDetails(win) : null
+    return win ? this.windowFor(event, win, options) : null
   }
 
-  private getAll(event: ExtensionEvent) {
-    return Array.from(this.ctx.store.windows).map(this.getWindowDetails.bind(this))
+  private getAll(event: ExtensionEvent, options?: chrome.windows.QueryOptions) {
+    return Array.from(this.ctx.store.windows).map((win) => this.windowFor(event, win, options))
   }
 
   private async create(event: ExtensionEvent, details: chrome.windows.CreateData) {
@@ -125,7 +129,7 @@ export class WindowsAPI {
       details = { ...details, url: Array.isArray(details.url) ? resolved : resolved[0] }
     }
     const win = await this.ctx.store.createWindow(event, details)
-    return this.getWindowDetails(win)
+    return this.windowFor(event, win, { populate: true })
   }
 
   private async update(

@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { closeSettings, turnOnSidebarPeek } from './a11y-kit';
 import { failOnMainErrors, kill, watchForMainErrors } from './main-errors';
 import { systemPointer, systemPointerAvailable } from './system-pointer';
 
@@ -23,6 +24,9 @@ const appDir = resolve(import.meta.dirname, '../..');
 /** A title like a news headline or a post's: wider than any window the tests open. */
 const LONG_TITLE = 'A page whose title runs on far longer than the sidebar has room for, the way headlines and posts do: a developer hid a key on a server left unpatched and dared anyone to take it, and many hours later nobody has, which goes well past the width of the whole window';
 
+/** While set, the site answers no page until it resolves: a page seen loading for as long as a test needs (#685). */
+let heldPages: Promise<void> | null = null;
+
 function startSite(): Promise<{ server: Server; origin: string }> {
   const pages: Record<string, string> = {
     '/': '<title>First page</title><p>First</p>',
@@ -30,7 +34,8 @@ function startSite(): Promise<{ server: Server; origin: string }> {
     '/third': '<title>Third page</title><p>Third</p>',
     '/long': `<title>${LONG_TITLE}</title><p>Long</p>`,
   };
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
+    await heldPages;
     const body = pages[req.url ?? '/'];
     res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
     res.end(body ?? 'not found');
@@ -108,6 +113,18 @@ const pageViews = async (app: ElectronApplication) => {
   return all.filter((v) => /^https?:/.test(v.url)).sort((a, b) => a.x - b.x || a.y - b.y);
 };
 
+/** A row's box once the list has settled: a pointer presses, and aims, where it is, not where it's gliding to. */
+async function settledBox(shell: Page, row: Locator) {
+  let box = (await row.boundingBox())!;
+  for (let settled = false; !settled; ) {
+    await shell.waitForTimeout(100);
+    const again = (await row.boundingBox())!;
+    settled = again.x === box.x && again.y === box.y;
+    box = again;
+  }
+  return box;
+}
+
 /** Drag with the mouse the way a hand does: pick up, travel, settle, let go. */
 async function drag(shell: Page, from: Locator, to: { x: number; y: number }) {
   const a = (await from.boundingBox())!;
@@ -131,14 +148,7 @@ async function pointerDrag(app: ElectronApplication, shell: Page, from: Locator,
   const pointer = await systemPointer(app);
   try {
     // `to` is in the window's pixels (pageViews); the row's box is in the shell's, which the interface size zooms.
-    // The row's box once the list has settled: a real pointer presses where it is, not where it's gliding to.
-    let a = (await from.boundingBox())!;
-    for (let settled = false; !settled; ) {
-      await shell.waitForTimeout(100);
-      const again = (await from.boundingBox())!;
-      settled = again.x === a.x && again.y === a.y;
-      a = again;
-    }
+    const a = await settledBox(shell, from);
     const start = { x: (a.x + a.width / 2) * uiScale, y: (a.y + a.height / 2) * uiScale };
     await pointer.move(start.x, start.y);
     await shell.waitForTimeout(100);
@@ -349,6 +359,223 @@ for (const uiScale of [1, 1.25]) test(`a tab dragged onto the page with the syst
   }
 });
 
+// By dnd-kit's rule, the dragged row's own shape touching a target is enough when the pointer is on none. So a tab grabbed by its
+// left end went into a split with the page its row stuck out over, though the pointer never left the sidebar and nothing on
+// screen had shown one; and let go just above the chords, it could change chord.
+/** A tab carried by its left end, so most of its row sticks out past the pointer. Still held. */
+async function carryByItsEnd(shell: Page, row: Locator, to: { x: number; y: number }) {
+  const box = await settledBox(shell, row);
+  await shell.mouse.move(box.x + 14, box.y + box.height / 2);
+  await shell.mouse.down();
+  await shell.mouse.move(box.x + 14, box.y + box.height / 2 + 8, { steps: 4 });
+  await shell.mouse.move(to.x, to.y, { steps: 12 });
+  await shell.waitForTimeout(250);
+  // It's being dragged: what comes next would prove nothing otherwise (#758 r1, Opus's S1).
+  await expect(shell.locator('[data-dnd-dragging]')).toHaveCount(1);
+}
+
+test('a tab let go in the sidebar, its row over the page or over another chord: only the pointer says where it goes', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const { shell, today } = await setUp(app, ['/second', '/third']);
+    const { windowId, ids } = await splitState(shell);
+    const id = ids['First page']!;
+    const chordOf = () => shell.evaluate(async (tab) => (Object.values((await (window as unknown as Chord).chord.state.snapshot()).state.nodes).flatMap((b) => Object.values(b)).find((n) => n.id === tab) as unknown as { chordId: string }).chordId, id);
+    const home = await chordOf();
+    const theme = await shell.evaluate(async () => (Object.values((await (window as unknown as Chord).chord.state.snapshot()).state.chords)[0] as unknown as { theme: unknown }).theme);
+    await dispatch(shell, { t: 'chord.create', windowId, name: 'Other', icon: 'O', theme });
+    const chords = shell.getByRole('tablist', { name: 'Chords' }).getByRole('tab');
+    await expect(chords).toHaveCount(2);
+    await chords.first().click();
+    const row = today.getByRole('treeitem').filter({ hasText: 'First page' });
+    await expect(row).toBeVisible();
+    const [frame] = await pageViews(app);
+    const other = (await chords.nth(1).boundingBox())!;
+
+    const places = [
+      ['over the page', { x: frame!.x - 14, y: (await settledBox(shell, row)).y + 150 }],
+      ['over the other chord', { x: other.x + other.width / 2, y: other.y - 6 }],
+    ] as const;
+    for (const [where, to] of places) {
+      await carryByItsEnd(shell, row, to);
+      // Nor does the chord light up, as if it would go there.
+      await expect(chords.nth(1), where).not.toHaveAttribute('data-drop-target');
+      await shell.mouse.up();
+      // The drop is sent as it's let go, and its animation is over by then.
+      await shell.waitForTimeout(800);
+      expect((await splitState(shell)).splits, `${where}: splits`).toBe(0);
+      expect(await chordOf(), `${where}: its chord`).toBe(home);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+// dnd-kit takes the pointer's events for a drag, so the sidebar heard that it had left, and went from under the hand; and the page
+// under it got what was let go there (#761).
+test('a tab dragged with the sidebar peeking: it stays for the whole drag, and what’s let go on it is never the page’s', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const { shell, today } = await setUp(app, ['/second', '/third']);
+    const { windowId, ids } = await splitState(shell);
+    const id = ids['First page']!;
+    type Placed = { id: string; kind: string; chordId: string; section: string };
+    const placed = () => shell.evaluate(async (tab) => {
+      const { state } = await (window as unknown as Chord).chord.state.snapshot();
+      const all = Object.values(state.nodes).flatMap((b) => Object.values(b)) as unknown as Placed[];
+      return { chord: all.find((n) => n.id === tab)!.chordId, splits: all.filter((n) => n.kind === 'split').length };
+    }, id);
+    const home = (await placed()).chord;
+    const theme = await shell.evaluate(async () => (Object.values((await (window as unknown as Chord).chord.state.snapshot()).state.chords)[0] as unknown as { theme: unknown }).theme);
+    await dispatch(shell, { t: 'chord.create', windowId, name: 'Other', icon: 'O', theme });
+    const chords = shell.getByRole('tablist', { name: 'Chords' }).getByRole('tab');
+    await expect(chords).toHaveCount(2);
+    await chords.first().click();
+    await turnOnSidebarPeek(app, shell);
+    const sidebar = shell.getByRole('navigation', { name: 'Sidebar' });
+    await shell.getByRole('button', { name: 'Hide sidebar' }).click();
+    const row = today.getByRole('treeitem').filter({ hasText: 'First page' });
+    const peek = async () => {
+      await expect(sidebar).toBeHidden();
+      await shell.mouse.move(700, 300);
+      await shell.mouse.move(1, 300, { steps: 6 });
+      await expect(sidebar).toBeVisible();
+      await shell.mouse.move(60, 300, { steps: 4 });
+    };
+    /** Picked up, out over the page for longer than the sidebar waits for a pointer that left, then to `to`. Still held. */
+    const carry = async (to: { x: number; y: number }) => {
+      const box = await settledBox(shell, row);
+      await shell.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await shell.mouse.down();
+      await shell.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 8, { steps: 4 });
+      await shell.mouse.move(700, 400, { steps: 10 });
+      await shell.waitForTimeout(800);
+      await shell.mouse.move(to.x, to.y, { steps: 12 });
+      await shell.waitForTimeout(250);
+      await expect(shell.locator('[data-dnd-dragging]')).toHaveCount(1);
+    };
+    const drop = async () => {
+      await shell.mouse.up();
+      await shell.waitForTimeout(800);
+    };
+    const zone = () => shell.evaluate(() => document.querySelector('[data-testid="split-drop"]')?.hasAttribute('data-zone') ?? false);
+
+    // In the sidebar, below its tabs: nothing, and it's still there.
+    await peek();
+    const bar = (await sidebar.boundingBox())!;
+    const empty = { x: bar.x + bar.width - 20, y: (await settledBox(shell, row)).y + 220 };
+    await carry(empty);
+    await expect(sidebar).toBeVisible();
+    expect(await zone()).toBe(false);
+    await drop();
+    expect(await placed()).toEqual({ chord: home, splits: 0 });
+    await expect(sidebar).toBeVisible();
+    await shell.mouse.move(700, 300, { steps: 6 });
+
+    // On another chord: there.
+    await peek();
+    const other = (await chords.nth(1).boundingBox())!;
+    await carry({ x: other.x + other.width / 2, y: other.y + other.height / 2 });
+    await expect(chords.nth(1)).toHaveAttribute('data-drop-target');
+    await shell.keyboard.press('Escape');
+    await shell.mouse.up();
+    await shell.waitForTimeout(800);
+    await shell.mouse.move(700, 300, { steps: 6 });
+
+    // Esc, and let go outside the window: nothing moves, and the sidebar goes, as the pointer isn't in it.
+    for (const how of ['Escape', 'outside'] as const) {
+      await peek();
+      await carry(how === 'Escape' ? { x: 1000, y: 400 } : { x: -40, y: 300 });
+      await expect(sidebar, how).toBeVisible();
+      if (how === 'Escape') await shell.keyboard.press('Escape');
+      else await shell.mouse.up();
+      await expect(sidebar, how).toBeHidden();
+      await shell.mouse.up();
+      expect(await placed(), how).toEqual({ chord: home, splits: 0 });
+    }
+
+    // On the page: a split, and then the sidebar goes, as the pointer isn't in it.
+    await peek();
+    await carry({ x: 1000, y: 400 });
+    await expect(sidebar).toBeVisible();
+    expect(await zone()).toBe(true);
+    await drop();
+    expect(await placed()).toEqual({ chord: home, splits: 1 });
+    await expect(sidebar).toBeHidden();
+  } finally {
+    await app.close();
+  }
+});
+
+// The widest sidebar covers more than the left half of the smallest window's page: what's beside it has both halves' zones (#761).
+for (const uiScale of [1, 1.5]) for (const side of ['left', 'right'] as const) test(`with the sidebar peeking, the page’s ${side} half can be dropped on in the smallest window, the sidebar at its widest (interface size ${uiScale * 100}%)`, async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const { shell, today } = await setUp(app, ['/second']);
+    const { windowId } = await splitState(shell);
+    await turnOnSidebarPeek(app, shell);
+    await runAction(shell, 'app.settings');
+    const settings = await pageWhere(app, (url) => url.startsWith('chord://settings') || url.includes('/settings/index.html'));
+    await settings.evaluate((scale) => (window as unknown as { chord: { settings: { set(s: unknown): Promise<void> } } }).chord.settings.set({ uiScale: scale }), uiScale);
+    await closeSettings(app);
+    await dispatch(shell, { t: 'window.sidebarWidth', windowId, width: 400 });
+    await shell.getByRole('button', { name: 'Hide sidebar' }).click();
+    await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.setSize(1, 1));
+    const sidebar = shell.getByRole('navigation', { name: 'Sidebar' });
+    await expect(sidebar).toBeHidden();
+    const size = () => shell.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    await expect.poll(async () => (await size()).width).toBeLessThanOrEqual(Math.ceil(720 / uiScale));
+    const { width, height } = await size();
+    const row = today.getByRole('treeitem').filter({ hasText: 'First page' });
+    await shell.mouse.move(width - 20, height / 2);
+    await shell.mouse.move(1, height / 2, { steps: 6 });
+    await expect(sidebar).toBeVisible();
+    await shell.mouse.move(60, height / 2, { steps: 4 });
+    const bar = (await sidebar.boundingBox())!;
+    const box = await settledBox(shell, row);
+    await shell.mouse.move(box.x + 60, box.y + box.height / 2);
+    await shell.mouse.down();
+    await shell.mouse.move(box.x + 60, box.y + box.height / 2 + 8, { steps: 4 });
+    const free = { x: bar.x + bar.width, width: width - bar.x - bar.width };
+    const to = { x: free.x + free.width * (side === 'left' ? 0.2 : 0.8), y: height / 2 };
+    await shell.mouse.move(to.x, to.y, { steps: 12 });
+    await shell.waitForTimeout(250);
+    // Where it goes is drawn beside the sidebar, on that side.
+    const zone = (await shell.locator('[data-testid="split-drop"] > span').boundingBox())!;
+    expect(zone.x, side).toBeGreaterThanOrEqual(Math.floor(free.x));
+    expect(to.x > zone.x && to.x < zone.x + zone.width, side).toBe(true);
+    expect(zone.width, side).toBeLessThan(free.width * 0.6);
+    await shell.mouse.up();
+    await expect.poll(async () => (await splitState(shell)).panes, { message: side }).toEqual(side === 'left' ? ['First page', 'Second page'] : ['Second page', 'First page']);
+    await expect(sidebar).toBeHidden();
+  } finally {
+    await app.close();
+  }
+});
+
+// Here the page won over the zone under the pointer: the row's shape on the one counted for more than the pointer on the other.
+test('a tab carried by its left end to the empty Pinned is pinned, though its row sticks out over the page', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const { shell, today } = await setUp(app, ['/second']);
+    const [frame] = await pageViews(app);
+    const row = today.getByRole('treeitem').filter({ hasText: 'First page' });
+    const id = (await splitState(shell)).ids['First page']!;
+    // The zone is there only while a tab is dragged, over the divider above Today.
+    const box = await settledBox(shell, row);
+    await carryByItsEnd(shell, row, { x: frame!.x - 20, y: box.y + box.height / 2 + 12 });
+    const zone = (await shell.getByText('Drop here to pin').boundingBox())!;
+    await shell.mouse.move(frame!.x - 20, zone.y + zone.height / 2, { steps: 6 });
+    await shell.waitForTimeout(250);
+    await shell.mouse.up();
+    const sectionOf = () => shell.evaluate(async (tab) => (Object.values((await (window as unknown as Chord).chord.state.snapshot()).state.nodes).flatMap((b) => Object.values(b)).find((n) => n.id === tab) as unknown as { section: string }).section, id);
+    await expect.poll(sectionOf).toBe('pinned');
+    expect((await splitState(shell)).splits).toBe(0);
+  } finally {
+    await app.close();
+  }
+});
+
 test('the tab menu and "Split with…" split too; dragging a pane out or Separate un-splits, with Undo', async () => {
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
   try {
@@ -477,7 +704,7 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
     // from the moment the window is back until the split is named again, alongside the steps below, no pane of a split
     // is ever unnamed.
     const sampled = shell.evaluate(async () => {
-      const w = window as unknown as Chord & { chordStopSampling?: boolean };
+      const w = window as unknown as Chord & { chordStopSampling?: boolean; chordSawLoading?: boolean; chordLoadingNow?: boolean };
       const seen: string[][] = [];
       let loading = false;
       let reads = 0;
@@ -490,7 +717,8 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
           const panes = nodes.filter((n) => n.parentId === split.id && n.kind === 'tab');
           if (panes.some((n) => !n.title)) seen.push(panes.map((n) => n.title ?? ''));
           const live = (state as unknown as { live?: Record<string, { loading?: boolean } | undefined> }).live ?? {};
-          if (panes.some((n) => live[n.id]?.loading)) loading = true;
+          w.chordLoadingNow = panes.some((n) => live[n.id]?.loading);
+          if (w.chordLoadingNow) w.chordSawLoading = loading = true;
         }
         await new Promise((done) => setTimeout(done, 10));
       }
@@ -503,8 +731,18 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
       const { windowId, state } = await (window as unknown as Chord).chord.state.snapshot();
       return { windowId, first: Object.values(state.chords).sort((a, b) => (a.rank < b.rank ? -1 : 1))[0]!.id };
     });
-    await dispatch(shell, { t: 'chord.activate', windowId, chordId: first });
-    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem', { name: 'Split: Second page + First page' })).toBeVisible();
+    // The panes' pages answer only once the sampling has seen one loading (#685): they can load between two reads of it,
+    // and the saved titles below are right before either has started.
+    let answer = () => {};
+    heldPages = new Promise((done) => (answer = done));
+    try {
+      await dispatch(shell, { t: 'chord.activate', windowId, chordId: first });
+      await expect(shell.getByRole('tree', { name: 'Unpinned tabs' }).getByRole('treeitem', { name: 'Split: Second page + First page' })).toBeVisible();
+      await expect.poll(() => shell.evaluate(() => (window as unknown as { chordSawLoading?: boolean }).chordSawLoading === true), { message: 'a pane seen loading' }).toBe(true);
+    } finally {
+      heldPages = null;
+      answer();
+    }
     // The panes reload as the split comes back: each keeps its saved title until its <title> arrives (#529), and the
     // split's state is waited for, not read once (#526).
     await expect
@@ -513,11 +751,92 @@ test('killed mid-session, Chord brings back every window, chord and split', asyn
         return { panes, direction };
       })
       .toEqual({ panes: ['Second page', 'First page'], direction: 'row' });
+    // Their loads over too: a name lost as one ends is seen.
+    await expect.poll(() => shell.evaluate(() => (window as unknown as { chordLoadingNow?: boolean }).chordLoadingNow), { message: 'the panes loaded' }).toBe(false);
     // Then the sampling stops: it saw a pane loading (so it watched the reload), and never one unnamed.
     await shell.evaluate(() => void ((window as unknown as { chordStopSampling?: boolean }).chordStopSampling = true));
     const { seen, loading, reads } = await sampled;
     expect(loading, `a pane seen loading in ${reads} reads`).toBe(true);
     expect(seen, 'a pane read with no title as the split came back').toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+/**
+ * #594: a split's own row dragged in the sidebar: within Today, and into a Pinned folder. Its tabs stay together, in their
+ * order, and in it; a drag let go of with Esc puts it back where it was. (A sidebar drag has no Undo toast: Esc is how a
+ * drag is taken back.)
+ */
+test('a split’s row dragged within Today and into a Pinned folder keeps its tabs together and in order; Esc puts it back (#594)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
+  try {
+    const { shell, today } = await setUp(app, ['/second', '/third', '/long']);
+    const pinned = shell.getByRole('tree', { name: 'Pinned', exact: true });
+    type Node = { id: string; kind: string; title?: string; section: string; parentId: string | null; rank: string; chordId: string };
+    const nodes = () =>
+      shell.evaluate(async () => {
+        const { windowId, state } = await (window as unknown as Chord).chord.state.snapshot();
+        return { windowId, chordId: state.windows[windowId]!.activeChordId, all: Object.values(state.nodes).flatMap((b) => Object.values(b)) as unknown as Node[] };
+      });
+    const byRank = (a: Node, b: Node) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : a.id < b.id ? -1 : 1);
+    const { windowId, chordId, all } = await nodes();
+    const id = (title: string) => all.find((n) => n.kind === 'tab' && n.title === title)!.id;
+    const [first, second, third, long] = ['First page', 'Second page', 'Third page', LONG_TITLE].map(id) as [string, string, string, string];
+
+    // Third in a folder in Pinned; Second and First a split in Today, beside Long.
+    // "New folder with this tab": the folder is made around it, in Pinned.
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: third });
+    await runAction(shell, 'folder.new');
+    await expect(pinned.locator(`[data-row][data-id="${third}"]`)).toBeVisible();
+    await shell.keyboard.press('Escape');
+    await dispatch(shell, { t: 'tab.activate', windowId, nodeId: second });
+    await dispatch(shell, { t: 'split.add', windowId, withId: second, nodeId: first, direction: 'column' });
+    await expect.poll(async () => (await splitState(shell)).panes).toEqual(['Second page', 'First page']);
+    const splitId = (await nodes()).all.find((n) => n.kind === 'split')!.id;
+    const members = async () => (await nodes()).all.filter((n) => n.parentId === splitId).sort(byRank).map((n) => n.id);
+    const place = async () => {
+      const split = (await nodes()).all.find((n) => n.id === splitId)!;
+      return { section: split.section, parentId: split.parentId };
+    };
+    const todayOrder = async () => (await nodes()).all.filter((n) => n.chordId === chordId && n.section === 'today' && n.parentId === null).sort(byRank).map((n) => n.id);
+    const row = (list: typeof today, nodeId: string) => list.locator(`[data-row][data-id="${nodeId}"]`);
+    await expect(row(today, splitId)).toBeVisible();
+    expect(await todayOrder()).toEqual([long, splitId]);
+
+    // Within Today: above Long.
+    const l = await settledBox(shell, row(today, long));
+    // Its upper part, clear of Today's top edge (the divider and Pinned's drop zone are just above).
+    await drag(shell, row(today, splitId), { x: l.x + l.width / 2, y: l.y + l.height * 0.3 });
+    await expect.poll(todayOrder).toEqual([splitId, long]);
+    expect(await members()).toEqual([second, first]);
+
+    // Esc mid-drag: back where it was.
+    const before = await todayOrder();
+    const a = await settledBox(shell, row(today, splitId));
+    const b = await settledBox(shell, row(today, long));
+    await shell.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await shell.mouse.down();
+    await shell.mouse.move(a.x + a.width / 2, a.y + a.height / 2 + 6, { steps: 4 });
+    await shell.mouse.move(b.x + b.width / 2, b.y + b.height - 4, { steps: 12 });
+    // Under way, so Esc has a drag to take back: the row carried, not the placeholder it left.
+    const carried = today.locator(`[data-dnd-dragging][data-id="${splitId}"]`);
+    await expect(carried).toHaveCount(1);
+    await shell.keyboard.press('Escape');
+    await expect(carried).toHaveCount(0);
+    await shell.mouse.up();
+    await shell.waitForTimeout(600);
+    expect(await todayOrder()).toEqual(before);
+    expect(await members()).toEqual([second, first]);
+
+    // Into the Pinned folder: dropped on its tab's upper half, it joins the folder, its tabs still in it, in order.
+    const folderId = (await nodes()).all.find((n) => n.kind === 'folder')!.id;
+    const t = await settledBox(shell, row(pinned, third));
+    await drag(shell, row(today, splitId), { x: t.x + t.width / 2, y: t.y + 4 });
+    await expect.poll(place).toEqual({ section: 'pinned', parentId: folderId });
+    expect(await members()).toEqual([second, first]);
+    expect((await nodes()).all.filter((n) => n.kind === 'split')).toHaveLength(1);
+    await expect.poll(async () => (await splitState(shell)).splits).toBe(1);
   } finally {
     await app.close();
   }

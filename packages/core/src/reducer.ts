@@ -240,6 +240,8 @@ export type Command =
    * lasts only as long as the window; turning it on changes Settings' list too.
    */
   | { t: 'adBlocking.site'; site: string; off: boolean; chordId?: ChordId }
+  /** Settings → Assistant: one entry put on the *Never read* list or taken off it, as the list is by now (#736). */
+  | { t: 'assistant.neverSite'; site: string; on: boolean }
   /** A tab's "Show count": the count its site (`site`, an address or a host) gives itself hidden, or shown again. */
   | { t: 'tabCounts.site'; site: string; off: boolean }
   /**
@@ -337,6 +339,8 @@ export type Effect =
   /** Show this tab (or nothing) in the window's content frame. */
   | { e: 'view.show'; windowId: WindowId; nodeId: NodeId | null }
   | { e: 'view.navigate'; nodeId: NodeId; url: string }
+  /** Over a warning (Safe Browsing): a page for the address, after the pages the tab kept. */
+  | { e: 'view.openOver'; nodeId: NodeId; url: string }
   | { e: 'view.destroy'; nodeId: NodeId }
   /** Close the tab's page but keep its back/forward history and scroll position for when it's shown again. */
   | { e: 'view.sleep'; nodeId: NodeId }
@@ -1802,12 +1806,20 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       if (node?.kind !== 'tab') return;
       // A sandboxed popup's tab showing Chord's frame (#601): an address typed there opens in a new tab beside it, never
       // silently behind the frame (#609 r1, N1). Chord's own pages show in it (N2).
-      if (node.sandbox && draft.live[node.id]?.sandboxBlocked && !isInternalUrl(cmd.url)) {
+      // Over a warning too (Safe Browsing), but for its own address.
+      const threat = draft.live[node.id]?.threat;
+      if (node.sandbox && (draft.live[node.id]?.sandboxBlocked || (threat && threat.url !== cmd.url)) && !isInternalUrl(cmd.url)) {
         const win = Object.values(draft.windows).find((w) => Object.values(w.activeTab).includes(node.id));
         if (win) run(draft, { t: 'tab.open', windowId: win.id, url: cmd.url }, ctx, effects);
         return;
       }
       node.url = cmd.url;
+      // Over a warning (Safe Browsing): it goes, and the address opens in a new page.
+      if (threat) {
+        draft.live[node.id] = { ...IDLE_LIVE, loading: true };
+        effects.push({ e: 'view.openOver', nodeId: cmd.nodeId, url: cmd.url });
+        return;
+      }
       effects.push({ e: 'view.ensure', nodeId: cmd.nodeId }, { e: 'view.navigate', nodeId: cmd.nodeId, url: cmd.url });
       return;
     }
@@ -2225,14 +2237,27 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
         if (assistant.enabled !== undefined && current.enabled !== assistant.enabled) current.enabled = assistant.enabled;
         if (assistant.provider !== undefined && current.provider !== assistant.provider) current.provider = assistant.provider;
         if (assistant.model !== undefined && current.model !== assistant.model) current.model = assistant.model;
+        if (assistant.localModels !== undefined && current.localModels !== assistant.localModels) current.localModels = assistant.localModels;
+        // A local model is only ever in use while they're on.
+        if (current.provider === 'ollama' && !current.localModels) {
+          current.provider = null;
+          current.model = null;
+        }
         if (assistant.keep !== undefined && current.keep !== assistant.keep) current.keep = assistant.keep;
         if (assistant.scope !== undefined && current.scope !== assistant.scope) current.scope = assistant.scope;
         if (assistant.readsNothing !== undefined && current.readsNothing !== assistant.readsNothing) current.readsNothing = assistant.readsNothing;
-        if (assistant.neverSites) current.neverSites = cleanNeverSites(assistant.neverSites);
+        if (assistant.neverSites) {
+          const sites = cleanNeverSites(assistant.neverSites);
+          // The same list: nothing to write, and nothing that watches it is told.
+          if (sites.length !== current.neverSites.length || sites.some((s, i) => s !== current.neverSites[i])) current.neverSites = sites;
+        }
         if (assistant.offChords) current.offChords = [...new Set(assistant.offChords)];
         if (assistant.codexImages !== undefined && current.codexImages !== assistant.codexImages) current.codexImages = assistant.codexImages;
         if (assistant.acting !== undefined && current.acting !== assistant.acting) current.acting = assistant.acting;
         if (assistant.actSites) current.actSites = cleanActSites(assistant.actSites);
+        if (assistant.dictate !== undefined && current.dictate !== assistant.dictate) current.dictate = assistant.dictate;
+        if (assistant.dictation !== undefined && current.dictation !== assistant.dictation) current.dictation = assistant.dictation;
+        if (assistant.tidyDictation !== undefined && current.tidyDictation !== assistant.tidyDictation) current.tidyDictation = assistant.tidyDictation;
       }
       const { separateSignIns, onboarded } = cmd.settings;
       if (separateSignIns !== undefined && draft.settings.separateSignIns !== separateSignIns) draft.settings.separateSignIns = separateSignIns;
@@ -2532,6 +2557,13 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       return;
     }
 
+    case 'assistant.neverSite': {
+      const assistant = draft.settings.assistant;
+      const site = cleanNeverSites([cmd.site])[0];
+      if (!site || assistant.neverSites.includes(site) === cmd.on) return;
+      assistant.neverSites = cmd.on ? [...assistant.neverSites, site] : assistant.neverSites.filter((s) => s !== site);
+      return;
+    }
     case 'adBlocking.site': {
       const site = blockingSite(cmd.site);
       if (!site) return;

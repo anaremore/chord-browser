@@ -25,14 +25,15 @@ import {
   type Grant,
   type State,
 } from '@chord/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runBridge } from '../../src/main/agents/bridge';
 import { connectEndpoint, endpointPath, LIVE_MAX, lines, readEndpoint, startEndpoint, UNAUTHENTICATED_MAX } from '../../src/main/agents/endpoint';
 import { privateFolder, relayFolder, relayUserData, userCache } from '../../src/main/agents/relay-folder';
 import { choosePeer } from '../../src/main/agents/peer';
 import type { ConnectAnswer, ConnectingAgent } from '../../src/main/agents/connect';
-import { AgentService, QUEUED_MAX, RESTRICT_TIMED_OUT, restrictWithRetry } from '../../src/main/agents/service';
+import { AgentService, QUEUED_MAX, RESTRICT_AGAIN_MS, RESTRICT_TIMED_OUT, restrictWithRetry } from '../../src/main/agents/service';
 import { watchAgents } from '../../src/main/agents/switch';
+import { quitInOrder } from '../../src/main/quit';
 import type { ControlBrowser } from '../../src/main/control/tools';
 import type { Change } from '../../src/main/store';
 
@@ -244,8 +245,9 @@ describe('chord mcp and the endpoint: M0’s paths', () => {
       ['fails, then works', [5, 0], 0, 1],
       ['fails twice', [5, 7], 7, 2],
       ['doesn’t start, twice', [new Error('spawn window-owner.exe ENOENT'), new Error('spawn window-owner.exe ENOENT')], -1, 2],
-      // A timeout already took 10 s: not tried again.
-      ['times out', [RESTRICT_TIMED_OUT, 0], RESTRICT_TIMED_OUT, 1],
+      // That took 10 s already: the connection goes on, and the second try is for later.
+      ['times out, then works', [RESTRICT_TIMED_OUT, 0], RESTRICT_TIMED_OUT, 1],
+      ['times out twice', [RESTRICT_TIMED_OUT, RESTRICT_TIMED_OUT], RESTRICT_TIMED_OUT, 2],
     ];
     for (const [what, tries, outcome, warnings] of table) {
       const logged: string[] = [];
@@ -255,13 +257,56 @@ describe('chord mcp and the endpoint: M0’s paths', () => {
         if (next instanceof Error) throw next;
         return next;
       };
-      expect(await restrictWithRetry(restrict, 'pipe', (...a: unknown[]) => void logged.push(a.join(' '))), what).toBe(outcome);
-      expect(logged, what).toHaveLength(warnings);
+      const later: (() => void)[] = [];
+      expect(await restrictWithRetry(restrict, 'pipe', (...a: unknown[]) => void logged.push(a.join(' ')), (again) => void later.push(again)), what).toBe(outcome);
+      expect([n, later.length], what).toEqual(outcome === RESTRICT_TIMED_OUT ? [1, 1] : [tries.length, 0]);
+      for (const again of later) again();
+      await new Promise((done) => setImmediate(done));
+      expect([logged.length, n], what).toEqual([warnings, tries.length]);
       if (what.startsWith('doesn’t start')) expect(logged[0]).toContain('ENOENT');
       if (what === 'fails twice') expect(logged[1]).toContain('the token still gates every connection');
-      if (what === 'times out') expect(logged[0]).toMatch(/it timed out.*the token still gates every connection/);
-      if (what === 'times out') expect(n).toBe(1);
+      if (what === 'times out twice') expect(logged[1]).toMatch(/try 2 of 2: it timed out.*the token still gates every connection/);
     }
+  });
+
+  it('the pipe’s later try is that pipe’s: none once Agents is off, also if it’s on again by then', async () => {
+    const ud = profile();
+    const tried: string[] = [];
+    let held: ((code: number) => void) | null = null;
+    const service = new AgentService({ userData: ud, browser, ask: answering('once'), helper: null, restrict: (path) => (tried.push(path), tried.length === 3 ? new Promise((done) => (held = done)) : Promise.resolve(RESTRICT_TIMED_OUT)) });
+    cleanup.push(() => service.stop());
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    onTestFinished(() => timers.mockRestore());
+    const cleared = vi.spyOn(globalThis, 'clearTimeout');
+    onTestFinished(() => cleared.mockRestore());
+    const hello = async () => {
+      await service.start();
+      const before = tried.length;
+      const agent = client(ud);
+      await agent.initialize();
+      void agent.call('list_tabs').catch(() => undefined);
+      await expect.poll(() => tried.length).toBe(before + 1);
+    };
+    const asked = () => timers.mock.calls.filter(([, ms]) => ms === RESTRICT_AGAIN_MS).length;
+    const again = () => timers.mock.results[timers.mock.calls.findLastIndex(([, ms]) => ms === RESTRICT_AGAIN_MS)]!.value as unknown;
+    await hello();
+    await expect.poll(asked).toBe(1);
+    const first = again();
+    await service.stop();
+    expect(cleared.mock.calls.some(([timer]) => timer === first)).toBe(true);
+    await hello();
+    await expect.poll(asked).toBe(2);
+    const second = again();
+    expect(second).not.toBe(first);
+    await service.stop();
+    expect(cleared.mock.calls.some(([timer]) => timer === second)).toBe(true);
+    // It times out only once Agents is off, and on again.
+    await hello();
+    await service.stop();
+    await service.start();
+    held!(RESTRICT_TIMED_OUT);
+    await new Promise((done) => setImmediate(done));
+    expect([asked(), tried.length]).toEqual([2, 3]);
   });
 
   it('Remove in Settings hangs up on that agent, let in for good by that program, and leaves an Allow once one alone', async () => {
@@ -515,6 +560,71 @@ describe('Zero cost, and off in packaged builds', () => {
     s.set(false);
     await agents.settled();
     expect(existsSync(join(ud, AGENT_ENDPOINT_FILE))).toBe(false);
+  });
+
+  it('#684: quitting while the service is still starting: an agent let in can do nothing from that moment, and Chord still quits at the limit', async () => {
+    const ud = profile();
+    const s = store(true);
+    const agents = watchAgents({ packaged: false, store: s, devSwitch: undefined, make: async () => new AgentService({ userData: ud, browser, ask: answering('once'), helper: null }) });
+    await agents.settled();
+    const c = client(ud);
+    await c.initialize();
+    expect((await c.call('list_tabs')).error).toBe(false);
+    const service = agents.service!;
+    const [held] = service.connections;
+    // A start that never ends (the OS never answering for its pipe, say).
+    let started: () => void = () => undefined;
+    (service as unknown as { starting: Promise<void> | null }).starting = new Promise<void>((resolve) => (started = resolve));
+    const order: string[] = [];
+    const quit = quitInOrder({ parts: { agents: () => agents.quit() }, close: async () => void order.push('close'), quit: () => void order.push('quit'), limitMs: 200 });
+    // Before anything is waited for: stopped, hung up on, and nothing to connect to.
+    expect(held!.connection.agent.isStopped).toBe(true);
+    expect(service.connections.size).toBe(0);
+    expect(service.serving).toBeNull();
+    expect(existsSync(join(ud, AGENT_ENDPOINT_FILE))).toBe(false);
+    await quit;
+    expect(order).toEqual(['close', 'quit']);
+    expect((await c.call('list_tabs')).error).toBe(true);
+    started();
+    // Nor does it start again.
+    (service as unknown as { starting: Promise<void> | null }).starting = null;
+    await service.start();
+    expect(service.serving).toBeNull();
+  });
+
+  it('#684: quitting while the service is being made: it never starts; and a connection whose code loads meanwhile is never let in', async () => {
+    const ud = profile();
+    let made: (s: AgentService) => void = () => undefined;
+    const agents = watchAgents({ packaged: false, store: store(true), devSwitch: undefined, make: () => new Promise<AgentService>((resolve) => (made = resolve)) });
+    await sleep(0);
+    const quit = agents.quit();
+    const late = new AgentService({ userData: ud, browser, ask: answering('once'), helper: null });
+    let starts = 0;
+    late.start = async () => void starts++;
+    made(late);
+    await quit;
+    expect(starts).toBe(0);
+    expect(existsSync(join(ud, AGENT_ENDPOINT_FILE))).toBe(false);
+
+    // A connection that waits (its pipe's restriction) as quitting begins, while the start hasn't handed the endpoint over.
+    const ud2 = profile();
+    let restricted: (code: number) => void = () => undefined;
+    const service = new AgentService({ userData: ud2, browser, ask: answering('once'), helper: null, restrict: () => new Promise<number>((resolve) => (restricted = resolve)) });
+    await service.start();
+    const inner = service as unknown as { endpoint: { close(): void } | null };
+    const endpoint = inner.endpoint!;
+    cleanup.push(() => endpoint.close());
+    const socket = (await connectEndpoint(ud2, { initialize: null, bridgePid: process.pid, parentPid: 1, cwd: ud2, toolsVersion: agentToolsVersion(agentToolList(true)) }))!;
+    cleanup.push(() => socket.destroy());
+    const hungUp = new Promise<boolean>((resolve) => socket.once('close', () => resolve(true)));
+    socket.resume();
+    await expect.poll(() => service.restricted !== null).toBe(true);
+    inner.endpoint = null;
+    void service.stop(true);
+    restricted(0);
+    // Its code loaded, however long that takes: hung up on, and never one of the service's connections.
+    expect(await hungUp).toBe(true);
+    expect(service.connections.size).toBe(0);
   });
 
   it('looks up who started the bridge only once a card shows', async () => {

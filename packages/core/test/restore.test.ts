@@ -69,8 +69,20 @@ describe('restoreState', () => {
   it('what the assistant can read: Nothing and every scope come back as saved; anything else is the default', () => {
     const assistant = (saved: Record<string, unknown>) => restoreState({ chords: [], nodes: [], windows: [], settings: { assistant: saved } }, seed).settings.assistant;
     expect(assistant({ readsNothing: true, scope: 'every' })).toMatchObject({ readsNothing: true, scope: 'every' });
+    expect([assistant({}), assistant({ tidyDictation: false }), assistant({ tidyDictation: 'no' })].map(({ tidyDictation }) => tidyDictation)).toEqual([true, false, true]);
     expect(assistant({ scope: 'all' })).toMatchObject({ readsNothing: false, scope: 'all' });
     expect(assistant({ readsNothing: 'yes', scope: 'nothing' })).toMatchObject({ readsNothing: false, scope: DEFAULT_SETTINGS.assistant.scope });
+  });
+
+  it('models on this computer are off unless saved as on: a new profile, one from before them, and a local model with no switch', () => {
+    const assistant = (saved: Record<string, unknown>) => restoreState({ chords: [], nodes: [], windows: [], settings: { assistant: saved } }, seed).settings.assistant;
+    expect(DEFAULT_SETTINGS.assistant.localModels).toBe(false);
+    expect(restoreState({ chords: [], nodes: [], windows: [], settings: {} }, seed).settings.assistant).toMatchObject({ localModels: false, provider: null });
+    // As 0.17.0 saved it, with an app in use.
+    expect(assistant({ enabled: true, provider: 'claude', model: 'opus', acting: true })).toMatchObject({ localModels: false, provider: 'claude', model: 'opus' });
+    expect(assistant({ provider: 'ollama', model: 'm:1b' })).toMatchObject({ localModels: false, provider: null, model: null });
+    expect(assistant({ localModels: 'yes', provider: 'ollama', model: 'm:1b' })).toMatchObject({ localModels: false, provider: null });
+    expect(assistant({ localModels: true, provider: 'ollama', model: 'm:1b' })).toMatchObject({ localModels: true, provider: 'ollama', model: 'm:1b' });
   });
 
   it('brings back chords, tabs, windows and settings as saved, with idle engine state', () => {
