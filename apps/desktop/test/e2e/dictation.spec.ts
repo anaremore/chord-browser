@@ -425,6 +425,11 @@ test('no microphone: it says so, and typing puts that away', async () => {
 const share = process.env['CHORD_E2E_SHARE'] ?? '';
 /** What came as you talk, over the box. */
 const live = () => panel.locator('[data-live-words]');
+/**
+ * How long words as you talk may take to come: each step is 1.12 s of sound, and a word shows once its step's sound is all there (steps.ts). A
+ * busy Mac's fake microphone gives less than a third of a second of sound in a second, so five steps' 5.2 s of it can take over 15 s.
+ */
+const WORDS_MS = 30_000;
 
 test.describe('words as you talk', () => {
   const start = async () => {
@@ -439,14 +444,14 @@ test.describe('words as you talk', () => {
     await start();
     // In place of what was selected, with what's after it left as it is.
     // (Each word comes on top of the last, and a busy computer may be some on before it's looked at.)
-    await expect(live()).toHaveText(/^Compare with( the( other( one\.?)?)?)?, please\.$/);
+    await expect(live()).toHaveText(/^Compare with( the( other( one\.?)?)?)?, please\.$/, { timeout: WORDS_MS });
     await expect(panel.getByText('Listening')).toBeVisible();
     await expect(box).not.toBeEditable();
     await panel.screenshot({ path: join(capturesDir, 'dictation-live.png') });
-    await expect(live()).toHaveText(/^Compare with the other( one\.?)?, please\.$/);
+    await expect(live()).toHaveText(/^Compare with the other( one\.?)?, please\.$/, { timeout: WORDS_MS });
     // Kept as they come: a panel that closes loses none.
     await expect.poll(() => shell.evaluate(() => (window as unknown as { chord: { assistant: { view(): Promise<{ draft: string }> } } }).chord.assistant.view().then(({ draft }) => draft))).toContain('with the other');
-    await expect(live()).toHaveText('Compare with the other one., please.');
+    await expect(live()).toHaveText('Compare with the other one., please.', { timeout: WORDS_MS });
     await press('Enter');
     await expect(box).toBeEditable();
     await expect(box).toBeFocused();
@@ -461,19 +466,19 @@ test.describe('words as you talk', () => {
     await box.fill('Keep this');
     for (const cancel of [() => click(panel.getByRole('button', { name: 'Cancel dictation' })), () => press('Escape')]) {
       await start();
-      await expect(live()).toHaveText(/^Keep this with/);
+      await expect(live()).toHaveText(/^Keep this with/, { timeout: WORDS_MS });
       await cancel();
       await expect(box).toBeEditable();
       await expect(box).toHaveValue('Keep this');
     }
     await start();
-    await expect(live()).toHaveText(/^Keep this with the/);
+    await expect(live()).toHaveText(/^Keep this with the/, { timeout: WORDS_MS });
     await runAction(shell, 'agents.stopAll');
     await expect(box).toBeEditable();
     expect(await box.inputValue()).toMatch(/^Keep this with the/);
     await box.fill('Closed');
     await start();
-    await expect(live()).toHaveText(/^Closed with the/);
+    await expect(live()).toHaveText(/^Closed with the/, { timeout: WORDS_MS });
     await runAction(shell, 'assistant.toggle');
     await expect(panel).toBeHidden();
     await expect.poll(microphones).toBe(0);
@@ -485,7 +490,7 @@ test.describe('words as you talk', () => {
     await open(true, { live: true });
     await box.fill('Before');
     await start();
-    await expect(live()).toHaveText(/^Before with the other/);
+    await expect(live()).toHaveText(/^Before with the other/, { timeout: WORDS_MS });
     await shell.reload();
     await expect.poll(microphones).toBe(0);
     await expect(box).toBeVisible();
@@ -587,7 +592,7 @@ for (const live of [true, false]) test(`a price and an um${live ? ', which show 
   const say = async () => {
     await box.fill('Note:');
     await click(panel.getByRole('button', { name: 'Dictate' }));
-    if (live) await expect(panel.locator('[data-live-words]')).toHaveText('Note: I think um it costs five dollars');
+    if (live) await expect(panel.locator('[data-live-words]')).toHaveText('Note: I think um it costs five dollars', { timeout: WORDS_MS });
     else await listenedFor(app, panel, 1);
     await press('Enter');
     await expect(box).toBeEditable();
