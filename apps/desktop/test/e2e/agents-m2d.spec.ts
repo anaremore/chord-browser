@@ -29,7 +29,10 @@ async function allowing(app: ElectronApplication, mcp: ReturnType<typeof relay>)
       const card = popover.getByRole('alertdialog').first();
       const next = await Promise.race([calling.then(() => 'done' as const), card.waitFor({ state: 'visible', timeout: 30_000 }).then(() => 'card' as const)]);
       if (next === 'done') return calling;
-      if (/^Send data to /.test((await card.getAttribute('aria-label')) ?? (await card.textContent()) ?? '')) return calling;
+      // Read at once, not waited for: the test may have closed the tab the moment the card was up, and the card with it.
+      const says = await popover.getByRole('alertdialog').evaluateAll((all) => (all[0] ? (all[0].getAttribute('aria-label') ?? all[0].textContent ?? '') : null));
+      if (says === null) continue;
+      if (says.startsWith('Send data to ')) return calling;
       await popover.waitForTimeout(600);
       for (const label of ['Allow once', 'Allow for now', 'Allow']) {
         const button = card.getByRole('button', { name: label, exact: true });

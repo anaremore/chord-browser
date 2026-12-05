@@ -201,6 +201,21 @@
   font: var(--text-small);
 }
 
+/* The model in use, as Settings marks it; its place is kept on the others, so the sizes line up. */
+.menuCheck {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--color-accent);
+}
+
+.menuSize + .menuCheck {
+  margin-inline-start: 0;
+}
+
+.menuCheck[data-off] {
+  visibility: hidden;
+}
+
 .danger {
   color: var(--color-danger);
 }
@@ -1560,6 +1575,13 @@
   flex: none;
 }
 
+.speechLicensed {
+  display: block;
+  margin-top: var(--space-1);
+  font: var(--text-micro);
+  text-wrap: balance;
+}
+
 @container (height > 560px) {
   .speechCard [data-low] {
     display: none;
@@ -1582,6 +1604,22 @@
 .speechActions [data-waiting] {
   opacity: 0.5;
   cursor: default;
+}
+
+/* Lower still (a small window at 150%): what *Download* takes you into has its place, and one line of the words. */
+@container (height <= 420px) {
+  .speechCard {
+    gap: var(--space-1);
+    padding: var(--space-2);
+  }
+
+  .speechText {
+    min-block-size: 1lh;
+  }
+
+  .speechActions {
+    margin-block-start: 0;
+  }
 }
 
 .speechBar {
@@ -1676,6 +1714,10 @@
 /* ---------- Windows High Contrast (DESIGN.md §10) ---------- */
 
 @media (forced-colors: active) {
+  .menuItem[aria-checked='true'] .menuCheck {
+    color: HighlightText;
+  }
+
   .menuItem[aria-checked='true'],
   .scopeOption[aria-checked='true'] {
     forced-color-adjust: none;

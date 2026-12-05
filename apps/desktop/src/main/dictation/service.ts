@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { DICTATION_KINDS, DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind, type DictationSign, type SpeechModelAction, type SpeechModelStates } from '@chord/core';
+import { DICTATION_KINDS, DICTATION_SETTINGS, dictationThreads, type DictationAction, type DictationKind, type DictationSign, type LateWords, type SpeechModelAction, type SpeechModelStates } from '@chord/core';
 import { SPEECH_TOKENS } from '@chord/core/speech-model';
 import { NEMOTRON, PARAKEET, type SpeechModel } from '@chord/core/speech-models';
 import { app, powerMonitor, shell, type WebContents } from 'electron';
@@ -35,15 +35,23 @@ export interface DictationServiceDeps {
   /** The models' folder, and the one that's used now; null when there's none. */
   models: string;
   model(): DictationKind | null;
+  /** The one you want. Till it's here, the other may be used. */
+  wants(): DictationKind;
   /** *Tidy up what I say*. */
   tidies(): boolean;
-  /** The other way to write is chosen, if its model is here; otherwise Settings is opened where it's chosen. */
-  after(): void;
-  /** One you asked for is here: it's the one that's used now. */
-  here(kind: DictationKind): void;
+  /** Words that were written down once their box had gone: they go at the end of this chat's unsent text. */
+  keep(chat: string, words: LateWords): void;
+  /** The same, and not all of it could be. */
+  lost(windowId: string, why: 'engine' | 'memory'): void;
+  /** You chose this way to write. */
+  choose(kind: DictationKind): void;
+  /** One you asked for has come: it's your choice, and you're told. `first`: the other isn't here. */
+  here(kind: DictationKind, first: boolean): void;
+  /** You took this one away: if the other is here, that's your choice now. */
+  removed(kind: DictationKind): void;
   /** Something about the models changed, or whether you're dictating. */
   changed(): void;
-  /** Settings → Assistant, where they're chosen. */
+  /** Settings → Assistant → Dictation, where they're chosen. */
   choices(): void;
   /** The assistant and dictation are on. */
   on(): boolean;
@@ -157,6 +165,8 @@ class Engines {
 export class DictationService {
   /** Something of a dictation is shown: it's going on, or has failed and can be tried again. */
   private open = false;
+  /** The card has said that the model you want was damaged, and is gone. Till it's here again, the other is used. */
+  private toldDamaged = false;
 
   private constructor(
     private readonly session: Dictation,
@@ -192,8 +202,15 @@ export class DictationService {
           });
         },
         capture: (heard) => openMicrophone({ app: deps.microphone, proxies: deps.proxies }, heard),
-        writer: () => engines.get(deps.model()!),
+        // One that's still written down without its box has its engine to the end, whatever you chose since.
+        writer: () => {
+          const kind = (session?.writes ? engines.kind : null) ?? deps.model();
+          if (kind === null) throw new Error('there’s no speech model');
+          return engines.get(kind);
+        },
         tidies: deps.tidies,
+        // You've chosen the other already, and it isn't here yet.
+        saysSlow: () => deps.wants() === 'live',
         show: (place, sign) => {
           try {
             send(shellOf(place), 'dictation:sign', sign);
@@ -204,14 +221,21 @@ export class DictationService {
             if (sign.is !== 'listening' && sign.is !== 'working') deps.changed();
           }
         },
-        put: (place, text, how, period) => {
+        put: (place, text, how, period, n = 0) => {
           const contents = shellOf(place);
           if (deps.chat(place.window) !== place.chat) throw new Error('another chat is open');
-          send(contents, 'dictation:words', { text, how, period });
+          send(contents, 'dictation:words', { text, how, period, n });
         },
         coming: () => DICTATION_KINDS.some((kind) => ['fetching', 'making'].includes(models.states[kind].is)),
         takeBack: (place) => {
-          if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back', period: false });
+          if (deps.chat(place.window) === place.chat) send(shellOf(place), 'dictation:words', { text: '', how: 'back', period: false, n: 0 });
+        },
+        keep: (place, words) => deps.keep(place.chat, words),
+        lost: (place, why) => deps.lost(place.window, why),
+        // What waited for it: another model, and *Remove*.
+        rested: () => {
+          deps.changed();
+          queueMicrotask(() => service.modelChanged());
         },
       },
       { packaged: app.isPackaged },
@@ -222,10 +246,11 @@ export class DictationService {
       worker: deps.worker,
       writes: (kind) => service.writing === kind,
       endEngine: (kind) => engines.end(kind),
-      here: (kind) => {
-        deps.here(kind);
+      here: (kind, first) => {
+        deps.here(kind, first);
         session.arrived();
       },
+      removed: deps.removed,
       changed: deps.changed,
       source: speechSource(deps.proxies, deps.test?.origin),
       ...(deps.test && { model: (kind: DictationKind) => deps.test!.models[kind] }),
@@ -239,18 +264,31 @@ export class DictationService {
     return service;
   }
 
-  /** `model`: there's no model to write it down with, so the box's card is shown. */
+  /** The box's card is shown, for the model you want. The press that did it is used up, here and in the preload: it downloads nothing. */
+  private card(windowId: string): 'model' {
+    this.toldDamaged = this.wantsDamaged();
+    const shell = this.deps.window(windowId)?.shell.webContents;
+    if (shell) this.deps.presses.take(shell);
+    return 'model';
+  }
+
+  /** There's no model to write it down with, or the one you want was damaged, and you haven't been told. */
+  private needsCard(): boolean {
+    this.toldDamaged &&= this.wantsDamaged();
+    return (this.wantsDamaged() && !this.toldDamaged) || this.deps.model() === null;
+  }
+
+  private wantsDamaged(): boolean {
+    return this.modelStates[this.deps.wants()].is === 'damaged';
+  }
+
+  /** `model`: the box's card is shown (`card`). */
   act(windowId: string, action: DictationAction): Started | 'model' | null {
     switch (action) {
       case 'start': {
         const chat = this.deps.chat(windowId);
-        if (chat !== null && this.deps.model() === null) {
-          // Used up, here and in the preload: it opened the card, and downloads nothing.
-          const shell = this.deps.window(windowId)?.shell.webContents;
-          if (shell) this.deps.presses.take(shell);
-          return 'model';
-        }
-        return chat === null ? 'no' : this.session.start({ window: windowId, chat });
+        if (chat === null) return 'no';
+        return this.needsCard() ? this.card(windowId) : this.session.start({ window: windowId, chat });
       }
       case 'done':
         this.session.done(windowId);
@@ -263,14 +301,15 @@ export class DictationService {
         break;
       case 'again':
         // It was damaged, and is gone: the card says so, and gets it again.
-        if (this.deps.model() === null && this.session.waits(windowId)) return 'model';
+        if (this.deps.model() === null && this.session.waits(windowId)) return this.card(windowId);
         this.session.again(windowId);
         break;
       case 'after':
         // What you've said so far is written all the same.
         this.session.chose(windowId);
         this.session.done(windowId);
-        this.deps.after();
+        this.deps.choose('after');
+        if (this.deps.model() !== 'after') return this.card(windowId);
         break;
       case 'settings': {
         const address = DICTATION_SETTINGS[process.platform];
@@ -289,7 +328,7 @@ export class DictationService {
 
   /** You're dictating, in some window: the model that writes it down. */
   get writing(): DictationKind | null {
-    return this.session.busy ? this.engines.kind : null;
+    return this.session.writes ? this.engines.kind : null;
   }
 
   /** How much memory loading one takes, when there isn't that much free. */
@@ -320,7 +359,7 @@ export class DictationService {
     void this.engines.stop();
   }
 
-  /** A window's panel may show another chat now, or none: a dictation for the one before is over. */
+  /** A window's panel may show another chat now, or none: a dictation for the one before is done. */
   shown(windowId: string): void {
     this.session.moved(windowId, this.deps.chat(windowId));
   }
@@ -333,20 +372,25 @@ export class DictationService {
     this.session.focus(windowId);
   }
 
+  /** The box has saved its text with the words that went there as you talk, as far as number `n`. */
+  has(windowId: string, n: number): void {
+    this.session.has(windowId, n);
+  }
+
   /** Its window closed, or its shell crashed or loads again. */
   gone(windowId: string): void {
-    this.session.cancel(windowId);
+    this.session.gone(windowId);
   }
 
   /** Another model may be used from now on: you chose it, or it has just come. A dictation that's under way is written to its end first, and one that failed can be tried again. */
   modelChanged(): void {
-    if (this.open || this.engines.kind === null || this.engines.kind === this.deps.model()) return;
+    if (this.open || this.session.writes || this.engines.kind === null || this.engines.kind === this.deps.model()) return;
     void this.engines.stop();
   }
 
   /** Ctrl+. / ⌘. */
   stopAll(): void {
-    this.session.cancelAll();
+    this.session.stop();
   }
 
   /** Over at once: the microphone closed, the sound wiped, nothing written down, and none starts. Resolves once the engine's process is gone. */

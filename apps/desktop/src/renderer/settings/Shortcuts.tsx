@@ -38,6 +38,9 @@ const GROUPS: { title: string; prefixes: string[] }[] = [
   { title: 'Chord', prefixes: ['app.'] },
 ];
 
+const DICTATE = 'Dictate: hold it to talk, or tap it to start and stop';
+const DICTATE_KEYS = 'Ctrl+Shift+D';
+
 /** What's being edited: one action's key (by its place in the list), or a new one (`index` null). */
 interface Editing {
   id: ActionId;
@@ -257,6 +260,8 @@ export function ShortcutsSection({ snapshot, info }: { snapshot: SettingsSnapsho
   const groups = GROUPS.map((g) => ({ title: g.title, rows: SHORTCUTS.filter((s) => g.prefixes.some((p) => s.id.startsWith(p)) && visible(s)) })).filter(
     (g) => g.rows.length > 0,
   );
+  // Its own, by where the key is: it can't be changed (heldKey, in @chord/core).
+  const dictates = snapshot.dictation && snapshot.settings.assistant.dictate && (!needle || [DICTATE, formatKeys(DICTATE_KEYS, platform)].some((text) => text.toLowerCase().includes(needle)));
   const changedCount = Object.keys(overrides).length;
   const resetAll = () => {
     if (!confirmReset) return setConfirmReset(true);
@@ -289,7 +294,22 @@ export function ShortcutsSection({ snapshot, info }: { snapshot: SettingsSnapsho
           </div>
         </section>
       ))}
-      {groups.length === 0 && <p className={settingsStyles.sectionDescription}>No shortcut matches “{filter}”.</p>}
+      {dictates && (
+        <section>
+          <h2 className={settingsStyles.groupTitle}>Message box</h2>
+          <div className={settingsStyles.group}>
+            <div className={styles.row}>
+              <div className={settingsStyles.shortcut}>
+                <span className={settingsStyles.rowLabel}>{DICTATE}</span>
+                <span className={settingsStyles.keys}>
+                  <kbd className={settingsStyles.keycap}>{formatKeys(DICTATE_KEYS, platform)}</kbd>
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+      {groups.length === 0 && !dictates && <p className={settingsStyles.sectionDescription}>No shortcut matches “{filter}”.</p>}
     </>
   );
 }

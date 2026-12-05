@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DICTATION_MODEL_IDS } from '@chord/core';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { appDir, capturesDir, fakeClaude, isShell, launch, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
+import { appDir, capturesDir, fakeClaude, isShell, launch, listenedFor, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -79,8 +79,12 @@ test('the speech model is downloaded from where it’s published, and what’s s
   const say = async (how: string) => {
     const box = panel.getByRole('textbox', { name: 'Message' });
     await box.fill('');
+    // In front, as a person's own click brings it: a dictation starts only there. And the panel has been still for long enough to take a press.
+    await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.focus());
+    await expect.poll(() => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.isFocused())).toBe(true);
+    await shell.waitForTimeout(1000);
     await click(panel.getByRole('button', { name: 'Dictate' }));
-    await expect(panel.getByText(`0:${String(seconds).padStart(2, '0')}`)).toBeVisible({ timeout: 60_000 });
+    await listenedFor(app, panel, seconds, 60_000);
     const done = Date.now();
     await click(panel.getByRole('button', { name: 'Done dictating' }));
     await expect(box).toBeEditable({ timeout: 120_000 });

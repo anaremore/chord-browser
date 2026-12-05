@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { DICTATION_MODEL_IDS } from '@chord/core';
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { SMALL, SMALL_MODEL } from '../unit/small-speech-model';
-import { appDir, capturesDir, closeSettings, fakeClaude, isSettings, isShell, launch, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
+import { appDir, capturesDir, closeSettings, fakeClaude, isSettings, isShell, launch, listenedFor, pageWhere, runAction, windowsHaveKeys } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -73,7 +73,7 @@ const models = () => join(root, 'models');
 const folder = (kind: 'live' | 'after') => join(models(), DICTATION_MODEL_IDS[kind]);
 const origin = () => `http://speech.test:${port}`;
 
-async function open(): Promise<void> {
+async function open({ languages = ['en-US'] }: { languages?: string[] } = {}): Promise<void> {
   const engine = join(root, 'main/dictation-engine');
   if (!existsSync(engine)) {
     cpSync(join(appDir, 'out/main/dictation-engine'), engine, { recursive: true });
@@ -95,6 +95,7 @@ async function open(): Promise<void> {
     },
     { profile: join(root, 'profile'), args: ['--use-fake-device-for-media-stream', '--host-resolver-rules=MAP speech.test 127.0.0.1'] },
   );
+  await app.evaluate(({ app: chord }, list) => void (chord.getPreferredSystemLanguages = () => list), languages);
   if (process.platform !== 'linux') await app.evaluate(({ systemPreferences }) => void (systemPreferences.getMediaAccessStatus = () => 'granted'));
   shell = await pageWhere(app, isShell);
   await windowsHaveKeys(app);
@@ -128,6 +129,8 @@ async function click(button: Locator, where: 'shell' | 'settings' = 'shell'): Pr
   );
 }
 const microphone = () => panel.getByRole('button', { name: 'Dictate' });
+/** On a busy computer its files take longer to come, be checked and be named than five seconds. */
+const FETCHED = { timeout: 30_000 };
 const card = (name: string) => panel.getByRole('group', { name });
 /** Which of the two this computer is offered: the runners differ. */
 const offered = async (): Promise<'live' | 'after'> => {
@@ -161,7 +164,7 @@ test('the card says what comes from where, nothing is asked for before Download,
 
   await click(ask.getByRole('button', { name: 'Download' }));
   await expect(card('Talk instead of typing')).toHaveCount(0);
-  await expect.poll(() => readdirSync(models())).toEqual([DICTATION_MODEL_IDS[kind]]);
+  await expect.poll(() => readdirSync(models()), FETCHED).toEqual([DICTATION_MODEL_IDS[kind]]);
   for (const [name, bytes] of Object.entries(SMALL.files)) expect(readFileSync(join(folder(kind), name)).equals(bytes), name).toBe(true);
   // Each file's address, then where it was sent on to, and nothing in any of them says who's asking.
   expect(asked.map(({ url }) => url)).toEqual(Object.keys(SMALL.published).flatMap((name) => [`/${name}`, `/at/${name}`]));
@@ -174,14 +177,14 @@ test('the card says what comes from where, nothing is asked for before Download,
 
   await click(microphone());
   // Some of it heard.
-  await expect(panel.getByText('0:01')).toBeVisible();
+  await listenedFor(app, panel, 1);
   await click(panel.getByRole('button', { name: 'Done dictating' }));
   await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('hello there');
   // Its folder is deleted by hand while Chord is open: the microphone asks again, and it can be had again.
   rmSync(folder(kind), { recursive: true });
   await click(microphone());
   await click(ask.getByRole('button', { name: 'Download' }));
-  await expect.poll(() => existsSync(join(folder(kind), 'tokens.txt'))).toBe(true);
+  await expect.poll(() => existsSync(join(folder(kind), 'tokens.txt')), FETCHED).toBe(true);
 });
 
 test('it stops as Chord quits, asks nobody at the next launch, and Continue goes on from there; Cancel leaves nothing', async () => {
@@ -223,7 +226,7 @@ test('it stops as Chord quits, asks nobody at the next launch, and Continue goes
   const elsewhere = panel.getByRole('button', { name: 'Close assistant' });
   await elsewhere.focus();
   go();
-  await expect.poll(() => readdirSync(models())).toEqual([DICTATION_MODEL_IDS[kind]]);
+  await expect.poll(() => readdirSync(models()), FETCHED).toEqual([DICTATION_MODEL_IDS[kind]]);
   await expect(card('Getting the speech model')).toHaveCount(0);
   await expect(elsewhere).toBeFocused();
 });
@@ -395,19 +398,79 @@ test('Settings: each model by itself, one download at a time, the one you asked 
   await expect(button('Remove', LIVE)).toBeVisible();
   await expect(ways.getByRole('radio', { name: LIVE })).toBeChecked();
   expect(readdirSync(models()).sort()).toEqual(Object.values(DICTATION_MODEL_IDS).sort());
-  // The one that's used goes: the other isn't taken in its place, and the microphone asks.
+  // The one that's used goes, once you've said so twice: the other is taken in its place.
   await click(button('Remove', LIVE), 'settings');
+  await expect(ways).toContainText('Remove it? Getting it back is a 660 MB download.');
+  expect(existsSync(folder('live'))).toBe(true);
+  await click(button('Remove it', LIVE), 'settings');
   await expect(button('Download', LIVE)).toBeVisible();
   await expect(button('Download', LIVE)).toBeFocused();
-  await expect(ways.getByRole('radio', { name: LIVE })).toBeChecked();
-  expect(existsSync(folder('live'))).toBe(false);
-  await ways.getByRole('radio', { name: AFTER }).click();
   await expect(ways.getByRole('radio', { name: AFTER })).toBeChecked();
+  expect(existsSync(folder('live'))).toBe(false);
+  // Chosen all the same, and not here: the other is used until it is, and the microphone works.
+  await settings.waitForTimeout(600);
+  await ways.getByRole('radio', { name: LIVE }).click();
+  await expect(ways.getByRole('radio', { name: LIVE })).toBeChecked();
+  await expect(ways).toContainText('Used once it’s downloaded. Until then the other one is.');
+  await ways.screenshot({ path: join(capturesDir, 'dictation-settings-comes.png') });
   await settings.getByRole('switch', { name: 'Dictate messages' }).click();
   await expect(ways).toHaveCount(0);
   await expect(microphone()).toHaveCount(0);
   await settings.getByRole('switch', { name: 'Dictate messages' }).click();
   await expect(microphone()).toBeVisible();
+  await closeSettings(app);
+  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]!.focus());
+  await click(microphone());
+  await listenedFor(app, panel, 1);
+  await click(panel.getByRole('button', { name: 'Done dictating' }));
+  await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('hello there');
+});
+
+test('with no message box open a toast says it: that you can talk now, and with one here already that it’s the new one', async () => {
+  await open();
+  await runAction(shell, 'assistant.toggle');
+  await expect(panel).toHaveCount(0);
+  await runAction(shell, 'app.settings');
+  const settings = await pageWhere(app, isSettings);
+  await settings.getByRole('navigation').getByText('Assistant', { exact: true }).click();
+  const button = (label: string, way: string) => settings.getByRole('button', { name: `${label}: ${way}` });
+  const first = shell.getByText('You can talk to the assistant now: there’s a microphone in its message box.');
+  const second = shell.getByText('Dictation uses the model you downloaded now.');
+  await button('Download', 'Writes when you stop').scrollIntoViewIfNeeded();
+  for (const [way, says, not] of [['Writes when you stop', first, second], ['Shows words as you talk', second, first]] as const) {
+    await click(button('Download', way), 'settings');
+    await expect(says).toBeVisible(FETCHED);
+    await expect(not).toHaveCount(0);
+    await expect(button('Remove', way)).toBeVisible();
+  }
+});
+
+test('the panel opens while a model comes: the line in it says so, and no toast', async () => {
+  await open();
+  holds = 20_000;
+  await click(microphone());
+  await click(card('Talk instead of typing').getByRole('button', { name: 'Download' }));
+  await expect(card('Getting the speech model').getByRole('progressbar')).toBeVisible();
+  await expect.poll(() => asked.length).toBe(2);
+  // What has come so far has been told: the next thing that's heard of it is after the panel is open again.
+  await shell.waitForTimeout(1000);
+  await runAction(shell, 'assistant.toggle');
+  await expect(panel).toHaveCount(0);
+  await runAction(shell, 'assistant.toggle');
+  await expect(microphone()).toBeVisible();
+  go();
+  await expect(panel.getByText('You can talk now:')).toBeVisible(FETCHED);
+  await expect(shell.getByText('You can talk to the assistant now:')).toHaveCount(0);
+});
+
+test('a system in German is offered the model that writes it; *Other choices* opens Settings at Dictation', async () => {
+  await open({ languages: ['de-DE', 'en-US'] });
+  await click(microphone());
+  expect(await offered()).toBe('after');
+  await click(card('Talk instead of typing').getByRole('button', { name: 'Other choices' }));
+  const settings = await pageWhere(app, isSettings);
+  await expect(settings.getByRole('radio', { name: 'Writes when you stop' })).toBeFocused();
+  await expect(settings.getByRole('heading', { name: 'Dictation' })).toBeInViewport();
   await closeSettings(app);
 });
 
