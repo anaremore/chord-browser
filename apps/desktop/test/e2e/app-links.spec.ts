@@ -592,10 +592,10 @@ test('Always (#899): ticked on the card, a later click opens the app with no car
     await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('app.settings'));
     const settings = await pageWhere(app, (url) => url.startsWith('chord://settings') || url.includes('/settings/index.html'));
     await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Site permissions' }).click();
-    await expect(settings.getByText(`Opens ${program.name} links`)).toBeVisible();
+    await expect(settings.getByText(`Always opens ${program.name}`)).toBeVisible();
     await settings.screenshot({ path: 'test-results/captures/app-link-always-settings.png' }).catch(() => undefined);
-    await settings.getByRole('button', { name: `Remove: ${origin} opens ${program.name} links` }).click();
-    await expect(settings.getByText(`Opens ${program.name} links`)).toHaveCount(0);
+    await settings.getByRole('button', { name: `Remove: ${origin} always opens ${program.name}` }).click();
+    await expect(settings.getByText(`Always opens ${program.name}`)).toHaveCount(0);
     await settings.close();
     await tab.locator('#more').click();
     await expect(card).toBeVisible();
@@ -650,7 +650,7 @@ test('Always in a private window (#899): kept for that window alone, never in Se
     await run(shell, 'app.settings');
     const settings = await pageWhere(app, (url) => url.startsWith('chord://settings') || url.includes('/settings/index.html'));
     await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Site permissions' }).click();
-    await expect(settings.getByText(`Opens ${program.name} links`)).toHaveCount(0);
+    await expect(settings.getByText(`Always opens ${program.name}`)).toHaveCount(0);
     await settings.close();
     // Closed, and a new private window asks again.
     await run(own, 'window.close').catch(() => undefined);

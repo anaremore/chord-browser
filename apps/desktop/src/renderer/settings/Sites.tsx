@@ -89,10 +89,10 @@ export function SitesSection({ snapshot }: { snapshot: SettingsSnapshot }) {
                 {site.apps.map((app) => (
                   <Row
                     key={`app:${app.kind}`}
-                    label={`Opens ${app.program} links`}
+                    label={`Always opens ${app.program}`}
                     description={`“${app.kind}” links open ${app.program} without asking.`}
                     control={
-                      <button type="button" className={local.forget} aria-label={`Remove: ${site.name} opens ${app.program} links`} onClick={() => void api.settings.forgetAppLink(app.origin, app.kind)}>
+                      <button type="button" className={local.forget} aria-label={`Remove: ${site.name} always opens ${app.program}`} onClick={() => void api.settings.forgetAppLink(app.origin, app.kind)}>
                         Remove
                       </button>
                     }

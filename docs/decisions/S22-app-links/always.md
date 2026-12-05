@@ -14,7 +14,7 @@ it's kept, and where, and when it's checked.
   move under a click, and the card's 500 ms of dead buttons starts again when it shows (S3).
 - **With *Always*:** there's no card. The link opens, and an ordinary toast says *Opened Zoom* with the button *Stop always*. The
   toast waits for the tab to be on screen, as the card does.
-- **Settings → Site permissions:** a site with *Always* shows a row for each, *Opens Zoom links* (the kind's name, as on the card),
+- **Settings → Site permissions:** a site with *Always* shows a row for each, *Always opens Zoom* (the app's name, as on the card; the owner's words, 2026-12-05),
   with *Remove*. Removing has Undo, as the toast's *Stop always* does. A site with nothing else shows up there for it. Private
   windows' never show there.
 - **Nothing else changes:** the card, *Not now* and the limits are as today.
