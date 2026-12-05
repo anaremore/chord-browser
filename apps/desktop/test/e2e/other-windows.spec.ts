@@ -51,11 +51,15 @@ const clickMenu = (app: ElectronApplication, label: RegExp, front: string) =>
           ? BaseWindow.getAllWindows().find((w) => !/^(Chord|Settings)/.test(w.getTitle()) && w.isVisible())
           : front === 'none'
             ? undefined
-            : BaseWindow.getAllWindows().find(
-                (w) =>
+            : (() => {
+                // The one window whose page (or a view's) is at `front`: exactly one, never whichever came first.
+                const shows = (w: Electron.BaseWindow) =>
                   (w instanceof BrowserWindow && w.webContents.getURL().startsWith(front!)) ||
-                  w.contentView.children.some((v) => (v as Electron.WebContentsView).webContents?.getURL().startsWith(front!)),
-              );
+                  w.contentView.children.some((v) => (v as Electron.WebContentsView).webContents?.getURL().startsWith(front!));
+                const matches = BaseWindow.getAllWindows().filter(shows);
+                if (matches.length > 1) throw new Error(`${matches.length} windows at ${front}`);
+                return matches[0];
+              })();
       if (front !== 'none' && !window) throw new Error(`no window ${front}`);
       const real = BaseWindow.getFocusedWindow;
       if (front === 'none') BaseWindow.getFocusedWindow = () => null;
