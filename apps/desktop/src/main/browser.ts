@@ -3708,6 +3708,7 @@ export class Browser {
    * What was typed in a page, and its scroll, may be lost.
    */
   reroutePages(ses: Session): void {
+    (globalThis as unknown as { __nodeFor?: (c: WebContents) => unknown }).__nodeFor = (c) => this.tabs.nodeFor(c) ?? (this.minis as unknown as { nodeFor?: (c: WebContents) => unknown }).nodeFor?.(c) ?? null;
     ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ??= []).push(`${Date.now()} reroutePages ${ses.storagePath ?? 'mem'}`);
     this.closePagesIn(ses, {
       keep: (contents) => {

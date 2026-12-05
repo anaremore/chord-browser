@@ -523,12 +523,18 @@ test('the same for a split, a folder, a chord, a move to other sign-ins, its own
   const dump = async () => {
     console.log(`[proxy-log]\n${await app.evaluate(() => ((globalThis as unknown as { __proxyLog?: string[] }).__proxyLog ?? []).join('\n')).catch((e: Error) => e.message)}`);
     const pages = await app
-      .evaluate(async ({ webContents }) =>
+      .evaluate(async ({ webContents, BaseWindow }) =>
         Promise.all(
           webContents
             .getAllWebContents()
             .filter((c) => !c.isDestroyed() && c.mainFrame.url.includes('/edit'))
-            .map(async (c) => `${c.id} ${c.mainFrame.url} loading=${c.isLoading()} type=${c.getType()} value=${await c.mainFrame.executeJavaScript('document.getElementById("t")?.value ?? "no field"').catch((e: Error) => `err ${e.message}`)}`),
+            .map(async (c) => {
+              const holders = BaseWindow.getAllWindows().filter((w) => w.contentView.children.some((v) => (v as Electron.WebContentsView).webContents === c));
+              const where = holders.map((w) => `win${w.id} visible=${w.isVisible()} kids=${w.contentView.children.length} bounds=${JSON.stringify(w.getBounds())}`).join(';') || 'in no window';
+              const history = c.navigationHistory.getAllEntries().map((e) => e.url).join(' > ');
+              const node = (globalThis as unknown as { __nodeFor?: (c: unknown) => unknown }).__nodeFor?.(c);
+              return `${c.id} ${c.mainFrame.url} loading=${c.isLoading()} value=${await c.mainFrame.executeJavaScript('document.getElementById("t")?.value ?? "no field"').catch((e: Error) => `err ${e.message}`)} | ${where} | node=${String(node)} | history ${history}`;
+            }),
         ),
       )
       .catch((e: Error) => [e.message]);
