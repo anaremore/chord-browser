@@ -4,6 +4,7 @@
  * Returns Immer patches (for mirrors and persistence) and effects (for main to
  * carry out against real WebContentsViews).
  */
+import { isWholeAlways } from './app-link-kinds';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { enablePatches, produceWithPatches, type Draft, type Patch } from 'immer';
 import { blockingSite, cleanOffSites } from './ad-blocking';
@@ -2544,10 +2545,9 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
       return;
 
     case 'appLink.always': {
-      if (!cmd.origin || !cmd.kind) return;
       if (cmd.always) {
+        if (!isWholeAlways(cmd.origin, cmd.kind, cmd.always)) return;
         const { program, path, at } = cmd.always;
-        if (!program || !path) return;
         (draft.appLinksAlways[cmd.origin] ??= {})[cmd.kind] = { program, path, at };
         return;
       }

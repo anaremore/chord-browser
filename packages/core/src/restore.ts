@@ -40,6 +40,7 @@ import {
   isPrivateProfile,
 } from './model';
 import { cleanOffSites } from './ad-blocking';
+import { isWholeAlways } from './app-link-kinds';
 import { cleanOverrides } from './bindings';
 import { DICTATION_KINDS } from './dictation';
 import { cleanDevtoolsSettings } from './devtools';
@@ -169,15 +170,13 @@ function restoreRulesets(r: Partial<NonNullable<InstalledExtension['rulesets']>>
 
 const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read'];
 
-/** What's well formed of a site's *Always* (#899): a website's origin, a kind of link, and an app's name and path. */
+/** What's whole of a site's *Always* (#899): `isWholeAlways`, and nothing else. */
 function restoreAlways(saved: AppLinksAlways | undefined): AppLinksAlways {
   const out: AppLinksAlways = {};
   for (const [origin, kinds] of Object.entries(saved ?? {})) {
-    if (!/^https?:\/\/[^/]+$/.test(origin) || !kinds || typeof kinds !== 'object') continue;
+    if (!kinds || typeof kinds !== 'object') continue;
     for (const [kind, always] of Object.entries(kinds)) {
-      if (!/^[a-z][a-z0-9+.-]*$/.test(kind) || !always || typeof always !== 'object') continue;
-      const { program, path, at } = always;
-      if (typeof program === 'string' && program && typeof path === 'string' && path && typeof at === 'number') (out[origin] ??= {})[kind] = { program, path, at };
+      if (isWholeAlways(origin, kind, always)) (out[origin] ??= {})[kind] = { program: always.program, path: always.path, at: always.at };
     }
   }
   return out;

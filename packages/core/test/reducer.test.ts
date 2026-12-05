@@ -49,7 +49,16 @@ describe('reducer', () => {
     expect(t.state.appLinksAlways).toEqual({ 'https://zoom.test': { zoommtg: { ...zoom, program: 'Zoom Workplace' } } });
     for (const always of [{ ...zoom, program: '' }, { ...zoom, path: '' }]) t.run({ t: 'appLink.always', origin: 'https://other.test', kind: 'zoommtg', always });
     t.run({ t: 'appLink.always', origin: '', kind: 'zoommtg', always: zoom });
-    expect(Object.keys(t.state.appLinksAlways)).toEqual(['https://zoom.test']);
+    // Not whole: plain http elsewhere, a path, a refused kind, a time that isn't one.
+    t.run({ t: 'appLink.always', origin: 'http://zoom.test', kind: 'zoommtg', always: zoom });
+    t.run({ t: 'appLink.always', origin: 'https://zoom.test/join', kind: 'zoommtg', always: zoom });
+    t.run({ t: 'appLink.always', origin: 'https://zoom.test', kind: 'ssh', always: zoom });
+    t.run({ t: 'appLink.always', origin: 'https://zoom.test', kind: 'tel', always: zoom });
+    t.run({ t: 'appLink.always', origin: 'https://zoom.test', kind: 'msteams', always: { ...zoom, at: Number.NaN } });
+    expect(t.state.appLinksAlways).toEqual({ 'https://zoom.test': { zoommtg: { ...zoom, program: 'Zoom Workplace' } } });
+    t.run({ t: 'appLink.always', origin: 'http://localhost:8080', kind: 'zoommtg', always: zoom });
+    expect(Object.keys(t.state.appLinksAlways)).toEqual(['https://zoom.test', 'http://localhost:8080']);
+    t.run({ t: 'appLink.always', origin: 'http://localhost:8080', kind: 'zoommtg', always: null });
     t.run({ t: 'appLink.always', origin: 'https://zoom.test', kind: 'mailto', always: null });
     t.run({ t: 'appLink.always', origin: 'https://zoom.test', kind: 'zoommtg', always: null });
     expect(t.state.appLinksAlways).toEqual({});
