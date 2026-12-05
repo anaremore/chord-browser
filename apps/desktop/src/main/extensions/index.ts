@@ -954,7 +954,7 @@ export class Extensions {
         const now = this.deps.state().extensions[key];
         // Removed meanwhile, or that and Undo, which hasn't got this. A reload of its own from before that can have brought it in with it.
         if (this.unsaved.get(key) !== added) {
-          await this.loadAgain(host, key);
+          await this.loadAgain(host, key, 'as what you allowed went with it');
           return false;
         }
         if (!now) return false;
@@ -1696,7 +1696,7 @@ export class Extensions {
     const givenNow = stillGiven(unpacked, current.access?.given ?? NOT_GIVEN);
     const record: InstalledExtension = { ...current, version, path, rulesets, access: agreedNow(current.access, asks, givenNow), updatedAt: Date.now() };
     this.deps.dispatch({ t: 'extension.record', extension: record });
-    if (JSON.stringify(givenNow) !== JSON.stringify(given)) await this.loadAgain(host, extensionKey(e.profileId, e.id));
+    if (JSON.stringify(givenNow) !== JSON.stringify(given)) await this.loadAgain(host, extensionKey(e.profileId, e.id), 'with what it’s given now');
     // The old version's folder, unless another extension uses it too (a twin's, #319), and only once the new record is on the disk: Chord
     // killed before that starts with the old one. If it can't be written now, the folder goes as Chord starts, as any that nothing uses.
     if (!samePath(e.path, path) && (await this.deps.saved()) && this.usedBy(e.path, extensionKey(e.profileId, e.id)) === null) await this.removeFolder(e.path);
