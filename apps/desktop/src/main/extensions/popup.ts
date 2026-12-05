@@ -287,13 +287,15 @@ export class ExtensionPopup implements FloatingView {
     if (front && front !== this.host.window) return true;
     if (!front) return false;
     const now = webContents.getFocusedWebContents();
-    return Boolean(now && now !== this.from && now !== pageOf(this.view));
+    // Chord's card over it, with what its page asks, is the popup's own (#750).
+    return Boolean(now && now !== this.from && now !== pageOf(this.view) && !this.options.cardHasKeys());
   }
 
   /** Move into place at the measured size (again whenever the page's size changes). */
   private show(): void {
     if (this.closed) return;
-    clearTimeout(this.showTimer);
+    // One shown for what its page asks before it said its size still gets one, if it never does.
+    if (this.size) clearTimeout(this.showTimer);
     if (!this.shown && this.movedOn()) return this.close('blur');
     this.place();
     if (this.shown) return;
@@ -304,6 +306,8 @@ export class ExtensionPopup implements FloatingView {
     const back = (): void => {
       if (this.closed) return;
       if (this.movedOn()) this.close('blur');
+      // Back by its card, which keeps the keyboard till it's answered; the popup hears no press elsewhere from here, as it would have it.
+      else if (this.options.cardHasKeys()) for (const stop of this.unheard.splice(0)) stop();
       else this.takeKeyboard();
     };
     const win = this.host.window;
