@@ -165,7 +165,7 @@ setReachGroup(relatedGroup);
  * A page of `contents`' group (relatedGroup: two hops too, #607) that the assistant's click is setting things off in;
  * none at all with no lease on (cheap, before any walk). Never `contents` itself.
  */
-export function relatedCatching(contents: WebContents): WebContents | null {
+function relatedCatching(contents: WebContents): WebContents | null {
   if (!anyUserLease()) return null;
   return relatedGroup(contents).find((page) => userTabCatching(page)) ?? null;
 }
@@ -352,7 +352,7 @@ function guestView(guest: WebContents): WebContentsView {
   });
 }
 /** #598's look at an adopted popup's page: #68's probe (frames.ts), in a world of its own. */
-export const SANDBOX_WORLD = 4450;
+const SANDBOX_WORLD = 4450;
 /** What a look that got no answer in time gives: pending still while the page loads, a mark once it's stopped. */
 const NO_ANSWER = Symbol('no answer');
 /**
@@ -366,7 +366,7 @@ const NO_ANSWER = Symbol('no answer');
  * sandbox, `javascript: false`, and Trusted Types, from this world (the preload's world can't tell: it said scripts
  * ran with JavaScript off). Each part its own try: one that throws is unknown, never the others.
  */
-export const SANDBOX_LOOK = `(() => {
+const SANDBOX_LOOK = `(() => {
   let domain, opaque, scripts, web;
   try { document.domain = ''; domain = 'no throw'; } catch (e) { try { domain = String(e && e.message); } catch {} }
   try { opaque = self.origin === 'null'; } catch {}
@@ -374,14 +374,14 @@ export const SANDBOX_LOOK = `(() => {
   try { web = location.protocol === 'http:' || location.protocol === 'https:'; } catch {}
   return { domain, opaque, scripts, web };
 })()`;
-export const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
+const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
 /** Chromium's answer for a sandboxed page (#601 PR 2: a remade page must give this one, word for word). */
-export const SANDBOXED_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
+const SANDBOXED_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
 const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
 const LINK_GESTURE_MS = 1500;
 
-export type PopupRefusal = 'chord' | 'signins' | 'nowhere' | 'flood';
+type PopupRefusal = 'chord' | 'signins' | 'nowhere' | 'flood';
 
 export interface TabManagerDeps {
   state(): State;

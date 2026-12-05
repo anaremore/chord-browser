@@ -30,6 +30,8 @@ export declare class StorageArea extends EventEmitter {
     private flushQueuedChangesScheduled;
     constructor(adapter: StorageAdapter);
     private flushQueuedChanges;
+    /** Chord: what has changed is said now, not in a moment. */
+    flush(): void;
     private enqueueChanges;
     clear(): Promise<void>;
     get(keys?: string | string[] | Record<string, any> | null): Promise<Record<string, any>>;

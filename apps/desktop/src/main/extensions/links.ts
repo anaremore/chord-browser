@@ -6,7 +6,7 @@
 import type { WebContents } from 'electron';
 
 /** The manifest's list of pages others may open: by extension in Manifest V3, for everyone in Manifest V2. */
-export type WebAccessible = readonly (string | { resources?: readonly string[]; extension_ids?: readonly string[]; use_dynamic_url?: boolean })[];
+type WebAccessible = readonly (string | { resources?: readonly string[]; extension_ids?: readonly string[]; use_dynamic_url?: boolean })[];
 
 /** Whether a path is one of a pattern's, `*` for any run: each part found in order after the one before, so a long path takes no longer than it is. */
 function matches(pattern: string, pathname: string): boolean {
