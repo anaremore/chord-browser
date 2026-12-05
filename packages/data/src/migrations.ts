@@ -434,7 +434,13 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE assistant_thread_next RENAME TO assistant_thread;
   CREATE INDEX assistant_thread_chord ON assistant_thread(chord_id, last_used_at DESC);
   `,
-  // 29: links a site opens in an app with no card (#899, S22's always.md): one app for each site and kind, by its name and path
+  // 29 (#591): what you agreed to each extension's having, and an update that waits (core's ExtensionAgreement, as JSON). Every one
+  // that's here now is from before Chord asked, and says so: null is agreed to nothing, as on a row an older Chord makes after this.
+  `
+  ALTER TABLE extension ADD COLUMN access TEXT;
+  UPDATE extension SET access = '{"v":1,"before":true}';
+  `,
+  // 30: links a site opens in an app with no card (#899, S22's always.md): one app for each site and kind, by its name and path
   // as the system gave them. This computer's own: never synced, exported or imported.
   `
   CREATE TABLE app_link_always (

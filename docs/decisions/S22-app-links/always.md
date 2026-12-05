@@ -38,7 +38,7 @@ All of these, or the card has no box:
 
 ## How it's kept
 
-- **Its own table** (migration 29, or the next free one: #804 has one in flight). One row for each site and kind:
+- **Its own table** (migration 30: #591 took 29). One row for each site and kind:
   `app_link_always (profile_id, origin, kind, program, path, updated_at)`, `PRIMARY KEY (profile_id, origin, kind)`. Kept for **one**
   app: choosing it for another replaces the row.
 - **In the state** as `appLinksAlways: Record<origin, Record<kind, { program, path, at }>>`, read at launch as site permissions are.

@@ -183,6 +183,14 @@ function rulesetsOf(value: Row[string]): Pick<InstalledExtension, 'rulesets'> {
   return r && typeof r.version === 'string' && Array.isArray(r.owed) ? { rulesets: r } : {};
 }
 
+/**
+ * An extension's `access` column (#591), as it was saved: main checks it as it comes in (agreementsChecked), and what can't be read of
+ * it wasn't agreed to. Not here: the check needs the Public Suffix List, which chord-data would hold for nothing (perf.spec's memory).
+ */
+function accessOfRow(value: Row[string]): Pick<InstalledExtension, 'access'> {
+  return value === null || value === undefined ? {} : { access: parseJson<unknown>(value, null) as InstalledExtension['access'] };
+}
+
 export class ChordDatabase {
   private readonly db: DatabaseSync;
   private readonly statements = new Map<string, StatementSync>();
@@ -412,6 +420,7 @@ export class ChordDatabase {
         path: str(r['path']),
         notifiedVersion: strOrNull(r['notified_version']),
         ...rulesetsOf(r['rulesets']),
+        ...accessOfRow(r['access']),
         pinned: num(r['pinned']) !== 0,
         installedAt: num(r['installed_at']),
         updatedAt: num(r['updated_at']),
@@ -1257,11 +1266,11 @@ export class ChordDatabase {
       return;
     }
     this.sql(
-      `INSERT INTO extension (profile_id, id, name, version, source, path, notified_version, rulesets, pinned, installed_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO extension (profile_id, id, name, version, source, path, notified_version, rulesets, access, pinned, installed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(profile_id, id) DO UPDATE SET name = excluded.name, version = excluded.version, source = excluded.source,
-         path = excluded.path, notified_version = excluded.notified_version, rulesets = excluded.rulesets, pinned = excluded.pinned, updated_at = excluded.updated_at`,
-    ).run(e.profileId, e.id, e.name, e.version, e.source, e.path, e.notifiedVersion, e.rulesets ? JSON.stringify(e.rulesets) : null, e.pinned ? 1 : 0, e.installedAt, e.updatedAt);
+         path = excluded.path, notified_version = excluded.notified_version, rulesets = excluded.rulesets, access = excluded.access, pinned = excluded.pinned, updated_at = excluded.updated_at`,
+    ).run(e.profileId, e.id, e.name, e.version, e.source, e.path, e.notifiedVersion, e.rulesets ? JSON.stringify(e.rulesets) : null, e.access ? JSON.stringify(e.access) : null, e.pinned ? 1 : 0, e.installedAt, e.updatedAt);
   }
 
   private writeWindow(id: string, win: WindowModel | null): void {

@@ -52,6 +52,7 @@ const api: SettingsApi = {
     install: (input) => invoke('extensions:install', { input }),
     remove: (profileId, id) => invoke('extensions:remove', { profileId, id }),
     options: (profileId, id) => invoke('extensions:options', { profileId, id }),
+    review: (profileId, id) => invoke('extensions:review', { profileId, id }),
     update: () => invoke('extensions:update'),
   },
   imports: {

@@ -4,6 +4,7 @@
  * extension removed partway through its update stays removed. The packages
  * go through the real worker; Electron's extension engine is a stand-in.
  */
+import { accessOf, agreedTo } from '@chord/core/extension-access';
 import type { InstalledExtension, State } from '@chord/core';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -61,6 +62,7 @@ vi.mock('../../src/main/extensions/host', () => ({
       engine.loads++;
       return { id, name: manifest.name, version: manifest.version, manifest };
     }
+    loadedFrom = (id: string) => engine.loaded.get(id) ?? null;
     unload(id: string) {
       engine.loaded.delete(id);
       engine.loads++;
@@ -132,6 +134,8 @@ let downloads: number;
 /** Resolves a download that's waiting (when a test holds it). */
 let release: (() => void) | null;
 let holdDownload: boolean;
+/** Whether what's recorded is on the disk yet (persistence.ts). */
+let saved: () => Promise<boolean>;
 let announced: string;
 /** What the store serves as 2.0. */
 let served: Buffer;
@@ -171,15 +175,22 @@ function setup({ updateDeadlineMs = 30_000 } = {}) {
     nodeFor: () => undefined,
     liveTabs: () => [],
     ensureTab: () => undefined,
-    toast: () => {},
+    toast: () => true,
+    cardsChanged: () => {},
+    showCard: () => {},
     openSettings: () => {},
+    saved: () => saved(),
     changed: () => {},
   });
+  // Added with a yes: the card is extensions-adding.test.ts's.
+  vi.spyOn(extensions.adding, 'ask').mockResolvedValue(true);
   // The profile's engine, with version 1.0 loaded, as after launch.
   extensions.reconcile();
   return extensions;
 }
 
+/** All that any of the versions here asks for: what one asks beyond it is extensions-held.test.ts's. */
+const agreed = accessOf({ patterns: ['<all_urls>'], permissions: ['declarativeNetRequest', 'tabs'] });
 const record = () => state.extensions[`default:${id}`];
 /** The install step's finish for the record as it is now, as a launch runs it (private: finishInstall). */
 const finish = (extensions: ReturnType<typeof setup>) => (extensions as unknown as { finishInstall(r: InstalledExtension): Promise<void> }).finishInstall(record()!);
@@ -190,6 +201,7 @@ beforeEach(async () => {
   downloads = 0;
   release = null;
   holdDownload = false;
+  saved = async () => true;
   announced = sha256Hex(v2);
   engine.loaded.clear();
   engine.beforeLoad = null;
@@ -210,7 +222,7 @@ beforeEach(async () => {
   const { unpackInWorker } = await import('../../src/main/extensions/unpack');
   await unpackInWorker(workerPath, { crx: Buffer.from(v1), id, version: '1.0', dest: folder('1.0'), publisherKeyHash });
   engine.loaded.set(id, folder('1.0'));
-  const installed: InstalledExtension = { id, profileId: 'default', name: 'Fixture', version: '1.0', source: 'store', path: folder('1.0'), notifiedVersion: '1.0', pinned: true, installedAt: 1, updatedAt: 1 };
+  const installed: InstalledExtension = { id, profileId: 'default', name: 'Fixture', version: '1.0', source: 'store', path: folder('1.0'), notifiedVersion: '1.0', access: agreedTo(agreed), pinned: true, installedAt: 1, updatedAt: 1 };
   state = { extensions: { [`default:${id}`]: installed }, settings: {} } as unknown as State;
 });
 
@@ -218,6 +230,22 @@ beforeEach(async () => {
 const downloading = () => vi.waitFor(() => expect(release).not.toBeNull());
 
 describe('updating extensions with the unpacking in a worker', () => {
+  it('the old version’s folder goes only once the new one is written down: Chord killed before that starts with the old one', async () => {
+    const at: [string | undefined, boolean, boolean][] = [];
+    saved = async () => {
+      at.push([record()?.version, existsSync(folder('1.0')), existsSync(folder('2.0'))]);
+      return true;
+    };
+    expect(await setup().checkForUpdates()).toBe(1);
+    expect([at, existsSync(folder('1.0'))]).toEqual([[['2.0', true, true]], false]);
+  });
+
+  it('it can’t be written down now (a full disk): the old folder stays, until Chord starts', async () => {
+    saved = async () => false;
+    expect(await setup().checkForUpdates()).toBe(1);
+    expect([record()!.version, existsSync(folder('1.0')), existsSync(folder('2.0'))]).toEqual(['2.0', true, true]);
+  });
+
   it('updates, and removes the old version’s folder', async () => {
     expect(await setup().checkForUpdates()).toBe(1);
     expect(record()).toMatchObject({ version: '2.0', path: folder('2.0'), notifiedVersion: '2.0' });
@@ -884,6 +912,9 @@ describe('updating extensions with the unpacking in a worker', () => {
   /** Removed, then Undo, during its update's download: not loaded as the update goes on. */
   const undoneInDownload = async (extensions: ReturnType<typeof setup>) => {
     holdDownload = true;
+    // This one's download, not the one of a round before.
+    downloads = 0;
+    release = null;
     const check = extensions.checkForUpdates();
     await downloading();
     const removed = record()!;

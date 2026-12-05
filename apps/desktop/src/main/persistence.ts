@@ -7,6 +7,7 @@
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ArchiveReason, AssistantThread, ExportCounts, PersistedState, Repaired, SavedEffects, State } from '@chord/core';
+import { agreementsChecked } from '@chord/core/extension-access';
 import {
   opKey,
   opOrigin,
@@ -229,7 +230,9 @@ export class Persistence {
       return persistence.request({ type: 'open', file, prune: true });
     }, OPEN_RETRY_WAITS_MS);
     if (!response.ok) throw new Error(response.error);
-    return { persistence, saved: response.saved ?? null, navs: response.navs ?? {}, effects: response.effects ?? [], partitionMoves: response.partitionMoves ?? [], timing: response.timing ?? null, attempts };
+    // What you agreed to each extension's having is checked here, not in chord-data (agreementsChecked).
+    const saved = response.saved?.extensions ? { ...response.saved, extensions: agreementsChecked(response.saved.extensions) } : (response.saved ?? null);
+    return { persistence, saved, navs: response.navs ?? {}, effects: response.effects ?? [], partitionMoves: response.partitionMoves ?? [], timing: response.timing ?? null, attempts };
   }
 
   private spawn(): void {
@@ -639,8 +642,10 @@ export class Persistence {
             return;
           }
           // A batch the database refuses for what's in it would fail for ever if retried; report it and move on.
-          if (!response.ok) console.error('chord-data refused a write:', response.error);
-          else {
+          if (!response.ok) {
+            this.dropped++;
+            console.error('chord-data refused a write:', response.error);
+          } else {
             this.saved();
             this.wroteYours(this.inFlight, response.seq);
           }
@@ -654,6 +659,16 @@ export class Persistence {
       }
     });
     return this.chain;
+  }
+
+  /** Batches given up on, as the database refused what's in them. */
+  private dropped = 0;
+
+  /** Writes everything queued so far, and says whether it's on the disk: not if any of it was refused, for now or for good, or the process died. */
+  async written(): Promise<boolean> {
+    const before = this.dropped;
+    await this.flush();
+    return this.dropped === before && this.pending.size === 0 && this.retry === undefined && !this.closed;
   }
 
   /** A batch refused for now: the queue goes again later and later, and past a few tries the app says so. */

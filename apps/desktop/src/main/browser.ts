@@ -205,6 +205,8 @@ export interface BrowserOptions {
   histories?: Record<string, NavState>;
   /** Save an open tab's back/forward history (never a private window's). */
   saveHistory(nodeId: NodeId, nav: NavState | null): void;
+  /** What's been dispatched so far is on the disk: false if it can't be written now. */
+  saved(): Promise<boolean>;
   /** A private window closed: drop its session (cookies, storage, cache) and anything kept for it. */
   releaseProfile(profileId: string): void;
   /**
@@ -1029,11 +1031,21 @@ export class Browser {
       nodeFor: (contents) => this.tabs.nodeFor(contents),
       liveTabs: () => this.tabs.entries(),
       ensureTab: (nodeId) => this.tabs.ensure(nodeId)?.webContents,
-      toast: (windowId, message, action) => {
+      toast: (windowId, message, action, id) => this.windows.get(windowId)?.toast({ id: id ?? `extension:${Date.now()}`, message, ...(action ? { action } : {}) }) ?? false,
+      cardsChanged: () => this.syncPopovers(),
+      showCard: (windowId, keyboard) => {
         const w = this.windows.get(windowId);
-        if (w) w.toast({ id: `extension:${Date.now()}`, message, ...(action ? { action } : {}) });
+        if (!w) return;
+        // Never over another program you've gone to meanwhile. In front already: left alone, or the keyboard could move within it.
+        const front = BaseWindow.getFocusedWindow();
+        if (front && front !== w.window) {
+          if (w.window.isMinimized()) w.window.restore();
+          w.window.focus();
+        }
+        if (keyboard) w.focusPopover();
       },
       openSettings: (section) => this.openSettings(section),
+      saved: () => options.saved(),
       changed: () => this.settingsWindow?.update(this.settingsSnapshot()),
     });
     this.histories = new HistorySaver({
@@ -1188,6 +1200,7 @@ export class Browser {
       if (change.patches.some((p) => p.path[0] === 'chords' || (this.player.nodeId !== null && patchTouchesNode(p.path, this.player.nodeId)) || (p.path[0] === 'settings' && (p.path[1] === 'interface' || p.path[1] === 'uiScale')))) this.player.themeChanged();
       this.extensions.sync();
       if (change.patches.some((p) => p.path[0] === 'extensions')) this.extensions.reconcile();
+      if (change.patches.some((p) => p.path[0] === 'chords')) this.extensions.adding.chordsChanged();
       // Pictures of tabs that were closed, archived or unpinned go; turning previews off takes them all.
       // "Keep recent screenshots" turned off: the kept ones go.
       if (!change.state.settings.keepScreenshots && change.patches.some((p) => p.path[0] === 'settings' && p.path[1] === 'keepScreenshots')) void this.options.screenshots.forgetAll();
@@ -1444,6 +1457,8 @@ export class Browser {
       this.appLinks.refocused(activeTabId(this.store.state, w.id));
       this.lastWindowId = windowId;
       if (!w.isPrivate) this.agentWindowFocused?.(windowId);
+      // An update that asks for more, which nobody was there to be told of.
+      this.extensions.held.tell();
       this.settingsWindow?.update(this.settingsSnapshot());
       this.options.windowFocused?.();
     });
@@ -1878,6 +1893,8 @@ export class Browser {
       if (w) this.setSidebar(w, 'docked');
     }
     this.collapsedForPresenting.clear();
+    // Nobody was to see it till now.
+    this.extensions.held.tell();
   }
 
   /**
@@ -1938,6 +1955,9 @@ export class Browser {
       find: find && find.target === shown ? find.state : null,
       permission: this.options.permissions.promptFor(activeTabId(state, w.id)),
       appLink: this.appLinks.promptFor(activeTabId(state, w.id)),
+      // Only in a window that isn't private: extensions don't run there.
+      extensionAdd: w.isPrivate ? null : this.extensions.adding.cardFor(w.id),
+      extensionUpdate: w.isPrivate ? null : this.extensions.held.cardFor(w.id),
       share: this.options.screenShare.promptFor(activeTabId(state, w.id)),
       // Peek's page is in front while it's open: its sign-in box first.
       auth: this.options.httpAuth.promptFor(this.peeks.nodeOf(w) ?? activeTabId(state, w.id)),
@@ -2206,6 +2226,18 @@ export class Browser {
   forgetAppLink(origin: string, kind: string): void {
     const undo = this.appLinks.forgetSaved(origin, kind);
     if (undo) this.lastNormalWindow()?.toast({ id: `app-link:${undo.token}`, message: undo.message, action: { label: 'Undo', appLink: undo.token } });
+  }
+
+  /** The answer to the card as you add an extension, from that window's own cards. */
+  answerExtensionAdd(sender: WebContents, id: number, answer: 'add' | 'cancel' | 'store'): void {
+    const windowId = this.popoverWindow(sender, 'cards');
+    if (windowId) this.extensions.adding.respond(windowId, id, answer);
+  }
+
+  /** The answer to a held update's card, from that window's own cards. */
+  async answerExtensionUpdate(sender: WebContents, id: number, update: boolean): Promise<void> {
+    const windowId = this.popoverWindow(sender, 'cards');
+    if (windowId) await this.extensions.held.answer(windowId, id, update);
   }
 
   private syncPopovers(): void {
@@ -2761,6 +2793,8 @@ export class Browser {
       find: null,
       permission: null,
       appLink: null,
+      extensionAdd: null,
+      extensionUpdate: null,
       share: null,
       auth: null,
       passkey: null,

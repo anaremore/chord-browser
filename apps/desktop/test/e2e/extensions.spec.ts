@@ -3,14 +3,15 @@
  * unpacked test extension (test/fixtures/extension), and a stand-in Chrome
  * Web Store that serves packages signed with keys made on the spot.
  */
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, renameSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { crx3, extensionIdOf, folderFiles, keyPair, sha256Hex, spki, zip } from '../fixtures/crx';
+import { audit, expectClean } from './a11y-kit';
 import { failOnMainErrors, kill, watchForMainErrors } from './main-errors';
 
 const appDir = resolve(import.meta.dirname, '../..');
@@ -63,7 +64,17 @@ async function pageWhere(app: ElectronApplication, match: (url: string) => boole
 const isShell = (url: string) => url.startsWith('chord://shell') || url.includes('/shell/index.html');
 const isOverlay = (url: string) => url.startsWith('chord://overlay') || url.includes('/overlay/index.html');
 const isSettings = (url: string) => url.startsWith('chord://settings') || url.includes('/settings/index.html');
+const isPopover = (url: string) => (url.startsWith('chord://popover') || url.includes('/popover/index.html')) && !url.endsWith('#menu');
 const isPopup = (url: string) => url === `chrome-extension://${FIXTURE_ID}/popup.html`;
+
+/** The card as you add an extension: what it says, and your yes. */
+async function saysYes(app: ElectronApplication, name: string): Promise<string> {
+  const card = (await pageWhere(app, isPopover)).getByRole('alertdialog', { name: new RegExp(`^Add ${name}`) });
+  await expect(card).toBeVisible({ timeout: 20_000 });
+  const said = (await card.textContent())!;
+  await card.getByRole('button', { name: 'Add', exact: true }).click();
+  return said;
+}
 
 async function openSettings(app: ElectronApplication, shell: Page): Promise<Page> {
   await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('app.settings'));
@@ -234,6 +245,7 @@ test('the Web Store: a verified package installs, a tampered one is refused, and
 
     await field.fill(`https://chromewebstore.google.com/detail/chord-test/${id}`);
     await settings.getByRole('button', { name: 'Add', exact: true }).click();
+    await saysYes(app, 'Chord Test Extension');
     await expect(status).toHaveText('Added Chord Test Extension.', { timeout: 20_000 });
     await expect(settings.getByRole('listitem', { name: 'Chord Test Extension' })).toBeVisible();
     await expect(shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Chord Test/ })).toBeVisible();
@@ -259,6 +271,13 @@ test('the Web Store: a verified package installs, a tampered one is refused, and
     server.close();
   }
 });
+
+/** You go to that window: the browser's, or Settings. */
+const toWindow = (app: ElectronApplication, of: 'shell' | 'settings') =>
+  app.evaluate(({ BaseWindow, webContents }, page) => {
+    const its = webContents.getAllWebContents().find((c) => c.getURL().startsWith(`chord://${page}`) || c.getURL().includes(`/${page}/index.html`))!;
+    BaseWindow.getAllWindows().find((w) => w.contentView.children.some((view) => (view as Electron.WebContentsView).webContents === its))!.focus();
+  }, of);
 
 /** A rule that blocks requests whose address has `word`. */
 const blocks = (word: string) => JSON.stringify([{ id: 1, priority: 1, action: { type: 'block' }, condition: { urlFilter: word, resourceTypes: ['xmlhttprequest', 'other'] } }]);
@@ -289,6 +308,11 @@ async function storeWith(manifest: Record<string, unknown>, files: Record<string
   const developer = keyPair('rsa');
   const publisher = keyPair('ec');
   const id = extensionIdOf(developer.publicKey);
+  /** The store's newest. */
+  const offer = (next: string, of: Record<string, unknown>, its: Record<string, string>) => {
+    version = next;
+    packages.set(id, packed(next, of, its));
+  };
   const packed = (version: string, of = manifest, its = files) => crx3(zip({ 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'Only Rules', version, ...of }), ...its }), developer, [developer, publisher]);
   let version = '1.0';
   const packages = new Map([[id, packed(version)]]);
@@ -301,10 +325,10 @@ async function storeWith(manifest: Record<string, unknown>, files: Record<string
     profile,
     start,
     close: () => server.close(),
+    offer,
     /** The store has a newer version, and Chord takes it: resolves once it's loaded (or `until` is: the stand-in, say). */
     update: async (app: ElectronApplication, next: string, of: Record<string, unknown>, its: Record<string, string>, until = 'Only Rules') => {
-      version = next;
-      packages.set(id, packed(next, of, its));
+      offer(next, of, its);
       const settings = await openSettings(app, await pageWhere(app, isShell));
       await settings.getByRole('button', { name: 'Check for updates' }).click();
       const loaded = () => app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getAllExtensions().map((e) => `${e.name} ${e.version}`), origin);
@@ -320,6 +344,7 @@ async function storeWith(manifest: Record<string, unknown>, files: Record<string
       const settings = await openSettings(app, await pageWhere(app, isShell));
       await settings.getByRole('textbox', { name: 'Chrome Web Store link or extension ID' }).fill(id);
       await settings.getByRole('button', { name: 'Add', exact: true }).click();
+      await saysYes(app, 'Only Rules');
       await expect(settings.locator('#extension-add-status')).toHaveText('Added Only Rules.', { timeout: 20_000 });
       return settings;
     },
@@ -465,6 +490,255 @@ test('a blocker that puts back the lists you chose as it starts keeps them throu
     // It found its manifest's, as in Chrome, and what it then asked for was done.
     expect(await own("const { found, failed } = await chrome.storage.local.get(['found', 'failed']); return { found: found.sort(), failed, on: (await chrome.declarativeNetRequest.getEnabledRulesets()).sort() };")).toEqual({ found: ['ads', 'malware'], failed: null, on: ['ads', 'cookies'] });
     for (const [word, is] of [['ads-2', true], ['cookies-2', true], ['malware-2', false], ['ads-1', false]] as const) await expect.poll(() => store.blocked(app, `/${word}`), { message: word }).toBe(is);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test('an extension that loads itself again (chrome.runtime.reload): it’s back, its update wins over it, and removed it stays out (#776)', async () => {
+  test.setTimeout(150_000);
+  const manifest = { permissions: ['storage'], background: { service_worker: 'sw.js' } };
+  // Each start of its worker, and its version.
+  const files = { 'sw.js': "chrome.storage.local.get('runs').then(({ runs = 0 }) => chrome.storage.local.set({ runs: runs + 1, version: chrome.runtime.getManifest().version }));" };
+  const store = await storeWith(manifest, files);
+  const app = await store.start();
+  try {
+    await store.add(app);
+    const said = (): Promise<{ runs?: number; version?: string }> => asExtension(app, store.origin, store.id, "return chrome.storage.local.get(['runs', 'version']);").catch(() => ({})) as Promise<{ runs?: number; version?: string }>;
+    /** It asks to be loaded again, from a page of its own: which goes with it, so there's no answer to wait for. */
+    const reloads = () => asExtension(app, store.origin, store.id, 'setTimeout(() => chrome.runtime.reload(), 20); await new Promise((r) => setTimeout(r, 60));').catch(() => undefined);
+    const loaded = () => app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getAllExtensions().map((e) => `${e.name} ${e.version}`).sort(), store.origin);
+    await expect.poll(async () => (await said()).runs ?? 0, { timeout: 20_000 }).toBeGreaterThan(0);
+    // Chord's own ad blocking is in the session too, and nothing here is to touch it.
+    const others = (await loaded()).filter((e) => !e.startsWith('Only Rules'));
+    for (let i = 0; i < 3; i++) {
+      const before = (await said()).runs!;
+      await reloads();
+      await expect.poll(async () => (await said()).runs ?? 0, { timeout: 20_000 }).toBeGreaterThan(before);
+      expect(await loaded()).toEqual([...others, 'Only Rules 1.0'].sort());
+    }
+
+    // Over and over, as its update goes in.
+    let updating = true;
+    const meanwhile = (async () => {
+      while (updating) await reloads();
+    })();
+    await store.update(app, '2.0', manifest, files).finally(() => (updating = false));
+    await meanwhile;
+    await expect.poll(async () => (await said()).version, { timeout: 20_000 }).toBe('2.0');
+    // Longer than one that went out has to come back by itself.
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    expect(await loaded()).toEqual([...others, 'Only Rules 2.0'].sort());
+    expect(readdirSync(join(store.profile, 'Extensions', 'default', store.id))).toEqual(['2.0_0']);
+
+    await reloads();
+    await store.remove(app);
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    expect(await loaded()).toEqual(others);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test('an extension that loads itself again and can’t, as its folder can’t be read for a moment: Chord loads it 3 s later (#776)', async () => {
+  const manifest = { permissions: ['storage'], background: { service_worker: 'sw.js' } };
+  const files = { 'sw.js': "chrome.storage.local.get('runs').then(({ runs = 0 }) => chrome.storage.local.set({ runs: runs + 1 }));" };
+  const store = await storeWith(manifest, files);
+  const app = await store.start();
+  const folder = join(store.profile, 'Extensions', 'default', store.id, '1.0_0');
+  try {
+    await store.add(app);
+    const runs = () => asExtension(app, store.origin, store.id, "return (await chrome.storage.local.get('runs')).runs ?? 0;").catch(() => 0) as Promise<number>;
+    await expect.poll(runs).toBeGreaterThan(0);
+    const before = await runs();
+    await app.evaluate(({ webContents }, { home, id }) => {
+      const { extensions } = webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session;
+      const said: { what: string; at: number }[] = ((globalThis as unknown as { said: unknown }).said = []);
+      for (const what of ['unloaded', 'loaded'] as const) extensions.on(`extension-${what}` as 'extension-loaded', (_event, ext) => void (ext.id === id && said.push({ what, at: Date.now() })));
+    }, { home: store.origin, id: store.id });
+    const said = () => app.evaluate(() => (globalThis as unknown as { said: { what: string; at: number }[] }).said);
+    renameSync(folder, `${folder}-away`);
+    await asExtension(app, store.origin, store.id, 'setTimeout(() => chrome.runtime.reload(), 20); await new Promise((r) => setTimeout(r, 60));').catch(() => undefined);
+    await expect.poll(async () => (await said()).length).toBe(1);
+    // Electron looks for it within a few ms, and not again.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    renameSync(`${folder}-away`, folder);
+    await expect.poll(async () => (await said()).length, { timeout: 20_000 }).toBe(2);
+    const [out, back] = await said();
+    expect([out!.what, back!.what]).toEqual(['unloaded', 'loaded']);
+    expect(back!.at - out!.at).toBeGreaterThan(2_900);
+    await expect.poll(runs, { timeout: 20_000 }).toBeGreaterThan(before);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test('adding an extension asks first (#591): what it asks for, before any of it is loaded; the keyboard stays where it is; Cancel leaves nothing', async () => {
+  const store = await storeWith(
+    { name: '__MSG_title__', default_locale: 'en', permissions: ['storage', 'cookies'], host_permissions: ['<all_urls>'], content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['c.js'] }] },
+    { 'c.js': "document.documentElement.dataset.helper = 'here';", '_locales/en/messages.json': JSON.stringify({ Title: { message: 'Page Helper' } }), '_locales/pt_BR/messages.json': JSON.stringify({ Title: { message: 'Ajudante' } }) },
+  );
+  // In Portuguese (as Linux is told), where its name is its English one all the same: the card's and the installed one's.
+  const app = await store.start({ LANGUAGE: 'pt_BR', LC_ALL: 'pt_BR.UTF-8' });
+  const installed = () => app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getAllExtensions().map((e) => e.name), store.origin);
+  const folders = () => (existsSync(join(store.profile, 'Extensions', 'default', store.id)) ? readdirSync(join(store.profile, 'Extensions', 'default', store.id)) : []);
+  try {
+    const shell = await pageWhere(app, isShell);
+    const tab = await pageWhere(app, (url) => url === `${store.origin}/`);
+    const before = await installed();
+    // The last of the window's own views to load, as Chord starts: each takes the keyboard as it does.
+    await (await pageWhere(app, (url) => url.startsWith('chord://preview') || url.includes('/preview/index.html'))).waitForLoadState('load');
+    /** As *Add to Chord* does, with the keyboard in the page. */
+    const adds = async () => {
+      await app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.focus(), store.origin);
+      await shell.evaluate((id) => void ((window as unknown as { added: unknown }).added = (window as unknown as { chord: { extensions: { install(id: string): Promise<unknown> } } }).chord.extensions.install(id)), store.id);
+      const card = (await pageWhere(app, isPopover)).getByRole('alertdialog', { name: 'Add Page Helper to Personal?' });
+      await expect(card).toBeVisible({ timeout: 20_000 });
+      return card;
+    };
+    const answered = () => shell.evaluate(() => (window as unknown as { added: Promise<unknown> }).added);
+    const filled = (card: Locator) => card.getByRole('button').evaluateAll((all) => all.filter((b) => /primary/.test(b.className)).map((b) => b.textContent));
+
+    let card = await adds();
+    await expect(card).toContainText('From the Chrome Web Store');
+    await expect(card).toContainText('It will be able to:Read and change everything on every siteIncluding what you type thereUse your sign-insThe cookies that keep you signed in to sites');
+    expect([await filled(card), await installed(), folders()]).toEqual([['Cancel'], before, ['1.0_0']]);
+    // What you type still goes to the page.
+    await tab.evaluate(() => void addEventListener('keydown', (e) => (document.title = `typed ${e.key}`)));
+    await app.evaluate(({ webContents }) => {
+      const focused = webContents.getFocusedWebContents()!;
+      for (const type of ['keyDown', 'keyUp'] as const) focused.sendInputEvent({ type, keyCode: 'Return' });
+    });
+    await expect(tab).toHaveTitle('typed Enter');
+    for (const appearance of ['light', 'dark'] as const) {
+      await app.evaluate(({ nativeTheme }, to) => void (nativeTheme.themeSource = to), appearance);
+      expectClean(await audit(await pageWhere(app, isPopover), `adding an extension, ${appearance}`, { appearance }));
+    }
+    await card.getByRole('button', { name: 'Cancel' }).click();
+    expect(await answered()).toEqual({ ok: false, error: '', canceled: true });
+    await expect(card).toHaveCount(0);
+    expect([await installed(), folders()]).toEqual([before, []]);
+
+    card = await adds();
+    await card.getByRole('button', { name: 'Add', exact: true }).click();
+    // By the name the card had.
+    expect(await answered()).toEqual({ ok: true, name: 'Page Helper' });
+    expect((await installed()).filter((name) => !before.includes(name))).toEqual(['Page Helper']);
+    await tab.reload();
+    expect(await tab.evaluate(() => document.documentElement.dataset['helper'])).toBe('here');
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test('an update that asks for more waits for a yes (#591): the old one runs on, through a relaunch too; its card, from the toast and from Settings', async () => {
+  test.skip(process.env['XDG_SESSION_TYPE'] === 'wayland', 'the toast waits until you’re in its window; headless Weston puts none in front');
+  test.setTimeout(150_000);
+  const files = { 'c.js': "document.documentElement.dataset.clipper = 'here';" };
+  const asks = (...sites: string[]) => ({ permissions: ['storage'], host_permissions: sites, content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['c.js'] }] });
+  const store = await storeWith({ permissions: ['storage'] }, files);
+  let app = await store.start();
+  const running = () => app.evaluate(({ webContents }, home) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getAllExtensions().find((e) => e.name === 'Only Rules')?.version, store.origin);
+  const folders = () => readdirSync(join(store.profile, 'Extensions', 'default', store.id));
+  const card = async () => (await pageWhere(app, isPopover)).getByRole('alertdialog', { name: 'Only Rules’s update asks for more' });
+  const scripted = async () => {
+    const tab = await pageWhere(app, (url) => url === `${store.origin}/`);
+    await tab.reload();
+    return tab.evaluate(() => document.documentElement.dataset['clipper'] ?? 'not here');
+  };
+  /** A key as it's pressed, or as it goes on while it's held. */
+  const key = (keyCode: string, held = false) =>
+    app.evaluate(({ webContents }, [code, repeats]) => {
+      const cards = webContents.getAllWebContents().find((c) => c.getURL().includes('popover') && !c.getURL().endsWith('#menu'))!;
+      for (const type of ['keyDown', 'char', 'keyUp'] as const) cards.sendInputEvent({ type, keyCode: code, modifiers: repeats ? ['isautorepeat'] : [] });
+    }, [keyCode, held] as const);
+  try {
+    const settings = await store.add(app);
+    // Its card was in the browser's window.
+    await toWindow(app, 'settings');
+    store.offer('2.0', asks('http://127.0.0.1/*', 'https://notes.example/*'), files);
+    await settings.getByRole('button', { name: 'Check for updates' }).click();
+    const toast = (await pageWhere(app, isShell)).getByRole('group', { name: 'Only Rules’s update asks for more' });
+    await expect(settings.getByText('An update asks for more')).toBeVisible({ timeout: 20_000 });
+    await expect(settings.getByText('No other updates.')).toBeVisible();
+    // You're in Settings: the toast waits until you're in its window.
+    await expect(toast).toHaveCount(0);
+    await toWindow(app, 'shell');
+    await expect(toast).toBeVisible();
+    await expect(settings.getByText(/^Waiting since [A-Z][a-z]+ \d+\. It won’t get updates, including security fixes, until you allow this\.$/)).toBeVisible();
+    expect([await running(), folders(), await scripted()]).toEqual(['1.0', ['1.0_0'], 'not here']);
+    // No card by itself.
+    await expect(await card()).toHaveCount(0);
+
+    await toast.getByRole('button', { name: 'Review' }).click();
+    const asked = await card();
+    await expect(asked).toContainText('It keeps working as it is until you choose');
+    await expect(asked).toContainText('It won’t get updates, including security fixes, until you allow this');
+    await expect(asked.locator('ul')).toContainText('Read and change 127.0.0.1 (only over connections that aren’t secure) and notes.example');
+    await expect(asked.getByRole('button', { name: 'Keep the old version' })).toBeFocused();
+    // Still down from pressing *Review*: it answers nothing.
+    await key('Return', true);
+    await expect(asked).toBeVisible();
+    await key('Return');
+    await expect(asked).toHaveCount(0);
+    expect([await running(), folders()]).toEqual(['1.0', ['1.0_0']]);
+
+    await app.close();
+    app = await store.start();
+    await pageWhere(app, (url) => url === `${store.origin}/`);
+    const again = await openSettings(app, await pageWhere(app, isShell));
+    expect(await running()).toBe('1.0');
+    await again.getByRole('button', { name: 'Review Only Rules’s update' }).click();
+    await expect(await card()).toBeVisible();
+
+    // The store has another by the time you say yes: that isn't what you said yes to.
+    store.offer('3.0', { ...asks('http://127.0.0.1/*'), permissions: ['storage', 'cookies', ...Array.from({ length: 30 }, (_, i) => `somethingNew${i}`)] }, files);
+    await (await card()).getByRole('button', { name: 'Update' }).click();
+    await expect(await card()).toContainText('Use your sign-ins', { timeout: 20_000 });
+    // However much it asks for, its buttons are in the smallest window (480 high).
+    expect((await (await card()).boundingBox())!.height).toBeLessThan(420);
+    for (const appearance of ['light', 'dark'] as const) {
+      await app.evaluate(({ nativeTheme }, to) => void (nativeTheme.themeSource = to), appearance);
+      expectClean(await audit(await pageWhere(app, isPopover), `held update, ${appearance}`, { appearance }));
+    }
+    expect([await running(), folders()]).toEqual(['1.0', ['1.0_0']]);
+    await (await card()).getByRole('button', { name: 'Update' }).click();
+    await expect((await pageWhere(app, isShell)).getByRole('group', { name: 'Updated Only Rules' })).toBeVisible({ timeout: 20_000 });
+    await expect(again.getByText('An update asks for more')).toHaveCount(0);
+    expect([await running(), folders(), await scripted()]).toEqual(['3.0', ['3.0_0'], 'here']);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test('the record of what you allowed an extension is lost: it runs on, and its next update asks about what it has too (#591)', async () => {
+  const store = await storeWith({ permissions: ['storage', 'notifications'] }, {});
+  let app = await store.start();
+  try {
+    await store.add(app);
+    await app.close();
+    const db = new DatabaseSync(join(store.profile, 'chord.db'));
+    const { access } = db.prepare('SELECT access FROM extension WHERE id = ?').get(store.id) as { access: string };
+    expect(JSON.parse(access)).toEqual({ v: 1, agreed: { sites: [], unread: [], permissions: ['notifications'], devtools: false } });
+    db.prepare("UPDATE extension SET access = '{ not json' WHERE id = ?").run(store.id);
+    db.close();
+
+    app = await store.start();
+    const settings = await openSettings(app, await pageWhere(app, isShell));
+    await expect(settings.getByText('Didn’t load')).toHaveCount(0);
+    store.offer('2.0', { permissions: ['storage', 'notifications', 'cookies'] }, {});
+    await settings.getByRole('button', { name: 'Check for updates' }).click();
+    await expect(settings.getByText('An update needs your OK')).toBeVisible({ timeout: 20_000 });
+    await settings.getByRole('button', { name: 'Review Only Rules’s update' }).click();
+    const card = (await pageWhere(app, isPopover)).getByRole('alertdialog', { name: 'Only Rules’s update needs your OK' });
+    await expect(card).toContainText(/It can already:Show notifications.*It would also be able to:Use your sign-ins/);
+    await card.getByRole('button', { name: 'Update' }).click();
+    await expect((await pageWhere(app, isShell)).getByRole('group', { name: 'Updated Only Rules' })).toBeVisible({ timeout: 20_000 });
   } finally {
     await app.close();
     store.close();
