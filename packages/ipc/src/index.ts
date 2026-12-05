@@ -1513,6 +1513,8 @@ export interface AssistantProviderInfo {
   tooOld: boolean;
   /** Installed only inside WSL: the distro it runs in ("Claude Code in WSL (Ubuntu)"). */
   wsl: string | null;
+  /** Claude Code and Codex: not looked for yet, so nothing is said of it or offered (#881). */
+  looking?: boolean;
   /** Ollama: the models on this computer, or null when it isn't running. Nothing else has them. */
   models?: AssistantLocalModel[] | null;
 }
