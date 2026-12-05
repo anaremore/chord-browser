@@ -1293,17 +1293,17 @@ describe('an extension’s popup while it loads', () => {
     const closed = vi.fn();
     const popup = new ExtensionPopup(s.w, { extensionId: 'x', session: {} as Session, url: 'chrome-extension://x/popup.html', anchor: null, openTab: vi.fn(), onClosed: closed, freeIfStuck: async () => false, wasEnded: () => false, stillStuck: vi.fn() });
     const view = popup.view as unknown as SimView;
-    // Chromium gives a page that loads the keyboard, off the window or not.
-    const takes = () => view.page.focus();
     const says = () => view.page.emit('console-message', { level: 'debug', frame: undefined, message: 'chord-popup-size:300x200' });
-    return { popup, view, closed, takes, says };
+    return { popup, view, closed, says };
   }
 
   it('shows with the keyboard where you opened it and waited', () => {
     const s = world();
     s.tab.page.focus();
     const it = open(s);
-    it.takes();
+    settled();
+    // Loading, it has no keyboard: its view isn't given any as it loads (focusOnNavigation off).
+    expect(keys.now).toBe(s.tab.page);
     it.says();
     settled();
     expect(it.popup.isClosed).toBe(false);
@@ -1314,7 +1314,6 @@ describe('an extension’s popup while it loads', () => {
     const s = world();
     s.tab.page.focus();
     const it = open(s);
-    it.takes();
     box(s);
     it.says();
     settled();
@@ -1358,9 +1357,8 @@ describe('an extension’s popup while it loads', () => {
     up(s);
     settled();
     const it = open(s);
-    it.takes();
     settled();
-    expect(keys.now).toBe(it.view.page);
+    expect(keys.now).not.toBe(it.view.page);
     press(at(s));
     settled();
     expect(it.popup.isClosed).toBe(true);
@@ -1433,16 +1431,49 @@ describe('an extension’s popup while it loads', () => {
     expect(it.popup.isClosed).toBe(true);
   });
 
-  it('opened while a box asks, it’s yours: you opened it, and it has the keyboard as it loads and once it shows', () => {
+  it('opened while a box asks, it’s yours: you opened it, and it has the keyboard once it shows', () => {
     const s = world();
     s.tab.page.focus();
     box(s);
     const it = open(s);
-    it.takes();
     settled();
-    expect(keys.now).toBe(it.view.page);
+    expect(keys.now).toBe(s.own.popover.page);
     it.says();
     settled();
+    expect(keys.now).toBe(it.view.page);
+  });
+
+  it('the page it came from asks while it loads: the card has the keyboard meanwhile, and it still shows, over the card, with the keyboard (S4)', () => {
+    const s = world();
+    s.tab.page.focus();
+    const it = open(s);
+    const card = s.ask(s.tab);
+    settled();
+    expect(keys.now).toBe(card.view.page);
+    it.says();
+    settled();
+    expect(it.popup.isClosed).toBe(false);
+    expect(keys.now).toBe(it.view.page);
+    expect(card.waits()).toBe(true);
+  });
+
+  it.each([
+    ['the page’s card', (_s: ReturnType<typeof world>, card: SimView) => card],
+    ['the page it came from', (s: ReturnType<typeof world>) => s.tab],
+  ])('shown to a window that’s behind, as the page asks: you come back with the keyboard in %s, and it stays', (_where, back) => {
+    const s = world();
+    s.tab.page.focus();
+    FakeWindow.focused = null;
+    const it = open(s);
+    const card = s.ask(s.tab).view;
+    it.says();
+    settled();
+    expect(it.popup.isClosed).toBe(false);
+    FakeWindow.focused = s.window;
+    back(s, card).page.focus();
+    s.window.emit('focus');
+    settled();
+    expect(it.popup.isClosed).toBe(false);
     expect(keys.now).toBe(it.view.page);
   });
 });
@@ -2259,8 +2290,6 @@ describe('the keyboard through whatever happens', () => {
             s.w.closeOverlay();
           }]);
         }
-        // Chromium gives a page that loads the keyboard, off the window or not.
-        if (popup && !popup.shown) ops.push(['the popup takes the keyboard as it loads', () => popup!.view.page.focus()]);
         if (popup && !popup.shown) ops.push(['the popup shows', () => ((popup!.shown = true), popup!.view.setBounds({ x: 700, y: 60, width: 400, height: 500 }), s.w.popupShown(true))]);
         // Clicking a pane makes it the one you're on, as Browser has it; a box is the tab's you're on, so not with one up.
         const onScreen = split ? [s.tab, s.beside] : single ? [single] : [];

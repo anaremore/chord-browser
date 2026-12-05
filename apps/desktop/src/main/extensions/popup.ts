@@ -247,7 +247,9 @@ export class ExtensionPopup implements FloatingView {
     if (front && front !== this.host.window) return true;
     if (!front) return false;
     const now = webContents.getFocusedWebContents();
-    return Boolean(now && now !== this.from && now !== pageOf(this.view));
+    // A card the page it came from put up meanwhile has the keyboard in its place: that's not you (a press on it still is, window.ts' cardPressed).
+    const card = this.from ? pageOf(this.host.cardOver?.(this.from)) : null;
+    return Boolean(now && now !== this.from && now !== pageOf(this.view) && now !== card);
   }
 
   /** Move into place at the measured size (again whenever the page's size changes). */
@@ -261,8 +263,10 @@ export class ExtensionPopup implements FloatingView {
     this.shown = true;
     if (this.host.window.isFocused()) return this.takeKeyboard();
     this.host.popupShown(false);
-    // In another app meanwhile: shown, as one already shown stays, but the keyboard isn't taken from there. It is once you're back
-    // in this window, unless you've moved on by then. A press there meanwhile still closes it, as until now.
+    // Its window behind as it shows: shown, as one already shown stays, but the keyboard isn't taken from the app in front. It is
+    // once you're back in this window, unless you've moved on by then. A press there meanwhile still closes it, as until now.
+    // Only one asked for while the window was behind gets here: one whose window goes behind as it loads is closed by the
+    // window (window-keyboard.ts' leaveLoadingPopup), which wins.
     const back = (): void => {
       if (this.closed) return;
       if (this.movedOn()) this.close('blur');

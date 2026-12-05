@@ -103,7 +103,7 @@ export function stays(place: Place, w: There): boolean {
       return w.popover && w.popoverKeeps && !w.box && !w.full;
     case 'menu':
       return w.menu && !w.full;
-    // One that took the keyboard as it loaded keeps it: taken from it, it would close itself (popup.ts).
+    // Given the keyboard as it showed, it keeps it: taken from it, it would close itself (popup.ts). One still loading has none to keep.
     case 'popup':
       return w.popupKeeps;
     case 'overlay':
