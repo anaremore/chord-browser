@@ -143,6 +143,23 @@
   letter-spacing: var(--text-micro-tracking);
 }
 
+/* An update that waits for you, under its extension's name. */
+.held {
+  margin-block-start: calc(var(--space-2) * -1);
+  padding-inline-start: calc(var(--size-icon-lg) + var(--space-3) + var(--space-4));
+}
+
+.review {
+  flex: none;
+  block-size: var(--size-row);
+  padding-inline: var(--space-4);
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-item-hover);
+  color: var(--color-fg);
+  font: var(--text-label);
+}
+
 /* Two lines at most: store descriptions can run long. */
 .description {
   display: -webkit-box;

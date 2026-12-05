@@ -266,6 +266,128 @@
   font: var(--text-body);
 }
 
+/* What an extension asks for (#591; S24's mock.html). */
+.accessHead {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  padding: var(--space-4) var(--space-4) 0;
+}
+
+.accessIcon {
+  flex: none;
+  inline-size: var(--size-icon-lg);
+  block-size: var(--size-icon-lg);
+  border-radius: var(--radius-xs);
+  object-fit: contain;
+}
+
+.accessLetter {
+  display: grid;
+  place-items: center;
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font: var(--text-small);
+}
+
+.accessTitle {
+  margin: 0;
+  font: var(--text-body);
+  overflow-wrap: anywhere;
+}
+
+.accessNote {
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
+.accessNote p {
+  margin: 0;
+}
+
+.accessFrom {
+  margin: 0;
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
+.accessNote p + p {
+  margin-block-start: var(--space-1);
+}
+
+.accessIntro {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) 0;
+}
+
+/* However much it asks for, the buttons stay in the smallest window: what's a lot is first, and the rest scrolls. */
+.accessAll {
+  overflow: auto;
+  max-block-size: calc(var(--size-row) * 7);
+}
+
+.accessList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  padding: 0 var(--space-4);
+  list-style: none;
+}
+
+.accessList > li {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+
+.accessGlyph {
+  flex: none;
+  margin-block-start: calc(var(--space-1) / 2);
+  color: var(--color-accent);
+}
+
+.accessText {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.accessText small {
+  display: block;
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
+/* The extension's own text, never Chord's words. */
+.accessTheirs {
+  font-family: var(--font-mono);
+}
+
+.accessMore {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: calc(var(--space-1) / 2);
+}
+
+/* The card grows no further than this. */
+.accessRest {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--space-1) / 2);
+  overflow: auto;
+  max-block-size: calc(var(--size-row) * 4);
+  margin: var(--space-1) 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-item-hover);
+  list-style: none;
+}
+
 /* The system's text, as long as it likes: the button stays in the card. */
 .appLinkName {
   display: block;

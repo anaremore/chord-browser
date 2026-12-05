@@ -297,7 +297,8 @@ export class ExtensionPopup implements FloatingView {
   /** Move into place at the measured size (again whenever the page's size changes). */
   private show(): void {
     if (this.closed) return;
-    // One shown for what its page asks before it said its size still gets one, if it never does.
+    // One shown for what its page asks before it said its size still gets one, if it never does: the timer can grow it to full size
+    // while it asks, as a size it said then would.
     if (this.size) clearTimeout(this.showTimer);
     if (!this.shown && this.movedOn()) return this.close('blur');
     this.place();
