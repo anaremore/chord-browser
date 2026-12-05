@@ -121,9 +121,10 @@ describe('IPC contract', () => {
   });
 
   it('a page’s question is its own card’s: no other view of Chord’s sees or answers one, and the card has nothing else (#240)', () => {
-    for (const channel of ['dialog:state', 'dialog:drawn', 'dialog:answer'] as const) expect(invokeChannels[channel].roles).toEqual(['dialog']);
+    // `dialog:appLink`: a mini window's app-link card, in the same view, answers its own page's card (#904).
+    for (const channel of ['dialog:state', 'dialog:drawn', 'dialog:answer', 'dialog:appLink'] as const) expect(invokeChannels[channel].roles).toEqual(['dialog']);
     const its = Object.entries(invokeChannels).filter(([, c]) => (c.roles as readonly string[]).includes('dialog'));
-    expect(its.map(([name]) => name).sort()).toEqual(['dialog:answer', 'dialog:drawn', 'dialog:state', 'system:info']);
+    expect(its.map(([name]) => name).sort()).toEqual(['dialog:answer', 'dialog:appLink', 'dialog:drawn', 'dialog:state', 'system:info']);
   });
 
   it('keeps privileged channels away from the wrong roles', () => {

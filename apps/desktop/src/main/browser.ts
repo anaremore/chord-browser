@@ -918,6 +918,8 @@ export class Browser {
         });
       },
       rememberSize: (width, height) => this.store.dispatch({ t: 'settings.set', settings: { miniWindowSize: { width, height } } }),
+      shownChanged: () => this.syncAppLinks(),
+      focused: (nodeId) => this.appLinks.refocused(nodeId),
     });
     this.appLinks = new AppLinks({
       ...options.programs,
@@ -2101,7 +2103,12 @@ export class Browser {
       const nodeId = this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id);
       if (nodeId && !w.inPageFullScreen && !w.window.isMinimized()) shown.add(nodeId);
     }
-    for (const mini of this.minis.all()) if (!mini.promoted && !mini.window.isDestroyed() && mini.window.isVisible() && !mini.window.isMinimized()) shown.add(mini.nodeId);
+    // A mini window's page, while its card can be seen (#904, Neon's B2), and not while one of the page's own questions is up: the two
+    // never show together, and the app-link card's moment starts again once the question's answered (B3).
+    for (const mini of this.minis.all()) {
+      const page = pageOf(mini.page);
+      if (mini.showing && page && !this.dialogCards.over(page)) shown.add(mini.nodeId);
+    }
     this.appLinks.onScreen(shown);
     this.syncMiniAppLinks();
   }
@@ -2206,7 +2213,10 @@ export class Browser {
     const own = this.appLinkCards.pageOf(card);
     if (own) {
       const nodeId = this.tabs.floatingNodeFor(own);
-      if (nodeId) this.appLinkCardOf.get(nodeId)?.show();
+      if (!nodeId || this.appLinks.promptFor(nodeId)?.id !== id) return;
+      this.appLinkCardOf.get(nodeId)?.show();
+      // Its moment counts from now, as it's drawn, not from when it was asked for (#904, Neon's S4).
+      this.appLinks.refocused(nodeId);
       return;
     }
     const contents = this.dialogCards.pageOf(card);
@@ -2255,8 +2265,7 @@ export class Browser {
     if (this.pageDialogs.current(contents)) this.markAsking(contents, true);
   }
 
-  /** The window that shows this page has its card placed, or taken off: a Chord window's, a mini window's, a popup's own. */
-  /** Each mini window's app-link card (#904): there while its page has one, unless one of the page's own questions is up. */
+  /** Each mini window's app-link card (#904): there while its page has one on screen (never under one of the page's own questions). */
   private syncMiniAppLinks(): void {
     const open = new Set<NodeId>();
     for (const mini of this.minis.all()) {
@@ -2278,9 +2287,12 @@ export class Browser {
     }
   }
 
+  /** The window that shows this page has its card placed, or taken off: a Chord window's, a mini window's, a popup's own. */
   private placeDialogCard(contents: WebContents): void {
     for (const w of this.windows.values()) w.placeCards();
     this.minis.forContents(contents)?.placeCard();
+    // A mini window's page question came or went (answered, or its page moved on): its app-link card follows (#904, Neon's B3).
+    if (this.minis.forContents(contents)) this.syncAppLinks();
     const popup = this.popupOpener.has(contents) && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null;
     if (popup) placePopupCard(popup, this.dialogCards.over(contents));
   }

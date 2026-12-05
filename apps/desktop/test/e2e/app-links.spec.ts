@@ -41,6 +41,11 @@ test.beforeAll(async () => {
       '/pin-new': `<title>Pin new</title><a id="away" href="${other}/peek-new" style="display:block;padding:40px">away</a>`,
       '/peek-new': `<title>Peek new</title><p id="ready" style="padding:20px" onmousedown="document.title = 'Ready'">ready</p><a id="blank" target="_blank" rel="noreferrer" href="${OPENS}:peek-blank" style="display:block;padding:20px">blank</a><button id="win" style="padding:20px" onclick="window.open('${OPENS}:peek-window')">window</button>`,
       '/peek': `<title>Peek</title><button id="again">Join</button><script>const go = () => { location.href = '${OPENS}:peek'; }; go(); again.onclick = go;</script>`,
+      // A mini window's page that asks, then asks something of its own before the card can come (#904, Neon's B3).
+      '/mini-alert': `<title>Alert</title><script>location.href = '${OPENS}:alert'; alert('Wait for me');</script>`,
+      // Another site's frame that asks by itself, in a mini window (#904): refused, as in a tab.
+      '/mini-frame': `<title>Framed</title><iframe src="${other}/auto-frame"></iframe>`,
+      '/auto-frame': `<script>location.href = '${OPENS}:framed';</script>`,
       '/frame': `<a id="own" href="${OPENS}:frame">own</a><br><a id="top" target="_top" href="${OPENS}:top">top</a><br><a id="blank" target="_blank" href="${OPENS}:blank">blank</a>`,
     };
     // A navigation that never commits, and one that never ends.
@@ -644,6 +649,114 @@ test('a mini window (#904): its page asks in the mini window’s own card, never
     await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:peek`]);
     // Answered: its card goes, view and all.
     await expect.poll(() => app.windows().filter((p) => !p.isClosed() && isCard(p.url())).length).toBe(0);
+  } finally {
+    await app.close();
+  }
+});
+
+const isDialog = (url: string) => url.startsWith('chord://dialog') || url.includes('/dialog/index.html');
+/** What every card over a mini window's page says now: its page's questions and its app-link card. */
+const miniCards = async (app: ElectronApplication): Promise<string[]> => {
+  const said: string[] = [];
+  for (const p of app.windows()) {
+    if (p.isClosed() || !isDialog(p.url())) continue;
+    said.push(...(await p.getByRole('alertdialog').allTextContents().catch(() => [])));
+  }
+  return said;
+};
+/** The mini window's app-link card, once it's there. */
+const miniAppCard = async (app: ElectronApplication) => {
+  const asks = `Open ${program.name}?`;
+  await expect.poll(async () => (await miniCards(app)).some((t) => t.includes(asks)), { timeout: 15_000 }).toBe(true);
+  for (const p of app.windows()) {
+    if (p.isClosed() || !isDialog(p.url())) continue;
+    const card = p.getByRole('alertdialog').filter({ hasText: asks });
+    if ((await card.count()) > 0) return card;
+  }
+  throw new Error('no app-link card');
+};
+const noMiniAppCard = async (app: ElectronApplication) => {
+  await expect.poll(async () => (await miniCards(app)).some((t) => t.includes(`Open ${program.name}?`))).toBe(false);
+};
+/** The mini window's own OS window (the one without Chord's shell), minimized or restored. */
+const miniWindow = (app: ElectronApplication, how: 'minimize' | 'restore') =>
+  app.evaluate(({ BaseWindow, BrowserWindow }, how) => {
+    const shells = new Set(BrowserWindow.getAllWindows().map((w) => w.id));
+    for (const w of BaseWindow.getAllWindows()) if (!shells.has(w.id) && w.contentView.children.length > 1) w[how]();
+  }, how);
+
+test('a mini window (#904): a page’s own question and the app-link card never show together; the card follows the window, and its page’s full screen', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/', ['--single-argument', `${other}/mini-alert`]);
+  try {
+    // The page asked, then put up a question of its own: that's shown, and the app-link card waits under it.
+    await expect.poll(async () => (await miniCards(app)).some((t) => t.includes('Wait for me')), { timeout: 30_000 }).toBe(true);
+    await noMiniAppCard(app);
+    const question = app.windows().find((p) => !p.isClosed() && isDialog(p.url()))!;
+    await question.waitForTimeout(MEANT_MS);
+    await question.getByRole('button', { name: 'OK' }).click();
+    // Answered: the app-link card comes now (Neon's B3).
+    let card = await miniAppCard(app);
+    await expect(card).toContainText(`${new URL(other).host} wants to open this app.`);
+
+    // Minimized, it goes; restored, it's back (Neon's B2). Headless Weston has no minimizing.
+    if (!process.env['WAYLAND_DISPLAY']) {
+      await miniWindow(app, 'minimize');
+      await noMiniAppCard(app);
+      await miniWindow(app, 'restore');
+      card = await miniAppCard(app);
+    }
+
+    // Its page full screen: no card the page could draw over itself; back as that ends (A4). The page's own events, as Chromium
+    // sends them: with a card's view over the page, requestFullscreen from a test never settles (Electron 45, X11), so what's
+    // checked here is Chord's handling of them, not Chromium's.
+    const fullScreen = (on: boolean) =>
+      app.evaluate(({ webContents }, [url, on]) => {
+        webContents.getAllWebContents().find((w) => w.getURL() === url)!.emit(on ? 'enter-html-full-screen' : 'leave-html-full-screen');
+      }, [`${other}/mini-alert`, on] as const);
+    await fullScreen(true);
+    await noMiniAppCard(app);
+    await fullScreen(false);
+    card = await miniAppCard(app);
+
+    await card.page().waitForTimeout(MEANT_MS);
+    const before = program.got().length;
+    await card.getByRole('button', { name: `Open ${program.name}` }).click();
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:alert`]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a mini window (#904) moved to a chord while its card is up: the card comes over the tab, and a yes opens the app', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/', ['--single-argument', `${other}/peek`]);
+  try {
+    await miniAppCard(app);
+    // Open in (⌘↵ / Ctrl+Enter, in its page).
+    await app.evaluate(({ webContents }, [url, mac]) => {
+      const page = webContents.getAllWebContents().find((w) => w.getURL() === url)!;
+      page.sendInputEvent({ type: 'keyDown', keyCode: 'Return', modifiers: [mac ? 'meta' : 'control'] });
+    }, [`${other}/peek`, process.platform === 'darwin'] as const);
+    await noMiniAppCard(app);
+    const card = await cardsIn(app);
+    await expect(card).toContainText(`Open ${program.name}?`);
+    await card.page().waitForTimeout(MEANT_MS);
+    const before = program.got().length;
+    await card.getByRole('button', { name: `Open ${program.name}` }).click();
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:peek`]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a mini window (#904): another site’s frame in its page asks nobody, as in a tab', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/', ['--single-argument', `${origin}/mini-frame`]);
+  try {
+    const page = await pageWhere(app, (url) => url === `${origin}/mini-frame`);
+    await expect.poll(() => app.windows().some((p) => p.url() === `${other}/auto-frame`) || page.frames().some((f) => f.url().startsWith(`${other}/auto-frame`))).toBe(true);
+    await page.waitForTimeout(1500);
+    expect(await miniCards(app)).toEqual([]);
+    const popovers = app.windows().filter((p) => !p.isClosed() && isPopover(p.url()));
+    for (const popover of popovers) await expect(popover.getByRole('alertdialog')).toHaveCount(0);
   } finally {
     await app.close();
   }

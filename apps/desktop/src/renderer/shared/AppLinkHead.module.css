@@ -1,0 +1,40 @@
+/* A link that opens an app (#712): its card's head, the same in the popover and a mini window's card (#904). */
+.head {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+.icon {
+  flex: none;
+  inline-size: var(--size-row);
+  block-size: var(--size-row);
+  border-radius: var(--radius-sm);
+  object-fit: contain;
+}
+
+/* Until the system has the icon, and where it has none. */
+.letter {
+  display: grid;
+  place-items: center;
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font: var(--text-label);
+}
+
+.title {
+  margin: 0;
+  font: var(--text-label);
+  overflow-wrap: anywhere;
+}
+
+.who {
+  margin: var(--space-1) 0 0;
+  color: var(--color-fg-muted);
+  font: var(--text-body);
+}
+
+.host {
+  font: var(--text-label);
+  overflow-wrap: anywhere;
+}

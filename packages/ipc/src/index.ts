@@ -2221,9 +2221,9 @@ export const invokeChannels = {
   'dialog:state': { roles: ['dialog'], request: z.void(), response: z.custom<PageDialogState>() },
   /** This question is drawn: main shows the card, which takes the keyboard if the page had it. */
   'dialog:drawn': { roles: ['dialog'], request: z.strictObject({ id: z.number().int().min(1) }), response: z.void() },
-  /** OK (`ok`, with what was typed for a `prompt`) or Cancel; `stop`: no more from this page until it loads again. */
   /** A mini window's app-link card's answer (#904): to its own page's card, as the popover's is. */
   'dialog:appLink': { roles: ['dialog'], request: z.strictObject({ id: z.number().int().min(1), open: z.boolean() }), response: z.void() },
+  /** OK (`ok`, with what was typed for a `prompt`) or Cancel; `stop`: no more from this page until it loads again. */
   'dialog:answer': {
     roles: ['dialog'],
     request: z.strictObject({ id: z.number().int().min(1), ok: z.boolean(), text: z.string().max(DIALOG_TEXT_MAX), stop: z.boolean() }),

@@ -8,6 +8,7 @@ import { DIALOG_TEXT_MAX } from '@chord/ipc';
 import { durations } from '@chord/tokens';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { PromptKeys } from '../popover/prompt-keys';
+import { AppLinkHead } from '../shared/AppLinkHead';
 import { useLive, type Live } from '../shared/live';
 import { chordStyle, useRootColorScheme } from '../shared/theme';
 import { api } from './api';
@@ -163,8 +164,8 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
 }
 
 /**
- * A link that opens an app, asked about in a mini window (#904): the popover's card in words and buttons, here over the page, as
- * a page's question is. Its buttons wait their moment from each showing, as OK does; main checks that too.
+ * A link that opens an app, asked about in a mini window (#904): the popover's card, its head shared (the app's icon or its letter,
+ * and the same words), here over the page, as a page's question is. Its buttons wait their moment from each showing, as OK does; main checks that too.
  */
 function AppLinkCard({ prompt, shown }: { prompt: AppLinkPrompt; shown: number }) {
   const ids = useId();
@@ -182,7 +183,7 @@ function AppLinkCard({ prompt, shown }: { prompt: AppLinkPrompt; shown: number }
     if (open && !armed) return;
     void api.dialog.appLink(prompt.id, open);
   };
-  const { program, site, kind } = prompt;
+  const { program } = prompt;
   return (
     <div
       className={styles.card}
@@ -196,26 +197,7 @@ function AppLinkCard({ prompt, shown }: { prompt: AppLinkPrompt; shown: number }
         answer(false);
       }}
     >
-      <p id={`${ids}-who`} className={styles.who}>
-        {program === null ? 'No app opens this link' : <>Open <bdi>{program}</bdi>?</>}
-      </p>
-      <p id={`${ids}-message`} className={styles.message} dir="auto">
-        {program === null ? (
-          site === null ? (
-            <>No app on this computer handles “{kind}” links.</>
-          ) : (
-            <>
-              <bdi className={styles.host}>{site}</bdi> tried to open a “{kind}” link, and no app on this computer handles those.
-            </>
-          )
-        ) : site === null ? (
-          'You entered this address.'
-        ) : (
-          <>
-            <bdi className={styles.host}>{site}</bdi> wants to open this app.
-          </>
-        )}
-      </p>
+      <AppLinkHead prompt={prompt} ids={{ title: `${ids}-who`, text: `${ids}-message` }} />
       <div className={styles.actions}>
         {program === null ? (
           <button ref={first} type="button" className={styles.primary} onClick={() => answer(false)}>
