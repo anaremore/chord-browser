@@ -102,6 +102,13 @@ test('an extension: told it was installed once, its scripts and rules run, and i
       // #413: what the shell was given for the button (its icon, or none), and every button's name (a failed draw says so).
       const bar = await shell.evaluate(() => (window as unknown as { chord: { extensions: { state(): Promise<{ actions: { title: string; badgeText: string; icon: string | null }[] }> } } }).chord.extensions.state());
       console.log(`[#413] the bar's actions: ${JSON.stringify(bar.actions.map((a) => ({ title: a.title, badge: a.badgeText, icon: a.icon ? `${a.icon.slice(0, 22)}… (${a.icon.length})` : null })))}`);
+      // And how far its worker got drawing it (the fixture keeps each step in storage.session), read in its popup.
+      const steps = await (async () => {
+        await shelf.getByRole('button', { name: 'Chord Test, 7' }).click({ timeout: 5_000 });
+        const popup = await pageWhere(app, isPopup);
+        return popup.evaluate(async () => (await (globalThis as unknown as { chrome: { storage: { session: { get(k: string): Promise<{ iconSteps?: string[] }> } } } }).chrome.storage.session.get('iconSteps')).iconSteps ?? 'none');
+      })().catch((e: Error) => `unread: ${e.message.split('\n')[0]}`);
+      console.log(`[#413] its worker's steps: ${JSON.stringify(steps)}`);
       throw error;
     }
     const middle = await icon.evaluate(async (img: HTMLImageElement) => {
