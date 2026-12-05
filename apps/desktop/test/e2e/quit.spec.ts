@@ -55,9 +55,32 @@ async function open(env: Record<string, string> = {}, profile = mkdtempSync(join
   return { app, shell, page, profile };
 }
 
+/**
+ * Its window in front, as a hand's click on the button puts it: Playwright's click doesn't, and a popup asked for while another of
+ * Chord's windows is in front never shows (#413).
+ */
+const toFront = (app: ElectronApplication, shell: Page) =>
+  expect
+    .poll(() =>
+      app.evaluate(({ BaseWindow }, url) => {
+        const own = BaseWindow.getAllWindows().find((w) => w.contentView.children.some((v) => (v as { webContents?: { getURL(): string } }).webContents?.getURL() === url));
+        // The window manager brings it a moment later (X11).
+        if (own && !own.isFocused()) own.focus();
+        return own?.isFocused() ?? false;
+      }, shell.url()),
+    )
+    .toBe(true);
 /** Its popup, from its button. */
 async function popup(app: ElectronApplication, shell: Page): Promise<Page> {
-  await shell.locator('[data-placement="sidebar"]').getByRole('button', { name: 'Keeper' }).click({ timeout: 20_000 });
+  const shown = () => app.windows().some((p) => !p.isClosed() && p.url().endsWith('/popup.html'));
+  // Pressed as something else took the keyboard, it closes as it comes (#413): pressed again then, as a hand would.
+  await expect(async () => {
+    if (!shown()) {
+      await toFront(app, shell);
+      await shell.locator('[data-placement="sidebar"]').getByRole('button', { name: 'Keeper' }).click({ timeout: 5_000 });
+    }
+    await expect.poll(shown, { timeout: 3_000 }).toBe(true);
+  }).toPass({ timeout: 30_000 });
   const page = await pageWhere(app, (url) => url.endsWith('/popup.html'));
   await page.waitForLoadState();
   return page;
