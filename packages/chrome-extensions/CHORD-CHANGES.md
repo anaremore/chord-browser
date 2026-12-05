@@ -153,3 +153,11 @@ window, whether it's active, loading or playing) is every extension's.
 
 - **`src/browser/index.ts`, `src/browser/api/runtime.ts`, `src/browser/api/lib/native-messaging-host.ts`** (#836): `hasNativeHost()`,
   whether an extension has a native host open. Chord never ends the process of one that has.
+
+## 2026-12-05
+
+- **`src/browser/impl.ts`, `src/browser/api/tabs.ts`, `src/renderer/index.ts`** (#920): a `hiddenTab` hook, for pages that are
+  no tab to extensions (Chord's agents' tabs). Electron's own `chrome.scripting` (`executeScript`, `insertCSS`, `removeCSS`)
+  and `chrome.tabs.executeScript` find a page by its ID, any page in the session. So the extension's world asks main first
+  (`tabs.scriptable`), and a page the hook names is refused with the same error as a tab that doesn't exist. The library's
+  own `chrome.tabs` calls never had such a page, as it's never added as a tab.

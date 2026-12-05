@@ -43,7 +43,7 @@ it('every handler', () => {
     ...all(['clear', 'get', 'getBytesInUse', 'getKeys', 'remove', 'set'].map((n) => `storage.session.${n}`), 'storage, content scripts'),
     'storage.session.setAccessLevel': 'storage',
     ...all(['create', 'get', 'getAllInWindow', 'getCurrent', 'query', 'update'].map((n) => `tabs.${n}`), 'none, tabs as it may see them'),
-    ...all(['goBack', 'goForward', 'insertCSS', 'reload', 'remove'].map((n) => `tabs.${n}`), 'none'),
+    ...all(['goBack', 'goForward', 'insertCSS', 'reload', 'remove', 'scriptable'].map((n) => `tabs.${n}`), 'none'),
     ...all(['webNavigation.getFrame', 'webNavigation.getAllFrames'], 'webNavigation'),
     ...all(['create', 'get', 'getAll', 'getCurrent', 'getLastFocused'].map((n) => `windows.${n}`), 'none, tabs as it may see them'),
     ...all(['remove', 'update'].map((n) => `windows.${n}`), 'none'),

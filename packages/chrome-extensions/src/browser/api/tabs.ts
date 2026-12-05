@@ -1,5 +1,6 @@
-// Modified by Chord contributors, 2026-12-03: a new tab isn't taken for the one shown. 2026-11-26: update, reload, goBack and goForward go through the app's
+// Modified by Chord contributors, 2026-12-05: tabs.scriptable (#920). 2026-12-03: a new tab isn't taken for the one shown. 2026-11-26: update, reload, goBack and goForward go through the app's
 // navigateTab, reloadTab and goTab when it has them. See CHORD-CHANGES.md in this package.
+import { webContents } from 'electron'
 import { ExtensionContext } from '../context'
 import { ExtensionEvent } from '../router'
 import {
@@ -38,6 +39,8 @@ export class TabsAPI {
     handle('tabs.remove', this.remove.bind(this), { permission: 'none' })
     handle('tabs.goForward', this.goForward.bind(this), { permission: 'none' })
     handle('tabs.goBack', this.goBack.bind(this), { permission: 'none' })
+    // Chord (#920): asked by the extension's own world before Electron's scripting runs, which finds any page by its ID.
+    handle('tabs.scriptable', this.scriptable.bind(this), { permission: 'none' })
 
     this.ctx.store.on('tab-added', this.observeTab.bind(this))
   }
@@ -144,6 +147,13 @@ export class TabsAPI {
 
   private seenBy(event: ExtensionEvent, tab: TabContents) {
     return this.ctx.permissions.tabFor(event.extension.id, this.getTabDetails(tab)!)
+  }
+
+  /** Chord (#920): false for a page that's no tab to extensions. Any other ID is Electron's to answer, as before. */
+  private scriptable(_event: ExtensionEvent, tabId: unknown): boolean {
+    if (typeof tabId !== 'number') return true
+    const contents = webContents.fromId(tabId)
+    return !(contents && !contents.isDestroyed() && this.ctx.store.impl.hiddenTab?.(contents))
   }
 
   private get(event: ExtensionEvent, tabId: number) {

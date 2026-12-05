@@ -386,6 +386,7 @@ export class Extensions {
       navigateTab: (contents, url) => this.deps.tabMoves.load(contents, url),
       reloadTab: (contents, bypassCache) => this.deps.tabMoves.reload(contents, { ignoreCache: bypassCache }),
       goTab: (contents, way) => this.deps.tabMoves.go(contents, way),
+      agentTab: (contents) => Boolean(this.deps.agentPage?.(contents)),
       tabFacts: (contents) => {
         const state = this.deps.state();
         const nodeId = this.deps.nodeFor(contents);

@@ -1,5 +1,5 @@
 /** Outside agents acting (S18 M2c–d), end to end: typing, clicking and choosing in its own tab, the cards for a site, a risky step and what a page sends, and what a page does meanwhile. Split from agents.spec.ts (#213). */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
@@ -1071,6 +1071,120 @@ test('extensions never list an agent’s tab in chrome.tabs (the owner, 2026-11-
     // The stated limit: its content script (session-wide, as an agent's tab shares the chord's sign-ins) runs there too.
     const injected = await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find((c) => c.getURL() === url)!.executeJavaScript('document.documentElement.dataset.chordTestExtension ?? null'), `${site.origin}/act`);
     expect(injected).toBe('injected');
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('extensions can’t run scripts in an agent’s tab, nor act on it by its ID, from their pages and workers (#920; S24 checklist G4)', async () => {
+  test.setTimeout(150_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  // The test extension with `scripting`, and the site among its host permissions, as one you allowed there. Its worker
+  // runs what it's sent, so the call is made there too.
+  const folder = join(profile, 'scripting-extension');
+  cpSync(resolve(appDir, 'test/fixtures/extension'), folder, { recursive: true });
+  const manifest = JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')) as { permissions: string[] };
+  writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ ...manifest, permissions: [...manifest.permissions, 'scripting'], host_permissions: ['http://127.0.0.1/*'] }));
+  appendFileSync(
+    join(folder, 'background.js'),
+    `\nchrome.runtime.onMessage.addListener((m, _s, reply) => { if (typeof m?.script !== 'number') return; chrome.scripting.executeScript({ target: { tabId: m.script }, func: () => location.pathname }).then(([r]) => reply({ ran: r?.result ?? null }), (e) => reply({ refused: String(e?.message ?? e) })); return true; });\n`,
+  );
+  const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_HOME_URL: `${site.origin}/notes`, CHORD_LOAD_EXTENSION: folder });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await pageWhere(app, (url) => url === `${site.origin}/notes`);
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/act` });
+    await answer(app, 'Codex', 'Allow once');
+    expect((await opening).text, 'open_tab opened its tab').toMatch(/^\{/);
+    const idOf = (url: string) => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.id, url);
+    const [yours, theirs] = [await idOf(`${site.origin}/notes`), await idOf(`${site.origin}/act`)];
+    const button = shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Chord Test/ });
+    await expect(button).toBeVisible({ timeout: 20_000 });
+    await button.click();
+    const popup = await pageWhere(app, (url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html'));
+    /** Each way an extension's page could ask, with what came of it. */
+    const tries = await popup.evaluate(
+      async ([yours, theirs]) => {
+        type Scripting = { executeScript(o: object): Promise<{ result?: unknown }[]>; insertCSS(o: object): Promise<void> };
+        const g = globalThis as unknown as { chrome: { scripting: Scripting; runtime: { sendMessage(m: object): Promise<unknown> }; tabs: Record<string, (...a: unknown[]) => Promise<unknown>> } };
+        const said = (p: Promise<unknown>) => p.then((r) => ({ ran: Array.isArray(r) ? ((r[0] as { result?: unknown } | undefined)?.result ?? null) : (r ?? 'done') }), (e: unknown) => ({ refused: String((e as Error)?.message ?? e) }));
+        const run = (s: Scripting | undefined, tabId: unknown) => (s ? said(s.executeScript({ target: { tabId }, func: () => location.pathname })) : Promise.resolve({ none: true }));
+        const frame = async (how: (f: HTMLIFrameElement) => void) => {
+          const f = document.createElement('iframe');
+          how(f);
+          document.body.append(f);
+          await new Promise((r) => setTimeout(r, 300));
+          return (f.contentWindow as unknown as typeof g | null)?.chrome?.scripting;
+        };
+        const out: Record<string, unknown> = {};
+        out.yours = await run(g.chrome.scripting, yours);
+        out.none = await run(g.chrome.scripting, 2 ** 30);
+        out.popup = await run(g.chrome.scripting, theirs);
+        out.insertCSS = await said(g.chrome.scripting.insertCSS({ target: { tabId: theirs }, css: 'body{}' }));
+        out.worker = await g.chrome.runtime.sendMessage({ script: theirs });
+        // A target that says one tab as it's checked, and another after.
+        let reads = 0;
+        out.switching = await said(g.chrome.scripting.executeScript({ target: { get tabId() { return reads++ === 0 ? yours : theirs; } }, func: () => location.pathname }));
+        // What the extension's own script can change before it calls.
+        type Apply = (f: (...a: unknown[]) => unknown, t: unknown, a: unknown[]) => unknown;
+        const reflect = Reflect.apply as Apply;
+        const call = Function.prototype.call;
+        let taken: unknown = null;
+        (Reflect as { apply: Apply }).apply = (f, t, a) => ((taken = f), reflect(f, t, a));
+        Function.prototype.call = function (this: (...a: unknown[]) => unknown, self: unknown, ...a: unknown[]) {
+          // oxlint-disable-next-line typescript/no-this-alias -- the function it was called on is what an extension would take
+          taken = this;
+          return reflect(this, self, a);
+        } as typeof call;
+        out.patched = await run(g.chrome.scripting, theirs);
+        (Reflect as { apply: Apply }).apply = reflect;
+        Function.prototype.call = call;
+        out.tookTheFunction = taken === null ? 'nothing' : await run({ executeScript: taken as Scripting['executeScript'] } as Scripting, theirs);
+        out.blank = await run(await frame((f) => (f.src = 'about:blank')), theirs);
+        out.srcdoc = await run(await frame((f) => (f.srcdoc = '<p>x</p>')), theirs);
+        const was = g.chrome.scripting;
+        delete (g.chrome as Partial<typeof g.chrome>).scripting;
+        out.deleted = await run(g.chrome.scripting, theirs);
+        Object.defineProperty(g.chrome, 'scripting', { value: was, configurable: true, enumerable: true });
+        out.dedicatedWorker = await new Promise((done) => {
+          const w = new Worker(URL.createObjectURL(new Blob([`postMessage(typeof chrome === 'undefined' ? 'no chrome' : typeof chrome.scripting)`], { type: 'text/javascript' })));
+          w.onmessage = (e) => done({ has: e.data });
+          w.onerror = () => done({ error: true });
+        });
+        // chrome.tabs by its ID: as for one that doesn't exist.
+        const tabs = async (tabId: number) => ({
+          get: await said(g.chrome.tabs.get!(tabId)),
+          update: await said(g.chrome.tabs.update!(tabId, { url: 'about:blank' })),
+          reload: await said(g.chrome.tabs.reload!(tabId)),
+          insertCSS: await said(g.chrome.tabs.insertCSS!(tabId, { code: 'body{}' })),
+          remove: await said(g.chrome.tabs.remove!(tabId)),
+        });
+        out.tabs = await tabs(theirs);
+        out.tabsNone = await tabs(2 ** 30);
+        return out;
+      },
+      [yours, theirs] as const,
+    );
+    console.log(`[#920] ${JSON.stringify(tries, null, 1)}`);
+    // Your own tab: the call works, so each no below is this one's.
+    expect(tries['yours']).toEqual({ ran: '/notes' });
+    const noTab = (tries['none'] as { refused: string }).refused;
+    expect(noTab, 'a tab that doesn’t exist').toBeTruthy();
+    const asMissing = { refused: noTab.replace(String(2 ** 30), String(theirs)) };
+    for (const way of ['popup', 'insertCSS', 'worker', 'patched']) expect(tries[way], way).toEqual(asMissing);
+    expect(tries['switching'], 'a target that changes as it’s read').not.toHaveProperty('ran', '/act');
+    expect(tries['tookTheFunction'], 'what its script took on the way').not.toHaveProperty('ran', '/act');
+    for (const way of ['blank', 'srcdoc', 'deleted']) expect(tries[way], way).not.toHaveProperty('ran', '/act');
+    expect(tries['dedicatedWorker']).not.toEqual({ has: 'object' });
+    expect(tries['tabs'], 'chrome.tabs by its ID').toEqual(tries['tabsNone']);
+    // The page itself was never reached: still there, where it was.
+    expect(await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)?.id ?? null, `${site.origin}/act`)).toBe(theirs);
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {
