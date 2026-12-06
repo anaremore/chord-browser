@@ -18,9 +18,25 @@
   color: var(--color-fg);
 }
 
-/* A card came, went or moved: no clicks for a moment (Popover.tsx' useSettling). */
-.root[data-settling]:not(.menuRoot) > * {
+/* Under a page's own card, even in part: it can't be used, and what's in it looks it (as a button that waits). The
+   card itself stays solid: seen through it, a page's words would read as the card's. */
+.root[data-covered] > * {
   pointer-events: none;
+}
+
+.root[data-covered] > * > * {
+  opacity: 0.45;
+}
+
+/* A card came, went or moved: no clicks for a moment (Popover.tsx' useSettling). */
+.root[data-settling] > * {
+  pointer-events: none;
+}
+
+/* But for what never waits: find and Effects, which ask nothing, and a card's Cancel. */
+.root[data-settling] > :is([role='search'], [data-yours]),
+.root[data-settling] [data-cancel] {
+  pointer-events: auto;
 }
 
 .card {

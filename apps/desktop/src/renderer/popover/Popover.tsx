@@ -48,7 +48,7 @@ import {
   TriangleAlert,
   X,
 } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { AgentCardBody } from '../shared/AgentCard';
 import { Favicon } from '../shared/Favicon';
 import { EMPTY_PASSPHRASE, PassphraseStep, passphraseReady, type PassphraseValue } from '../shared/PassphraseStep';
@@ -132,7 +132,7 @@ function PermissionCard({ prompt }: { prompt: PermissionPrompt }) {
         <p className={styles.permissionTitle}>
           <span className={styles.host}>{prompt.host}</span> wants to
         </p>
-        <button type="button" className={styles.iconButton} aria-label="Not now" title="Not now (ask again next time)" onClick={() => respond('dismiss')}>
+        <button type="button" className={styles.iconButton} aria-label="Not now" title="Not now (ask again next time)" data-cancel onClick={() => respond('dismiss')}>
           <X {...ICON} />
         </button>
       </div>
@@ -185,7 +185,7 @@ function AppLinkCard({ prompt }: { prompt: AppLinkPrompt }) {
           </p>
         </div>
         <div className={styles.actions}>
-          <button type="button" className={styles.primary} onClick={() => respond(false)}>
+          <button type="button" className={styles.primary} data-cancel onClick={() => respond(false)}>
             OK
           </button>
         </div>
@@ -231,7 +231,7 @@ function AppLinkCard({ prompt }: { prompt: AppLinkPrompt }) {
         )
       )}
       <div className={styles.actions}>
-        <button type="button" className={styles.secondary} onClick={() => respond(false)}>
+        <button type="button" className={styles.secondary} data-cancel onClick={() => respond(false)}>
           Not now
         </button>
         <button type="button" className={styles.primary} onClick={() => respond(true)}>
@@ -291,7 +291,7 @@ function ShareCard({ prompt, appearance, platform }: { prompt: SharePrompt; appe
         <p className={styles.permissionTitle}>
           Choose what to share with <span className={styles.host}>{prompt.host}</span>
         </p>
-        <button type="button" className={styles.iconButton} aria-label="Don't share" title="Don't share" onClick={() => respond(null)}>
+        <button type="button" className={styles.iconButton} aria-label="Don't share" title="Don't share" data-cancel onClick={() => respond(null)}>
           <X {...ICON} />
         </button>
       </div>
@@ -372,7 +372,7 @@ function ShareCard({ prompt, appearance, platform }: { prompt: SharePrompt; appe
             Screen or window…
           </button>
         )}
-        <button type="button" className={styles.secondary} onClick={() => respond(null)}>
+        <button type="button" className={styles.secondary} data-cancel onClick={() => respond(null)}>
           Cancel
         </button>
         <button type="button" className={styles.primary} disabled={!picked || !shown.some((s) => s.id === picked)} onClick={() => respond(picked)}>
@@ -385,8 +385,8 @@ function ShareCard({ prompt, appearance, platform }: { prompt: SharePrompt; appe
 
 /** A field you type into (the box's username and password), where Space types rather than presses. */
 const isTextField = (target: EventTarget) => target instanceof HTMLInputElement && target.type !== 'checkbox';
-/** The box's Cancel buttons (`data-cancel`): they always work, as Escape does. */
-const isCancel = (target: EventTarget) => target instanceof HTMLElement && target.hasAttribute('data-cancel');
+/** A box's Cancel buttons (`data-cancel`): they always work, as Escape does. */
+const isCancel = (target: EventTarget) => target instanceof Element && Boolean(target.closest('[data-cancel]'));
 
 /** What a filled password field holds: a mask, never the password, which stays in main. */
 const FILLED_MASK = '•'.repeat(10);
@@ -482,7 +482,8 @@ export function AuthCard({ prompt }: { prompt: AuthPrompt }) {
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
-          respond(null);
+          // Pressed for the box: an Esc still held from leaving a full screen only repeats.
+          if (!e.repeat) respond(null);
         }
       }}
     >
@@ -756,7 +757,8 @@ function PasskeyCard({ prompt }: { prompt: PasskeyPrompt }) {
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
-          respond(null);
+          // Pressed for the box: an Esc still held from leaving a full screen only repeats.
+          if (!e.repeat) respond(null);
         }
       }}
     >
@@ -765,7 +767,7 @@ function PasskeyCard({ prompt }: { prompt: PasskeyPrompt }) {
         <p id={`${ids}-title`} className={styles.permissionTitle}>
           Sign in to <span className={styles.host}>{prompt.site}</span> with a passkey
         </p>
-        <button type="button" className={styles.iconButton} aria-label="Cancel" title="Cancel" onClick={() => respond(null)}>
+        <button type="button" className={styles.iconButton} aria-label="Cancel" title="Cancel" data-cancel onClick={() => respond(null)}>
           <X {...ICON} />
         </button>
       </div>
@@ -780,7 +782,7 @@ function PasskeyCard({ prompt }: { prompt: PasskeyPrompt }) {
         ))}
       </ul>
       <div className={styles.actions}>
-        <button type="button" className={styles.secondary} onClick={() => respond(null)}>
+        <button type="button" className={styles.secondary} data-cancel onClick={() => respond(null)}>
           Cancel
         </button>
       </div>
@@ -822,7 +824,7 @@ function UnlockPasswordsCard({ prompt }: { prompt: PasswordUnlockPrompt }) {
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
-          cancel();
+          if (!e.repeat) cancel();
         }
       }}
     >
@@ -875,7 +877,7 @@ function UnlockPasswordsCard({ prompt }: { prompt: PasswordUnlockPrompt }) {
         </div>
       )}
       <div className={styles.actions}>
-        <button type="button" className={styles.secondary} onClick={cancel}>
+        <button type="button" className={styles.secondary} data-cancel onClick={cancel}>
           Cancel
         </button>
         <button type="submit" className={styles.primary} disabled={!passphrase || prompt.busy}>
@@ -1108,7 +1110,7 @@ function SavePasswordCardView({ card }: { card: PasswordSaveCard }) {
             </>
           )}
         </p>
-        <button type="button" className={styles.iconButton} aria-label="Close" title="Close" onClick={() => act('close')}>
+        <button type="button" className={styles.iconButton} aria-label="Close" title="Close" data-cancel onClick={() => act('close')}>
           <X {...ICON} />
         </button>
       </div>
@@ -1363,8 +1365,8 @@ function DrmNoticeCard({ notice }: { notice: DrmNotice }) {
   );
 }
 
-/** Clicks do nothing this long after a card came, went or changed places. */
-const SETTLE_MS = 500;
+/** Clicks, Enter and Space do nothing this long after a card came, went or changed places. */
+const SETTLE_MS = durations.promptInputDelay;
 
 /** The cards there, in their order, and where: a change of it is a card that came, went, or moved. */
 const cardsShown = (state: PopoverState): string =>
@@ -1388,28 +1390,76 @@ const cardsShown = (state: PopoverState): string =>
   ]);
 
 /**
- * A page can bring a card, or take one away, as you click: what's under the pointer then is another card's button (#765). So
- * the cards take no clicks for a moment once what's there changed, counted from when it's drawn. Keys are as ever: they go to
- * what has the focus, which no card coming or going moves.
+ * A page can bring a card, or take one away, as you click or type: what's under the pointer then is another card's button
+ * (#765), and what has the keyboard may be a box that wasn't there. So the cards take no click, Enter or Space for a moment
+ * once what's there changed, counted from when it's drawn; a key that presses must be pressed afresh then (prompt-keys.ts).
+ * Main counts them as moved (`moves`) each time it gives them the keyboard and each time they come back into view (#797), so
+ * every box waits anew, and one gate does it for all, a card not written yet too. Under a page's own card (`covered`) they
+ * stay that way until it goes. The menu under a field (`asked`) is yours to click the moment it opens, under the field you're
+ * in: it settles only as it comes out from under a page's card.
  *
- * Limits: a page that keeps cards coming keeps them from being clicked (nothing is allowed meanwhile, and keys work); and one
- * frame is no proof that it was shown, should a page hold up the graphics process.
+ * Limits: a page that keeps cards coming keeps them from being answered (nothing is allowed meanwhile; Cancel's keys and
+ * Escape work); and one frame is no proof that it was shown, should a page hold up the graphics process.
  */
-function useSettling(root: RefObject<HTMLDivElement | null>, cards: string): void {
+function useSettling(root: RefObject<HTMLDivElement | null>, cards: string, covered: boolean, asked: boolean): PromptKeys {
+  const [keys] = useState(() => new PromptKeys());
   useLayoutEffect(() => {
     const el = root.current;
-    if (!el) return;
+    if (!el || (asked && !covered && !el.hasAttribute('data-settling'))) return;
     el.setAttribute('data-settling', '');
+    keys.disarm();
+    if (covered) return;
     let timer: number | undefined;
     const frame = requestAnimationFrame(() => {
-      timer = window.setTimeout(() => el.removeAttribute('data-settling'), SETTLE_MS);
+      timer = window.setTimeout(() => {
+        el.removeAttribute('data-settling');
+        keys.arm();
+      }, SETTLE_MS);
     });
     return () => {
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [root, cards]);
+  }, [root, cards, covered, asked, keys]);
+  return keys;
 }
+
+/** Find and the effects card are yours and ask nothing: their keys and clicks never wait. */
+const asksNothing = (target: EventTarget) => target instanceof Element && Boolean(target.closest('[role="search"], [data-yours]'));
+
+/**
+ * Nothing of a card that's covered can be used, even the part that shows (#797): a button of it may ask what's under the
+ * page's words. A click is refused however it comes (a screen reader's press too), and so is a key, but for what leaves
+ * and what moves about. Find beside another pane's card keeps its keys: it asks nothing.
+ * `waits`: the gate of the cards that wait their moment (`useSettling`); the menu under a field has none.
+ */
+const usable = (covered: PopoverState['covered'], waits?: PromptKeys) => {
+  const refuse = (e: { preventDefault(): void; stopPropagation(): void }) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  const key = (e: KeyboardEvent) => ({ key: e.key, field: isTextField(e.target), cancel: isCancel(e.target) });
+  return {
+    'data-covered': covered ?? undefined,
+    // A screen reader's press, which no `pointer-events` stops, waits too.
+    onClickCapture: (e: MouseEvent) => {
+      if (covered || (waits && !waits.ready && !isCancel(e.target) && !asksNothing(e.target))) refuse(e);
+    },
+    onKeyDownCapture: (e: KeyboardEvent) => {
+      if (!covered) {
+        if (waits && !asksNothing(e.target) && !waits.keydown({ ...key(e), repeat: e.repeat })) refuse(e);
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.key === 'Tab' || /^F\d/.test(e.key)) return;
+      const find = e.target instanceof Element && Boolean(e.target.closest('[role="search"]'));
+      if (find && (covered === 'beside' || e.key === 'Escape')) return;
+      refuse(e);
+    },
+    onKeyUpCapture: (e: KeyboardEvent) => {
+      if (!covered && waits && !asksNothing(e.target) && !waits.keyup(key(e))) refuse(e);
+    },
+  };
+};
 
 /**
  * A card that never takes the keyboard is announced. A live region only speaks a change it saw while on screen, and the view is
@@ -1464,7 +1514,7 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
 
   const { style, appearance } = chordStyle(state.theme ? { theme: state.theme } : null, info, state.interface);
 
-  useSettling(root, cardsShown(state));
+  const waits = useSettling(root, cardsShown(state), state.covered !== null, menuOnly);
 
   // What the card asks, by its own title: a site card's and a step card's are their questions (#112).
   const card = menuOnly ? null : state.agentCard;
@@ -1476,15 +1526,16 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
   const addSaid = useAnnounced(root, added?.id, added ? addAsks(added) : '');
 
   useRootColorScheme(appearance);
+  // A click while they settle doesn't take the keyboard from a field either; find's and Effects' own are theirs.
+  const still = (e: MouseEvent<HTMLElement>) => 'settling' in e.currentTarget.dataset && !asksNothing(e.target) && e.preventDefault();
   if (menuOnly)
     return (
-      <div ref={root} className={`${styles.root} ${styles.menuRoot}`} style={style}>
+      <div ref={root} className={`${styles.root} ${styles.menuRoot}`} style={style} onMouseDown={still} {...usable(state.covered)}>
         {menu && <PasswordMenuCard key={menu.id} menu={menu} platform={info.platform} />}
       </div>
     );
   return (
-    // A click while they settle doesn't take the keyboard from a field either.
-    <div ref={root} className={styles.root} style={style} onMouseDown={(e) => 'settling' in e.currentTarget.dataset && e.preventDefault()}>
+    <div ref={root} className={styles.root} style={style} onMouseDown={still} {...usable(state.covered, waits)}>
       {/* Politely: the card waits for you. */}
       <p className="sr-only" role="status" aria-live="polite">
         {[agentSaid, linkSaid, addSaid].filter(Boolean).join(' ')}

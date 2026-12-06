@@ -4,7 +4,7 @@
  * extension-access.ts); this is the telling, the cards and your answer. Getting the update, and putting it in, is index.ts's.
  */
 import { extensionKey, type InstalledExtension, type WindowId } from '@chord/core';
-import { extensionName, heldLines, isNews, toldOf, type ExtensionAccess } from '@chord/core/extension-access';
+import { agreedTo, extensionName, heldLines, isNews, NONE, toldOf, waiting, type ExtensionAccess } from '@chord/core/extension-access';
 import type { ExtensionUpdateCard, ToastAction } from '@chord/ipc';
 
 export interface HeldDeps {
@@ -35,11 +35,11 @@ export type UpdateOutcome = 'in' | 'held' | 'gone' | 'later';
 interface Card {
   id: number;
   key: string;
-  /** What it shows. With another list it's another card. */
-  asks: ExtensionAccess;
+  /** What it lists. With another list it's another card. */
+  lists: ReturnType<typeof heldLines>;
 }
 
-const same = (a: ExtensionAccess, b: ExtensionAccess) => JSON.stringify(a) === JSON.stringify(b);
+const same = (a: Card['lists'], b: Card['lists']) => JSON.stringify(a) === JSON.stringify(b);
 
 export class HeldUpdates {
   private readonly cards = new Map<WindowId, Card>();
@@ -53,9 +53,13 @@ export class HeldUpdates {
     return this.deps.installed().find((e) => extensionKey(e.profileId, e.id) === key);
   }
 
+  private lists(e: InstalledExtension): Card['lists'] {
+    return heldLines(e.access ?? agreedTo(NONE), this.deps.has(e));
+  }
+
   /** Whether its held update is about what it has, too: Chord doesn't know that you agreed to it. */
   already(e: InstalledExtension): boolean {
-    return e.access !== undefined && heldLines(e.access, this.deps.has(e)).already.length > 0;
+    return this.lists(e).already.length > 0;
   }
 
   /**
@@ -79,24 +83,25 @@ export class HeldUpdates {
     if (!e?.access?.held || this.going.has(key)) return;
     const windowId = from !== undefined && this.deps.isNormal(from) ? from : this.deps.windowFor(profileId);
     if (windowId === undefined) return;
-    this.cards.set(windowId, { id: this.nextId++, key, asks: e.access.held.asks });
+    // You've given it all that since: there's nothing left to ask you.
+    if (!waiting(e.access)) return void this.go(windowId, key, NONE);
+    this.cards.set(windowId, { id: this.nextId++, key, lists: this.lists(e) });
     this.deps.cardsChanged();
     this.deps.show(windowId);
   }
 
-  /** The card a window shows, if it has one. Gone with what it's about, and another once that asks for something else. */
+  /** The card a window shows, if it has one. Gone with what it's about, or once there's nothing left to ask you, and another once it has something else to list: the update asks for that, or you took back what you'd given. */
   cardFor(windowId: WindowId): ExtensionUpdateCard | null {
     const card = this.cards.get(windowId);
     if (!card) return null;
     const e = this.find(card.key);
-    const held = e?.access?.held;
-    if (!e || !held) {
+    if (!e || !waiting(e.access)) {
       this.cards.delete(windowId);
       return null;
     }
-    if (!same(card.asks, held.asks)) Object.assign(card, { id: this.nextId++, asks: held.asks });
-    const { already, fresh } = heldLines(e.access!, this.deps.has(e));
-    return { id: card.id, name: extensionName(e.name), icon: this.deps.icon(e), already, lines: fresh };
+    const lists = this.lists(e);
+    if (!same(card.lists, lists)) Object.assign(card, { id: this.nextId++, lists });
+    return { id: card.id, name: extensionName(e.name), icon: this.deps.icon(e), already: lists.already, lines: lists.fresh };
   }
 
   /** Your answer, to the card with this number in this window. */
@@ -104,12 +109,12 @@ export class HeldUpdates {
     const card = this.cards.get(windowId);
     // As the window has it now: one whose list has changed is another by this.
     if (!card || this.cardFor(windowId)?.id !== id) return;
-    const { key, asks } = card;
+    const { key, lists } = card;
     this.cards.delete(windowId);
     const e = this.find(key)!;
     if (isNews(e.access!)) this.deps.record({ ...e, access: toldOf(e.access!) });
     this.deps.cardsChanged();
-    if (update) await this.go(windowId, key, asks);
+    if (update) await this.go(windowId, key, lists.shown);
   }
 
   windowClosed(windowId: WindowId): void {

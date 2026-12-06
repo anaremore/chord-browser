@@ -1047,9 +1047,17 @@ export interface PageDialogState {
   shown: number;
 }
 
+/**
+ * Whether a page's card (#240) lies over a view of Chord's cards, even in part: `yours` the card of the page you're on,
+ * `beside` only another pane's.
+ */
+export type PopoverCover = 'yours' | 'beside' | null;
+
 export interface PopoverState {
   /** Goes up as the cards are moved or come out from under something: they take no clicks for a moment, as when one comes or goes (#765). */
   moves: number;
+  /** Under a page's card they take no click; under yours no key but Esc, and find's own beside another's (#797). */
+  covered: PopoverCover;
   theme: ChordThemeSpec | null;
   interface: InterfaceSettings;
   find: FindState | null;
@@ -2049,7 +2057,7 @@ export const invokeChannels = {
   /** `dismissed`: Esc or a click outside, rather than a pick (the keyboard goes back where it came from). */
   'overlay:close': { roles: ['overlay'], request: z.object({ seq: z.number().int(), dismissed: z.boolean().optional() }), response: z.void() },
   /** F6 (DESIGN.md §10): the shell moves the keyboard to the page, the find bar or permission prompt, or itself. */
-  'focus:move': { roles: ['shell'], request: z.strictObject({ to: z.enum(['page', 'devtools', 'popover', 'shell']) }), response: z.void() },
+  'focus:move': { roles: ['shell'], request: z.strictObject({ to: z.enum(['page', 'devtools', 'popover', 'shell', 'sidebar']) }), response: z.void() },
   /** The command bar has started and listens for openings (a new window opens it as soon as it is). */
   'overlay:ready': { roles: ['overlay'], request: z.void(), response: z.void() },
   /** The command bar's chosen row is a page: main opens a connection to its server now, so it loads sooner on Enter. */
@@ -2584,7 +2592,7 @@ export interface ShellApi {
   /** F6's regions (DESIGN.md §10): main says where the keyboard is; the shell picks the next region. */
   focus: {
     onRegion(listener: (event: FocusRegionEvent) => void): () => void;
-    move(to: 'page' | 'devtools' | 'popover' | 'shell'): Promise<void>;
+    move(to: 'page' | 'devtools' | 'popover' | 'shell' | 'sidebar'): Promise<void>;
   };
   /** Developer tools docked in the frame: their header's buttons and the edge between them and the page. */
   devtools: { act(action: DevtoolsAction): Promise<void> };

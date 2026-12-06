@@ -4,7 +4,8 @@
  * Chrome sizes popups (25×25 to 800×600). Only the popup's own rectangle
  * covers the window, so the rest of Chord stays clickable. It closes on Esc,
  * when focus moves elsewhere in Chord, and when the window's page or layout
- * changes. Focus leaving Chord entirely (to copy a code from another app)
+ * changes; while it still loads, also as you go elsewhere, as a box asks, and
+ * as its window goes behind. Focus leaving Chord entirely (to copy a code from another app)
  * keeps it open.
  */
 import type { Rect } from '@chord/ipc';
@@ -290,8 +291,10 @@ export class ExtensionPopup implements FloatingView {
     if (front && front !== this.host.window) return true;
     if (!front) return false;
     const now = webContents.getFocusedWebContents();
-    // Chord's card over it, with what its page asks, is the popup's own (#750).
-    return Boolean(now && now !== this.from && now !== pageOf(this.view) && !this.options.cardHasKeys());
+    // A card the page it came from put up meanwhile has the keyboard in its place: that's not you (a press on it still is, window.ts' cardPressed).
+    const card = this.from ? pageOf(this.host.cardOver?.(this.from)) : null;
+    // Nor is Chord's card over it, with what its page asks: that's the popup's own (#750).
+    return Boolean(now && now !== this.from && now !== pageOf(this.view) && now !== card && !this.options.cardHasKeys());
   }
 
   /** Move into place at the measured size (again whenever the page's size changes). */
@@ -302,11 +305,15 @@ export class ExtensionPopup implements FloatingView {
     if (this.size) clearTimeout(this.showTimer);
     if (!this.shown && this.movedOn()) return this.close('blur');
     this.place();
-    if (this.shown) return;
+    // Shown already: it has moved, and the cards are placed again (#797).
+    if (this.shown) return this.host.popupShown(false);
     this.shown = true;
     if (this.host.window.isFocused()) return this.takeKeyboard();
-    // In another app meanwhile: shown, as one already shown stays, but the keyboard isn't taken from there. It is once you're back
-    // in this window, unless you've moved on by then. A press there meanwhile still closes it, as until now.
+    this.host.popupShown(false);
+    // Its window behind as it shows: shown, as one already shown stays, but the keyboard isn't taken from the app in front. It is
+    // once you're back in this window, unless you've moved on by then. A press there meanwhile still closes it, as until now.
+    // Only one asked for while the window was behind gets here: one whose window goes behind as it loads is closed by the
+    // window (window-keyboard.ts' leaveLoadingPopup), which wins.
     const back = (): void => {
       if (this.closed) return;
       if (this.movedOn()) this.close('blur');
@@ -322,7 +329,8 @@ export class ExtensionPopup implements FloatingView {
   /** It has the keyboard now, and hears no press elsewhere any more: its own losing the keyboard says that from here. */
   private takeKeyboard(): void {
     for (const stop of this.unheard.splice(0)) stop();
-    pageOf(this.view)?.focus();
+    // Through the window: a page's card over it keeps the keyboard (#797).
+    this.host.popupShown(true);
   }
 
   close(reason: 'blur' | 'other' = 'other'): void {

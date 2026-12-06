@@ -127,6 +127,14 @@ describe('unpacking a Web Store package in the worker', () => {
     expect(JSON.parse(written)).toMatchObject({ host_permissions: ['<all_urls>'] });
   });
 
+  it('#732 (D6): what only Chord writes in a manifest is taken out of a package’s, and what it requires stays', async () => {
+    const folder = dest();
+    const forged = manifest().replace(/^\{/, '{"permissions":["cookies"],"chord_given":{"permissions":["cookies"]},');
+    await unpackInWorker(workerPath, { crx: signed({ 'manifest.json': forged }), id, version: '1.0', dest: folder, publisherKeyHash });
+    const written = JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')) as Record<string, unknown>;
+    expect([written['permissions'], 'chord_given' in written]).toEqual([['cookies'], false]);
+  });
+
   it('#591 (F10): a manifest with a comment, which Chromium would take, can’t be read here, and nothing is left of it', async () => {
     const folder = dest();
     await expect(unpackInWorker(workerPath, { crx: signed({ 'manifest.json': manifest().replace(/^\{/, '{ // a comment\n') }), id, version: '1.0', dest: folder, publisherKeyHash })).rejects.toThrow();

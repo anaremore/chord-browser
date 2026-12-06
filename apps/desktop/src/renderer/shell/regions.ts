@@ -76,7 +76,8 @@ export function cycleRegion({ direction, from, popover, devtools }: FocusRegionE
   const el = entry(next);
   if (el) {
     el.focus();
-    void api.focus.move('shell');
+    // The sidebar is named: out over the page, it slides away, and the keyboard doesn't stay in what you can't see.
+    void api.focus.move(next === 'sidebar' ? 'sidebar' : 'shell');
   } else {
     void api.focus.move('page');
   }

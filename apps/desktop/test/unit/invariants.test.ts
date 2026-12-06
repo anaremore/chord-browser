@@ -131,6 +131,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
   // watchYourHands (your key, your click: never an agent's input, never a key Chord takes, #549), then the reserved keys.
   'keyboard.ts': [CHECKS, CHECKS, CHECKS],
   'mini-window.ts': ["a mini window's page and bar: never an agent's (agent tabs open no windows: tabs.ts openFrom); recheck in M2e"],
+  // Both only drop what reaches a card with something over it (#797).
+  'page-dialog-card.ts': ["the card over a page that asks (Chord's UI): never an agent's page", "the card over a page that asks (Chord's UI): never an agent's page"],
   // S18 A4 (Neon's M2e blocker B2), closed in M2e-2a: the menu's key guard ignores the input Chord sends.
   'passwords/assist.ts': [CHECKS],
   'peek.ts': ["Peek's page: never an agent's (Peek opens from pinned tabs; agent tabs are never pinned); recheck in M2e"],
@@ -139,7 +141,8 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
   // #621: a popup right after your click or key isn't counted against the page's cap; the assistant's input never counts.
   'popup-cap.ts': [CHECKS, CHECKS],
   'tabs.ts': [CHECKS, CHECKS],
-  'window.ts': ["the popover's card (Chord's UI): never an agent's page"],
+  'window-keyboard.ts': [CHECKS, CHECKS, "the popover's card and the menu (Chord's UI): never an agent's page", "the same, keys: only dropped under a page's card (#797)"],
+  'window.ts': ["the shell and the command bar (Chord's UI), keys: where you put the keyboard (#797)", 'the same, presses'],
 };
 
 describe('agent input: every input listener in main is classified', () => {
@@ -648,5 +651,44 @@ describe('wall-clock budgets: only in *.perf.test.ts', () => {
     expect(all.length, 'the scan found no unit tests: has the layout moved?').toBeGreaterThan(50);
     const found = all.flatMap((file) => wallClockBudgets(readFileSync(file, 'utf8')).map((line) => `${rel(file, repo)}:${line}`));
     expect(found, 'a wall-clock budget flakes beside every other file (issue #85): move it to a *.perf.test.ts (pnpm test:perf)').toEqual([]);
+  });
+});
+
+describe('a view is given the keyboard only where it’s listed (#797)', () => {
+  // A Chord window's views: `settleKeys` alone. The others give it for a reason of their own, said here; a new call
+  // fails until it's added, with the question asked: does the window settle that?
+  const ALLOWED: Record<string, string[]> = {
+    // Its one place.
+    'window-keyboard.ts': ['target.focus();'],
+    // A card in a window of the page's own (a mini window's, a popup's).
+    'page-dialog-card.ts': ['if (!this.deps.settle(contents) && when()) to.focus();'],
+    // The password menu closing gives the field its page back; a page that asks before it's left is brought up with the
+    // keyboard (#144: in a Chord window its focus is heard as yours, window-keyboard.ts' watchPage); Inspect brings popped-out
+    // developer tools forward.
+    'browser.ts': ['contents.focus();', 'await this.player.focus();', 'contents.focus();', 'contents.devToolsWebContents?.focus();'],
+    'context-menu.ts': ['if (contents.isDevToolsOpened()) contents.devToolsWebContents?.focus();'],
+    // After an agent's action, back to the page that had it, only in the window in front.
+    'control/page.ts': ['if (back && !back.isDestroyed()) back.focus();'],
+    'devtools.ts': ['if (!entry.contents.isDestroyed()) entry.contents.focus();', 'entry.contents.focus();'],
+    'find.ts': ['if (refocus) contents.focus();'],
+    // Windows of their own.
+    'mini-window.ts': ['contents.focus();'],
+    'settings-window.ts': ['pageOf(this.view)?.focus();', 'pageOf(this.view)?.focus();'],
+  };
+
+  it('every `.focus()` of a view in main', () => {
+    const found = Object.fromEntries(
+      files(MAIN, (n) => n.endsWith('.ts'))
+        .map((file) => {
+          const lines = code(readFileSync(file, 'utf8'))
+            .split('\n')
+            .map((line) => line.trim())
+            // The OS window's own (`window.focus()`) brings Chord forward; these are views'.
+            .filter((line) => /(?<![wW]indow)\??\.focus\(\)/.test(line));
+          return [rel(file), lines] as const;
+        })
+        .filter(([, lines]) => lines.length > 0),
+    );
+    expect(found).toEqual(ALLOWED);
   });
 });
