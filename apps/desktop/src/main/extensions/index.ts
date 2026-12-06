@@ -4,7 +4,7 @@
  * updater, the install step Electron skips (runtime.onInstalled and manifest
  * rulesets), the toolbar buttons each window shows, and their popups.
  */
-import { mayShow } from './opened-by';
+import { mayShow, NOT_HERE } from './opened-by';
 import {
   activeTabId,
   extensionKey,
@@ -386,8 +386,12 @@ export class Extensions {
       },
       // Through the tab's session gate (#326): never before its proxy is set or its rules are on, and a load already
       // waiting there (a new tab's about:blank) is dropped for it, never landing over the extension's page.
-      // Never an extension's own document in a page an extension opened (#921 r5).
-      navigateTab: (contents, url) => void (mayShow(contents, url) && this.deps.tabMoves.load(contents, url)),
+      // Never an extension's own document in a page an extension opened (#921 r5): refused, so the extension can use
+      // tabs.create instead (r6, Opus's S1).
+      navigateTab: (contents, url) => {
+        if (!mayShow(contents, url)) throw new Error(NOT_HERE);
+        this.deps.tabMoves.load(contents, url);
+      },
       reloadTab: (contents, bypassCache) => this.deps.tabMoves.reload(contents, { ignoreCache: bypassCache }),
       goTab: (contents, way) => this.deps.tabMoves.go(contents, way),
       agentTab: (contents) => Boolean(this.deps.agentPage?.(contents)),

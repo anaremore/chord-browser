@@ -44,10 +44,22 @@ it.each<[string, () => object, boolean]>([
 /** A page as Electron makes it: its events, and what it was told to load. */
 function page(openerOrigin: string | null) {
   const loads: string[] = [];
+  const entries = ['https://example.com/', `${EXT}/page.html`, 'https://example.com/b']
+  let active = 1
   const contents = Object.assign(new EventEmitter(), {
     opener: openerOrigin === null ? null : { origin: openerOrigin },
     isDestroyed: () => false,
     loadURL: vi.fn(async (url: string) => void loads.push(url)),
+    navigationHistory: {
+      length: () => entries.length,
+      getActiveIndex: () => active,
+      getEntryAtIndex: (i: number) => ({ url: entries[i]! }),
+      removeEntryAtIndex: (i: number) => {
+        entries.splice(i, 1)
+        if (i < active) active--
+        return true
+      },
+    },
   });
   fenceIfOpenedByExtension(contents as never);
   /** Whether a navigation of it was refused. */
@@ -56,7 +68,12 @@ function page(openerOrigin: string | null) {
     contents.emit(event, { url, isMainFrame, preventDefault });
     return preventDefault.mock.calls.length > 0;
   };
-  return { contents, loads, refused };
+  /** The blank one commits: at the extension's entry's place, as a load over it does. */
+  const blankCommits = () => {
+    entries.splice(active, 1, 'about:blank')
+    contents.emit('did-navigate', {}, 'about:blank')
+  }
+  return { contents, loads, refused, entries, blankCommits };
 }
 
 describe('a page an extension’s document opened', () => {
@@ -77,6 +94,17 @@ describe('a page an extension’s document opened', () => {
     expect(loads).toEqual([]);
     contents.emit('did-frame-navigate', {}, `${EXT}/page.html`, 200, 'OK', true);
     expect(loads).toEqual(['about:blank']);
+  });
+
+  it('once the blank one is there, no entry of an extension’s is left in its history: Back never lands there (r6, Opus’s N2)', () => {
+    const { contents, entries, blankCommits } = page(EXT);
+    entries.push(`blob:${EXT}/0f8c`);
+    contents.emit('did-frame-navigate', {}, `${EXT}/page.html`, 200, 'OK', true);
+    // Its own did-navigate, as it commits: nothing yet.
+    contents.emit('did-navigate', {}, `${EXT}/page.html`);
+    expect(entries).toHaveLength(4);
+    blankCommits();
+    expect(entries).toEqual(['https://example.com/', 'about:blank', 'https://example.com/b']);
   });
 
   it('chrome.tabs.update to an extension’s document: not loaded (mayShow); a website is', () => {

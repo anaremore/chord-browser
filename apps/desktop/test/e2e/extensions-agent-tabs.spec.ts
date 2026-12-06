@@ -465,6 +465,8 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
     }, theirs);
     const origin = `chrome-extension://${ids['Chord Test Extension']}`;
     expect(opened, 'a popup and a blank frame of an extension’s page in a tab').toEqual({ popup: { href: 'about:blank', origin, chrome: [] }, frame: { origin, chrome: [] }, own: 'not opened' });
+    // Its own page opens as chrome.tabs.create would instead: a tab of its own, with no opener (r6, Opus's N3).
+    await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().filter((c) => c.getURL() === u).map((c) => c.opener === null), inTab)).toEqual([true, true]);
     expect(await agentPage()).toEqual({ ran: null, zoom: 1 });
     // Its own pages never in a window a tab of yours opened, however they get there (#921 r4, Opus's S1 and Fable's S1): a
     // blank window, and one of a website, each sent there after; its page at a blob: address, and one sent there after.
@@ -535,16 +537,17 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
       await new Promise((r) => setTimeout(r, 2000));
       return { opened: ws.map((w) => (w ? [w.location.href, (w as unknown as { kept?: boolean }).kept ?? false] : 'not opened')), fresh: fresh.length, updated };
     }, site.origin);
-    expect(sent, 'each stays on its first, blank document').toEqual({ opened: [['about:blank', true], ['about:blank', true]], fresh: 2, updated: 'done' });
+    expect(sent, 'each stays on its first, blank document; tabs.update says why (r6, Opus’s S1)').toEqual({ opened: [['about:blank', true], ['about:blank', true]], fresh: 2, updated: "An extension's page can't be opened in a tab an extension opened. Use chrome.tabs.create." });
     const showing = (part: string) => app.evaluate(({ webContents }, p) => webContents.getAllWebContents().filter((c) => c.getURL().includes(p)).length, part);
     expect([await showing('?opened-page'), await showing('?opened-update')]).toEqual([0, 0]);
     const loadedThere = await app.evaluate(async ({ webContents }, [from, u]) => {
       const page = webContents.getAllWebContents().find((c) => c.opener?.origin === from && c.getURL() === 'about:blank')!;
       await page.loadURL(u).catch(() => undefined);
       await new Promise((r) => setTimeout(r, 1000));
-      return page.getURL();
+      const history = page.navigationHistory;
+      return { url: page.getURL(), entries: Array.from({ length: history.length() }, (_, i) => history.getEntryAtIndex(i)?.url ?? '').filter((e) => e.includes('chrome-extension:')) };
     }, [origin, `${origin}/page.html?opened-load`] as const);
-    expect(loadedThere, 'Chord’s own load of its page there: blank after it').toBe('about:blank');
+    expect(loadedThere, 'Chord’s own load of its page there: blank after it, and no entry of it to go Back to (r6, Opus’s N2)').toEqual({ url: 'about:blank', entries: [] });
     // From a Manifest V2 background page too (Fable's r5 N5).
     const bgUrl = `chrome-extension://${ids['Chord Test Two']}/_generated_background_page.html`;
     const fromBg = await app.evaluate(async ({ webContents }, [u, site]) => {
