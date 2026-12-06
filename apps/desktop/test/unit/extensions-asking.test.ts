@@ -1,4 +1,4 @@
-/** The asking (extensions/asking.ts; S24's checklist, A, B and C8a), one rule at a time. In any order: extensions-asking.sim.test.ts. */
+/** The asking (extensions/asking.ts; S24's checklist, A, B and C8a), one rule at a time, and the turns that run into each other (#877). */
 import type { WindowId } from '@chord/core';
 import { extensionName, NOT_LISTED, TOO_MUCH, withGiven, type Given } from '@chord/core/extension-access';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -516,5 +516,34 @@ describe('its card', () => {
     deps.stays = () => true;
     ask();
     expect(card()).not.toBeNull();
+  });
+});
+
+describe('turns that run into each other', () => {
+  it('a site it has covers what it asks for: a yes at once, with no card', async () => {
+    const { ask, card, settled, page, gave } = chord({}, withGiven(OWN, { sites: ['https://*/*'], permissions: [] }));
+    const answer = ask(page, { origins: ['https://a.example/path', 'https://b.example/*'] });
+    await settled();
+    expect([answer.is, card(), gave]).toEqual([true, null, []]);
+  });
+
+  it('the same extension in two profiles: a card for each, in each window, and each answer is its own', async () => {
+    const c = chord({ windowFor: (asker) => (asker.profileId === 'p' ? W1 : W2) });
+    const [inP, inQ] = [c.ask(c.page), c.ask({ ...c.page, profileId: 'q', page: {} })];
+    expect([c.card(W1)?.id, c.card(W2)?.id]).toEqual([1, 2]);
+    await c.answers(false, W2);
+    expect([inQ.is, inP.is, c.card(W1)?.id]).toEqual([false, undefined, 1]);
+    await c.answers(true, W1);
+    expect(c.gave).toEqual([[A, { sites: ['https://charts.example/*'], permissions: [] }, 1]]);
+  });
+
+  it('it asks again while it’s being given what you allowed: a no, and no card', async () => {
+    const { ask, answers, card, settled, gave, done } = chord();
+    ask();
+    await answers(true);
+    const again = ask(undefined, { permissions: ['cookies'] });
+    await settled();
+    expect([again.is, card(), gave.length]).toEqual([false, null, 1]);
+    await done(true);
   });
 });
