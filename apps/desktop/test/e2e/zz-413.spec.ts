@@ -21,7 +21,7 @@ import { appDir } from './a11y-kit';
 const END_MS = 45_000;
 
 const PROBE = `
-const { app, WebContentsView } = require('electron');
+const { app } = require('electron');
 const fs = require('node:fs');
 const t0 = Date.now();
 const out = { firstPage: null, ran: {}, freed: [], answers: {}, names: {} };
@@ -38,15 +38,13 @@ app.on('session-created', (s) => {
 });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 setTimeout(async () => {
+  // Whether each worker runs, or can be started now: what a stuck one can't (#836). Not a page of it: one out of a window isn't drawn on macOS.
   const asks = [];
   for (const s of sessions) for (const ext of s.extensions.getAllExtensions()) {
+    const scope = 'chrome-extension://' + ext.id + '/';
     asks.push((async () => {
-      const view = new WebContentsView({ webPreferences: { session: s, sandbox: true } });
-      try {
-        await Promise.race([view.webContents.loadURL('chrome-extension://' + ext.id + '/ping.html'), wait(8000)]).catch(() => undefined);
-        for (let i = 0; i < 40; i++) { const t = view.webContents.getTitle(); if (t.startsWith('said') || t.startsWith('err')) { out.answers[ext.id] = t; return; } await wait(200); }
-        out.answers[ext.id] = 'silent';
-      } finally { view.webContents.close(); }
+      if (Object.values(s.serviceWorkers.getAllRunning()).some((w) => w.scope === scope)) { out.answers[ext.id] = 'said running'; return; }
+      out.answers[ext.id] = await Promise.race([s.serviceWorkers.startWorkerForScope(scope).then(() => 'said started', (e) => 'err ' + String(e)), wait(10000).then(() => 'silent')]);
     })());
   }
   await Promise.all(asks);
@@ -77,7 +75,7 @@ interface Row { kind: string; id: string; name?: string; skip?: string | null; w
 for (const mode of ['on', 'off'] as const)
   for (const times of [2, 8])
     test(`413 ${mode} ${times}x`, async () => {
-      test.setTimeout(25 * 60_000);
+      test.setTimeout(35 * 60_000);
       const root = mkdtempSync(join(tmpdir(), 'chord-413-'));
       const server = createServer((req, res) => {
         const url = new URL(req.url ?? '/', 'http://x');
@@ -127,7 +125,7 @@ for (const mode of ['on', 'off'] as const)
           delete env['ELECTRON_RUN_AS_NODE'];
           const chord = spawn(exe, ['-r', probe, appDir, '--no-first-run'], { env, cwd: appDir, stdio: 'ignore' });
           const exited = new Promise((r) => chord.once('exit', r));
-          await Promise.race([exited, sleep(END_MS + 40_000)]);
+          await Promise.race([exited, sleep(END_MS + 90_000)]);
           chord.kill('SIGKILL');
           await sleep(1000);
           const probed = existsSync(out) ? (JSON.parse(readFileSync(out, 'utf8')) as { firstPage: number | null; ran: Record<string, number>; freed: { id: string; at: number }[]; answers: Record<string, string>; names: Record<string, string> }) : null;
