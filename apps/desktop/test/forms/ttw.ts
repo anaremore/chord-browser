@@ -41,7 +41,7 @@ const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 export type SiteResult = { ok: true; siteDir: string } | { ok: false; reason: string };
 
 /** What `built.json` records of a built site: the commit and source tree it was built from, and its own files' tree hash. */
-export function siteRecord(dir: string): { commit: string; tree: string; site: string } {
+function siteRecord(dir: string): { commit: string; tree: string; site: string } {
   return { commit: SITE_COMMIT, tree: SITE_TREE_SHA256, site: treeHash(dir) };
 }
 

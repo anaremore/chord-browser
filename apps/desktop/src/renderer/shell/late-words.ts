@@ -5,7 +5,7 @@ import { announce } from './announce';
 import { caughtUp, stays, type Box } from './live-words';
 
 /** They come in once you've typed nothing for this long. */
-export const PAUSE_MS = 1000;
+const PAUSE_MS = 1000;
 
 /**
  * `waits`: words show over the box as you talk. These come after, and once you've stopped typing. They're never saved from here: main has them, and

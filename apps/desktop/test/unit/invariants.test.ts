@@ -668,7 +668,7 @@ describe('a view is given the keyboard only where it’s listed (#797)', () => {
     'context-menu.ts': ['if (contents.isDevToolsOpened()) contents.devToolsWebContents?.focus();'],
     // After an agent's action, back to the page that had it, only in the window in front.
     'control/page.ts': ['if (back && !back.isDestroyed()) back.focus();'],
-    // Developer tools, opened or Inspected, in a window of their own (a page's that isn't a tab's: #923) or a tab's.
+    // DevTools windows of their own (toggleDevtoolsWindow and popped-out tab DevTools).
     'devtools.ts': ['open.contents.focus();', 'contents.focus();', 'if (!entry.contents.isDestroyed()) entry.contents.focus();', 'entry.contents.focus();'],
     'find.ts': ['if (refocus) contents.focus();'],
     // Windows of their own.

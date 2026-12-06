@@ -10,7 +10,7 @@
  */
 
 /** Where release pages live; anything else in a reply is ignored, since the toast opens it. */
-export const RELEASES_PAGE = 'https://github.com/anaremore/chord-browser/releases/';
+const RELEASES_PAGE = 'https://github.com/anaremore/chord-browser/releases/';
 
 export interface Release {
   version: string;
@@ -25,14 +25,14 @@ interface Version {
   pre: string[];
 }
 
-export function parseVersion(text: string): Version | null {
+function parseVersion(text: string): Version | null {
   const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(text.trim());
   if (!match) return null;
   return { core: [Number(match[1]), Number(match[2]), Number(match[3])], pre: match[4] ? match[4].split('.') : [] };
 }
 
 /** SemVer precedence: below zero when `a` is older than `b`. Unparsable versions sort first. */
-export function compareVersions(a: string, b: string): number {
+function compareVersions(a: string, b: string): number {
   const x = parseVersion(a);
   const y = parseVersion(b);
   if (!x || !y) return (x ? 1 : 0) - (y ? 1 : 0);

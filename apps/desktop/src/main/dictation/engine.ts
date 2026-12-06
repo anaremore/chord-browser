@@ -25,7 +25,7 @@ export interface EnginePiece {
 }
 
 /** What an engine says: that its model is loaded, that it couldn't start, a piece's tokens and whether there's speech in it at all, or that it couldn't do that piece. */
-export type EngineSays = { says: 'ready' } | { says: 'cant' } | { says: 'tokens'; session: number; piece: number; tokens: Uint16Array; speech: boolean } | { says: 'failed'; session: number; piece: number };
+type EngineSays = { says: 'ready' } | { says: 'cant' } | { says: 'tokens'; session: number; piece: number; tokens: Uint16Array; speech: boolean } | { says: 'failed'; session: number; piece: number };
 
 /** An engine that's been started. */
 export interface EngineRun {
@@ -65,17 +65,17 @@ export class EngineError extends Error {
 }
 
 /** Loading took one or two seconds, and up to 28 in a busy container, reading 650 MB from a slow disk (webassembly.md). */
-export const LOAD_MS = 60_000;
+const LOAD_MS = 60_000;
 /** A 10-second piece took one to two seconds, and up to 13 on a swamped computer (webassembly.md). */
-export const PIECE_MS = 30_000;
+const PIECE_MS = 30_000;
 /** The longest it may say nothing once you've stopped talking. One that still answers is let finish, however slow. */
-export const AFTER_MS = 60_000;
-export const IDLE_MS = 60_000;
+const AFTER_MS = 60_000;
+const IDLE_MS = 60_000;
 /** How long `stop` waits for an engine to be gone. */
 const END_MS = 5_000;
 
 /** The most tokens a piece can be. The fastest of the test clips had 24 characters a second, and a token is one at least. */
-export const mostTokens = (samples: number): number => Math.ceil((samples / DICTATION_RATE) * 25) + 10;
+const mostTokens = (samples: number): number => Math.ceil((samples / DICTATION_RATE) * 25) + 10;
 
 interface Job extends EnginePiece {
   tries: number;
@@ -100,7 +100,7 @@ interface Run {
 }
 
 /** An engine's message, if it's one it can say. */
-export function engineSays(message: unknown): EngineSays | null {
+function engineSays(message: unknown): EngineSays | null {
   if (!message || typeof message !== 'object') return null;
   const m = message as Record<string, unknown>;
   if (m['says'] === 'ready' || m['says'] === 'cant') return { says: m['says'] };

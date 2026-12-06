@@ -8,12 +8,12 @@ import { titleCase, type Oklch } from '@chord/core';
 import { SWATCHES, type SwatchId } from '@chord/tokens';
 
 /** The display lightness picked colors are stored at, like the swatches. */
-export const PICK_L = 0.72;
+const PICK_L = 0.72;
 /** The most chroma a pick can have: the generator's band caps it here too. */
-export const MAX_CHROMA = 0.16;
+const MAX_CHROMA = 0.16;
 export const MAX_STOPS = 3;
 /** "+" adds a color this far around the wheel from the last one. */
-export const ADD_STEP_DEG = 40;
+const ADD_STEP_DEG = 40;
 /** A handle dragged this far out (in radii) leaves the wheel: let go there and it's removed. */
 const REMOVE_RADIUS = 1.25;
 /** Arrow keys turn the hue this far; Shift+arrows change chroma by this much. */

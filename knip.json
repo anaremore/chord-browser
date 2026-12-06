@@ -2,6 +2,7 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "ignore": [
     "spikes/**",
+    "docs/decisions/**/detector/**",
     "scripts/dev/**",
     "**/test/fixtures/**",
     "**/test/*/fixtures/**",
@@ -10,10 +11,10 @@
     "scripts/ci/e2e-shards.d.mts",
     "scripts/test-temp.d.mts"
   ],
-  "ignoreBinaries": ["wsl.exe", "openssl", "tasklist", "xdotool", "plutil", "vmmap", "ss", "mkfifo", "reg"],
+  "ignoreBinaries": ["wsl.exe", "openssl", "tasklist", "xdotool", "plutil", "vmmap", "ss", "mkfifo", "reg", "xdg-mime", "osacompile"],
   "workspaces": {
     ".": {
-      "entry": ["scripts/*.mjs", "scripts/ci/*.mjs", "scripts/e2e-linux/*.mjs", "site/tools/*.mjs", "site/public/**/*.js", "vitest.sim.config.ts"]
+      "entry": ["scripts/*.mjs", "scripts/ci/*.mjs", "scripts/e2e-linux/*.mjs", "scripts/speech-model/*.mjs", "site/tools/*.mjs", "site/public/**/*.js", "vitest.sim.config.ts"]
     },
     "apps/desktop": {
       "entry": [
@@ -52,6 +53,7 @@
       "ignoreDependencies": ["electron"]
     },
     "packages/chrome-extensions": {
+      "entry": ["src/browser/router.ts"],
       "ignoreDependencies": ["electron"]
     }
   }

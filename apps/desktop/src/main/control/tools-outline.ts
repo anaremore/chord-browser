@@ -37,7 +37,7 @@ function frameRefsFor(scope: ControlScope, node: TabNode): boolean {
  * Frames of another origin of the site, read too (#275, slice 1): where refs inside frames are (an agent's own tab,
  * frameRefsFor), with the Never sites as they are at each frame's read. Never a tab of yours, nor under a lease.
  */
-export function othersFor(scope: ControlScope, node: TabNode): { never: () => readonly string[] } | undefined {
+function othersFor(scope: ControlScope, node: TabNode): { never: () => readonly string[] } | undefined {
   return frameRefsFor(scope, node) ? { never: () => scope.neverSites() } : undefined;
 }
 
@@ -168,7 +168,7 @@ const WAIT_FRAMES_CAP_NOTE = 'This page has more frames from another origin than
  * (round 3, B1): a frame left out or not matched, a read cut short, a line still clipped under a frame read. Never "not
  * there" from what wasn't looked at.
  */
-export function framesHold(read: SnapshotRead, want: { text?: string; role?: string; name?: string }): boolean {
+function framesHold(read: SnapshotRead, want: { text?: string; role?: string; name?: string }): boolean {
   if (framesLeft(read) || read.cut.elements || read.cut.time || read.cut.refs) return true;
   const norm = (t: string) => t.replace(/\s+/g, ' ').trim();
   const text = want.text !== undefined ? norm(want.text) : '';
@@ -194,8 +194,8 @@ function framesCapped(read: SnapshotRead): boolean {
 /** A read whose frames of another origin weren't all read (#275: the cap, the deadline; #451: not matched). */
 const FRAMES_LEFT_NOTE = 'Some frames weren’t read (too many, out of time, or not matched to their lines), so what’s in them isn’t here.';
 
-export const FIND_NEAREST_NOTE = 'Nothing here is named with that. The nearest names are below: a find with their words finds them.';
-export const FIND_NONE_NOTE = 'Nothing here is named with that, nor with any of its words.';
+const FIND_NEAREST_NOTE = 'Nothing here is named with that. The nearest names are below: a find with their words finds them.';
+const FIND_NONE_NOTE = 'Nothing here is named with that, nor with any of its words.';
 
 /** The page's own ids of a snapshot's keyed elements (key → id), for refs that stay (core's ElementRefs). */
 function sidsOf(read: SnapshotRead): Map<number, number> {
@@ -426,7 +426,7 @@ export async function waitForTool(call: Call, args: Record<string, unknown>): Pr
   return { text: JSON.stringify({ ...(JSON.parse(snap.text) as Record<string, unknown>), wait: result }) };
 }
 /** An outline without text of a page that has nothing else (#205). */
-export const ONLY_TEXT = 'This page has nothing but text: read it with read_tab.';
+const ONLY_TEXT = 'This page has nothing but text: read it with read_tab.';
 /** How long a first look waits for a page that draws itself after it loads, at most. */
 export const FIRST_LOOK_MS = 2000;
 /** A page that shows nothing yet, said so (never an empty outline or a blank picture as if that were the page). */

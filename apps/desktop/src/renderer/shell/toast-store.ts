@@ -19,7 +19,7 @@ export interface ToastStore {
 }
 
 /** The newest first, at most MAX_TOASTS of those that don't stay, and every one that does. */
-export function trim(toasts: readonly Toast[]): Toast[] {
+function trim(toasts: readonly Toast[]): Toast[] {
   let room = MAX_TOASTS - toasts.filter((t) => t.stays).length;
   return toasts.filter((t) => t.stays || room-- > 0);
 }

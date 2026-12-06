@@ -2,7 +2,7 @@
  * page_diagnostics (ROADMAP.md, "The assistant reads a page's problems";
  * ARCHITECTURE.md §11.3): the tab on screen's console errors and warnings,
  * uncaught exceptions and failed requests, from what Chromium kept of the page
- * (main/assistant/diagnostics.ts asks its debugger once). This file turns the
+ * (main/control/diagnostics.ts asks its debugger once). This file turns the
  * protocol's events into what the model gets: bounded, and with every address
  * cut to its origin and path. Requests' headers, cookies and bodies are never
  * asked for (no Network domain), so they can't be here.

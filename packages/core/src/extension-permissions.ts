@@ -9,7 +9,7 @@
  */
 import type { AccessIcon } from './extension-access';
 
-export interface PermissionLine {
+interface PermissionLine {
   icon: AccessIcon;
   text: string;
   detail?: string;

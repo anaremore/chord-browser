@@ -245,17 +245,6 @@ export async function setReducedMotion(app: ElectronApplication, shell: Page, re
   await expect.poll(() => shell.evaluate(() => document.documentElement.hasAttribute('data-reduced-motion'))).toBe(reduce);
 }
 
-/** Which of Chord's views has the keyboard: a page's address, or its kind (shell, overlay, popover). */
-export async function focusedView(app: ElectronApplication): Promise<string | null> {
-  return app.evaluate(({ webContents }) => {
-    const c = webContents.getAllWebContents().find((x) => x.isFocused());
-    if (!c) return null;
-    const url = c.getURL();
-    const kind = /(shell|overlay|popover|preview|settings|archive)(\/index\.html|\/)/.exec(url);
-    return kind ? kind[1]! : url;
-  });
-}
-
 /* ---------- Chord themes ---------- */
 
 /** The capture matrix's themes (DESIGN.md §12), plus the signature Dusk. */

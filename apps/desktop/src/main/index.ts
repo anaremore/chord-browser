@@ -1598,7 +1598,8 @@ if (!app.requestSingleInstanceLock()) {
     browser.agentContents = (contents, nodeId) => agents?.service?.chords?.wire(contents, nodeId);
     browser.agentHeld = (nodeId, what, detail, from) => agents?.service?.chords?.note(nodeId, what, detail, from);
     browser.userNavigates = (contents, going) => {
-      const nodeId = browser!.tabs.nodeFor(contents);
+      // A tab's page, or Peek's (#904, Neon's N1): its card goes as you go elsewhere, before the commit.
+      const nodeId = browser!.tabs.nodeFor(contents) ?? browser!.tabs.floatingNodeFor(contents);
       if (nodeId) browser!.appLinks.left(nodeId);
       agents?.service?.chords?.takeOverPage(contents, going);
       assistant?.userMovedPage(contents, going === 'back' ? 'Back' : going === 'forward' ? 'Forward' : typeof going === 'object' ? 'a page you opened' : going === 'stay' ? 'your answer to a warning' : 'a reload');

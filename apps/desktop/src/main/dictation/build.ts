@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { rolldown } from 'rolldown';
 
 /** One script of the page, with everything in it but ONNX Runtime's two files, which threads load by name. */
-export async function bundleEngineScript(input: string, minify = true): Promise<string> {
+async function bundleEngineScript(input: string, minify = true): Promise<string> {
   const bundle = await rolldown({
     input,
     platform: 'browser',

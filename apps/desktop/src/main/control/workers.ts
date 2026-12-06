@@ -50,10 +50,10 @@ import { navigationUnderWay, reachAddress, reachSiteOf } from './reach';
 import { CLOSE_HOLD_WORLD, closeBinding, closeHold, closeUntil } from '../agents/agent-scripts';
 
 /** What the chat hears from here. */
-export type WorkerNote = 'workerStopped' | 'workerLate';
+type WorkerNote = 'workerStopped' | 'workerLate';
 
 /** One command, bounded (user-watch.ts' COMMAND_MS), rejecting on failure or time. */
-export type WorkerSend = (method: string, params?: object, sessionId?: string) => Promise<unknown>;
+type WorkerSend = (method: string, params?: object, sessionId?: string) => Promise<unknown>;
 
 export interface WorkerHoldDeps {
   /** The tab: what every lease on its debugger shares is counted by it. */
@@ -146,14 +146,14 @@ const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
  * How long the begin waits for the service workers' lists (ServiceWorker.enable answers first, then sends them: both,
  * empty too, within a few ms in Electron 45.5). Not in by then: the action is refused (fail closed).
  */
-export const WORKER_LIST_MS = 250;
+const WORKER_LIST_MS = 250;
 /** How long a started service worker's target is looked for, and its stop waited on. */
 const START_MS = 1500;
 const POLL_MS = 25;
 /** At most this many stopped service workers are started for one begin; more refuses the action (fail closed). */
-export const MAX_STARTS = 4;
+const MAX_STARTS = 4;
 /** How long an action waits for the workers being taken before it's refused (each command is bounded already). */
-export const SETTLE_MS = 10_000;
+const SETTLE_MS = 10_000;
 
 interface TargetInfo {
   targetId: string;

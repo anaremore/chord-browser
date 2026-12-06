@@ -86,7 +86,7 @@ function isToggleKey(input: Pick<Electron.Input, 'type' | 'key' | 'code' | 'cont
 export const devtoolsPartition = (profileId: string | null): string => (profileId ? `chord-devtools-${profileId}` : 'persist:chord-devtools');
 
 /** What a DevTools page is made with: Chord's DevTools session, never a profile's (an extension's `devtools_page` loads in the session its DevTools are in). */
-export const devtoolsPreferences = (session: Session) => ({ session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false }) as const;
+const devtoolsPreferences = (session: Session) => ({ session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false }) as const;
 
 /** DevTools never leave DevTools or open windows. */
 function keepToDevtools(contents: WebContents): void {

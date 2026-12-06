@@ -484,3 +484,73 @@ it('a kind that’s never opened isn’t looked up, nor asked about', () => {
   expect(asks('ssh://example.com')).toBeNull();
   expect(deps.nameOf).not.toHaveBeenCalled();
 });
+
+describe('Peek (#904): its page asks over Peek, with the click that opened it', () => {
+  const P = 'peek' as NodeId;
+  let peek: Page;
+  /** Peek's page, opened by the pinned tab's link (no popup: Browser passes the tab, `floatingBy`), in front of it. */
+  const openPeek = () => {
+    alive.add(P);
+    peek = new Page();
+    peek.mainFrame.origin = B;
+    pages.set(peek, P);
+    links.attach(peek as never, P, T);
+    links.onScreen(new Set([P]));
+  };
+  const peekAsks = (url: string, how: Parameters<Page['go']>[1] = {}) => {
+    peek.go(url, { by: B, ...how });
+    links.requested(peek as never, url);
+    return links.promptFor(P);
+  };
+
+  it('Peek’s page takes the click’s one ask: the tab under it has none left from it (Neon’s B1)', () => {
+    links.pressed(T);
+    openPeek();
+    expect(peekAsks('zoommtg:x')?.site).toBe('b.example');
+    links.onScreen(new Set([T]));
+    expect(asks('zoommtg:x')).toBeNull();
+  });
+
+  it('the tab took it first: Peek’s page has none from that click, and one of its own after a click in it', () => {
+    links.pressed(T);
+    asks('zoommtg:x');
+    now += 1000;
+    links.respond(T, links.promptFor(T)!.id, false);
+    openPeek();
+    expect(peekAsks('zoommtg:y')).toBeNull();
+    links.pressed(P);
+    expect(peekAsks('zoommtg:y')).not.toBeNull();
+  });
+
+  it('the tab under Peek is off screen: its card isn’t shown, and can’t be answered, till Peek closes', () => {
+    openPeek();
+    links.pressed(T);
+    page.go('zoommtg:x');
+    links.requested(page as never, 'zoommtg:x');
+    expect(links.promptFor(T)).toBeNull();
+    now += 1000;
+    links.respond(T, 1, true);
+    expect(deps.open).not.toHaveBeenCalled();
+    links.onScreen(new Set([T]));
+    expect(links.promptFor(T)).not.toBeNull();
+  });
+
+  it('opened as a tab while its card is up: the same card, answered as the tab’s', () => {
+    openPeek();
+    const card = peekAsks('zoommtg:x')!;
+    // As a tab it keeps its id (Open as tab carries the page to its node): the card is still there, and still its.
+    expect(links.promptFor(P)?.id).toBe(card.id);
+    now += 1000;
+    links.respond(P, card.id, true);
+    expect(deps.open).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, Parameters<Page['go']>[1]]>([
+    ['another site’s frame', { by: A, main: false }],
+    ['another site’s frame sends the page', { by: A }],
+  ])('%s, in Peek: nobody’s asked', (_, how) => {
+    links.pressed(T);
+    openPeek();
+    expect(peekAsks('zoommtg:x', how)).toBeNull();
+  });
+});

@@ -30,7 +30,7 @@ function dataFolders(env: NodeJS.ProcessEnv): string[] {
 }
 
 /** What a desktop file says of its program: the name in the person's language if it has one. */
-export function readDesktopFile(text: string, locale = ''): Omit<LinuxProgram, 'path'> | null {
+function readDesktopFile(text: string, locale = ''): Omit<LinuxProgram, 'path'> | null {
   const entry = new Map<string, string>();
   let inside = false;
   for (const line of text.split(/\r?\n/)) {
