@@ -8,7 +8,6 @@ import { _electron as electron, expect, test, type ElectronApplication, type Loc
 import { failOnMainErrors, kill, watchForMainErrors } from './main-errors';
 
 const appDir = resolve(import.meta.dirname, '../..');
-const capturesDir = resolve(appDir, 'test-results', 'captures');
 
 /** What the command bar asked the stub suggestion endpoint, in order. */
 const suggestionsAsked: string[] = [];
@@ -2032,18 +2031,3 @@ test('web content gets no Chord API; the shell does', async () => {
     await app.close();
   }
 });
-
-for (const appearance of ['light', 'dark'] as const) {
-  test(`captures the shell in ${appearance} for design QA`, async () => {
-    const app = await launch({ CHORD_HOME_URL: `${site.origin}/`, CHORD_APPEARANCE: appearance });
-    try {
-      const shell = await pageWhere(app, isShell);
-      await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('First page');
-      await expect.poll(() => shell.evaluate(() => document.documentElement.dataset['appearance'])).toBe(appearance);
-      await shell.evaluate(() => document.fonts.ready);
-      await shell.screenshot({ path: resolve(capturesDir, `shell-${process.platform}-${process.arch}-${appearance}.png`) });
-    } finally {
-      await app.close();
-    }
-  });
-}

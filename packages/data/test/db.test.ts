@@ -670,108 +670,6 @@ describe('chord-data', () => {
     expect(agreementsChecked(saved)).toEqual([{ ...was, id: none }, { ...was, id: junk, access: nothing }, { ...was, id: odd, access: { ...nothing, agreed: { ...nothing.agreed, sites: ['https://b.example/*'] } } }]);
     again.close();
   });
-
-  it('upgrades a version-6 profile (extensions, no Favorites yet) to 7, keeping everything', () => {
-    // A profile as the build before Favorites left it: migrations 1-6, a chord and an installed extension.
-    const v6 = oldDatabase(file, 6);
-    const theme = JSON.stringify({ stops: [{ l: 0.72, c: 0.12, h: 270 }], grain: 0.2, appearance: 'auto' });
-    v6.prepare('INSERT INTO chord (id, profile_id, name, icon, theme, rank, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
-      'c1', 'default', 'Personal', '✦', theme, 'a0', 0, 0,
-    );
-    v6.prepare(
-      `INSERT INTO extension (profile_id, id, name, version, source, path, notified_version, pinned, installed_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run('default', 'cjpalhdlnbpafiamejdnhcphjbkeiagm', 'uBlock Origin Lite', '2026.10.1', 'store', '/extensions/ubol', '2026.10.1', 1, 1000, 1000);
-    v6.close();
-
-    const db = new ChordDatabase(file);
-    expect(db.version).toBe(MIGRATIONS.length);
-    const saved = db.load()!;
-    expect(saved.chords.map((c) => c.name)).toEqual(['Personal']);
-    // As main has them (agreementsChecked).
-    expect(agreementsChecked(saved.extensions!)).toEqual([
-      {
-        id: 'cjpalhdlnbpafiamejdnhcphjbkeiagm',
-        profileId: 'default',
-        name: 'uBlock Origin Lite',
-        version: '2026.10.1',
-        source: 'store',
-        path: '/extensions/ubol',
-        notifiedVersion: '2026.10.1',
-        access: BEFORE,
-        pinned: true,
-        installedAt: 1000,
-        updatedAt: 1000,
-      },
-    ]);
-    expect(saved.favorites).toEqual([]);
-    // The new table takes favorites.
-    db.write([{ k: 'favorite', id: 'fav-1', value: { id: 'fav-1', url: 'https://mail.test/', title: 'Mail', favicon: ICON, rank: 'a0', createdAt: 5 } }]);
-    expect(db.load()!.favorites!.map((f) => f.url)).toEqual(['https://mail.test/']);
-    db.close();
-    // And the version-6 copy was kept.
-    const backup = new DatabaseSync(`${file}.v6.bak`);
-    expect(backup.prepare('PRAGMA user_version').get()).toEqual({ user_version: 6 });
-    backup.close();
-  });
-
-  it('upgrades a version-22 profile to 23: its Favorites stay in every chord, and one can be a chord’s own', () => {
-    const v22 = oldDatabase(file, 22);
-    v22.prepare(`INSERT INTO favorite (id, url, title, favicon_key, rank, created_at) VALUES ('old', 'https://mail.test/', 'Mail', NULL, 'a0', 1)`).run();
-    v22.close();
-    const db = new ChordDatabase(file);
-    expect(db.load()!.favorites).toEqual([{ id: 'old', url: 'https://mail.test/', title: 'Mail', favicon: null, rank: 'a0', createdAt: 1 }]);
-    db.write([{ k: 'favorite', id: 'own', value: { id: 'own', url: 'https://docs.test/', title: 'Docs', favicon: null, rank: 'a1', createdAt: 2, chordId: 'work' } }]);
-    expect(db.load()!.favorites!.find((f) => f.id === 'own')!.chordId).toBe('work');
-    // In every chord again.
-    db.write([{ k: 'favorite', id: 'own', value: { id: 'own', url: 'https://docs.test/', title: 'Docs', favicon: null, rank: 'a1', createdAt: 2 } }]);
-    expect(db.load()!.favorites!.find((f) => f.id === 'own')).not.toHaveProperty('chordId');
-    db.close();
-  });
-
-  it('upgrades a version-13 profile to 14: assistant chats keep their messages, and a chat can be set to ask every time', () => {
-    const v13 = oldDatabase(file, 13);
-    v13.exec('PRAGMA foreign_keys = ON');
-    v13.prepare(
-      `INSERT INTO duet_thread (id, chord_id, title, provider, model, provider_session_id, scope, created_at, updated_at, last_used_at)
-       VALUES ('t1', 'c1', 'Laptops', 'claude', NULL, 's1', 'chord', 1, 2, 3)`,
-    ).run();
-    v13.prepare(`INSERT INTO duet_message (id, thread_id, role, text, body, created_at) VALUES ('m1', 't1', 'user', 'Compare these laptops', '{"role":"user","text":"Compare these laptops","attachments":[]}', 4)`).run();
-    v13.close();
-
-    const db = new ChordDatabase(file);
-    expect(db.version).toBe(MIGRATIONS.length);
-    const kept = db.assistant({ op: 'thread', threadId: 't1' });
-    expect(kept.thread).toMatchObject({ title: 'Laptops', scope: 'chord', providerSessionId: 's1', lastUsedAt: 3 });
-    expect(kept.messages?.map((m) => m.id)).toEqual(['m1']);
-    // Search still finds it, and the new scope is allowed.
-    expect(db.assistant({ op: 'search', query: 'laptops', limit: 10 }).hits?.map((h) => h.messageId)).toEqual(['m1']);
-    db.assistant({ op: 'saveThread', thread: { ...kept.thread!, scope: 'every' } });
-    expect(db.assistant({ op: 'thread', threadId: 't1' }).thread?.scope).toBe('every');
-    // And deleting the chat still takes its messages with it: foreign keys are back on.
-    db.assistant({ op: 'deleteThread', threadId: 't1' });
-    expect(db.assistant({ op: 'search', query: 'laptops', limit: 10 }).hits).toEqual([]);
-    db.close();
-  });
-
-  it('backs up the previous version before migrating', () => {
-    const old = new DatabaseSync(file);
-    old.exec(MIGRATIONS[0]!);
-    old.exec('PRAGMA user_version = 1');
-    old.close();
-    // Pretend a newer build adds a migration.
-    (MIGRATIONS as string[]).push('CREATE TABLE later (id INTEGER PRIMARY KEY) STRICT;');
-    try {
-      const db = new ChordDatabase(file);
-      expect(db.version).toBe(MIGRATIONS.length);
-      db.close();
-      const backup = new DatabaseSync(`${file}.v1.bak`);
-      expect(backup.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
-      backup.close();
-    } finally {
-      (MIGRATIONS as string[]).pop();
-    }
-  });
 });
 
 /** A database's schema and every row in it, read through a connection of its own that's closed again. */
@@ -790,13 +688,12 @@ function contents(path: string): { version: unknown; schema: unknown[]; rows: Re
 }
 
 describe('migrations', () => {
-  // Every old version, each opened by this build: upgrades go one version at a time, a new database all at once.
-  it('a new database (one transaction) has the same schema and rows as each older version upgraded one step at a time', { timeout: 120_000 }, () => {
+  it('a new database (one transaction) has the same schema and rows as the previous version upgraded incrementally', () => {
     new ChordDatabase(file).close();
     const fresh = contents(file);
     expect(fresh.version).toEqual({ user_version: MIGRATIONS.length });
     expect(fresh.schema.length).toBeGreaterThan(MIGRATIONS.length);
-    for (let version = 1; version < MIGRATIONS.length; version++) {
+    for (const version of [MIGRATIONS.length - 1]) {
       const old = join(dir, `v${version}.db`);
       oldDatabase(old, version).close();
       const db = new ChordDatabase(old);

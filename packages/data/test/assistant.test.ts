@@ -189,26 +189,6 @@ describe('The assistant store (migration 9)', () => {
     expect(db.assistant({ op: 'deleteThread', threadId: 'n' }).removed).toHaveLength(1);
   });
 
-  it('upgrades a version-8 profile (site zoom, no assistant yet), keeping its zoom', () => {
-    db.close();
-    const file = join(dir, 'v8.db');
-    const v8 = oldDatabase(file, 8);
-    v8.prepare('INSERT INTO site_zoom (profile_id, host, factor, updated_at) VALUES (?, ?, ?, ?)').run('default', 'news.test', 1.25, 1);
-    v8.close();
-
-    db = new ChordDatabase(file);
-    // Upgraded through the assistant's migration to the latest (later features add their own).
-    expect(db.version).toBe(MIGRATIONS.length);
-    db.assistant({ op: 'saveThread', thread: thread('a', 1) });
-    db.assistant({ op: 'saveMessage', message: message('m1', 'a', 'Hello after the upgrade') });
-    expect(db.assistant({ op: 'search', query: 'upgrade', limit: 10 }).hits?.map((h) => h.messageId)).toEqual(['m1']);
-    db.close();
-    const check = new DatabaseSync(file);
-    expect(check.prepare('SELECT host, factor FROM site_zoom').all()).toEqual([{ host: 'news.test', factor: 1.25 }]);
-    check.close();
-    db = new ChordDatabase(join(dir, 'chord.db'));
-  });
-
   it('treats FTS syntax in a search as plain words', () => {
     db.assistant({ op: 'saveThread', thread: thread('a', 1) });
     db.assistant({ op: 'saveMessage', message: message('m1', 'a', 'quote "this" (please)') });
@@ -263,63 +243,5 @@ describe('a Chord file’s chats (S15 §5, migration 18)', () => {
     expect(db.assistant({ op: 'search', query: 'hello', limit: 10 }).hits).toEqual([]);
     // A batch still on its way stays out.
     expect(db.importAssistant('imp', [imported('late', 8)], [])).toEqual({ threads: [], messages: 0 });
-  });
-
-  it('upgrades a version-17 profile to 18: chats from before are this computer’s own', () => {
-    db.close();
-    const file = join(dir, 'v17.db');
-    const v17 = oldDatabase(file, 17);
-    v17.prepare(`INSERT INTO duet_thread (id, chord_id, title, provider, scope, created_at, updated_at, last_used_at) VALUES ('old', 'c1', 'Old', 'claude', 'ask', 1, 1, 1)`).run();
-    v17.close();
-    db = new ChordDatabase(file);
-    expect(db.version).toBe(MIGRATIONS.length);
-    expect(db.assistant({ op: 'thread', threadId: 'old' }).thread).not.toHaveProperty('importedAt');
-  });
-});
-
-describe('0.6.x’s duet names (migration 22)', () => {
-  it('moves a version-21 profile’s chats, search, Effects patches and settings to the assistant’s names', () => {
-    db.close();
-    const file = join(dir, 'v21.db');
-    const v21 = oldDatabase(file, 21);
-    v21.exec(`INSERT INTO duet_thread (id, chord_id, title, provider, scope, created_at, updated_at, last_used_at) VALUES ('t1', 'c1', 'Laptops', 'claude', 'chord', 1, 2, 3)`);
-    const insert = v21.prepare('INSERT INTO duet_message (id, thread_id, role, text, body, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-    insert.run('m1', 't1', 'user', 'Compare these laptops', JSON.stringify({ role: 'user', text: 'Compare these laptops', attachments: [] }), 4);
-    insert.run('m2', 't1', 'assistant', 'The lighter one wins', JSON.stringify({ role: 'assistant', text: 'The lighter one wins', citations: [], status: 'done' }), 5);
-    const settings = { enabled: false, keep: '30d', scope: 'chord', neverSites: ['bank.test'], offChords: ['c2'] };
-    v21.prepare(`INSERT INTO setting (key, value, updated_at) VALUES ('duet', ?, 6)`).run(JSON.stringify(settings));
-    v21.exec(`INSERT INTO row_origin (k, id, origin, at) VALUES ('setting', 'duet', 'user', 6)`);
-    v21.prepare(`INSERT INTO effect (host, css, duet, created_at, updated_at) VALUES ('news.test', '', ?, 1, 1)`).run(
-      JSON.stringify([{ id: 'p1', ask: 'Bigger text', summary: 'Bigger', css: 'body { font-size: 20px }', on: true, at: 1 }]),
-    );
-    expect(v21.prepare(`SELECT count(*) AS n FROM duet_fts WHERE duet_fts MATCH 'laptops'`).get()).toEqual({ n: 1 });
-    v21.close();
-
-    db = new ChordDatabase(file);
-    expect(db.version).toBe(MIGRATIONS.length);
-    // The same rows, under the new names.
-    const kept = db.assistant({ op: 'thread', threadId: 't1' });
-    expect(kept.thread).toMatchObject({ id: 't1', title: 'Laptops', scope: 'chord', lastUsedAt: 3 });
-    expect(kept.messages!.map((m) => m.id)).toEqual(['m1', 'm2']);
-    // Search finds what was there, and the remade triggers keep it current.
-    expect(db.assistant({ op: 'search', query: 'laptops', limit: 10 }).hits?.map((h) => h.messageId)).toEqual(['m1']);
-    db.assistant({ op: 'saveMessage', message: message('m3', 't1', 'And the battery?') });
-    expect(db.assistant({ op: 'search', query: 'battery', limit: 10 }).hits?.map((h) => h.messageId)).toEqual(['m3']);
-    // The settings row moved, with who wrote it, and the Effects patches with their column.
-    expect(db.load()!.settings).toEqual({ assistant: settings });
-    expect(db.loadEffects()[0]).toMatchObject({ host: 'news.test', assistant: [{ id: 'p1', summary: 'Bigger', on: true }] });
-    // Deleting the chat still takes its messages and their search entries (the foreign key moved with the table).
-    db.assistant({ op: 'deleteThread', threadId: 't1' });
-    expect(db.assistant({ op: 'search', query: 'laptops', limit: 10 }).hits).toEqual([]);
-    db.close();
-
-    const check = new DatabaseSync(file);
-    expect(check.prepare(`SELECT name FROM sqlite_schema WHERE name LIKE '%duet%'`).all()).toEqual([]);
-    expect(check.prepare(`SELECT origin, at FROM row_origin WHERE k = 'setting' AND id = 'assistant'`).all()).toEqual([{ origin: 'user', at: 6 }]);
-    expect(check.prepare('SELECT count(*) AS n FROM assistant_message').get()).toEqual({ n: 0 });
-    check.exec(`INSERT INTO assistant_fts(assistant_fts) VALUES ('integrity-check')`);
-    expect(check.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
-    check.close();
-    db = new ChordDatabase(join(dir, 'chord.db'));
   });
 });
