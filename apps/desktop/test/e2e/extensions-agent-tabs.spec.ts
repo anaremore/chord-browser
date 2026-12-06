@@ -291,6 +291,7 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
     step('opened');
     const idOf = (url: string) => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.id, url);
     const [yours, theirs] = [await idOf(`${site.origin}/notes`), await idOf(`${site.origin}/act`)];
+    step('tab IDs');
     /** The agent's page: what anything run there marked, and its zoom. */
     const agentPage = () =>
       app.evaluate(async ({ webContents }, t) => {
@@ -301,14 +302,26 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
       const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
       return Object.fromEntries(session.extensions.getAllExtensions().map((e) => [e.name, e.id]));
     }, site.origin);
+    step('extension IDs');
     /** A page of its own, in a window no one sees. */
     const pageOf = async (name: string) => {
       const url = `chrome-extension://${ids[name]}/page.html`;
-      await app.evaluate(async ({ BrowserWindow, webContents }, [from, u]) => {
+      // Its load, bounded: one that doesn't end says how far it got, rather than running out the test's time.
+      const loaded = await app.evaluate(async ({ BrowserWindow, webContents }, [from, u]) => {
         const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
-        await new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true } }).loadURL(u);
+        const w = new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true } });
+        let late: ReturnType<typeof setTimeout> | undefined;
+        const unfinished = new Promise<string>((done) => {
+          late = setTimeout(() => {
+            const c = w.webContents;
+            done(`not loaded in 20 s: at ${c.getURL() || '(nothing)'}, loading ${c.isLoading()}, crashed ${c.isCrashed()}`);
+          }, 20_000);
+        });
+        const load = w.loadURL(u).then(() => 'loaded', (e: Error) => `failed: ${e.message}`);
+        return Promise.race([load, unfinished]).finally(() => clearTimeout(late));
       }, [site.origin, url] as const);
-      step(`loaded ${name}`);
+      step(`${name}: ${loaded}`);
+      expect(loaded, `${name}: its page loads`).toBe('loaded');
       return pageWhere(app, (u) => u === url);
     };
     /** Each call that finds a page by its ID, for a tab's ID, as the page saw it: thrown, its promise, its callback. */
