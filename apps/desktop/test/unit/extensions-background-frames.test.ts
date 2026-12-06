@@ -24,8 +24,35 @@ it.each<[string, unknown, boolean]>([
   [`chrome-extension://${OTHER}/sandboxed.html`, ['sandboxed.html'], false],
   [`blob:${EXT}/0f8c`, ['*'], false],
   ['https://example.com/sandboxed.html', ['sandboxed.html'], false],
+  // Only a plain path: Chromium may serve any other unsandboxed (#923 r3, B1).
+  [`${EXT}//a.html`, ['*.html'], false],
+  [`${EXT}//a.html`, ['*'], false],
+  [`${EXT}///a.sbx.html`, ['*.sbx.html'], false],
+  [`${EXT}/s//a.html`, ['s/*'], false],
+  [`${EXT}/./a.html`, ['*'], false],
+  [`${EXT}/s/../a.html`, ['*'], false],
+  [`${EXT}/s/..`, ['*'], false],
+  [`${EXT}/s/.`, ['*'], false],
+  [`${EXT}/s\\a.html`, ['*'], false],
+  [`${EXT}/s%2Fa.html`, ['*'], false],
+  [`${EXT}/s%5ca.html`, ['*'], false],
+  [`${EXT}/%2e%2e/a.html`, ['*'], false],
+  [`${EXT}/a..b.html`, ['*'], true],
+  [`${EXT}/.hidden.html`, ['*'], true],
+  [`${EXT}/`, ['*'], true],
+  [`${EXT}`, ['*'], true],
+  // A dot in the pattern is a dot (S2).
+  [`${EXT}/sandboxedXhtml`, ['sandboxed.html'], false],
+  // Letter case as written (N1: Chromium's may be looser; this fails closed).
+  [`${EXT}/Sandboxed.html`, ['sandboxed.html'], false],
+  [`chrome-extension://${ID.toUpperCase()}/sandboxed.html`, ['sandboxed.html'], true],
 ])('%s with sandbox pages %j: a sandbox page, %s', (url, pages, is) => {
   expect(isSandboxPage(url, session(pages))).toBe(is);
+});
+
+it('a session that can’t say which extension it is: not a sandbox page (S2)', () => {
+  const throwing = { extensions: { getExtension: () => { throw new Error('gone'); } } } as never;
+  expect(isSandboxPage(`${EXT}/sandboxed.html`, throwing)).toBe(false);
 });
 
 /** A page as Electron makes it, of a type; whether each navigation of a frame in it was refused. */

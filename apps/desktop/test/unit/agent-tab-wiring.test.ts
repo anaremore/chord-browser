@@ -121,6 +121,17 @@ describe('who main answers whether a page is an agent’s tab’s (#923)', () =>
     }
   });
 
+  it('main can’t tell (isAgentPage throws): answered false, nothing thrown (r3, N4)', async () => {
+    const { answerAgentTabAsks } = await import('../../src/main/agents/agent-tab-ask');
+    const p = page({});
+    answerAgentTabAsks(p as never, () => true, () => {
+      throw new Error('Object has been destroyed');
+    });
+    const event = { sender: p, returnValue: undefined as unknown };
+    expect(() => p.on.get('chord:agent-tab')!(event)).not.toThrow();
+    expect(event.returnValue).toBe(false);
+  });
+
   it('one whose session can’t be read: not listened to', async () => {
     const { answerAgentTabAsks } = await import('../../src/main/agents/agent-tab-ask');
     const p = page({});

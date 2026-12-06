@@ -17,7 +17,7 @@ interface Baseline {
   launch?: number;
   /** Private memory at idle with one window and one page, MB, by process. */
   memoryMb?: Record<string, number>;
-  /** What the frame preloads in subframes add to a page with 20 other sites' frames, on − off (#922). */
+  /** What the frame preloads in subframes add to a page with 60 frames, each of another site (61 processes), on − off (#922). */
   framePreloads?: FramePreloads;
 }
 

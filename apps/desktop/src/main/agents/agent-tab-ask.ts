@@ -15,6 +15,12 @@ export function answerAgentTabAsks(contents: Pick<WebContents, 'session' | 'ipc'
   }
   if (!ours) return;
   contents.ipc.on(AGENT_TAB_ASK, (event) => {
-    event.returnValue = isAgentPage(event.sender);
+    let agent = false;
+    try {
+      agent = isAgentPage(event.sender) === true;
+    } catch {
+      // Can't be told: answered as the preloads read any answer but `true`, and nothing thrown in main.
+    }
+    event.returnValue = agent;
   });
 }

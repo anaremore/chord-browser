@@ -217,6 +217,40 @@ test('a site in Peek that asks for a password gets the sign-in box over Peek', a
   }
 });
 
+test('Peek’s DevTools, then Open as tab: the tab’s own DevTools open at once, and stay (#923)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/pinned`, CHORD_E2E_HOOKS: '1' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    await runAction(shell, 'tab.pin');
+    await expect(shell.getByRole('tree', { name: 'Pinned', exact: true })).toContainText('Pinned');
+    const peek = overlay.getByRole('dialog', { name: /^Peek/ });
+    await clickLink(app, `${site.origin}/pinned`, '#out');
+    await expect(peek).toBeVisible();
+    const tools = () =>
+      app.evaluate(({ webContents }, u) => {
+        const c = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u);
+        const t = c?.devToolsWebContents;
+        return t && !t.isDestroyed() && t.getURL().startsWith('devtools:') ? t.id : null;
+      }, `${site.other}/other`);
+    await runAction(shell, 'app.devtools');
+    await expect.poll(tools, { message: 'Peek’s DevTools' }).not.toBeNull();
+    const peeks = await tools();
+    await peek.getByRole('button', { name: /Open as tab/ }).click();
+    await expect(peek).toBeHidden();
+    // F12 on the tab it's now: Peek's DevTools window goes, and the tab's open once it has (Electron's are let go of only
+    // then).
+    await runAction(shell, 'app.devtools');
+    await expect.poll(async () => { const t = await tools(); return t !== null && t !== peeks; }, { message: 'the tab’s DevTools' }).toBe(true);
+    const tabs = await tools();
+    // Nothing of the old window's closes them as it goes.
+    await shell.waitForTimeout(1500);
+    expect(await tools()).toBe(tabs);
+  } finally {
+    await app.close();
+  }
+});
+
 test('a pinned tab’s link to another site opens in Peek: Esc or a click outside closes it, Open as tab keeps it', async () => {
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/pinned`, CHORD_E2E_HOOKS: '1' });
   try {

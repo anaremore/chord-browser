@@ -531,15 +531,16 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
     const fromBackground = await background(theirs);
     expect(asNone(fromBackground), 'from a V2 background page').toEqual(await background(NONE));
     expect(await agentPage(), 'from a V2 background page').toEqual({ ran: null, zoom: 1 });
-    // A frame in it of the extension's own documents: none shows, a page named with a space among them; its sandbox page does (#923).
+    // A frame in it of the extension's own documents: none shows, a page named with a space among them, nor its sandbox
+    // page's name after two slashes, which Chromium doesn't sandbox; its sandbox page does (#923).
     const backgroundFrames = await app.evaluate(async ({ webContents }, u) => {
       const bg = webContents.getAllWebContents().find((c) => c.getURL() === u)!;
       await bg.executeJavaScript(
-        `Promise.all(['page.html?in-background', URL.createObjectURL(new Blob(['<p>made</p>'], { type: 'text/html' })), 'x%20y.html', 'sandboxed.html'].map((src) => new Promise((done) => { const f = document.createElement('iframe'); f.src = src; f.onload = done; setTimeout(done, 3000); document.body.append(f); })))`,
+        `Promise.all(['page.html?in-background', URL.createObjectURL(new Blob(['<p>made</p>'], { type: 'text/html' })), 'x%20y.html', location.origin + '//sandboxed.html', 'sandboxed.html'].map((src) => new Promise((done) => { const f = document.createElement('iframe'); f.src = src; f.onload = done; setTimeout(done, 3000); document.body.append(f); })))`,
       );
       return bg.mainFrame.frames.map((f) => f.url);
     }, `chrome-extension://${ids['Chord Test Two']}/_generated_background_page.html`);
-    expect(backgroundFrames.filter((f) => /page\.html\?in-background|^blob:|x%20y\.html/.test(f)), 'its own page, a blob: one, and one named with a space').toEqual([]);
+    expect(backgroundFrames.filter((f) => /page\.html\?in-background|^blob:|x%20y\.html|\/\/sandboxed\.html/.test(f.replace(/^chrome-extension:\/\//, ''))), 'its own page, a blob: one, one named with a space, and //sandboxed.html').toEqual([]);
     expect(backgroundFrames, 'its sandbox page').toContain(`chrome-extension://${ids['Chord Test Two']}/sandboxed.html`);
     // An extension's page in a tab of yours: a window it opens with no address, sized (a popup), and a blank frame of it,
     // have its origin but none of its APIs (r2, S2).

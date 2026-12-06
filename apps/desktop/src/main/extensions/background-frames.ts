@@ -13,17 +13,24 @@ function ownPage(url: string): { id: string; path: string } | undefined {
   return m ? { id: m[1]!.toLowerCase(), path: m[2] ?? '/' } : undefined;
 }
 
-/** A sandbox page's pattern as Chromium reads it: a path from the extension's root, `*` for anything, matched to the address's path as it is. */
+/** A sandbox page's pattern as Chromium reads it: a path from the extension's root, `*` for anything, matched to the address's path as it is, letter case too (Chromium's own may be looser: this fails closed). */
 const matches = (pattern: string, path: string): boolean => {
   const glob = `/${pattern.replace(/^\/+/, '')}`;
   const re = new RegExp(`^${glob.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
   return re.test(path);
 };
 
+/**
+ * A plain path: each part has a name, none is `.` or `..`, with no backslash and no escaped dot, slash or backslash in it.
+ * Chromium may read any other (`//page.html`, say) as another path than the pattern saw, and serve it unsandboxed: so
+ * none is a sandbox page here.
+ */
+const plain = (path: string): boolean => /^(?:\/[^/\\]+)+$|^\/$/.test(path) && !/(?:^|\/)\.{1,2}(?:\/|$)|%(?:2e|2f|5c)/i.test(path);
+
 /** Whether `url` is a sandbox page of its own extension, by the manifest Electron loaded. */
 export function isSandboxPage(url: string, session: Pick<Session, 'extensions'>): boolean {
   const page = ownPage(url);
-  if (!page) return false;
+  if (!page || !plain(page.path)) return false;
   let pages: unknown;
   try {
     pages = (session.extensions.getExtension(page.id)?.manifest as { sandbox?: { pages?: unknown } } | undefined)?.sandbox?.pages;

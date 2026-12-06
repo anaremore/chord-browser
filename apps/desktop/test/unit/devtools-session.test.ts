@@ -3,13 +3,13 @@
  * its DevTools are in. A tab's do (devtools.ts DevTools.show); so do any other page's (toggleDevtoolsWindow): Peek's, a
  * mini window's, a popup's, an extension's window's, and Inspect there. No other page's DevTools open Electron's own.
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
 import { DEFAULT_PROFILE, profilePartition } from '@chord/core';
 import { describe, expect, it, vi } from 'vitest';
 
-const made = vi.hoisted(() => ({ views: [] as { webPreferences: { session: unknown } }[], calls: [] as string[] }));
+const made = vi.hoisted(() => ({ views: [] as { webPreferences: { session: unknown } }[], calls: [] as string[], later: [] as (() => void)[] }));
 vi.mock('electron', () => {
   class WebContentsView {
     webContents: EventEmitter;
@@ -32,9 +32,11 @@ vi.mock('../../src/main/own-window', () => ({
     let closed = false;
     const window: EventEmitter = Object.assign(new EventEmitter(), {
       isDestroyed: () => closed,
+      // As Electron's: closed later, not before close() returns.
       close: () => {
+        if (closed) return;
         closed = true;
-        window.emit('closed');
+        made.later.push(() => window.emit('closed'));
       },
       setTitle: () => undefined,
       getContentBounds: () => ({ width: 960, height: 640 }),
@@ -47,7 +49,7 @@ vi.mock('../../src/main/platform', () => ({ backgroundHex: () => '#000', platfor
 vi.mock('../../src/main/window', () => ({ createUiView: () => undefined }));
 vi.mock('../../src/main/ipc', () => ({ send: () => undefined }));
 vi.mock('../../src/main/control/input', () => ({ isAgentInput: () => false }));
-const { devtoolsPartition, toggleDevtoolsWindow } = await import('../../src/main/devtools');
+const { closeDevtoolsWindow, devtoolsOpen, devtoolsPartition, toggleDevtoolsWindow } = await import('../../src/main/devtools');
 
 describe('DevTools’ partitions are never a profile’s', () => {
   const profiles = [DEFAULT_PROFILE, 'work', 'devtools', 'chord-devtools', 'private-1', 'private-devtools'];
@@ -85,6 +87,24 @@ describe('a page that isn’t a tab’s (toggleDevtoolsWindow)', () => {
     expect(made.calls).toEqual(['set', 'open', 'close']);
   });
 
+  it('closed at once (closeDevtoolsWindow): its DevTools closed now, and its window’s closing later closes nothing else (r3, S1)', () => {
+    made.views = [];
+    made.calls = [];
+    const p = page();
+    toggleDevtoolsWindow(p as never, {} as never);
+    expect(devtoolsOpen(p as never)).toBe(true);
+    // The window's own close, which Electron does later, is held back here: as a slow one would be.
+    closeDevtoolsWindow(p as never);
+    expect(made.calls).toEqual(['set', 'open', 'close']);
+    expect(devtoolsOpen(p as never)).toBe(false);
+    // DevTools opened next on the page; then the old window's \`closed\` comes: nothing of theirs is closed.
+    made.calls = [];
+    toggleDevtoolsWindow(p as never, {} as never);
+    for (const late of made.later.splice(0)) late();
+    expect(made.calls).toEqual(['set', 'open']);
+    expect(devtoolsOpen(p as never)).toBe(true);
+  });
+
   it('Inspect: opened there, and the element shown; open already, only shown', () => {
     made.views = [];
     made.calls = [];
@@ -98,7 +118,10 @@ describe('a page that isn’t a tab’s (toggleDevtoolsWindow)', () => {
 it('no page’s DevTools open anywhere but a view Chord made, but Chord’s UI’s (context-menu.ts, never a web page’s)', () => {
   const main = join(__dirname, '../../src/main');
   const opens = (file: string) => readFileSync(join(main, file), 'utf8').split('\n').filter((line) => /\.openDevTools\(|\.inspectElement\(/.test(line));
-  for (const file of ['browser.ts', 'mini-window.ts', 'peek.ts', 'tabs.ts', 'extension-page.ts']) expect(opens(file), file).toEqual([]);
+  // Every file of main's, but these two (r3, N3).
+  const files = (readdirSync(main, { recursive: true }) as string[]).filter((f) => f.endsWith('.ts') && !['devtools.ts', 'context-menu.ts'].includes(f));
+  expect(files.length).toBeGreaterThan(100);
+  for (const file of files) expect(opens(file), file).toEqual([]);
   const devtools = readFileSync(join(main, 'devtools.ts'), 'utf8');
   // Each openDevTools there comes after the page is pointed at Chord's view.
   const at = [...devtools.matchAll(/\.openDevTools\(/g)].map((m) => m.index!);
