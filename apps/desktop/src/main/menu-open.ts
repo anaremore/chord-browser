@@ -20,7 +20,8 @@ const reports = new WeakMap<WebContents, { url: string; clean: boolean }>();
 /** Hears the page preload's `page:sandbox` reports for this page's top frame (every page: a tab's, Peek's, a popup's). */
 export function hearSandboxReports(contents: WebContents): void {
   contents.ipc.on('page:sandbox', (event, raw: unknown) => {
-    if (event.senderFrame !== contents.mainFrame || typeof raw !== 'object' || raw === null) return;
+    // The top frame's own preload only (#923 r1, N1): never a frame below it, nor one that's gone.
+    if (!event.senderFrame || event.senderFrame.parent || event.senderFrame !== contents.mainFrame || typeof raw !== 'object' || raw === null) return;
     const r = raw as { domain?: unknown; opaque?: unknown; web?: unknown; url?: unknown };
     reports.set(contents, { url: typeof r.url === 'string' ? r.url : '', clean: r.domain === CLEAN && r.web === true && r.opaque === false });
   });

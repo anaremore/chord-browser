@@ -44,6 +44,7 @@ import { putsScriptsInPages, ScriptsReady } from './scripts-ready';
 import { unpackInWorker } from './unpack';
 import { isNewerVersion, type UpdateInfo, type WebStore } from './webstore';
 import { live, pageOf } from '../view-page';
+import { devtoolsOpen } from '../devtools';
 
 /**
  * One extension's update (download, unpack, load, the install step) fails if
@@ -508,9 +509,10 @@ export class Extensions {
       height: Math.min(Math.max(details.height ?? 640, 200), 1000),
       autoHideMenuBar: true,
       show: details.focused !== false,
-      webPreferences: { session: this.deps.profileSession(profileId), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
+      // Its frames get the extension's APIs, and their checks, as its pages do (#922).
+      webPreferences: { session: this.deps.profileSession(profileId), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true },
     });
-    onlyOwnLoads(win.webContents, { on: () => !win.webContents.isDevToolsOpened() });
+    onlyOwnLoads(win.webContents, { on: () => !devtoolsOpen(win.webContents) });
     this.popupWindows.set(win, { profileId, url });
     // Before what listens for your input there: a key that Chord takes isn't input.
     this.deps.wireOwnWindow?.(win.webContents);

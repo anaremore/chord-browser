@@ -17,6 +17,15 @@ interface Baseline {
   launch?: number;
   /** Private memory at idle with one window and one page, MB, by process. */
   memoryMb?: Record<string, number>;
+  /** What the frame preloads in subframes add to a page with 60 frames, each of another site (61 processes), on − off (#922). */
+  framePreloads?: FramePreloads;
+}
+
+/** The frame preloads' cost: the page's load and a frame's first script, ms; the memory of the page's processes, MB. */
+interface FramePreloads {
+  pageLoadMs: number;
+  firstScriptMs: number;
+  memoryMb: number;
 }
 
 export type Baselines = Record<string, Baseline>;
@@ -26,6 +35,7 @@ export interface Measured {
   runner: string;
   launch?: number;
   memoryMb?: Record<string, number>;
+  framePreloads?: FramePreloads;
 }
 
 /** The command that takes new baselines; every failure names it. */
@@ -40,6 +50,11 @@ const MARGIN = { memoryShare: 0.15, memoryMb: 5, launchShare: 0.25 } as const;
 
 export const memoryLimit = (base: number): number => round(base + Math.max(base * MARGIN.memoryShare, MARGIN.memoryMb));
 export const launchLimit = (base: number): number => round(base * (1 + MARGIN.launchShare), 100);
+/**
+ * The frame preloads' cost is a difference of two medians, so it moves more than either: half again, or 15 ms or 5 MB,
+ * whichever is more (#922).
+ */
+export const framePreloadsLimit = (base: number, unit: 'ms' | 'MB'): number => round(base + Math.max(base * 0.5, unit === 'ms' ? 15 : 5));
 
 /**
  * Which baseline applies, or null where none can. Each CI runner has its own:
@@ -70,10 +85,11 @@ export function grew(what: string, value: number, base: number, limit: number, u
 
 /** perf-baseline.json with a run's numbers in: its runner's entry takes what the run measured and keeps the rest; other runners are untouched. */
 export function withMeasured(baselines: Baselines, measured: Measured, from: string, date: string): Baselines {
-  const { runner, launch, memoryMb } = measured;
+  const { runner, launch, memoryMb, framePreloads } = measured;
   const entry: Baseline = { ...baselines[runner], from, date };
   if (launch !== undefined) entry.launch = launch;
   if (memoryMb) entry.memoryMb = memoryMb;
+  if (framePreloads) entry.framePreloads = framePreloads;
   return Object.fromEntries(Object.entries({ ...baselines, [runner]: entry }).sort(([a], [b]) => a.localeCompare(b)));
 }
 

@@ -1,6 +1,7 @@
 // First, so launch timing starts before any other module runs (ARCHITECTURE.md §1).
 import { launchTimings, markLaunch } from './perf';
 import { fenceIfOpenedByExtension } from './extensions/opened-by';
+import { fenceBackgroundPage } from './extensions/background-frames';
 import {
   ARCHIVE_AFTER_MS,
   blockingOffSites,
@@ -36,6 +37,7 @@ import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
 import { failHeldForTests } from './control/sends';
 import { userLeaseLost } from './control/user-watch';
 import { frameSessionsOf } from './agents/pickers';
+import { answerAgentTabAsks } from './agents/agent-tab-ask';
 import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
 import type { ImportEnv } from '../import/detect';
 import { AdBlocking } from './ad-blocking/service';
@@ -82,6 +84,7 @@ import { Persistence, removeUnusedPartitions } from './persistence';
 import { foldersInUse, launchProfiles, migratePartitions, partitionFsFailingFor } from './partitions';
 import { ProxyAlerts, proxyStatus, type ProxyChord } from './proxy-alerts';
 import { platform, systemInfo, uiScale } from './platform';
+import { devtoolsPartition } from './devtools';
 import { handleChordProtocol, serveAssistantImages, serveReaderImages } from './protocol';
 import { registerSchemes } from './schemes';
 import { appBadgeShown, watchAppBadge } from './app-badge';
@@ -977,6 +980,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('web-contents-created', (_event, contents) => httpAuth.attachPage(contents));
   // A page an extension's document opened never shows an extension's own document (#921 r5).
   app.on('web-contents-created', (_event, contents) => fenceIfOpenedByExtension(contents));
+  // A Manifest V2 background page never shows an extension's own document in a frame (#923).
+  app.on('web-contents-created', (_event, contents) => fenceBackgroundPage(contents));
   // A site or proxy asking for a username and password: Chord's own box over the tab, or cancelled.
   app.on('login', (event, contents, details, info, callback) => {
     if (httpAuth.login(contents, details, info, callback)) event.preventDefault();
@@ -1106,6 +1111,11 @@ if (!app.requestSingleInstanceLock()) {
     hardenAllWebContents();
 
     const profiles = new Map<string, Session>();
+    // Whether a page is an agent's tab's, asked by its frames' preloads: only a page in a profile's session (agent-tab-ask.ts).
+    // Before any profile's session is made. No page is an agent's before there's a browser.
+    app.on('web-contents-created', (_event, contents) =>
+      answerAgentTabAsks(contents, (ses) => [...profiles.values()].includes(ses), (page) => browser?.isAgentPage(page) ?? false),
+    );
     /** The spelling settings now, for a session whose spelling waited for its proxy. */
     const spellingSettings = () => {
       const settings = browser?.store.state.settings ?? DEFAULT_SETTINGS;
@@ -1158,7 +1168,7 @@ if (!app.requestSingleInstanceLock()) {
      */
     const devtoolsSessions = new Map<string, Session>();
     const devtoolsSession = (profileId: string | null) => {
-      const partition = profileId ? `chord-devtools-${profileId}` : 'persist:chord-devtools';
+      const partition = devtoolsPartition(profileId);
       let ses = devtoolsSessions.get(partition);
       if (!ses) {
         ses = proxies.make(profileId, () => session.fromPartition(partition));
@@ -1171,9 +1181,9 @@ if (!app.requestSingleInstanceLock()) {
     const releaseProfile = (profileId: string) => {
       const ses = profiles.get(profileId);
       if (!isPrivateProfile(profileId)) return;
-      const tools = devtoolsSessions.get(`chord-devtools-${profileId}`);
+      const tools = devtoolsSessions.get(devtoolsPartition(profileId));
       if (tools) {
-        devtoolsSessions.delete(`chord-devtools-${profileId}`);
+        devtoolsSessions.delete(devtoolsPartition(profileId));
         proxies.forget(tools);
         void tools
           .clearStorageData()
@@ -1311,6 +1321,7 @@ if (!app.requestSingleInstanceLock()) {
       initial,
       uiSession: ui,
       profileSession,
+      profileOf: (ses) => [...profiles].find(([, made]) => made === ses)?.[0],
       permissions,
       programs: {
         own: app.getName(),
@@ -1733,11 +1744,15 @@ if (!app.requestSingleInstanceLock()) {
           passwordEvents.push({ type, at: Date.now(), contentsId: contents.id, ...rest, ...(type === 'signedIn' ? { hasValues: Boolean(values) } : {}) });
         });
       }
+      // What frames below a page's top asked the detector (#922): the sentinel is in a tab's top frame only.
+      const passwordFrameAsks: string[] = [];
+      passwordDetector.events.on('fromFrame', ({ url }) => void passwordFrameAsks.push(url));
       const guardsForTests = new WeakMap<WebContents, GuardOps>();
       (globalThis as Record<string, unknown>)['chordTestHooks'] = {
         /** Passwords (S17): turn detection on or off, as the vault's switch will; and what it has reported. */
         passwordsEnabled: (on: boolean, profileIds?: string[]) => passwordDetector.setEnabled(on, profileIds),
         passwordEvents: () => passwordEvents.slice(),
+        passwordFrameAsks: () => passwordFrameAsks.slice(),
         /** A trackpad's gesture phase to each window's shell, as macOS sends with a two-finger swipe (#198). */
         gesturePhase: (phase: 'begin' | 'end' | 'fling') => browser!.gesturePhaseForTests(phase),
         /** A chord deleted from elsewhere (another window, the store), as the shell may not (#250: a swipe's neighbor). */

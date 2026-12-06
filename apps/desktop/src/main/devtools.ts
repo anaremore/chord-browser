@@ -51,6 +51,11 @@ export interface DevtoolsDeps {
   reveal(nodeId: NodeId): void;
 }
 
+/** A tab's DevTools to be opened once its DevTools window's are gone: the element to show then, if Inspect asked. */
+interface Waiting {
+  inspect?: { x: number; y: number };
+}
+
 interface Entry {
   nodeId: NodeId;
   page: WebContents;
@@ -75,6 +80,140 @@ function isToggleKey(input: Pick<Electron.Input, 'type' | 'key' | 'code' | 'cont
   const mod = os === 'darwin' ? input.meta && !input.control : input.control && !input.meta;
   // By position, as Chord's shortcuts go with a modifier down: D on any layout.
   return input.type === 'keyDown' && mod && input.shift && !input.alt && (input.code === 'KeyD' || input.key.toLowerCase() === 'd');
+}
+
+/** DevTools' own partition: Chord's persistent one, or one in memory for a private window or a chord with its own proxy. A profile's is `p-…` (profilePartition): never this. */
+export const devtoolsPartition = (profileId: string | null): string => (profileId ? `chord-devtools-${profileId}` : 'persist:chord-devtools');
+
+/** What a DevTools page is made with: Chord's DevTools session, never a profile's (an extension's `devtools_page` loads in the session its DevTools are in). */
+const devtoolsPreferences = (session: Session) => ({ session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false }) as const;
+
+/** DevTools never leave DevTools or open windows. */
+function keepToDevtools(contents: WebContents): void {
+  contents.on('will-navigate', (event) => {
+    if (!event.url.startsWith('devtools://')) event.preventDefault();
+  });
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
+/** Each page's DevTools window, while it's open (Electron's isDevToolsOpened doesn't count DevTools in a view of Chord's). */
+const windows = new WeakMap<WebContents, { window: BaseWindow; contents: WebContents; close: () => void }>();
+/**
+ * A page's last DevTools page, closed (its DevTools window's, or its tab's), till it's gone: Electron lets go of DevTools
+ * in a view of Chord's only then, and opens no others on the page till then. What waits for it waits for its `destroyed`,
+ * which a closed page always sends (Electron's `close()`); if ever one didn't, its DevTools wouldn't open again on that
+ * page, as Electron wouldn't open them there either.
+ */
+const leaving = new WeakMap<WebContents, WebContents>();
+/** Pages whose DevTools window opens once the last one's DevTools are gone, and what's inspected then. */
+const waitingWindows = new WeakMap<WebContents, { inspect?: { x: number; y: number } }>();
+
+/**
+ * Whether a page's DevTools are open: Electron's own, or in a window of Chord's (toggleDevtoolsWindow). `orComing`: or
+ * on their way, while the last ones go (a popup kept open for them as you look away; never a page's loads).
+ */
+export function devtoolsOpen(page: WebContents, orComing = false): boolean {
+  return page.isDevToolsOpened() || windows.has(page) || (orComing && waitingWindows.has(page));
+}
+
+/** The last DevTools of a page's DevTools window, while they're still there (`leaving`). */
+function stillLeaving(page: WebContents): WebContents | undefined {
+  const contents = leaving.get(page);
+  return contents && !contents.isDestroyed() ? contents : undefined;
+}
+
+/**
+ * Its DevTools window closed, and its DevTools with it, now (or one on its way, not opened): nothing of that window's
+ * closes DevTools opened after it. Their page, while it's still there (closed now or before): DevTools open on the page
+ * once that's gone.
+ */
+export function closeDevtoolsWindow(page: WebContents): WebContents | undefined {
+  // One on its way opens no more.
+  waitingWindows.delete(page);
+  windows.get(page)?.close();
+  return stillLeaving(page);
+}
+
+/**
+ * A page's DevTools in a plain window (DESIGN.md §7.16): Peek's page, a mini window's, a popup's or an extension's
+ * window's, opened or closed (F12, Inspect). They load in `session`, Chord's DevTools session, as a tab's do: never
+ * the page's own. `inspect`: the element at a point, with them open.
+ */
+
+export function toggleDevtoolsWindow(page: WebContents, session: Session, inspect?: { x: number; y: number }): void {
+  if (page.isDestroyed()) return;
+  const open = windows.get(page);
+  if (open && !open.window.isDestroyed()) {
+    if (!inspect) return open.close();
+    page.inspectElement(inspect.x, inspect.y);
+    open.contents.focus();
+    return;
+  }
+  // Its last DevTools window's still going (F12 twice, quickly): these open once those are gone, as a tab's do (DevTools.show).
+  // F12 again meanwhile closes them, before they've opened; Inspect shows its element once they are.
+  const last = stillLeaving(page);
+  if (last) {
+    const waiting = waitingWindows.get(page);
+    if (waiting) {
+      if (inspect) waiting.inspect = inspect;
+      else waitingWindows.delete(page);
+      return;
+    }
+    const wait: { inspect?: { x: number; y: number } } = { inspect };
+    waitingWindows.set(page, wait);
+    last.once('destroyed', () =>
+      setImmediate(() => {
+        if (waitingWindows.get(page) !== wait) return;
+        waitingWindows.delete(page);
+        if (!windows.has(page)) toggleDevtoolsWindow(page, session, wait.inspect);
+      }),
+    );
+    return;
+  }
+  // Electron's own (opened before Chord's could be): DevTools can only show in one place.
+  if (page.isDevToolsOpened()) page.closeDevTools();
+  const window = ownWindow({ ...WINDOW_SIZE, minWidth: 480, minHeight: 320, title: 'Developer Tools', backgroundColor: backgroundHex() });
+  const view = new WebContentsView({ webPreferences: devtoolsPreferences(session) });
+  view.setBackgroundColor(backgroundHex());
+  window.contentView.addChildView(view);
+  const fit = () => {
+    if (window.isDestroyed()) return;
+    const { width, height } = window.getContentBounds();
+    view.setBounds({ x: 0, y: 0, width, height });
+  };
+  fit();
+  window.on('resize', fit);
+  const contents = view.webContents;
+  let closed = false;
+  // Once, whichever comes first: the window closed, or closeDevtoolsWindow.
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (windows.get(page)?.window === window) windows.delete(page);
+    if (!page.isDestroyed()) {
+      page.off('destroyed', gone);
+      page.off('devtools-closed', gone);
+      page.closeDevTools();
+    }
+    if (!contents.isDestroyed()) {
+      leaving.set(page, contents);
+      contents.close();
+    }
+    if (!window.isDestroyed()) window.close();
+  };
+  const gone = () => close();
+  windows.set(page, { window, contents, close });
+  keepToDevtools(contents);
+  contents.on('page-title-updated', (_event, title) => window.isDestroyed() || window.setTitle(title));
+  // Before they've navigated anywhere (Electron's rule): the page loads DevTools into this view.
+  page.setDevToolsWebContents(contents);
+  page.openDevTools({ mode: 'detach', activate: true });
+  page.once('destroyed', gone);
+  page.once('devtools-closed', gone);
+  contents.once('destroyed', gone);
+  window.once('closed', close);
+  if (inspect) page.inspectElement(inspect.x, inspect.y);
+  contents.focus();
 }
 
 /**
@@ -188,6 +327,8 @@ function barState(page: WebContents, settings: DevtoolsSettings): DevtoolsBar {
 
 export class DevTools {
   private readonly open = new Map<NodeId, Entry>();
+  /** Tabs whose DevTools open once their DevTools window's are gone (show), and what's inspected then. */
+  private readonly waiting = new Map<NodeId, Waiting>();
 
   constructor(private readonly deps: DevtoolsDeps) {}
 
@@ -238,23 +379,34 @@ export class DevTools {
       this.focus(existing);
       return true;
     }
+    // On their way already (below).
+    if (this.waiting.has(nodeId)) return true;
     if (place === 'window' && this.deps.quitting?.()) return false;
     const page = this.deps.page(nodeId);
     if (!page || page.isDestroyed()) return false;
-    // Electron's own DevTools (opened while the page was Peek's): DevTools can only show in one place.
+    // Its DevTools window (opened while the page was Peek's or a mini window's): DevTools can only show in one place.
+    // These open once those are gone.
+    const closing = closeDevtoolsWindow(page);
+    if (closing) {
+      const waiting: Waiting = {};
+      this.waiting.set(nodeId, waiting);
+      closing.once('destroyed', () =>
+        setImmediate(() => {
+          if (this.waiting.get(nodeId) !== waiting) return;
+          this.waiting.delete(nodeId);
+          if (this.show(nodeId, place) && waiting.inspect) this.inspect(nodeId, waiting.inspect.x, waiting.inspect.y);
+        }),
+      );
+      return true;
+    }
     if (page.isDevToolsOpened()) page.closeDevTools();
-    const view = new WebContentsView({
-      webPreferences: { session: this.deps.sessionFor(nodeId), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false },
-    });
+    const view = new WebContentsView({ webPreferences: devtoolsPreferences(this.deps.sessionFor(nodeId)) });
     // Chord's own background while DevTools load, rather than white.
     view.setBackgroundColor(backgroundHex());
     view.setBorderRadius(frameRadius[platform]);
     const contents = view.webContents;
-    // DevTools never leave DevTools or open windows; links they open come through the page (devtools-open-url).
-    contents.on('will-navigate', (event) => {
-      if (!event.url.startsWith('devtools://')) event.preventDefault();
-    });
-    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // Links they open come through the page (devtools-open-url).
+    keepToDevtools(contents);
     // Before they've navigated anywhere (Electron's rule): the page loads DevTools into this view.
     page.setDevToolsWebContents(contents);
     page.openDevTools({ mode: 'detach', activate: false });
@@ -279,7 +431,11 @@ export class DevTools {
     // Out of the window that showed them first, then gone.
     this.deps.changed(nodeId, null);
     if (!entry.page.isDestroyed()) entry.page.closeDevTools();
-    if (!entry.contents.isDestroyed()) entry.contents.close();
+    if (!entry.contents.isDestroyed()) {
+      // Opened again before these are gone, they wait for them (show), as after a DevTools window.
+      if (!entry.page.isDestroyed()) leaving.set(entry.page, entry.contents);
+      entry.contents.close();
+    }
   }
 
   /** Into a window of their own, as they are (nothing reloads); the next ones open there too. */
@@ -319,7 +475,13 @@ export class DevTools {
   /** Inspect: the element at a point in the page, with DevTools open (and opened, if they weren't). */
   inspect(nodeId: NodeId, x: number, y: number): void {
     if (!this.show(nodeId)) return;
-    const entry = this.open.get(nodeId)!;
+    const entry = this.open.get(nodeId);
+    // Still on their way (show): the element is shown once they're open.
+    if (!entry) {
+      const waiting = this.waiting.get(nodeId);
+      if (waiting) waiting.inspect = { x, y };
+      return;
+    }
     if (!entry.page.isDestroyed()) entry.page.inspectElement(x, y);
     this.focus(entry);
   }

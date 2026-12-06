@@ -137,9 +137,9 @@ const count = (n: unknown): n is number => Number.isInteger(n) && (n as number) 
 
 /**
  * Asks the frame's preload (preload/share-hook.ts, Chord's own world there) how its shared tracks go (`count`), or to
- * end them (`stop`: how many it ended, -1 when it hasn't heard of one). Null for `count`, and -1 for `stop`, when it
- * has no preload (a frame of yours: only a tab's top frame has one) or doesn't answer in time: Chord keeps showing the
- * share. Only that frame's preload can answer: the page has no way to send on it.
+ * end them (`stop`: how many it ended, -1 when it hasn't heard of one). Null for `count`, and -1 for `stop`, when no
+ * preload acts there (a frame of yours below a tab's top: frame-reach.ts) or it doesn't answer in time: Chord keeps
+ * showing the share. Only that frame's preload can answer: the page has no way to send on it.
  */
 function askFrame(frame: WebFrameMain, op: 'count'): Promise<ShareCount | null>;
 function askFrame(frame: WebFrameMain, op: 'stop'): Promise<number>;

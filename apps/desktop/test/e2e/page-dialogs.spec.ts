@@ -40,6 +40,7 @@ test.beforeAll(async () => {
     '/framed':
       '<title>Framed</title><h1>Framed</h1><iframe id=same src="/inner"></iframe><iframe id=cross src="http://localhost:{port}/inner"></iframe>' +
       '<iframe id=boxed sandbox="allow-scripts allow-modals" src="/inner?boxed"></iframe>',
+    '/blank': '<title>Blank</title><h1>Blank</h1><iframe id=none></iframe><iframe id=blank src="about:blank"></iframe>',
     '/popper': '<title>Popper</title><button id=b onclick="window.open(`/inner?popup`, `p`, `width=480,height=360`)">open</button>',
     '/loop': '<title>Loop</title><script>var n = 0; function go() { setTimeout(() => { for (;;) { alert("Again"); n++; } }, 0); }</script>',
     // Asks, then loads itself again: ten times at most.
@@ -318,7 +319,7 @@ test('Tab goes round inside the card, both ways; OK waits its moment again each 
   }
 });
 
-test('who asks: a site’s frame by its own site, a sandboxed frame as part of the page, and the page’s words never name anyone', async () => {
+test('who asks: a site’s frame by its own site, its prompt() too, a sandboxed frame as part of the page, and the page’s words never name anyone', async () => {
   const { app, page } = await open('/framed');
   const frame = (part: string) => page.frames().find((f) => f !== page.mainFrame() && f.url().includes(part))!;
   try {
@@ -348,6 +349,108 @@ test('who asks: a site’s frame by its own site, a sandboxed frame as part of t
     await cardSaying(app, 'The frame’s');
     await card.getByRole('button', { name: 'OK' }).click();
     expect(await second.heard).toBe(true);
+    // prompt() too, in each frame, as at the top (page-prompt.ts).
+    for (const [what, who] of rows) {
+      const question = ask(who, 'prompt', `A prompt from ${what}`, 'before');
+      const prompted = await cardSaying(app, `A prompt from ${what}`);
+      await prompted.getByRole('textbox').fill(`typed in ${what}`);
+      await prompted.getByRole('button', { name: 'OK' }).click();
+      expect(await question.heard, what).toBe(`typed in ${what}`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test('a blank frame’s prompt(): with no address, about:blank, made by a script and asked at once, one in one, called inside it, about:blank with a query', async () => {
+  const { app, page } = await open('/blank');
+  try {
+    const rows: [string, string][] = [
+      ['no address', 'frames[0].prompt("From no address", "before")'],
+      ['about:blank', 'frames[1].prompt("From about:blank", "before")'],
+      ['made by a script', '(() => { const f = document.createElement("iframe"); document.body.append(f); return f.contentWindow.prompt("From made by a script", "before"); })()'],
+      ['one in one', '(() => { const f = document.createElement("iframe"); document.body.append(f); const d = f.contentDocument; const g = d.createElement("iframe"); d.body.append(g); return g.contentWindow.prompt("From one in one", "before"); })()'],
+      ['called inside it', 'frames[0].eval(\'prompt("From called inside it", "before")\')'],
+      ['about:blank with a query', '(() => { const f = document.createElement("iframe"); f.src = "about:blank?x"; document.body.append(f); return f.contentWindow.prompt("From about:blank with a query", "before"); })()'],
+    ];
+    for (const [what, code] of rows) {
+      const heard = page.evaluate(code).catch((error: Error) => `gone: ${error.message.split('\n')[0]}`);
+      const card = await cardSaying(app, `From ${what}`);
+      await expect(card.getByRole('alertdialog', { name: `${new URL(site.origin).host} asks`, exact: true }), what).toBeVisible();
+      await card.getByRole('textbox').fill(`typed in ${what}`);
+      await card.getByRole('button', { name: 'OK' }).click();
+      expect(await heard, what).toBe(`typed in ${what}`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test('a blank object’s prompt(), asked as it’s put in', async () => {
+  const { app, page } = await open('/blank');
+  try {
+    const heard = page
+      .evaluate(() => {
+        const o = document.createElement('object');
+        o.type = 'text/html';
+        o.data = 'about:blank';
+        document.body.append(o);
+        return (o.contentWindow as Window).prompt('From an object', 'before');
+      })
+      .catch((error: Error) => `gone: ${error.message.split('\n')[0]}`);
+    const card = await cardSaying(app, 'From an object');
+    await card.getByRole('textbox').fill('typed in an object');
+    await card.getByRole('button', { name: 'OK' }).click();
+    expect(await heard).toBe('typed in an object');
+  } finally {
+    await app.close();
+  }
+});
+
+test('a prompt kept after its frame, or its window, went to another site: a cancel, and the page goes on', async () => {
+  const { app, page } = await open('/framed');
+  try {
+    const far = `http://localhost:${new URL(site.origin).port}/inner`;
+    const kept = await page.evaluate(async (far) => {
+      const away = (f: HTMLIFrameElement) => new Promise((done) => {
+        f.addEventListener('load', done, { once: true });
+        f.src = far;
+      });
+      const answers: unknown[] = [];
+      const same = document.getElementById('same') as HTMLIFrameElement;
+      const blank = document.createElement('iframe');
+      document.body.append(blank);
+      for (const f of [same, blank]) {
+        const prompt = (f.contentWindow as Window).prompt;
+        await away(f);
+        answers.push(prompt('Still there?', 'x'));
+      }
+      return answers;
+    }, far);
+    expect(kept).toEqual([null, null]);
+    const fromWindow = await page.evaluate(async (far) => {
+      const w = window.open('/second?kept') as Window;
+      while (w.document.readyState !== 'complete' || w.location.pathname !== '/second') await new Promise((done) => setTimeout(done, 20));
+      const prompt = w.prompt;
+      w.location.href = far;
+      for (;;) {
+        try {
+          void w.document;
+        } catch {
+          break;
+        }
+        await new Promise((done) => setTimeout(done, 20));
+      }
+      const answer = prompt('Still there?', 'x');
+      w.close();
+      return answer;
+    }, far).catch((error: Error) => `gone: ${error.message.split('\n')[0]}`);
+    expect(fromWindow).toBeNull();
+    // Its renderer is still there: its own prompt asks.
+    const question = ask(page, 'prompt', 'After the kept ones', 'x');
+    const card = await cardSaying(app, 'After the kept ones');
+    await card.getByRole('button', { name: 'OK' }).click();
+    expect(await question.heard).toBe('x');
   } finally {
     await app.close();
   }
@@ -994,7 +1097,7 @@ test('prompt() in the top page: as Chromium’s to a page that looks, its own le
       }, name);
     expect(await look('prompt')).toEqual(await look('confirm'));
     expect(await page.evaluate(() => [prompt.name, String(prompt)])).toEqual(['prompt', 'function () { [native code] }']);
-    // Its first call: one empty frame, come and gone; none after.
+    // Its calls add nothing to the page's document.
     await page.reload();
     await page.evaluate(() => {
       const w = window as unknown as { made: string[] };
@@ -1009,17 +1112,20 @@ test('prompt() in the top page: as Chromium’s to a page that looks, its own le
       await card.getByRole('button', { name: 'OK' }).click();
       expect(await question.heard).toBe(text);
     }
-    expect(await page.evaluate(() => [(window as unknown as { made: string[] }).made, window.length])).toEqual([['IFRAME'], 0]);
+    expect(await page.evaluate(() => [(window as unknown as { made: string[] }).made, window.length])).toEqual([[], 0]);
     expect(await page.evaluate(() => Object.getOwnPropertyNames(window).filter((n) => /chord|electron|refus|mend/i.test(n)))).toEqual([]);
 
-    // A page served with no site of its own can't look into its frame: as if you'd cancelled, never a throw.
+    // A page served with no site of its own asks as any.
     const boxed = createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': 'sandbox allow-scripts allow-modals' });
-      response.end('<title>Boxed</title><script>let r; try { r = String(prompt("?")); } catch (e) { r = String(e); } document.title = r;</script>');
+      response.end('<title>Boxed</title><script>let r; try { r = String(prompt("From a boxed page")); } catch (e) { r = String(e); } document.title = r;</script>');
     });
     await new Promise<void>((done) => boxed.listen(0, '127.0.0.1', () => done()));
-    await page.goto(`http://127.0.0.1:${(boxed.address() as AddressInfo).port}/`);
-    await expect(page).toHaveTitle('null');
+    void page.goto(`http://127.0.0.1:${(boxed.address() as AddressInfo).port}/`).catch(() => undefined);
+    const boxedCard = await cardSaying(app, 'From a boxed page');
+    await boxedCard.getByRole('textbox').fill('boxed');
+    await boxedCard.getByRole('button', { name: 'OK' }).click();
+    await expect(page).toHaveTitle('boxed');
     boxed.close();
 
     await page.goto(`${site.origin}/own-prompt`);
@@ -1084,7 +1190,7 @@ for (const withWhat of ['nothing', 'a debugger', 'DevTools'] as const) {
   });
 }
 
-test('Electron still replaces prompt(), still has its two listeners, and still hands questions over as Chord reads them', async () => {
+test('Electron still replaces prompt(), in a frame too, still has its two listeners, still hands questions over as Chord reads them, and a world of Chord’s own still has Chromium’s prompt(), for a blank frame too', async () => {
   // A failure here is an Electron that changed: page-prompt.ts and page-dialogs.ts are changed with it, or go
   // (docs/releasing/patch-runbook.md, the Electron checklist).
   const run = await alone([join(fixtures, 'bare.cjs')]);
@@ -1098,5 +1204,17 @@ test('Electron still replaces prompt(), still has its two listeners, and still h
     asked: [{ type: 'prompt', message: 'In a frame', text: 'before', origin: 'ours', ids: true, parts: ['frame', 'dialogType', 'messageText', 'defaultPromptText'] }],
     onePartAnswer: 'TypeError: Insufficient number of arguments.',
     closing: 'told, its frame there',
+    withPreloads: { framePrompt: 'Error: prompt() is not supported.', worldPrompt: 'typed', asked: ['From the world frame'], electronsCame: 'assigned after the preload' },
+    // A blank frame: no preload, Electron's prompt; its load comes as it's put in, with Electron's there; and a world of
+    // Chord's own answers for it, by its way from the page (page-prompt.ts).
+    blankFrames: {
+      preload: 'undefined',
+      prompt: 'Error: prompt() is not supported.',
+      loadsBeforeTheNextScript: '2',
+      loads: JSON.stringify(Array(2).fill('about:blank, its own: Error: prompt() is not supported.')),
+      madeByAScript: '1',
+      worldPrompt: 'typed',
+      asked: ['From the world, for a blank frame frame'],
+    },
   });
 });

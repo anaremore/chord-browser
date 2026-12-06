@@ -20,6 +20,7 @@ import { whileRunning } from './stuck';
 import { onlyOwnLoads } from '../own-loads';
 import { isAgentInput } from '../control/input';
 import { pageOf } from '../view-page';
+import { closeDevtoolsWindow, devtoolsOpen } from '../devtools';
 
 export interface ExtensionPopupOptions {
   extensionId: string;
@@ -84,6 +85,8 @@ export class ExtensionPopup implements FloatingView {
         contextIsolation: true,
         nodeIntegration: false,
         webviewTag: false,
+        // Its frames get the extension's APIs, and their checks, as its page does (#922).
+        nodeIntegrationInSubFrames: true,
         // It takes the keyboard as it's shown, and not before: it may not be wanted any more by then.
         focusOnNavigation: false,
       },
@@ -112,7 +115,7 @@ export class ExtensionPopup implements FloatingView {
       });
     }
     // No other extension sends it anywhere (own-loads.ts).
-    onlyOwnLoads(contents, { on: () => !contents.isDevToolsOpened() });
+    onlyOwnLoads(contents, { on: () => !devtoolsOpen(contents) });
     options.made(contents);
     // A popup closes as you look away, and asks nothing about what's in it: nor does its page as it goes elsewhere by itself.
     contents.on('will-prevent-unload', (event) => event.preventDefault());
@@ -248,7 +251,7 @@ export class ExtensionPopup implements FloatingView {
     const contents = this.view.webContents;
     setImmediate(() => {
       if (this.closed || this.host.window.isDestroyed() || contents.isDestroyed() || contents.isFocused() || this.options.cardHasKeys()) return;
-      if (this.host.window.isFocused() && !contents.isDevToolsOpened()) this.close('blur');
+      if (this.host.window.isFocused() && !devtoolsOpen(contents, true)) this.close('blur');
     });
   }
 
@@ -339,6 +342,7 @@ export class ExtensionPopup implements FloatingView {
     this.host.releaseFloating(this);
     const contents = pageOf(this.view);
     if (contents) {
+      closeDevtoolsWindow(contents);
       if (contents.isDevToolsOpened()) contents.closeDevTools();
       contents.close();
     }

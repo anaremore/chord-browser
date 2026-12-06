@@ -2,11 +2,15 @@
 // a blob: or filesystem: document it made; never a website's, a sandboxed page's (opaque), or a blank one of its.
 import { afterEach, expect, it, vi } from 'vitest'
 
-const into = vi.hoisted(() => ({ extension: [] as string[], contentScripts: 0 }))
+const into = vi.hoisted(() => ({ extension: [] as string[], contentScripts: 0, webFrame: {} as object, agentTab: false }))
 vi.mock('electron', () => ({
   contextBridge: { executeInMainWorld: () => undefined },
-  // No isolated worlds to look at: the content scripts' branch does nothing here.
-  webFrame: {},
+  // Main's answer to whether the frame's page is an agent's tab's (frame-gate.ts).
+  ipcRenderer: { sendSync: (channel: string) => channel === 'chord:agent-tab' && into.agentTab },
+  // No isolated worlds to look at unless a row gives some: the content scripts' branch does nothing then.
+  get webFrame() {
+    return into.webFrame
+  },
 }))
 vi.mock('../src/renderer', () => ({
   injectIntoExtension: (id: string) => void into.extension.push(id),
@@ -18,9 +22,15 @@ const EXT = `chrome-extension://${ID}`
 const globals = globalThis as unknown as Record<string, unknown>
 
 afterEach(() => {
+  // Main's answer, kept for the document's other preloads (frame-gate.ts): each row is a document of its own.
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for('chord.agentTabPage')]
   delete globals['location']
   delete globals['origin']
+  delete globals['top']
   into.extension = []
+  into.contentScripts = 0
+  into.webFrame = {}
+  into.agentTab = false
   vi.resetModules()
 })
 
@@ -38,4 +48,20 @@ it.each<[string, string, string, string[]]>([
   globals['origin'] = origin
   await import('../src/preload')
   expect(into.extension).toEqual(given)
+})
+
+// #922: content scripts' worlds get the APIs in a tab's top frame, and in every frame of an agent's tab; in a web page's
+// frame below the top, none (frame-gate.ts), now that the session's frame preloads load in every frame.
+it.each<[string, 'top' | 'frame', boolean, number]>([
+  ['a tab’s top frame', 'top', false, 1],
+  ['a frame below it', 'frame', false, 0],
+  ['an agent’s tab’s frame below its top', 'frame', true, 1],
+])('a content script’s world in %s', async (_what, where, agentTab, worlds) => {
+  globals['location'] = { protocol: 'https:' }
+  globals['origin'] = 'https://example.com'
+  globals['top'] = where === 'top' ? globalThis : {}
+  into.webFrame = { getIsolatedWorlds: () => [1 << 20], on: () => undefined }
+  into.agentTab = agentTab
+  await import('../src/preload')
+  expect([into.extension, into.contentScripts]).toEqual([[], worlds])
 })
