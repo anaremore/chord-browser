@@ -5,6 +5,7 @@
  * (packages/chrome-extensions, decision D1); a different implementation only
  * has to replace this file.
  */
+import { appendFileSync } from 'node:fs';
 import { ElectronChromeExtensions } from '@chord/chrome-extensions';
 import { app, webContents, type BaseWindow, type ContextMenuParams, type MenuItem, type Session, type WebContents, type WebFrameMain } from 'electron';
 import { ExtensionPages } from '../extension-page';
@@ -150,6 +151,11 @@ const LOAD_AGAIN_MS = 30_000;
  * 0.25, 0.75, 1.75, 3.75 and 5.75 s, so a worker that registers late (#528) has had all its early ones.
  */
 export const AT_LOAD_MS = 6_000;
+/** SPIKE (#413, never merged): each look's readings, to a file. */
+const spikeLog = (row: Record<string, unknown>): void => {
+  const file = process.env['CHORD_SPIKE_413_LOG'];
+  if (file) appendFileSync(file, JSON.stringify({ at: Date.now(), ...row }) + '\n');
+};
 
 /** How often one ruleset is tried in one page: a changed file is refused once, for its old checksum, then taken. */
 const INDEX_TRIES = 3;
@@ -362,16 +368,20 @@ export class ExtensionHost {
       this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.get(id) || this.ended.get(id) === load));
       // One stuck before anyone presses anything has no icon, and nothing it does runs (#413): looked at as a press is, once.
       const over = this.loadOver(id);
-      setTimeout(() => void this.lookAtLoad(id, over).catch((error: unknown) => console.warn(`Extension ${id}: whether it's stuck at load couldn't be told:`, error)), AT_LOAD_MS).unref?.();
+      if (process.env['CHORD_SPIKE_413'] !== 'off') setTimeout(() => void this.lookAtLoad(id, over).catch((error: unknown) => console.warn(`Extension ${id}: whether it's stuck at load couldn't be told:`, error)), AT_LOAD_MS).unref?.();
     }
   }
 
   /** 6 s after a load: if its worker hasn't started and nothing of it is open, #887's look, with the worker's running as what came. */
   private async lookAtLoad(id: string, over: () => boolean): Promise<void> {
     const own = `chrome-extension://${id}/`;
-    if (over() || this.pages.isClosed || this.ended.has(id) || this.inUse(id, own, null)) return;
+    const name = this.get(id)?.name;
+    const skip = over() ? 'over' : this.pages.isClosed ? 'closed' : this.ended.has(id) ? 'ended' : this.inUse(id, own, null) ? 'inUse' : null;
+    spikeLog({ kind: 'atLoad', id, name, skip });
+    if (skip) return;
     const running = () => Object.values(this.session.serviceWorkers.getAllRunning()).some((w) => w.scope === own);
-    await this.freeIfStuck(id, running, () => this.callbacks.loadAgainAfterStuck(id));
+    const was = await this.freeIfStuck(id, running, () => this.callbacks.loadAgainAfterStuck(id));
+    spikeLog({ kind: 'lookDone', id, name, was, ended: this.ended.has(id), running: running() });
   }
 
   /**
@@ -484,13 +494,30 @@ export class ExtensionHost {
     const over = () => this.pages.isClosed || loadOver();
     const done = () => came() || over();
     const own = `chrome-extension://${id}/`;
+    const name = this.get(id)?.name;
+    const readings: Record<string, unknown>[] = [];
     const was = await endIfStuck(
       {
-        wait: (ms) => whileRunning(ms, done),
-        worked: (pid) => app.getAppMetrics().find((m) => m.pid === pid)?.cpu.cumulativeCPUUsage ?? null,
-        inUse: (processId) => this.inUse(id, own, processId),
+        wait: async (ms) => {
+          const t = Date.now();
+          const ok = await whileRunning(ms, done);
+          readings.push({ wait: ms, ok, took: Date.now() - t, came: came(), over: over() });
+          return ok;
+        },
+        worked: (pid) => {
+          const cpu = app.getAppMetrics().find((m) => m.pid === pid)?.cpu.cumulativeCPUUsage ?? null;
+          readings.push({ cpu });
+          return cpu;
+        },
+        inUse: (processId) => {
+          const used = this.inUse(id, own, processId);
+          readings.push({ inUse: used, processId });
+          return used;
+        },
         empty: () => {
           const { contents, answered, close } = this.pages.empty(id);
+          const t = Date.now();
+          answered.then(() => readings.push({ answered: Date.now() - t }), (e: unknown) => readings.push({ refused: String(e), after: Date.now() - t }));
           return {
             answered,
             close,
@@ -509,6 +536,7 @@ export class ExtensionHost {
       },
       done,
     );
+    spikeLog({ kind: 'look', id, name, was, readings });
     if (!was) return false;
     console.warn(`Extension ${id} was stuck: its process was ended, and has a new one`);
     if (over()) return false;
