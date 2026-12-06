@@ -475,10 +475,12 @@ test("memory: Chord's own processes, idle with one window and one page", async (
  * The session's frame preloads (Chord's page preload, the extensions' and the passwords sentinel) load in every frame
  * of a tab, and each acts only where it's meant (#922). A news page with 60 frames, each on a site of its own and so in
  * a process of its own (S17 §5's), loaded in a fresh hidden window on the tabs' session with them in subframes and
- * without, ten of each, alternated: the page's load time, the median frame's time to its first script (a preload runs
- * before it), the memory of the processes the page's frames are in, once idle, and their CPU time. Each on − off is held
- * to the same runner's baseline (perf-baseline.json, framePreloadsLimit).
+ * without, in 16 passes of one each, alternated: the page's load time, the median frame's time to its first script (a
+ * preload runs before it), the memory of the processes the page's frames are in, once idle, and their CPU time. Each
+ * on − off is the median of the passes' own (a pass's two loads side by side), held to the same runner's baseline
+ * (perf-baseline.json, framePreloadsLimit).
  */
+const PASSES = 16;
 test('frame preloads: a page with 60 other sites’ frames, with the preloads in subframes against without', async () => {
   test.setTimeout(900_000);
   // Each ad's site, and each of its frames', is this machine.
@@ -518,9 +520,10 @@ test('frame preloads: a page with 60 other sites’ frames, with the preloads in
     // One of each first, not counted: the first loads warm the caches.
     await load(false);
     await load(true);
-    for (let pass = 0; pass < 10; pass++) for (const on of pass % 2 ? [true, false] : [false, true]) runs[on ? 'on' : 'off'].push(await load(on));
-    const med = (xs: One[], k: 'loadMs' | 'firstScriptMs' | 'memoryMb') => median(xs.map((x) => x[k]).filter(Number.isFinite));
-    const delta = (k: 'loadMs' | 'firstScriptMs' | 'memoryMb') => round(med(runs.on, k) - med(runs.off, k));
+    for (let pass = 0; pass < PASSES; pass++) for (const on of pass % 2 ? [true, false] : [false, true]) runs[on ? 'on' : 'off'].push(await load(on));
+    // Each pass's on − off, and their median: a runner's loads drift by more than the cost over a run (2.4 s to 2.0 s on
+    // Windows x64), which a median of each side apart takes in, and a pass's two loads, side by side, don't.
+    const delta = (k: 'loadMs' | 'firstScriptMs' | 'memoryMb') => round(median(runs.on.map((on, i) => on[k] - runs.off[i]![k]).filter(Number.isFinite)));
     // Held to what the same runner measured before (perf-baseline.json), as launch and memory are.
     const cost = { pageLoadMs: delta('loadMs'), firstScriptMs: delta('firstScriptMs'), memoryMb: delta('memoryMb') };
     measured.framePreloads = cost;
