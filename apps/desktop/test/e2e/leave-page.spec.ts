@@ -1015,8 +1015,14 @@ test('a page can’t use it to hold you: one that hangs closes at once, one that
     expect(await cards(app)).toEqual([]);
     expect(await typed(app, url)).toBe('hi');
     // You go: asked, and gone.
+    await app.evaluate(() => void ((globalThis as Record<string, unknown>)['leaveDbg'] = ['--- close']));
     await runAction(shell, 'tab.close');
-    await leave(await leaveCard(app));
+    try {
+      await leave(await leaveCard(app));
+    } finally {
+      console.log('LEAVEDBG', JSON.stringify(await app.evaluate(() => (globalThis as Record<string, unknown>)['leaveDbg']).catch(String)));
+      console.log('LEAVEDBG pages', JSON.stringify(await app.evaluate(({ webContents }) => webContents.getAllWebContents().map((c) => c.getURL())).catch(String)));
+    }
     await gone(app, url);
 
     const hung = `${origin}/hung`;

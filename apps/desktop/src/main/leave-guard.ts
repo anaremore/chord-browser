@@ -37,6 +37,7 @@ import { clicksTheTab, isAgentInput, usesTheTab } from './control/input';
 import { takenByChord } from './keyboard';
 import { LEAVE_AGAIN, LEAVE_WATCH, leaveTake, type LeaveTaken } from './leave-again';
 
+const dbg = (m: string) => void ((globalThis as Record<string, unknown>)['leaveDbg'] ??= [] as string[], ((globalThis as Record<string, unknown>)['leaveDbg'] as string[]).push(`${Date.now() % 100000} ${m}`));
 /** How long *Leave* lets the same thing through, at most: till the page is gone, usually a moment. */
 export const PASS_MS = 5000;
 /** And once it's been used, at most. */
@@ -136,7 +137,8 @@ export class LeaveGuard {
     this.pages.set(contents, page);
     this.hear(contents, page);
     contents.on('will-prevent-unload', (event) => this.keeps(contents, page, event));
-    contents.on('did-navigate', () => {
+    contents.on('did-navigate', (_e, url) => {
+      dbg(`did-navigate ${url}`);
       // What it was asked went with it, even if it never answered (it crashed, and is here again).
       this.unanswered(page);
       this.noKeys(contents, page);
@@ -239,6 +241,7 @@ export class LeaveGuard {
       const page = this.pages.get(c);
       return page?.touched && !c.isDestroyed() && this.left.get(c) !== page.doc && now >= page.pass && now >= page.letGo;
     });
+    dbg(`free ask=${ask.length} of ${[...new Set(contents)].map((c) => { const p = this.pages.get(c); return `touched=${p?.touched} pass=${(p?.pass ?? 0) - now} letGo=${(p?.letGo ?? 0) - now} left=${this.left.get(c)} doc=${p?.doc}`; }).join(';')}`);
     if (ask.every((c) => this.cleared.get(c) === this.pages.get(c)?.doc)) return true;
     // All of them, those that just said they're fine too: asked in turns, each turn would need the other's answer again.
     void this.settle(ask, again, this.left, from, stayed);
@@ -261,6 +264,7 @@ export class LeaveGuard {
       }
     };
     // Not one that went meanwhile, nor one whose next page is there.
+    dbg(`settle minds=${JSON.stringify(minds)}`);
     const still = held.filter((h) => this.here(h));
     const unsaved = still.filter((h) => minds[held.indexOf(h)]);
     for (const h of still) if (!unsaved.includes(h)) h.page.unsaved = false;
@@ -274,6 +278,7 @@ export class LeaveGuard {
       stayed?.();
     };
     const seen = this.deps.ask(() => this.still(unsaved), false, answered, from);
+    dbg(`settle seen=${seen}`);
     // Never held by what nobody can see.
     if (!seen) go('you', unsaved);
   }
@@ -285,7 +290,10 @@ export class LeaveGuard {
   /** Whether the page says it has unsaved changes, without its going (above). One that hangs, crashed or waits can't say, and one that's hidden can't be asked about: no. */
   private unsaved(contents: WebContents): Promise<boolean> {
     const page = this.pages.get(contents);
-    if (!page || contents.isDestroyed() || contents.isCrashed() || this.deps.asking(contents) || this.deps.hidden(contents)) return Promise.resolve(false);
+    if (!page || contents.isDestroyed() || contents.isCrashed() || this.deps.asking(contents) || this.deps.hidden(contents)) {
+      dbg(`unsaved: no (page=${!!page} asking=${page && this.deps.asking(contents)} hidden=${page && this.deps.hidden(contents)})`);
+      return Promise.resolve(false);
+    }
     if (page.probe) return page.probe;
     const probe = this.probe(contents, page).finally(() => {
       if (page.probe === probe) page.probe = null;
@@ -296,7 +304,9 @@ export class LeaveGuard {
   private async probe(contents: WebContents, page: Page): Promise<boolean> {
     const n = ++this.probes;
     const held = this.hold(contents, page);
+    const t0 = Date.now();
     const ran = await within(this.run(contents, listen(n)), ANSWER_MS);
+    dbg(`probe ran=${ran} in ${Date.now() - t0} here=${this.here(held)}`);
     // Too busy to say, or another page came meanwhile: that one has no listener of Chord's, and asking would close it.
     if (!ran || !this.here(held)) {
       void this.run(contents, unlisten(n));
@@ -309,6 +319,7 @@ export class LeaveGuard {
       // Never taken off before it's heard: with no one to stop it, the page would close.
       events.once('-before-unload-fired', (event: Electron.Event, proceed: boolean) => {
         event.preventDefault();
+        dbg(`before-unload-fired proceed=${proceed}`);
         done(!proceed);
       });
       contents.close({ waitForBeforeUnload: true });
@@ -331,6 +342,7 @@ export class LeaveGuard {
   /** The page minds being left, and Chromium wants to know now: `preventDefault` lets it go, anything else keeps it. */
   private keeps(contents: WebContents, page: Page, event: Electron.Event): void {
     const now = Date.now();
+    dbg(`will-prevent-unload probe=${!!page.probe} pass=${page.pass - now} stayed=${page.stayed > 0} touched=${page.touched} moving=${!!page.moving}`);
     if (this.deps.leavingAll() || now < page.letGo) return event.preventDefault();
     // Never what the assistant's click set off, on the strength of a *Leave* of yours.
     const quiet = this.deps.quiet(contents);
@@ -354,7 +366,8 @@ export class LeaveGuard {
   private async byPage(contents: WebContents, page: Page, at: number): Promise<void> {
     const gesture = this.deps.lastGesture(contents);
     // You chose to stay, and did nothing there since: it can't ask for ever. A card already up has its own answer.
-    if ((page.stayed > 0 && gesture <= page.stayed) || this.deps.asked(contents)) return;
+    if ((page.stayed > 0 && gesture <= page.stayed) || this.deps.asked(contents)) return void dbg(`byPage: held (stayed=${page.stayed > 0 && gesture <= page.stayed})`);
+    dbg(`byPage: asks gesture=${gesture - page.stayed}`);
     // You stopped its messages: it brings no card by going by itself. What you click there is yours, and asks as ever.
     if (at - gesture > CLICKED_MS && this.deps.stopped(contents)) return;
     const held = this.hold(contents, page);
