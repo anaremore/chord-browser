@@ -249,7 +249,11 @@ describe('too slow', () => {
   };
   /** Real work between the clock's steps (a file is opened, written and closed), until it's done, however busy the computer is. */
   const settled = async (is: () => boolean) => {
-    for (const since = performance.now(); performance.now() - since < 30_000 && !is(); ) await new Promise<void>((done) => setImmediate(done));
+    // (Not by giving up quietly: a wait that ran out would look like a download that hadn't ended.)
+    for (const since = performance.now(); !is(); ) {
+      if (performance.now() - since > 30_000) throw new Error('The file work between two seconds of the clock took over 30 seconds');
+      await new Promise<void>((done) => setImmediate(done));
+    }
   };
   /** How it ended within this long, by the clock; undefined if it hadn't. */
   const endsAfter = async (ask: Ask, ms: number, answers = true) => {
@@ -276,10 +280,15 @@ describe('too slow', () => {
       const before = steps;
       await vi.advanceTimersByTimeAsync(1000);
       // What came in that second is written, or it has ended.
-      if (sends) await settled(() => steps > before || how !== undefined);
+      if (sends) await settled(() => steps > before || how !== undefined || told?.aborted === true);
     }
     // It was given up: it's over once its file is closed, which the clock has no part in.
-    if (told?.aborted) await settled(() => how !== undefined);
+    // The clock goes on meanwhile: what it was sent ends on its next tick, not this one, if that came first.
+    for (const since = performance.now(); told?.aborted && how === undefined; ) {
+      if (performance.now() - since > 30_000) throw new Error('It was given up, and didn’t say how within 30 seconds');
+      await vi.advanceTimersByTimeAsync(100);
+      await new Promise<void>((done) => setImmediate(done));
+    }
     const was = how;
     done.abort();
     await vi.advanceTimersByTimeAsync(1000);
