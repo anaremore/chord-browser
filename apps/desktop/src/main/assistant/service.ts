@@ -3006,7 +3006,7 @@ const DOWNLOAD_NAME_MAX = 60;
  * the page's), never a "?" or a throw; and its name on one line, cut in the middle so its extension always shows (a long
  * name padded before `.exe` would otherwise read as its `.pdf`: Neon's SF1 and Claude's S2, round 2 of #150).
  */
-export function downloadShown(download: { filename: string; url: string }, pageUrl: string): { site: string; download: string } {
+function downloadShown(download: { filename: string; url: string }, pageUrl: string): { site: string; download: string } {
   const siteOf = (url: string): string | null => {
     try {
       const u = new URL(url);
@@ -3031,7 +3031,7 @@ export function downloadShown(download: { filename: string; url: string }, pageU
  * A card a lease asks on its own (what the page sends in its tail, a download): it outlives the turn. Its whole subject is
  * `<tab>|tail|<8 hex>` or `<tab>|download|<8 hex>`, never a match inside another card's address (Neon's S5 on #150).
  */
-export function outlivesTurn(subject: string): boolean {
+function outlivesTurn(subject: string): boolean {
   return /^[^|]+\|(tail|download)\|[0-9a-f]{8}$/.test(subject);
 }
 
@@ -3094,13 +3094,13 @@ function innerAddress(url: string): string {
  * The page's own words in a note (a dialog's text, an address): one plain line, no control or bidi characters that could
  * make it read as something else, at most 120 characters (Neon's N1 on #150).
  */
-export function plainNote(text: string): string {
+function plainNote(text: string): string {
   // eslint-disable-next-line no-control-regex -- control characters are exactly what this removes
   return text.replace(/[\u0000-\u001f\u007f؜‎‏‪-‮⁦-⁩]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
 }
 
 /** What the chat says of something the assistant's click set off (M2e-2b, A6), Chord's words around the page's. */
-export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
+const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
   file: () => 'The page tried to open a file picker; it wasn’t shown',
   // #338: fixed words; the renderer gives none (Argon's SF3).
   print: () => 'The page tried to print while the assistant acted; Chord didn’t print it',
@@ -3153,7 +3153,7 @@ export const USER_TAB_NOTES: Record<UserTabNote, (detail: string) => string> = {
 /** #608: who a Send data card says is sending. */
 const SENDER = { page: 'the page', worker: 'the page’s background worker', window: 'a window this tab can reach' } as const;
 
-export function actCard(card: ControlCard): AssistantActCard | null {
+function actCard(card: ControlCard): AssistantActCard | null {
   if (card.kind === 'site') {
     return {
       kind: 'site',

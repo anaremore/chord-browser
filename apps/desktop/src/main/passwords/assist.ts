@@ -62,9 +62,9 @@ import { HOLD_MS, type CandidateValues } from './saving';
 import type { PasswordService } from './service';
 
 /** How long the save card stays unused (S17 §9: a minute ⚠). It doesn't go while you're in it. */
-export const SAVE_CARD_MS = 60_000;
+const SAVE_CARD_MS = 60_000;
 /** After a press on the menu, how long the field's blur (the popover took focus) doesn't close it (M0 §3). */
-export const CLICK_GRACE_MS = 1000;
+const CLICK_GRACE_MS = 1000;
 
 /** The forms the menu fills an account into: sign-in forms and their first steps, and a change form's current password. */
 const MENU_KINDS = new Set(['sign-in', 'username-only', 'unknown', 'change']);
@@ -301,7 +301,7 @@ const sameFrame = (a: Pick<FrameRef, 'processId' | 'routingId'> | null | undefin
  * those that matched or, when none did, the site's; none saved at all → a new one. The change's own presave is
  * never among them.
  */
-export function changeCard(
+function changeCard(
   found: { matches: readonly { id: string; username: string }[]; accounts: readonly { id: string; username: string }[] },
   values: { username: string; password: string },
   presaved?: string,

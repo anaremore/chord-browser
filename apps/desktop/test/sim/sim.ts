@@ -50,7 +50,7 @@ export interface SimResult {
 }
 
 /** What each computer shows of the scenario's things, at its end (#595). */
-export type RejoinSeen = Record<string, { folder: string | null; chord: string | null; theirs: string[]; mine: string[] }>;
+type RejoinSeen = Record<string, { folder: string | null; chord: string | null; theirs: string[]; mine: string[] }>;
 
 /**
  * #595: a computer offline a long time, with edits of its own, rejoins after the others have made newer ones. Its older

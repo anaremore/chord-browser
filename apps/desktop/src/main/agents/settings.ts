@@ -24,7 +24,7 @@ export interface SetupWhere {
  * (`'` as `'\''`), so nothing in it is read by the shell. Windows: in double quotes when it has a space or a
  * character a shell reads (a path there can't hold `"`).
  */
-export function quote(path: string, platform: NodeJS.Platform): string {
+function quote(path: string, platform: NodeJS.Platform): string {
   if (platform === 'win32') return /[\s"'$`&()^%!;,]/.test(path) ? `"${path.replace(/"/g, '')}"` : path;
   return /^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replace(/'/g, "'\\''")}'`;
 }
@@ -41,7 +41,7 @@ export function mcpArgv(where: SetupWhere): { command: string; args: string[] } 
 }
 
 /** The command that runs `chord mcp` here, as a terminal takes it. */
-export function mcpCommand(where: SetupWhere): string {
+function mcpCommand(where: SetupWhere): string {
   if (where.flatpak) return `flatpak run ${where.flatpak} mcp`;
   const { command, args } = mcpArgv(where);
   // The app's folder (development builds) is a path too; the switches and `mcp` need no quotes.
@@ -55,7 +55,7 @@ export function setupLines(where: SetupWhere): AgentsView['setup'] {
 }
 
 /** Whose sign-ins an allowance uses, as the row says it: the one chord using them, or that they're shared. */
-export function signInsName(state: State, profileId: string): string {
+function signInsName(state: State, profileId: string): string {
   const chords = sortedChords(state).filter((c) => c.profileId === profileId);
   if (chords.length === 0) return '';
   return chords.length === 1 ? `${chords[0]!.name}’s sign-ins` : 'Shared sign-ins';

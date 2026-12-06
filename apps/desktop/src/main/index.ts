@@ -27,6 +27,7 @@ import {
   type WindowId,
   type SpeechModelsView,
 } from '@chord/core';
+import type { Given } from '@chord/core/extension-access';
 import type { AntigravityAnswer, ProxyFailingChord, RendererCommand } from '@chord/ipc';
 import { defaultChordStops, hexToRgb, rgbToOklch } from '@chord/tokens';
 import { hostname } from 'node:os';
@@ -2006,6 +2007,9 @@ if (!app.requestSingleInstanceLock()) {
         effects: () => browser!.effects.inspect(),
         /** An extension's rulesets turned on again, while its worker answers for its pages (#686). */
         extensionRulesets: (id: string, rulesets: string[]) => browser!.extensions.turnOnForTests('default', id, rulesets),
+        /** #732: a yes to what an extension asks for while it's used, and what's taken back. Nothing else asks for it yet. */
+        extensionGive: (id: string, more: Given) => browser!.extensions.give('default', id, more),
+        extensionTakeBack: (id: string, less: Given) => browser!.extensions.takeBack('default', id, less),
         /** Sync: write what's waiting now (not 3 s after the last change), and look at the folder now (not at the next watch or poll). */
         syncWrite: async () => {
           await store.flush();

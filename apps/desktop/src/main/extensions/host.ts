@@ -93,7 +93,7 @@ function backoff(attempt: number, deadline: number): Promise<void> {
  * failed until the scope's registration completed, and a worker that didn't come up by itself stayed down). True once
  * started.
  */
-export async function startWorker(start: () => Promise<unknown>, deadline = Date.now() + WORKER_WAIT_MS, gone: () => boolean = () => false): Promise<boolean> {
+async function startWorker(start: () => Promise<unknown>, deadline = Date.now() + WORKER_WAIT_MS, gone: () => boolean = () => false): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
     const remaining = deadline - Date.now();
     if (remaining <= 0 || gone()) return false;
@@ -116,7 +116,7 @@ export async function startWorker(start: () => Promise<unknown>, deadline = Date
  * for ever: a worker that never listens) is waited for as long as it takes. The caller bounds its own wait, and a late
  * delivery still counts (round 1 of #541, SF2). True once delivered.
  */
-export async function deliver(send: () => Promise<boolean>, deadline = Date.now() + WORKER_WAIT_MS, gone: () => boolean = () => false): Promise<boolean> {
+async function deliver(send: () => Promise<boolean>, deadline = Date.now() + WORKER_WAIT_MS, gone: () => boolean = () => false): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
     // `gone`: the load it was for is over (#564): never sent to a later load of the same ID.
     if (deadline - Date.now() <= 0 || gone()) return false;
@@ -149,7 +149,7 @@ const LOAD_AGAIN_MS = 30_000;
 /** How often one ruleset is tried in one page: a changed file is refused once, for its old checksum, then taken. */
 const INDEX_TRIES = 3;
 /** How long a new version waits for its rulesets to be set before it loads: the extension is off meanwhile. */
-export const PRESET_MS = 5_000;
+const PRESET_MS = 5_000;
 /** Development only (#686's E2E): the stand-in kept in this long, to kill Chord while it is. */
 const PRESET_HOLD_MS = !app.isPackaged ? Number(process.env['CHORD_E2E_RULES_HOLD_MS']) || 0 : 0;
 
@@ -261,7 +261,9 @@ export class ExtensionHost {
     this.lib.on('browser-action-updated', () => callbacks.actionsChanged());
     // Acted on a turn later, never inside these: an extension taken out in the middle of Chromium saying so ends the whole browser.
     session.extensions.on('extension-loaded', (_event, ext) => {
-      this.outByItself.delete(ext.id);
+      // In over one that's running: its own reload took longer than Chord waits, and Chord has loaded it meanwhile. Its files were read before that, and it
+      // doesn't wait for the route. Chord's own load says so too, and then takes it back (electronLoads).
+      if ((!this.outByItself.delete(ext.id) || this.wentNow.has(ext.id)) && this.mine.has(ext.id)) this.again.add(ext.id);
       this.cameMeanwhile.push(ext);
       setImmediate(() => this.whoseCame());
     });
@@ -269,6 +271,8 @@ export class ExtensionHost {
       // Its own only: Chord's ad blocking is an extension in this session too, and it's loaded elsewhere.
       if (this.unloading === ext.id || !this.mine.has(ext.id)) return;
       this.outByItself.add(ext.id);
+      this.wentNow.add(ext.id);
+      setImmediate(() => this.wentNow.delete(ext.id));
       this.went(ext.id);
       setImmediate(() => callbacks.outside(ext.id, 'unloaded'));
     });
@@ -286,7 +290,9 @@ export class ExtensionHost {
    * if it never comes back (its folder can't be read), though nothing of it runs.
    */
   private readonly outByItself = new Set<string>();
-  /** Those of them that went before the session's route changed: as one comes in, it has to be loaded again. Until Chord loads it. */
+  /** Those that went out by themselves in this very turn of the event loop. */
+  private readonly wentNow = new Set<string>();
+  /** Those that have to be loaded again once they're in: they went before the session's route changed, or came in over Chord's load. Until Chord loads them. */
   private readonly again = new Set<string>();
   /** The folder Chord asked for, by the path Electron made of it (a link followed, say). */
   private readonly asked = new Map<string, string>();
@@ -330,6 +336,12 @@ export class ExtensionHost {
   /** The session's route changed as this one may be loading itself again. */
   againOnceBack(id: string): void {
     if (this.outByItself.has(id)) this.again.add(id);
+  }
+
+  /** A load of Chord's failed. What came in by itself meanwhile read its files before that, and can have more than it's been given; so can what's still on its way. */
+  failed(id: string): void {
+    if (this.get(id)) this.unload(id);
+    else this.againOnceBack(id);
   }
 
   isAgain(id: string): boolean {

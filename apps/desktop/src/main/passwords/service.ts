@@ -108,7 +108,7 @@ export type HttpAccountsAnswer =
  * design 4A shows it there, *Not confirmed · made today*, on coming back to a sign-up that failed). After that it's in
  * Settings → Passwords only, so an abandoned one doesn't clutter the menu.
  */
-export const UNCONFIRMED_IN_MENU_MS = 24 * 60 * 60_000;
+const UNCONFIRMED_IN_MENU_MS = 24 * 60 * 60_000;
 
 /** What the menu under the field gets: usernames and hosts, never a password. `madeAt`: one *Not confirmed*, and when it was made. */
 export type AccountsAnswer =

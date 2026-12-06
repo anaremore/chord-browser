@@ -67,7 +67,7 @@ export function followFrames(contents: WebContents): Came {
  * has are asked as well as remembered, by their address and by their origin (`srcdoc`, `about:blank`, a page from before
  * the tab was followed).
  */
-export function hasNeverFrame(contents: WebContents, never: readonly string[]): boolean {
+function hasNeverFrame(contents: WebContents, never: readonly string[]): boolean {
   if (never.length === 0 || contents.isDestroyed()) return false;
   const came = followFrames(contents);
   const listed = (address: string) => {

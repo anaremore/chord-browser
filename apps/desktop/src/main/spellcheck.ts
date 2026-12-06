@@ -147,7 +147,7 @@ export function applySpellcheckWhenReady(ses: Session, settings: () => { spellch
  */
 let turns: Promise<void> = Promise.resolve();
 /** How long one session's turn waits for Chromium to say its dictionaries are in, or failed: never the next held for good. */
-export const DOWNLOAD_TURN_MS = 15_000;
+const DOWNLOAD_TURN_MS = 15_000;
 /** What each session's languages are to be, for its turn (the latest asked, so a quick second change is the one set). */
 const wantedLanguages = new WeakMap<Session, string[]>();
 /** Sessions whose languages are cleared until their turn (applySpellcheckWhenReady). */

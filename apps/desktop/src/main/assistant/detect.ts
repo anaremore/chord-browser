@@ -280,7 +280,7 @@ const onSystemPath = (name: string): boolean => (process.env['PATH'] ?? '').spli
  * even inside quotes) is refused. macOS: Terminal, the path single-quoted for its shell. Linux: the first terminal
  * on PATH (`onPath`), given the path as an argument.
  */
-export function signInSpawn(platform: NodeJS.Platform, path: string, args: readonly string[], onPath: (name: string) => boolean = onSystemPath): { command: string; args: string[]; verbatim: boolean } | null {
+function signInSpawn(platform: NodeJS.Platform, path: string, args: readonly string[], onPath: (name: string) => boolean = onSystemPath): { command: string; args: string[]; verbatim: boolean } | null {
   if (platform === 'win32') {
     if (/["%\r\n]/.test(path)) return null;
     return { command: 'cmd.exe', args: ['/d', '/s', '/c', `start "Sign in" "${path}" ${args.join(' ')}`], verbatim: true };

@@ -57,17 +57,17 @@ const CACHES = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnWebGPUCache', 'G
 const STAGING = '.migrating-';
 
 /** The folder under Partitions that Electron keeps a persistent partition in: its name in lower case. */
-export const partitionFolder = (partition: string): string => partition.replace(/^persist:/, '').toLowerCase();
+const partitionFolder = (partition: string): string => partition.replace(/^persist:/, '').toLowerCase();
 
 /**
  * The partition a profile whose sign-ins couldn't be moved runs on this launch: its old folder (Electron lowercases
  * `P-Work` to `p-work`), as a Session of its own. A capital `P`, so it's never any profile's `profilePartition`
  * (all `persist:p-…` or `persist:default`), which would hand both the same Session (Neon's B2 on #329).
  */
-export const fallbackPartition = (profileId: string): string => `persist:P-${profileId}`;
+const fallbackPartition = (profileId: string): string => `persist:P-${profileId}`;
 
 /** A fallback whose old folder another Session uses this launch: kept in memory, so it never shares the folder. */
-export const inMemoryFallback = (profileId: string): string => `P-${profileId}`;
+const inMemoryFallback = (profileId: string): string => `P-${profileId}`;
 
 /** A profile whose sign-ins are kept apart, by an id a folder can be named from (never `..` or a path). */
 const ownProfile = (id: string): boolean => id !== DEFAULT_PROFILE && isId(id) && !isPrivateProfile(id);
@@ -80,7 +80,7 @@ export interface PartitionMoves {
 }
 
 /** Written into a new folder before it gets its name: whose it is, so a later launch knows it moved (Opus on #329). */
-export const MOVED_MARKER = '.chord-moved';
+const MOVED_MARKER = '.chord-moved';
 
 /**
  * Moves the listed profiles' sign-ins (`moves`, migration 25's list) to their partitions' folders. `inUse`: every

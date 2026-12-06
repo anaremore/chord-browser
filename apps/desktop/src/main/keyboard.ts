@@ -22,7 +22,7 @@ export interface KeyboardHandlers {
 }
 
 /** The reserved shortcut this key is, with your changes from Settings → Keyboard shortcuts. */
-export function reservedShortcut(input: Parameters<typeof findShortcut>[0] & { _modifiers?: number }): Shortcut | undefined {
+function reservedShortcut(input: Parameters<typeof findShortcut>[0] & { _modifiers?: number }): Shortcut | undefined {
   // With AltGr's state (#563): Ctrl+Alt with AltGr that types a character is typing, never a Ctrl+Alt shortcut.
   return findShortcut(keyInputOf(input), platform, 'reserved', shortcutOverrides());
 }
@@ -66,7 +66,7 @@ const ALT_GRAPH = 1 << 15;
  * Ctrl+Alt too): Electron gives it only in the raw `_modifiers`, not
  * in `modifiers` (shell/common/gin_converters/blink_converter.cc has no entry for it).
  */
-export function keyInputOf<T extends { _modifiers?: number }>(input: T): T & { altGraph: boolean } {
+function keyInputOf<T extends { _modifiers?: number }>(input: T): T & { altGraph: boolean } {
   return { ...input, altGraph: ((input._modifiers ?? 0) & ALT_GRAPH) !== 0 };
 }
 

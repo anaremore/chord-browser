@@ -152,9 +152,16 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
       <p className="sr-only" role="status" aria-live="polite">
         {announced && question}
       </p>
-      <p id={`${ids}-who`} className={leave ? styles.question : styles.who}>
-        {question}
-      </p>
+      {leave ? (
+        <p id={`${ids}-who`} className={styles.question}>
+          {question}
+        </p>
+      ) : (
+        <p id={`${ids}-who`} className={styles.who}>
+          {/* One box of its own: in a short page it scrolls, shown from its end (PageDialogCard.module.css). */}
+          <span>{question}</span>
+        </p>
+      )}
       {/* One that scrolls can be scrolled from the keyboard. Its words have the id: a screen reader would have the label for them. */}
       <p ref={message} className={styles.message} dir="auto" {...(scrolls ? { tabIndex: 0, role: 'group', 'aria-label': 'Message' } : {})}>
         <span id={`${ids}-message`}>
@@ -245,12 +252,12 @@ function AppLinkCard({ prompt, shown }: { prompt: AppLinkPrompt; shown: number }
       <AppLinkHead prompt={prompt} ids={{ title: `${ids}-who`, text: `${ids}-message` }} />
       <div className={styles.actions}>
         {program === null ? (
-          <button ref={first} type="button" className={styles.primary} onClick={() => answer(false)}>
+          <button ref={first} type="button" className={styles.primary} data-cancel onClick={() => answer(false)}>
             OK
           </button>
         ) : (
           <>
-            <button ref={first} type="button" className={styles.secondary} onClick={() => answer(false)}>
+            <button ref={first} type="button" className={styles.secondary} data-cancel onClick={() => answer(false)}>
               Not now
             </button>
             <button type="button" className={styles.primary} aria-disabled={!armed || undefined} onClick={() => answer(true)}>

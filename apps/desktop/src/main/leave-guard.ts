@@ -38,17 +38,17 @@ import { takenByChord } from './keyboard';
 import { LEAVE_AGAIN, LEAVE_WATCH, leaveTake, type LeaveTaken } from './leave-again';
 
 /** How long *Leave* lets the same thing through, at most: till the page is gone, usually a moment. */
-export const PASS_MS = 5000;
+const PASS_MS = 5000;
 /** And once it's been used, at most. */
 const PASS_USED_MS = 1000;
 /** A page that can't run Chord's script in this time hangs: nothing it has can be saved, and it's left. Chromium's own limit for its `beforeunload` is 500 ms. */
-export const ANSWER_MS = 500;
+const ANSWER_MS = 500;
 /** All the pages asked at once, at most. */
-export const ASKED_MS = 1200;
+const ASKED_MS = 1200;
 /** A page's own Back (`history.back()`) counts as one you clicked for this long after your click. */
-export const CLICKED_MS = 1000;
+const CLICKED_MS = 1000;
 /** A load Chord called starts, or asks, within this. */
-export const MOVING_MS = 5000;
+const MOVING_MS = 5000;
 
 /** Does nothing, so the page is asked rather than closed. Taken off again, each time its own: the last one's going never takes this one's. */
 const listen = (n: number) => `addEventListener('beforeunload', (globalThis.chordAsks ??= {})[${n}] = () => {}); 1`;

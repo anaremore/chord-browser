@@ -72,7 +72,7 @@ const TRANSIENT = /disk I\/O error|database is locked|database is busy|SQLITE_BU
  * what's in it would fail for ever, and is still dropped (and logged).
  */
 const PASSING = /disk I\/O error|database is locked|database is busy|database or disk is full|SQLITE_BUSY|SQLITE_IOERR|SQLITE_FULL/i;
-export const refusalPasses = (response: { error?: string; passing?: boolean }): boolean => response.passing ?? PASSING.test(response.error ?? '');
+const refusalPasses = (response: { error?: string; passing?: boolean }): boolean => response.passing ?? PASSING.test(response.error ?? '');
 const WRITE_RETRY_MS = 2000;
 const WRITE_RETRY_MAX = 5 * 60_000;
 const WRITE_TROUBLE = 3;
@@ -85,7 +85,7 @@ const WRITE_TROUBLE = 3;
  * makes: the open tabs it hands to the next chord have moved before it goes,
  * and a stop between batches can't leave it there, partly emptied.
  */
-export function nextBatch(ops: readonly WriteOp[], chunk: number): WriteOp[] {
+function nextBatch(ops: readonly WriteOp[], chunk: number): WriteOp[] {
   const gone = ops.filter((op) => op.k === 'chord' && op.value === null);
   if (ops.length <= chunk && gone.length === 0) return [...ops];
   const kept = ops.filter((op) => op.k === 'chord' && op.value !== null);
@@ -163,7 +163,7 @@ class WriteQueue {
 }
 
 /** Runs `attempt` until it succeeds, fails for a reason that won't pass, or the waits run out. */
-export async function withRetries(
+async function withRetries(
   attempt: () => Promise<DataResponse>,
   waits: readonly number[],
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),

@@ -1,7 +1,7 @@
 /** What agents' E2E specs share (split from agents.spec.ts, #213): the relay, the cards, launching Chord with Agents, and the test site (startAgentSite). */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { join, resolve } from 'node:path';
-import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
 import { watchForMainErrors } from './main-errors';
 import { isPopover, isSettings, pageWhere, runAction } from './a11y-kit';
 import { createServer, type Server } from 'node:http';
@@ -61,10 +61,6 @@ function resolveElectron(): string {
   // The electron package's main export is the path of its binary.
   return (process.getBuiltinModule('module').createRequire(join(appDir, 'package.json'))('electron') as string);
 }
-
-/** #463: the names a form's control can shadow on the form element, and a named element on the document. */
-export const FORM_NAMES = ['childNodes', 'parentNode', 'parentElement', 'children', 'firstChild', 'lastChild', 'nextSibling', 'previousSibling', 'previousElementSibling', 'nextElementSibling', 'nodeType', 'nodeName', 'localName', 'tagName', 'getAttribute', 'hasAttribute', 'getRootNode', 'shadowRoot', 'attributes', 'closest', 'matches', 'querySelector', 'querySelectorAll', 'getBoundingClientRect', 'ownerDocument', 'hidden', 'checkVisibility', 'id', 'textContent', 'innerText', 'isConnected', 'contains', 'getClientRects', 'role', 'labels', 'elements', 'action', 'method', 'length', 'contentDocument', 'assignedSlot', 'inert'];
-export const DOC_NAMES = ['body', 'documentElement', 'activeElement', 'querySelector', 'querySelectorAll', 'createTreeWalker', 'getElementById', 'defaultView', 'title', 'designMode', 'hidden', 'visibilityState', 'elementFromPoint', 'scrollingElement', 'head', 'forms', 'location', 'readyState'];
 
 export const CODEX = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex-mcp-client', title: 'Codex', version: '0.160.1' } };
 
@@ -236,21 +232,6 @@ export const siteCardOf = (popover: Page, name: string) => popover.getByRole('al
 /** A list of rows of links, buttons and text: `rows` of 5 elements each. */
 const rowsPage = (rows: number) =>
   `<title>Rows</title><main><h1>Rows</h1><ul>${Array.from({ length: rows }, (_, i) => `<li><a href="/r${i}">Row ${i}</a> <span>Note ${i}</span> <button>Act ${i}</button></li>`).join('')}</ul></main>`;
-
-/**
- * Times are held where they were measured: in the Linux container (no CI variable) and on reference hardware
- * (CHORD_PERF_ENFORCE=1). On CI's shared runners they're reported, never failed, as perf.spec.ts's are
- * (docs/testing/performance.md): a time is the runner's load as much as Chord's, and these budgets failed ten CI runs
- * in two days (2026-11-22 to 24: medians of 27 against 25 ms, worsts of 77 against 60 and 128 against 90) with no
- * change to the snapshot. Every count stays checked everywhere.
- */
-export const TIMES_HELD = !process.env['CI'] || process.env['CHORD_PERF_ENFORCE'] === '1';
-
-/** A time under its budget where times are held; elsewhere, one over it is reported on the test, never failed. */
-export function within(ms: number, budget: number, seen: string): void {
-  if (TIMES_HELD) expect(ms, seen).toBeLessThan(budget);
-  else if (ms >= budget) test.info().annotations.push({ type: 'over budget (reported on CI)', description: `${ms.toFixed(1)} ms, budget ${budget} ms: ${seen}` });
-}
 
 /** Settings → Agents, opened from the window. */
 export async function agentsSettings(app: ElectronApplication, shell: Page): Promise<Page> {

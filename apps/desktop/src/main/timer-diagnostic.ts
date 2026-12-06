@@ -34,9 +34,9 @@ interface NodeTimeout {
   _destroyed?: unknown;
 }
 
-let ring: Tracked[] = [];
+const ring: Tracked[] = [];
 let next = 0;
-let restore: (() => void) | null = null;
+let started = false;
 
 /** Whether the diagnostic is wanted: only with the test-only flag. */
 export const timerDiagnosticWanted = (env: NodeJS.ProcessEnv = process.env): boolean => env['CHORD_E2E_TIMER_DIAG'] === '1';
@@ -44,9 +44,10 @@ export const timerDiagnosticWanted = (env: NodeJS.ProcessEnv = process.env): boo
 /** Whether an uncaught error is the one this diagnoses. */
 export const isTimerCallbackError = (error: unknown): boolean => error instanceof TypeError && /_onTimeout is not a function/.test(error.message);
 
-/** Starts tracking timers made from now on. Idempotent; `stopTimerDiagnostic` puts the originals back (tests). */
+/** Starts tracking timers made from now on (idempotent). */
 export function startTimerDiagnostic(): void {
-  if (restore) return;
+  if (started) return;
+  started = true;
   const timers = createRequire(import.meta.url)('node:timers') as typeof Timers;
   const originals = { globalTimeout: globalThis.setTimeout, globalInterval: globalThis.setInterval, timeout: timers.setTimeout, interval: timers.setInterval };
   const track = (kind: Tracked['kind'], made: unknown): void => {
@@ -67,21 +68,6 @@ export function startTimerDiagnostic(): void {
   timers.setTimeout = wrap('setTimeout', originals.timeout);
   timers.setInterval = wrap('setInterval', originals.interval);
   syncBuiltinESMExports();
-  restore = () => {
-    globalThis.setTimeout = originals.globalTimeout;
-    globalThis.setInterval = originals.globalInterval;
-    timers.setTimeout = originals.timeout;
-    timers.setInterval = originals.interval;
-    syncBuiltinESMExports();
-  };
-}
-
-/** Stops tracking, and forgets what was tracked (tests). */
-export function stopTimerDiagnostic(): void {
-  restore?.();
-  restore = null;
-  ring = [];
-  next = 0;
 }
 
 /**

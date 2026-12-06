@@ -2,15 +2,14 @@
  * The sync simulation, a range of seeds (`SIM_FROM` to `SIM_TO`): each run
  * must keep every invariant (sim.ts). Not part of `pnpm test`, it's run by
  * `pnpm test:sim` (scripts/sync-sim.mjs), thousands of seeds across processes.
- * A failing seed prints its trace; it then goes into
- * test/unit/sync-sim-seeds.test.ts, which runs in `pnpm test`.
+ * A failing seed prints its trace; SIM_FROM=<seed> SIM_TO=<seed> replays it.
  */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', async () => (await import('./electron')).electron);
-const { runSeed } = await import('./sim');
+const { runOfflineRejoin, runSeed } = await import('./sim');
 
 const from = Number(process.env['SIM_FROM'] ?? 1);
 const to = Number(process.env['SIM_TO'] ?? from + 4);
@@ -47,4 +46,9 @@ describe('the sync simulation', () => {
       expect(result.violations).toEqual([]);
     }, 900_000);
   }
+
+  it('offline rejoin (#595)', async () => {
+    const result = await runOfflineRejoin(from);
+    expect(result.violations).toEqual([]);
+  }, 900_000);
 });

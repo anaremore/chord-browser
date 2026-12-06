@@ -12,16 +12,16 @@ import { nodeOf, type BucketKey, type NodeBucket, type NodeBuckets, type NodeId,
  * nodes): one or two changed between most looks; after a big change (an
  * import), the rest is read in slices on later turns.
  */
-export const LOOK_BUCKETS = 4;
+const LOOK_BUCKETS = 4;
 /** Buckets read in one turn of main when catching up in slices: a few ms at 35,000 nodes, 1 ms at 5,000. */
-export const SLICE_BUCKETS = 16;
+const SLICE_BUCKETS = 16;
 
 /**
  * A tab's site as the index keys it: its address up to its path (an
  * origin, as Chromium writes addresses). Null for anything that isn't a
  * web page. No URL parse: this runs once per tab that changed.
  */
-export function tabSite(url: string): string | null {
+function tabSite(url: string): string | null {
   const from = url.startsWith('https://') ? 8 : url.startsWith('http://') ? 7 : /^https?:\/\//i.test(url) ? url.indexOf('//') + 2 : -1;
   if (from < 0) return null;
   let end = from;

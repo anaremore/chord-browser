@@ -60,7 +60,7 @@ export function speechSource(proxies: Proxies, test?: string): SpeechSource {
 }
 
 /** One job in a thread of its own, ended by the signal. */
-export function workIn(path: string, job: ModelJob, signal: AbortSignal, did: (bytes: number) => void): Promise<ModelAnswer> {
+function workIn(path: string, job: ModelJob, signal: AbortSignal, did: (bytes: number) => void): Promise<ModelAnswer> {
   return new Promise((resolve) => {
     const worker = new Worker(path, { name: 'Speech model', workerData: job, resourceLimits: { maxOldGenerationSizeMb: 256 } });
     let answer: ModelAnswer = { failed: 'it ended' };

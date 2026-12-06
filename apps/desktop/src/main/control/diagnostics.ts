@@ -36,7 +36,7 @@ const DIAGNOSTICS_MAX_EVENTS = 2500;
 const TYPES_SCRIPT = `(() => { const out = {}; for (const e of performance.getEntriesByType('resource').slice(-500)) out[e.name.slice(0, 2048)] = e.initiatorType; return out; })()`;
 
 /** The refusal when the page loaded again, or went somewhere else, while it was read. */
-export const NAVIGATED = 'The page loaded again or went to another page while Chord was reading it. Ask the user to ask again once it has loaded.';
+const NAVIGATED = 'The page loaded again or went to another page while Chord was reading it. Ask the user to ask again once it has loaded.';
 
 /** `contexts`: each script context's origin and frame (a frame's own, an extension's in it), so a *Never read* site's frame inside the page is left out (NeverFrames). */
 export type DiagnosticsRead = { ok: true; events: DiagnosticsEvent[]; types: Record<string, string>; contexts: Record<number, DiagnosticsContext> } | { ok: false; why: string };

@@ -9,6 +9,7 @@
  * the thread that draws windows. Built as out/main/extension-unpack.js;
  * started for one package and ended after.
  */
+import { GIVEN_KEY } from '@chord/core/extension-given-key';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -56,6 +57,8 @@ export async function unpack(job: UnpackJob): Promise<UnpackReply> {
     if (manifest.version !== job.version) throw new Error(`The package is version ${String(manifest.version)}, not ${job.version}.`);
     // With its public key in the manifest, the extension keeps the store's ID wherever it's unpacked.
     manifest.key = publicKey.toString('base64');
+    // What only Chord writes there (given.ts).
+    delete manifest[GIVEN_KEY];
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2));
     return { ok: true, files };
   } catch (error) {

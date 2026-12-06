@@ -16,8 +16,8 @@ export type ListId = (typeof FILTER_LISTS)[number]['id'];
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 /** A list's own `! Expires:` decides when it's fetched again, within these bounds. */
-export const MIN_REFRESH_MS = 12 * HOUR;
-export const MAX_REFRESH_MS = 14 * DAY;
+const MIN_REFRESH_MS = 12 * HOUR;
+const MAX_REFRESH_MS = 14 * DAY;
 /** EasyList and EasyPrivacy both say 4 days. */
 export const DEFAULT_REFRESH_MS = 4 * DAY;
 /** A list smaller or larger than this isn't the list (an error page, or something else entirely). */

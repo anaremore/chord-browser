@@ -30,7 +30,7 @@ interface Box {
  * down, 0 away from its edges or beside it. Faster the closer to the edge
  * (squared, so a drag only brushing the edge creeps).
  */
-export function edgeSpeed(x: number, y: number, box: Box): number {
+function edgeSpeed(x: number, y: number, box: Box): number {
   if (x < box.left || x > box.right) return 0;
   const band = Math.min(EDGE, (box.bottom - box.top) / 4);
   if (band <= 0) return 0;

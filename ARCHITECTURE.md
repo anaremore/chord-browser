@@ -211,7 +211,7 @@ All Chord UI views use one in-memory session, `chord-ui`. The `chord://` and `ch
 
 ## 5. Window composition
 
-Each window is a `BaseWindow` whose `contentView` holds views in this z-order, bottom to top:
+Each window is a `BaseWindow` whose `contentView` holds views in this z-order, bottom to top. The whole order, with the views not drawn here (hover preview, the menu under a field, an extension's popup, a page's own card), is one function of what the window shows (`main/window-stack.ts`); only what's out of place is moved:
 
 ```
 ┌─ BaseWindow (material: vibrancy / Mica / solid) ───────────────────────────┐
@@ -776,7 +776,7 @@ Tabs attached to a message are always readable. Under *Ask every time* and *The 
 
 **Citations:** the prompt asks for `[[t1:"exact quote"]]` after a claim. The panel shows a numbered pill. Clicking it activates the tab and finds the quote, or opens the page with a text fragment. A PDF's pill names its page, found by searching the text Chord read.
 
-**Page diagnostics** (`page_diagnostics`, `apps/desktop/src/main/assistant/diagnostics.ts`). It reports the tab's console errors and warnings, uncaught exceptions and failed requests. It is not Chrome's remote debugging, and Chord never opens a debugging port.
+**Page diagnostics** (`page_diagnostics`, `apps/desktop/src/main/control/diagnostics.ts`). It reports the tab's console errors and warnings, uncaught exceptions and failed requests. It is not Chrome's remote debugging, and Chord never opens a debugging port.
 
 - **Asked once, then let go.** Main attaches the tab's debugger, enables the log and runtime domains, and detaches. The network domain is never enabled, so no request's headers, cookies or body is ever seen.
 - **Bounded and redacted.** The model gets the newest 200 errors and warnings, with text cut to 500 characters. Every address loses its query, fragment and any user name or password.
@@ -876,6 +876,7 @@ Chrome extension support is a Phase 1 requirement. The design is recorded in doc
 - **One thing at a time** (`apps/desktop/src/main/extensions/queue.ts`). Every load, unload and folder write of one extension waits for the one before it. Remove doesn't wait: the extension goes out at once. A new proxy takes every idle extension out at once, and loads it again on the new route.
 - **Permissions on update.** An update that asks for more waits for you. The old version keeps running, and the new one's files are deleted. What you agreed to is stored in `extension.access`, and it shrinks as well as grows. The comparison is by meaning, not by text, in `packages/core/src/extension-access.ts`. What Chord can't read counts as a lot. A toast and a Settings row ask once for each thing the update asks for. The yes is for that one version only.
 - **Adding asks first.** An extension's package is checked and unpacked, and a card says what it asks for before anything loads. *Cancel* deletes its files. Its name is read from its own messages, since it isn't loaded yet, in English or its default language.
+- **What you give one while using it** (`apps/desktop/src/main/extensions/given.ts`; nothing asks for it yet) is kept in `extension.access`. Before each load, the manifest in its folder is made to say what the record does, with Chord's additions marked (`chord_given`), so the extension's own is always known and compared. A yes writes the new manifest and a copy of the old one first, then loads it, then the record; a failure puts the copy back. So Chord killed at any step starts with less, never more. Manifest V2 ones are never given anything, nor one whose folder another profile uses too.
 - **The install step.** On install or update, Chord sends `runtime.onInstalled`, once per version, remembered across crashes.
 - **Rulesets.** At each new version, exactly the rulesets its manifest enables are turned on, as Chrome does. Within a version, which are on is the extension's own choice. A new version's rules are set before any of its code runs, through a stand-in with the same ID that holds only its rule files (`apps/desktop/src/main/extensions/rules-only.ts`).
 - **Saved state.** Installs, versions, pins and what you agreed to live in chord-data's `extension` table, per profile. None of it is exported or synced.
