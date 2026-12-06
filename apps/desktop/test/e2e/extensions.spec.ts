@@ -1006,7 +1006,8 @@ test('an extension’s open page, given `scripting` and having it taken back: an
   const files = {
     'sw.js': "chrome.runtime.onInstalled.addListener(() => chrome.storage.local.set({ ready: true }));",
     'p.html': '<!doctype html><title>Its page</title><script src="p.js"></script>',
-    'p.js': 'globalThis.kept = { tabs: chrome.tabs };',
+    // It keeps its chrome.tabs; and reaches each frame put in it at once, before the frame has loaded.
+    'p.js': "globalThis.kept = { tabs: chrome.tabs }; new MutationObserver((changes) => { for (const c of changes) for (const n of c.addedNodes) if (n.localName === 'iframe') { void n.contentWindow.length; globalThis.framed = n; } }).observe(document, { childList: true, subtree: true });",
   };
   const store = await storeWith(asks, files);
   const app = await store.start({ CHORD_AGENTS: '1' });
@@ -1029,9 +1030,12 @@ test('an extension’s open page, given `scripting` and having it taken back: an
     const tries = async (tabId: number) => {
       const said = await page.evaluate(async (tabId) => {
         type Call = (...args: unknown[]) => Promise<unknown>;
-        const { chrome, kept } = globalThis as unknown as { chrome: { scripting?: { executeScript: Call }; tabs: { executeScript: Call; getZoom: Call } }; kept: { tabs: { executeScript: Call; getZoom: Call } } };
+        const { chrome, kept, framed } = globalThis as unknown as { chrome: { scripting?: { executeScript: Call }; tabs: { executeScript: Call; getZoom: Call } }; kept: { tabs: { executeScript: Call; getZoom: Call } }; framed?: HTMLIFrameElement };
         const now = (call: () => unknown) => Promise.resolve().then(call).then(() => 'ran', (error: Error) => error.message);
+        // A frame put in the page (the library's own, as it brings the page back), reached before it loaded.
+        const inFrame = (framed?.contentWindow as unknown as { chrome?: { scripting?: { executeScript: Call } } } | null)?.chrome?.scripting;
         return {
+          inFrame: inFrame ? await now(() => inFrame.executeScript({ target: { tabId }, func: () => (document.documentElement.dataset.ran = 'yes') })) : 'none',
           scripting: chrome.scripting ? await now(() => chrome.scripting!.executeScript({ target: { tabId }, func: () => (document.documentElement.dataset.ran = 'yes') })) : 'none',
           tabsExecuteScript: await now(() => kept.tabs.executeScript(tabId, { code: "document.documentElement.dataset.ran = 'yes'" })),
           getZoom: await now(() => kept.tabs.getZoom(tabId)),
@@ -1043,16 +1047,18 @@ test('an extension’s open page, given `scripting` and having it taken back: an
     const missing = `No tab with id: ${theirs}`;
     // As on a page just opened (Manifest V3 has no tabs.executeScript of Electron's: its own error, whatever the tab).
     const none = await tries(theirs);
-    expect(none, 'as it was opened').toMatchObject({ scripting: 'none', ran: null });
+    expect(none, 'as it was opened').toMatchObject({ scripting: 'none', inFrame: 'none', ran: null });
     expect(none.getZoom).toMatch(/^No (such tab|tab with id)/);
     expect(await hook('extensionGive', { sites: ['http://127.0.0.1/*'], permissions: ['scripting'] })).toBe(true);
     // Given: it runs in your tab, so each no below is the agent's tab's.
     await expect.poll(() => page.evaluate(() => typeof (globalThis as unknown as { chrome: { scripting?: object } }).chrome.scripting)).toBe('object');
     expect((await tries(yours)).scripting).toBe('ran');
-    expect(await tries(theirs), 'given scripting').toEqual({ ...none, scripting: missing });
+    expect(await tries(theirs), 'given scripting').toEqual({ ...none, scripting: missing, inFrame: missing });
     await hook('extensionTakeBack', { sites: ['http://127.0.0.1/*'], permissions: ['scripting'] });
     await expect.poll(() => page.evaluate(() => typeof (globalThis as unknown as { chrome: { scripting?: object } }).chrome.scripting)).toBe('undefined');
-    expect(await tries(theirs), 'taken back').toEqual(none);
+    const back = await tries(theirs);
+    expect(back, 'taken back').toEqual({ ...none, inFrame: back.inFrame });
+    expect(back.inFrame, 'taken back, through the frame').toMatch(/^(none|No tab with id: \d+)$/);
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {

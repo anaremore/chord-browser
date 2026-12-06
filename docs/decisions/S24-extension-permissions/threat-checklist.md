@@ -172,7 +172,7 @@ says less than it gives, a yes that gives more than the card said, or one that c
 
 | | What could go wrong | What stops it | Test |
 | --- | --- | --- | --- |
-| H1 | The yes works, but the click that asked does nothing | Its page is brought back before the answer is given (measured in the prototype: 20 of 20, on Linux). The answer waits for the worker to be up and for Chromium to have read its scripts (#721), at most 3 s | E2E **on Linux, macOS and Windows**: the same click asks for a site, then runs a script there and sends a message |
+| H1 | The yes works, but the click that asked does nothing | Its page is brought back before the answer is given (measured in the prototype: 20 of 20, on Linux). The answer waits for the worker to be up and for Chromium to have read its scripts (#721), at most 3 s; then for each page to have its APIs back, at most 6 s more (`BRING_BACK_MS`). A page not back by then is left as it is, its calls cut off as Chromium cut them, until it's opened again (not tested) | E2E **on Linux, macOS and Windows**: the same click asks for a site, then runs a script there and sends a message |
 | H1a | The yes was to an API (`cookies`, `notifications`, `webNavigation`, `contextMenus`, native messaging), and the page that asked still has no such `chrome.…` | The library adds it to the pages it brings back, before the answer | E2E, on the three systems: the same click asks for `cookies` and reads one |
 | H1b | A script or polyfill kept `chrome.tabs` from the start, and it's dead | The same objects stay, with their insides changed | E2E: a page that keeps them as it loads |
 | H2 | The page's first `fetch` after a yes fails | Taken out first, then loaded (measured: no gap in 3 runs). The test asks at once | E2E, `--repeat-each` |

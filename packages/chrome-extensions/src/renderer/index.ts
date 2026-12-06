@@ -1047,7 +1047,8 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     const keep = (value: unknown) => {
       let current = value
       slots[apiName] = (now: unknown) => void (current = now)
-      // No setter: assigning to it is refused, as to a value that can't be written.
+      // No setter: assigning to it is refused, as to a value that can't be written. Whether it's listed (enumerable) is as the
+      // page was made, and stays so: a page brought back that has one since has it, but Object.keys(chrome) doesn't list it.
       define(chrome, apiName, { __proto__: null, get: () => current, enumerable: value !== undefined, configurable: false } as PropertyDescriptor)
     }
 
@@ -1262,7 +1263,11 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       made.src = `${FRAME}#${encodeURIComponent(location.href)}`
       try {
         await new Promise<void>((resolve, reject) => {
-          made.onload = () => resolve()
+          // Its own document's load: a frame of the extension's starts on a blank page of its own first (Chord's
+          // extensions/fresh-frames.ts), whose load comes before.
+          made.onload = () => {
+            if (`${read(read(made.contentWindow, 'location'), 'href')}`.startsWith(`${FRAME}#`)) resolve()
+          }
           setTimeout(() => reject(new Error('its frame didn’t load')), 2000)
           document.documentElement.append(made)
         })

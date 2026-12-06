@@ -133,8 +133,13 @@ beforeEach(() => {
     documentElement: {
       append: (made: ReturnType<typeof frame>) => {
         made.there = true
-        made.contentWindow = { chrome: living }
+        // A blank page of its own first, as Chord's main has it (fresh-frames.ts): its load isn't the one waited for.
+        made.contentWindow = { location: { href: 'about:blank' } }
         queueMicrotask(() => made.onload!())
+        setTimeout(() => {
+          made.contentWindow = { chrome: living, location: { href: made.src } }
+          made.onload!()
+        }, 0)
       },
     },
   })

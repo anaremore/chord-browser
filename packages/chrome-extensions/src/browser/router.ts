@@ -529,6 +529,18 @@ export class ExtensionRouter {
     for (const wait of waits) wait.abort()
   }
 
+  /** Whether the extension loaded now has a service worker (by its manifest); one that can't be read counts as having one. */
+  private hasWorker(extensionId: string): boolean {
+    try {
+      const manifest = (this.session.extensions || this.session).getExtension(extensionId)?.manifest as
+        | { background?: { service_worker?: unknown } }
+        | undefined
+      return !manifest || typeof manifest.background?.service_worker === 'string'
+    } catch {
+      return true
+    }
+  }
+
   async queueAndSendEvent(
     targetExtensionId: string | undefined,
     eventName: string,
@@ -537,10 +549,15 @@ export class ExtensionRouter {
     const { listeners } = this
     // Chord: wait for the target extension's own listener. Another extension's listener for
     // the same event used to end the wait, and the event was then sent to no one.
+    // Chord (#867): an extension with a worker hears onInstalled once its worker listens. A page of its kept through its
+    // load again (#732) still listens, and hears it too, but doesn't end the wait for the new worker.
+    const workerOnly = eventName === 'runtime.onInstalled' && targetExtensionId !== undefined && this.hasWorker(targetExtensionId)
     const hasTargetListener = () =>
       (listeners.get(eventName) ?? []).some(
         (listener) =>
-          (targetExtensionId === undefined || listener.extensionId === targetExtensionId) && isThere(listener),
+          (targetExtensionId === undefined || listener.extensionId === targetExtensionId) &&
+          (!workerOnly || listener.type === 'service-worker') &&
+          isThere(listener),
       )
 
     if (!hasTargetListener()) {

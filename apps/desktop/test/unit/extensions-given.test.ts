@@ -213,6 +213,14 @@ describe('giving', () => {
     expect(t.log).toEqual(['out', 'load 1.0 fails', 'load 1.0']);
   });
 
+  it('…and its open pages are brought back all the same, once it’s back as it was (#867 r2, N2)', async () => {
+    const t = await chord({ given: A, file: { ...OWN, host_permissions: [...OWN.host_permissions, ...A.sites], chord_given: { host_permissions: A.sites } } });
+    t.wontLoad = (m) => (m['permissions'] as string[]).includes('tabs');
+    pages.back = async () => void t.log.push('pages back');
+    expect(await t.extensions.give('default', ID, AB)).toBe(false);
+    expect(t.log).toEqual(['out', 'load 1.0 fails', 'load 1.0', 'pages back']);
+  });
+
   it('it can’t be written down: no, and it’s loaded again without it', async () => {
     const t = await chord();
     t.saves = false;

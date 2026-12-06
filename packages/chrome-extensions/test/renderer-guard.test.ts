@@ -46,13 +46,25 @@ interface Chrome {
   userScripts: Api
   tabs: Api
 }
+/** How `lastError.message` is made: Electron's getter alone, or the other kinds a property can be. */
+let lastErrorKind: 'getter' | 'accessor' | 'value' | 'fixed getter' | 'fixed value' = 'getter'
+function lastErrorAs(message: string): object {
+  let text = message
+  const out = {}
+  if (lastErrorKind === 'getter') Object.defineProperty(out, 'message', { get: () => message, configurable: true, enumerable: true })
+  if (lastErrorKind === 'accessor') Object.defineProperty(out, 'message', { get: () => text, set: (v: string) => void (text = v), configurable: false, enumerable: true })
+  if (lastErrorKind === 'value') Object.defineProperty(out, 'message', { value: message, writable: true, configurable: true, enumerable: true })
+  if (lastErrorKind === 'fixed getter') Object.defineProperty(out, 'message', { get: () => message, configurable: false, enumerable: true })
+  if (lastErrorKind === 'fixed value') Object.defineProperty(out, 'message', { value: message, writable: false, configurable: false, enumerable: true })
+  return out
+}
 /** Electron's own, as measured (Electron 45.6.1): its checks first, then the tab, each in its words. */
 function electronApis(calls: Calls) {
   const runtime: Record<string, unknown> = { id: ID, getManifest: () => ({ manifest_version: 3, permissions: ['scripting', 'tabs'] }) }
   const fail = (message: string, error: Error, callback: unknown) => {
     if (typeof callback !== 'function') return Promise.reject(error)
-    // Electron's: its message a getter alone (measured).
-    Object.defineProperty(runtime, 'lastError', { value: { get message() { return message } }, configurable: true, enumerable: true, writable: true })
+    // Electron's: its message a getter alone (measured). The other kinds a property can be, for what's said of them.
+    Object.defineProperty(runtime, 'lastError', { value: lastErrorAs(message), configurable: true, enumerable: true, writable: true })
     try {
       callback()
     } finally {
@@ -534,6 +546,23 @@ describe('what the extension’s own script can change first', () => {
     const error = await chrome.scripting.executeScript({ target: { tabId: AGENT }, func: () => 1 }).then(() => null, (e: Error) => e)
     expect(error!.message).toBe(`No tab with id: ${AGENT}`)
     expect(Object.getOwnPropertyDescriptor(error!, 'stack')?.value ?? error!.stack).not.toContain(String(AGENT))
+  })
+
+  it.each([
+    ['getter', `No tab with id: ${AGENT}`, 'get'],
+    ['accessor', `No tab with id: ${AGENT}`, 'get'],
+    ['value', `No tab with id: ${AGENT}`, 'value'],
+    // One that can be neither written nor made again: left as Electron said it.
+    ['fixed getter', 'No tab with id: 2147483647', 'get'],
+    ['fixed value', 'No tab with id: 2147483647', 'value'],
+  ] as const)('a callback’s lastError whose message is a %s: said of the ID asked about, the same kind of property (#867 r2, N5)', async (kind, message, as) => {
+    lastErrorKind = kind
+    try {
+      const told = await outcome((cb) => chrome.scripting.executeScript({ target: { tabId: AGENT }, func: () => 1 }, cb!), true)
+      expect(told).toMatchObject({ told: [{ lastError: { message, kind: as } }] })
+    } finally {
+      lastErrorKind = 'getter'
+    }
   })
 
   it('main can’t be asked: a no', async () => {
