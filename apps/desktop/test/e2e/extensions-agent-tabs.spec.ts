@@ -40,6 +40,10 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
     join(folder, 'frame.js'),
     `const q = new URLSearchParams(location.search); chrome.scripting.executeScript({ target: { tabId: Number(q.get('tab')) }, func: () => location.pathname }).then(([r]) => ({ ran: r?.result ?? null }), (e) => ({ refused: String(e?.message ?? e) })).then((r) => chrome.storage.local.set({ ['frame-' + q.get('as')]: r }));`,
   );
+  // A page of its own that puts a frame of its page in itself, and reads that frame's window before it has loaded.
+  writeFileSync(join(folder, 'plain.html'), '<!doctype html><title>plain</title><p>plain</p>');
+  writeFileSync(join(folder, 'nest.html'), '<!doctype html><html><head><script src="nest.js"></script></head><body>nest</body></html>');
+  writeFileSync(join(folder, 'nest.js'), `const f = document.createElement('iframe'); f.src = 'frame.html' + location.search; document.documentElement.append(f); void f.contentWindow.length;`);
   // …and one it puts in a page of yours, as a password manager does.
   appendFileSync(join(folder, 'content.js'), `\nif (location.pathname === '/notes') addEventListener('chord-test-frame', (e) => { const f = document.createElement('iframe'); f.src = chrome.runtime.getURL('frame.html') + '?as=page&tab=' + e.detail; document.documentElement.append(f); });\n`);
   appendFileSync(
@@ -143,9 +147,62 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
     }, theirs);
     const notes = await pageWhere(app, (url) => url === `${site.origin}/notes`);
     await notes.evaluate((tab) => dispatchEvent(new CustomEvent('chord-test-frame', { detail: tab })), theirs);
+    // Frames of its own documents whose window its page read before they loaded, however it reached them: each still its
+    // own, its first script and its page's calls through it as for a tab that doesn't exist (#941).
+    const early = await popup.evaluate(async ([tab, siteOrigin]) => {
+      type Calls = { scripting?: { executeScript(o: object): Promise<unknown> }; tabs?: { getZoom(id: number): Promise<unknown> } };
+      const said = (p: Promise<unknown> | undefined) => (p ? p.then((r) => ({ ran: Array.isArray(r) ? ((r[0] as { result?: unknown } | undefined)?.result ?? null) : r }), (e: unknown) => ({ refused: String((e as Error)?.message ?? e) })) : Promise.resolve({ none: true }));
+      const frameOf = async (src: string, touch: (f: HTMLIFrameElement) => void, first?: string) => {
+        const f = document.createElement('iframe');
+        if (first) {
+          f.src = first;
+          const loaded = new Promise((r) => (f.onload = r));
+          document.body.append(f);
+          await loaded;
+          f.src = src;
+        } else {
+          f.src = src;
+          document.body.append(f);
+        }
+        touch(f);
+        const to = new URL(src, location.href).href;
+        for (let i = 0; i < 50 && !(f.contentWindow?.location.href === to && f.contentWindow.document.body); i++) await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, 300));
+        return f.contentWindow as unknown as { chrome?: Calls; frames: Window[] };
+      };
+      const calls = async (w: { chrome?: Calls }) => ({ script: await said(w.chrome?.scripting?.executeScript({ target: { tabId: tab }, func: () => location.pathname })), zoom: await said(w.chrome?.tabs?.getZoom(tab)) });
+      const touched = (f: HTMLIFrameElement) => void f.contentWindow!.length;
+      const out: Record<string, unknown> = {};
+      const noZoom = await said((globalThis as unknown as { chrome: Calls }).chrome.tabs?.getZoom(2 ** 30));
+      out.window = await calls(await frameOf(`frame.html?as=early-window&tab=${tab}`, (f) => void f.contentWindow));
+      out.length = await calls(await frameOf(`frame.html?as=early-length&tab=${tab}#end`, touched));
+      out.frames = await calls(await frameOf(`frame.html?as=early-frames&tab=${tab}`, () => void (window.frames[window.frames.length - 1] as Window).length));
+      out.again = await calls(await frameOf(`frame.html?as=early-again&tab=${tab}`, touched, 'plain.html'));
+      out.background = await calls(await frameOf('_generated_background_page.html', touched));
+      out.blob = await calls(await frameOf(URL.createObjectURL(new Blob(['<p>made</p>'], { type: 'text/html' })), touched));
+      const nest = await frameOf(`nest.html?as=early-nested&tab=${tab}`, () => undefined);
+      for (let i = 0; i < 50 && !(nest.frames[0] as unknown as { document?: Document })?.document?.body; i++) await new Promise((r) => setTimeout(r, 100));
+      out.nested = await calls(nest.frames[0] as unknown as { chrome?: Calls });
+      // A frame sent to a site, that the extension's own rule redirects to its page.
+      const dnr = (globalThis as unknown as { chrome: { declarativeNetRequest: { updateDynamicRules(o: object): Promise<void> } } }).chrome.declarativeNetRequest;
+      await dnr.updateDynamicRules({ addRules: [{ id: 920, priority: 2, action: { type: 'redirect', redirect: { extensionPath: `/frame.html?as=early-redirect&tab=${tab}` } }, condition: { urlFilter: 'to-the-extension', resourceTypes: ['sub_frame'] } }] });
+      const redirected = document.createElement('iframe');
+      redirected.src = `${siteOrigin}/to-the-extension`;
+      document.body.append(redirected);
+      void redirected.contentWindow!.length;
+      for (let i = 0; i < 50 && !redirected.contentWindow?.document?.body; i++) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 300));
+      out.redirect = await calls(redirected.contentWindow as unknown as { chrome?: Calls });
+      await dnr.updateDynamicRules({ removeRuleIds: [920] });
+      return { out, noZoom };
+    }, [theirs, site.origin] as const);
+    const earlyKeys = ['window', 'length', 'frames', 'again', 'nested', 'redirect'].map((k) => `frame-early-${k}`);
     const framed = () => popup.evaluate(() => (globalThis as unknown as { chrome: { storage: { local: { get(k: string[]): Promise<Record<string, unknown>> } } } }).chrome.storage.local.get(['frame-popup', 'frame-page']));
     await expect.poll(async () => Object.keys(await framed()).length, { message: 'both frames answered' }).toBe(2);
     Object.assign(tries, await framed());
+    const earlyFirst = () => popup.evaluate((keys) => (globalThis as unknown as { chrome: { storage: { local: { get(k: string[]): Promise<Record<string, unknown>> } } } }).chrome.storage.local.get(keys), earlyKeys);
+    await expect.poll(async () => Object.keys(await earlyFirst()).length, { message: 'each early-read frame’s own script answered' }).toBe(earlyKeys.length);
+    Object.assign(tries, await earlyFirst(), { early: early.out });
     // Its frame in pages Chromium makes for a tab (#922, #923 r1): Peek's, from a pinned tab's link to another site, and a
     // tab the page opened. The popup closes once a tab opens, so a page of the extension's own, out of sight, reads.
     const readerUrl = new URL('popup.html?reader', popup.url()).href;
@@ -213,7 +270,10 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
     const noTab = (tries['none'] as { refused: string }).refused;
     expect(noTab, 'a tab that doesn’t exist').toBeTruthy();
     const asMissing = { refused: noTab.replace(String(2 ** 30), String(theirs)) };
-    for (const way of ['popup', 'insertCSS', 'worker', 'workerTouched', 'patched', 'deleted', 'frame-popup', 'frame-page', 'frame-peek', 'frame-linked', 'frame-window']) expect(tries[way], way).toEqual(asMissing);
+    for (const way of ['popup', 'insertCSS', 'worker', 'workerTouched', 'patched', 'deleted', 'frame-popup', 'frame-page', 'frame-peek', 'frame-linked', 'frame-window', ...earlyKeys]) expect(tries[way], way).toEqual(asMissing);
+    const noZoom = early.noZoom;
+    expect(noZoom, 'chrome.tabs.getZoom of a tab that doesn’t exist').toHaveProperty('refused');
+    for (const [way, got] of Object.entries(early.out)) expect(got, `a frame read before it loaded: ${way}`).toEqual({ script: asMissing, zoom: noZoom });
     expect(tries['switching'], 'a target that changes as it’s read').not.toHaveProperty('ran', '/act');
     expect(tries['tookTheFunction'], 'what its script took on the way').not.toHaveProperty('ran', '/act');
     for (const way of ['blank', 'srcdoc']) expect(tries[way], way).not.toHaveProperty('ran', '/act');

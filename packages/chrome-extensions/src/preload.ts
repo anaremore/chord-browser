@@ -16,7 +16,8 @@ if (process.type === 'service-worker') {
   // By the document's own origin: its page, and one at a blob: or filesystem: address it made, which Electron gives the
   // extension's APIs too (#921 r4). A sandboxed page's origin is opaque, and it gets nothing here: it goes on to the
   // content scripts' branch below, which gives only isolated worlds anything (#921 r5). A blank document of its (about:)
-  // has its origin and none of its APIs, from Electron or from here.
+  // has its origin and none of its APIs, from Electron or from here; and its own document never takes a frame's blank first
+  // window, so this runs for that too (Chord's extensions/fresh-frames.ts).
   injectIntoExtension(extensionIdOf(globalThis.origin)!)
 } else if (webFrame && 'getIsolatedWorlds' in webFrame && contentScriptsHere(globalThis as any, (channel) => ipcRenderer.sendSync(channel))) {
   // Scan for extensions isolated worlds and inject into them
