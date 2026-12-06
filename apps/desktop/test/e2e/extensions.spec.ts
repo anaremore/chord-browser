@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { crx3, extensionIdOf, folderFiles, keyPair, sha256Hex, spki, zip } from '../fixtures/crx';
 import { audit, expectClean } from './a11y-kit';
+import { CODEX, answer, agents, relay } from './agents-shared';
 import { failOnMainErrors, kill, watchForMainErrors } from './main-errors';
 
 const appDir = resolve(import.meta.dirname, '../..');
@@ -993,6 +994,67 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
     await expect.poll(() => hook('extensionGive', { sites: [], permissions: ['power'] }), { timeout: 20_000 }).toBe(true);
     await expect.poll(async () => (await page.evaluate(() => (globalThis as unknown as Its).its.heard)).filter((h) => h.startsWith('added'))).toEqual([`added ${JSON.stringify({ origins: [], permissions: ['power'] })}`]);
     expect((await calls()).filter((h) => !/^added|workerHeard/.test(h))).toEqual(CALLS);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test('an extension’s open page, given `scripting` and having it taken back: an agent’s tab is as one that doesn’t exist, as on a page just opened (#867, #921)', async () => {
+  test.setTimeout(150_000);
+  const asks = { permissions: ['storage', 'tabs'], optional_permissions: ['scripting'], optional_host_permissions: ['http://127.0.0.1/*'], background: { service_worker: 'sw.js' } };
+  const files = {
+    'sw.js': "chrome.runtime.onInstalled.addListener(() => chrome.storage.local.set({ ready: true }));",
+    'p.html': '<!doctype html><title>Its page</title><script src="p.js"></script>',
+    'p.js': 'globalThis.kept = { tabs: chrome.tabs };',
+  };
+  const store = await storeWith(asks, files);
+  const app = await store.start({ CHORD_AGENTS: '1' });
+  const own = `chrome-extension://${store.id}`;
+  const hook = (name: 'extensionGive' | 'extensionTakeBack', what: { sites: string[]; permissions: string[] }) =>
+    app.evaluate((_electron, [of, id, given]) => (globalThis as unknown as { chordTestHooks: Record<string, (id: string, given: unknown) => Promise<unknown>> }).chordTestHooks[of]!(id, given), [name, store.id, what] as const);
+  try {
+    await store.add(app);
+    await asExtension(app, store.origin, store.id, "for (let i = 0; i < 100 && !(await chrome.storage.local.get('ready')).ready; i++) await new Promise((r) => setTimeout(r, 50)); await chrome.tabs.create({ url: chrome.runtime.getURL('p.html') });");
+    const page = await pageWhere(app, (url) => url === `${own}/p.html`);
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(store.profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${store.origin}/agents` });
+    await answer(app, 'Codex', 'Allow once');
+    expect((await opening).text, 'open_tab opened its tab').toMatch(/^\{/);
+    const idOf = (url: string) => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.id, url);
+    const [yours, theirs] = [await idOf(`${store.origin}/`), await idOf(`${store.origin}/agents`)];
+    /** Each call by a tab's ID, as the page has it: what it answered. And what ran in the agent's page. */
+    const tries = async (tabId: number) => {
+      const said = await page.evaluate(async (tabId) => {
+        type Call = (...args: unknown[]) => Promise<unknown>;
+        const { chrome, kept } = globalThis as unknown as { chrome: { scripting?: { executeScript: Call }; tabs: { executeScript: Call; getZoom: Call } }; kept: { tabs: { executeScript: Call; getZoom: Call } } };
+        const now = (call: () => unknown) => Promise.resolve().then(call).then(() => 'ran', (error: Error) => error.message);
+        return {
+          scripting: chrome.scripting ? await now(() => chrome.scripting!.executeScript({ target: { tabId }, func: () => (document.documentElement.dataset.ran = 'yes') })) : 'none',
+          tabsExecuteScript: await now(() => kept.tabs.executeScript(tabId, { code: "document.documentElement.dataset.ran = 'yes'" })),
+          getZoom: await now(() => kept.tabs.getZoom(tabId)),
+        };
+      }, tabId);
+      const ran = await app.evaluate(({ webContents }, t) => webContents.fromId(t)!.executeJavaScript('document.documentElement.dataset.ran ?? null'), theirs);
+      return { ...said, ran };
+    };
+    const missing = `No tab with id: ${theirs}`;
+    // As on a page just opened (Manifest V3 has no tabs.executeScript of Electron's: its own error, whatever the tab).
+    const none = await tries(theirs);
+    expect(none, 'as it was opened').toMatchObject({ scripting: 'none', ran: null });
+    expect(none.getZoom).toMatch(/^No (such tab|tab with id)/);
+    expect(await hook('extensionGive', { sites: ['http://127.0.0.1/*'], permissions: ['scripting'] })).toBe(true);
+    // Given: it runs in your tab, so each no below is the agent's tab's.
+    await expect.poll(() => page.evaluate(() => typeof (globalThis as unknown as { chrome: { scripting?: object } }).chrome.scripting)).toBe('object');
+    expect((await tries(yours)).scripting).toBe('ran');
+    expect(await tries(theirs), 'given scripting').toEqual({ ...none, scripting: missing });
+    await hook('extensionTakeBack', { sites: ['http://127.0.0.1/*'], permissions: ['scripting'] });
+    await expect.poll(() => page.evaluate(() => typeof (globalThis as unknown as { chrome: { scripting?: object } }).chrome.scripting)).toBe('undefined');
+    expect(await tries(theirs), 'taken back').toEqual(none);
+    mcp.child.stdin!.end();
+    await mcp.exited;
   } finally {
     await app.close();
     store.close();

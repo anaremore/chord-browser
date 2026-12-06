@@ -814,6 +814,29 @@ export class Extensions {
    * A turn that takes an extension out and loads it again, so nothing of it runs from before. Whether it's there by this.
    * `forRoute`: for its session's proxy or route, which one that's out by itself now takes once it's back.
    */
+  /**
+   * Loaded again with what its record says now, its open pages kept going (#732). If they can't be (a load of it before this one still
+   * holds them, #867 r1 N3), it's loaded again all the same: what it has must follow the record, which is written already.
+   */
+  private async loadAgainKeeping(host: ExtensionHost, key: string, id: string, why: string): Promise<void> {
+    let loading = false;
+    try {
+      await host.inOneGo(
+        id,
+        () => {
+          loading = true;
+          return this.loadAgain(host, key, why);
+        },
+        () => this.readyAgain(host, id),
+      );
+    } catch (error) {
+      // Its load ran (and said why it failed): only its pages weren't brought back.
+      if (loading) return;
+      console.error(`Loading ${id} again ${why} with its pages kept was refused; loaded again without:`, error);
+      await this.loadAgain(host, key, why);
+    }
+  }
+
   private async loadAgain(host: ExtensionHost, key: string, why: string, forRoute = true): Promise<boolean> {
     // As it is when its turn comes: an install, an update or a removal may have come since (Opus's round 3 on #331).
     const e = this.deps.state().extensions[key];
@@ -1010,7 +1033,7 @@ export class Extensions {
         if (!loaded) return false;
         // The same as its pages came back.
         if (this.unsaved.get(key) !== added) {
-          await host.inOneGo(id, () => this.loadAgain(host, key, 'as what you allowed went with it'), () => this.readyAgain(host, id));
+          await this.loadAgainKeeping(host, key, id, 'as what you allowed went with it');
           return false;
         }
         this.toTell(host, key, id, { onAdded: givenTogether(added, lacks) });
@@ -1052,7 +1075,7 @@ export class Extensions {
       const saved = await this.deps.saved();
       const host = this.host(profileId, false);
       if (host) {
-        await host.inOneGo(id, () => this.loadAgain(host, key, 'with less given'), () => this.readyAgain(host, id));
+        await this.loadAgainKeeping(host, key, id, 'with less given');
         this.toTell(host, key, id, { onRemoved: goes });
       }
       return saved && !keeps;

@@ -52,6 +52,8 @@ let n = 0
 /** Chromium's own `chrome`, in a frame that's made when the extension has these. */
 let living: { runtime: { id?: string; lastError?: unknown; onMessage: Native; onConnect: Native }; alarms?: { onAlarm: Native }; storage?: { onChanged: Native; local: { readonly onChanged: Native } }; webRequest?: { onBeforeRequest: Native } }
 let lists: object
+/** What the frame's own `scripting` and `tabs` ran. */
+let ran: unknown[][] = []
 /** Every frame the page made: what was set on it, and whether it's still there. */
 let frames: { style: { set: unknown[][] }; src?: string; there: boolean; remove(): void; contentWindow?: unknown; onload?: Fn }[]
 /** A storage area, whose event is made as it’s first read. Nothing of it can be read once its extension went. */
@@ -71,7 +73,8 @@ const area = (its: () => typeof living) => {
     },
   })
 }
-const chromium = (permissions: string[]) => {
+/** `asElectronMade`: the page's own, as Electron makes it, before the library; otherwise a frame's, as the library leaves it. */
+const chromium = (permissions: string[], asElectronMade = false) => {
   const manifest = { manifest_version: 3, permissions, optional_permissions: ['alarms'], ...lists }
   const made = {
     runtime: { id, getManifest: () => manifest, onMessage: new Native(), onConnect: new Native() },
@@ -80,6 +83,12 @@ const chromium = (permissions: string[]) => {
     ...(permissions.includes('webRequest') ? { webRequest: { onBeforeRequest: new Native() } } : {}),
     ...(permissions.includes('alarms') ? { alarms: { onAlarm: new Native(), create() {} } } : {}),
   }
+  // In a frame, as the library leaves them (#921, #923): its own getters, nothing where it isn't given.
+  const kept = {
+    scripting: permissions.includes('scripting') ? { executeScript: (...args: unknown[]) => void ran.push(['scripting', ...args]) } : undefined,
+    tabs: { executeScript: (...args: unknown[]) => void ran.push(['tabs', ...args]), getZoom: (...args: unknown[]) => void ran.push(['getZoom', ...args]) },
+  }
+  for (const [name, value] of Object.entries(kept)) Object.defineProperty(made, name, asElectronMade ? { value, enumerable: true, configurable: true, writable: true } : { get: () => value, enumerable: true, configurable: false })
   living = made as never
   return living
 }
@@ -111,6 +120,7 @@ beforeEach(() => {
   main.on.delete('crx-loaded-again')
   lists = {}
   frames = []
+  ran = []
   const frame = () => {
     const set: unknown[][] = []
     const made = { style: { set, setProperty: (...args: unknown[]) => void set.push(args) }, setAttribute() {}, there: false, remove: () => void (made.there = false) } as (typeof frames)[number]
@@ -137,8 +147,19 @@ afterEach(() => {
   delete (process as { contextIsolated?: boolean }).contextIsolated
 })
 const opened = (...permissions: string[]) => {
-  vi.stubGlobal('chrome', chromium(permissions))
-  injectIntoExtension(id)
+  vi.stubGlobal('chrome', chromium(permissions, true))
+  inject()
+}
+const inject = () => {
+  // The library keeps the global `chrome` for good (#921): here, it's left so the next test can have its own.
+  const define = Object.defineProperty
+  Object.defineProperty = ((o: object, key: PropertyKey, d: PropertyDescriptor) =>
+    define(o, key, o === globalThis && (key === 'chrome' || key === 'browser') ? { ...d, configurable: true } : d)) as typeof Object.defineProperty
+  try {
+    injectIntoExtension(id)
+  } finally {
+    Object.defineProperty = define
+  }
 }
 
 describe('given, taken back, and given again (Neon’s B2 on #867)', () => {
@@ -233,10 +254,10 @@ describe('who is brought back', () => {
     ['not a V2 one', false, () => (lists = { manifest_version: 2 })],
   ])('%s', (_what, is, change) => {
     change()
-    chromium(['storage'])
+    chromium(['storage'], true)
     vi.stubGlobal('chrome', living)
     const { addListener } = living.runtime.onMessage
-    injectIntoExtension(id)
+    inject()
     expect([main.on.has('crx-loaded-again'), living.runtime.onMessage.addListener !== addListener]).toEqual([is, is])
   })
 })
@@ -426,5 +447,58 @@ describe('what the page listens for', () => {
     mainSends('permissions.onAdded', 3)
     expect(heard).toEqual([['one', 1], ['two', 1], ['two', 2]])
     expect([toMain('crx-add-listener', 'permissions.onAdded'), toMain('crx-remove-listener', 'permissions.onAdded')]).toEqual([1, 1])
+  })
+})
+
+describe('`scripting`, `tabs` and `userScripts`: only ever the library’s own, whatever it’s given or has taken back (#867 r1, B1)', () => {
+  /** Main says no tab may be scripted, as for an agent's tab: nothing of the frame's runs. */
+  const tries = async () => {
+    main.fails = true
+    try {
+      const chrome = page()
+      await Promise.allSettled([
+        (chrome['scripting']?.['executeScript'] as Fn | undefined)?.({ target: { tabId: 7 }, func: () => 1 }),
+        (chrome['tabs']!['executeScript'] as Fn)(7, { code: '1' }),
+      ])
+    } finally {
+      main.fails = false
+    }
+  }
+
+  it('opened without `scripting`: nothing, which nothing of the page’s replaces; given it, the library’s, asking main first; taken back, nothing, with no error', async () => {
+    opened('storage')
+    const tabs = page()['tabs']
+    const plant = () => {
+      try {
+        ;(page() as Record<string, unknown>)['scripting'] = { executeScript: () => 'planted' }
+      } catch {
+        // Refused, as to a value that can't be written.
+      }
+      try {
+        Object.defineProperty(page(), 'scripting', { value: { executeScript: () => 'planted' } })
+      } catch {
+        // Can't be redefined.
+      }
+    }
+    plant()
+    expect([page()['scripting'], 'scripting' in page()]).toEqual([undefined, true])
+    for (let i = 0; i < 2; i++) {
+      await has('storage', 'scripting')
+      expect(typeof page()['scripting']?.['executeScript']).toBe('function')
+      plant()
+      await tries()
+      // Refused as a tab that doesn't exist: the frame's own is asked only of one that can't be there.
+      expect(JSON.stringify(ran), 'never with the tab main refused').not.toMatch(/\b7\b/)
+      expect(ran.length, 'refused as missing, both').toBe(2)
+      ran = []
+      expect(page()['tabs'], 'the very same `tabs`').toBe(tabs)
+      await has('storage')
+      expect(page()['scripting']).toBeUndefined()
+      plant()
+      expect(page()['scripting']).toBeUndefined()
+      await tries()
+      expect(JSON.stringify(ran)).not.toMatch(/\b7\b/)
+      ran = []
+    }
   })
 })

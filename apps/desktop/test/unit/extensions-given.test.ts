@@ -13,8 +13,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
 /** Its open pages: what happens as they come back, and what they're told. What its worker's start waits for. */
-const pages = vi.hoisted(() => ({ back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined }));
-vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { getActionState = () => ({ actions: [] }); loadAgain = async (_id: string, load: () => Promise<unknown>) => ({ loaded: await load(), bringBack: async () => (await pages.back(), []) }); permissionsChanged = (_id: string, how: string, what: object) => void pages.told.push(`${how} ${JSON.stringify(what)}`); dispatchRuntimeInstalled = async () => true; } }));
+const pages = vi.hoisted(() => ({ back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined, refused: false }));
+vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { getActionState = () => ({ actions: [] }); loadAgain = async (id: string, load: () => Promise<unknown>) => { if (pages.refused) throw new Error(`${id} is being loaded again already`); return { loaded: await load(), bringBack: async () => (await pages.back(), []) }; }; permissionsChanged = (_id: string, how: string, what: object) => void pages.told.push(`${how} ${JSON.stringify(what)}`); dispatchRuntimeInstalled = async () => true; } }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
 const proxy = vi.hoisted(() => ({ taking: null as Promise<void> | null }));
@@ -227,6 +227,17 @@ describe('giving', () => {
     t.saving = () => void mkdirSync(join(t.path, 'manifest.json.chord-next', 'x'), { recursive: true });
     expect(await t.extensions.give('default', ID, AB)).toBe(false);
     expect([t.has(), readFileSync(join(t.path, 'manifest.json'), 'utf8')]).toEqual([OWN_HAS, was]);
+  });
+
+  it('taken back while its pages can’t be kept going (a load before still holds them): loaded again all the same, as its record says (#867 r1, N3)', async () => {
+    const t = await chord();
+    await t.extensions.give('default', ID, AB);
+    pages.refused = true;
+    try {
+      expect([await t.extensions.takeBack('default', ID, AB), t.has(), t.record()!.access!.given]).toEqual([true, OWN_HAS, undefined]);
+    } finally {
+      pages.refused = false;
+    }
   });
 
   it('what’s given and taken back is as Settings shows it then', async () => {

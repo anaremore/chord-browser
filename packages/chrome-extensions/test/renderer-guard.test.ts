@@ -285,10 +285,12 @@ describe('what the extension’s own script can change first', () => {
   it('scripting, tabs and userScripts on chrome: neither written over nor redefined; the rest as Electron made them (r4, N1)', () => {
     const kinds = Object.fromEntries(['scripting', 'tabs', 'userScripts', 'runtime'].map((key) => {
       const d = Object.getOwnPropertyDescriptor(chrome, key)
-      return [key, d && { writable: d.writable, configurable: d.configurable }]
+      // A getter of the library's own, with no setter (#867 r1): only the library says what it is.
+      return [key, d && { writable: d.writable, setter: 'set' in d ? typeof d.set : 'none', configurable: d.configurable }]
     }))
-    expect(kinds).toEqual({ scripting: { writable: false, configurable: false }, tabs: { writable: false, configurable: false }, userScripts: { writable: false, configurable: false }, runtime: kinds['runtime'] })
-    expect(kinds['runtime']).not.toEqual({ writable: false, configurable: false })
+    const kept = { writable: undefined, setter: 'undefined', configurable: false }
+    expect(kinds).toEqual({ scripting: kept, tabs: kept, userScripts: kept, runtime: kinds['runtime'] })
+    expect(kinds['runtime']).toMatchObject({ writable: true, configurable: true })
     const scripting = chrome.scripting
     expect(() => ((chrome as unknown as Loose).scripting = {})).toThrow(TypeError)
     expect(chrome.scripting).toBe(scripting)
@@ -523,7 +525,7 @@ describe('what the extension’s own script can change first', () => {
     inject()
     const c = (globalThis as Loose).chrome as Loose
     for (const name of ['userScripts', 'scripting']) {
-      expect(Object.getOwnPropertyDescriptor(c, name), name).toMatchObject({ value: undefined, configurable: false })
+      expect([c[name], name in c, Object.getOwnPropertyDescriptor(c, name)!.configurable], name).toEqual([undefined, true, false])
       expect(() => Object.defineProperty(c, name, { value: {} }), name).toThrow(TypeError)
     }
   })

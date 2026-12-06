@@ -135,6 +135,9 @@ its open pages go on.
   events are main's, and go on; the page says them again all the same, as main forgets them if the extension went as ever before this. An API that came is added. One that was
   taken back goes, with what listened there, and so does what it added to another (`runtime.connectNative`): given again, it's as in a page that's just opened. What
   the page itself put on `chrome` stays.
+  `scripting`, `tabs` and `userScripts` stay getters of the library's own (#921): as a page is brought back, the library alone says what they are, made from
+  the frame's, whose calls ask main as the page's did; given since, one is there; taken back, it's nothing. A refusal's `runtime.lastError` says the tab's ID
+  there too. A storage area the library made in the frame hears the session's changes itself, so the page's doesn't as well.
 - **`src/renderer/event.ts`**: an event's callbacks are removed by a key. A function that goes over Electron's bridge is a new one each time, so `removeListener`
   on the library's events did nothing: measured, a page still heard what it had stopped listening to. `hasListener()` and `hasListeners()` answer for them now.
 - **Only in pages at the top of a V3 extension that lists something optional.** In those pages, and in its worker, Chromium's events are wrapped from the start.
@@ -143,6 +146,7 @@ its open pages go on.
 - **Limits:** a content script sees the frame's address. What a call answers with is the frame's: an array is one, but not an `instanceof Array` of the
   page's. A worker that answers such a page with `tabs.sendMessage(…, { frameId: sender.frameId })` doesn't reach it: without `frameId`, or with `documentId`, it does (measured).
   A page that writes itself anew (`document.open()`) loses the frame, and is dead again. The extension's frames inside other pages aren't brought back.
+  A function the page took from `chrome` before (`const send = chrome.runtime.sendMessage`, or a polyfill's bound copy) stays dead.
 
 ### A tab's address, title and icon (#743)
 

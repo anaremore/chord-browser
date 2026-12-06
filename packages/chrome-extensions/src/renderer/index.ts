@@ -152,6 +152,8 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
    */
   const apply = Reflect.apply
   const define = Object.defineProperty
+  /** Chord (#732): on what the library made, seen from another world (a page's frame) too. */
+  const MADE_BY_LIBRARY = Symbol.for('chord.madeByLibrary')
   const NativeError = Error
   const NativePromise = Promise
   // On the way to main's answer too (#921 r4, B1): nothing read from a global as a call is made.
@@ -253,7 +255,9 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       ? callback
       : function (this: unknown, ...results: unknown[]) {
           try {
-            const lastError = descriptor(chrome.runtime as unknown as object, 'lastError')?.value
+            // Electron's own, or (once the page was brought back, #732) a getter of the frame's.
+            const d = descriptor(chrome.runtime as unknown as object, 'lastError')
+            const lastError = d === undefined ? undefined : 'value' in d ? d.value : typeof d.get === 'function' ? apply(d.get, chrome.runtime, []) : undefined
             if (typeof lastError === 'object' && lastError !== null) putBackIn(lastError, 'message', tabId)
           } catch {
             // As it is: called back all the same.
@@ -812,6 +816,9 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     storage: {
       factory: (base) => {
         const local = base && base.local
+        // Chord (#732, #923): a frame's that the library made already (a page brought back) hears the session's changes
+        // itself; heard here too, each would come twice. Its session says so, across worlds.
+        const madeAlready = !!base && !!(base as any).session?.[MADE_BY_LIBRARY]
 
         // chrome.storage.session implementation backed by the main process.
         // Electron does not natively support chrome.storage.session.
@@ -826,12 +833,13 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
           setAccessLevel: invokeExtension('storage.session.setAccessLevel'),
           QUOTA_BYTES: 10485760,
         }
+        define(session, MADE_BY_LIBRARY, { value: true })
 
         // Make storage.onChanged subscribe to storage.session.onChanged too.
         const onChanged = (base && base.onChanged) as
           | EventWithDispatch<chrome.storage.StorageChangedEvent>
           | undefined
-        if (onChanged) {
+        if (onChanged && !madeAlready) {
           type StorageChangeRecord = Record<string, chrome.storage.StorageChange>
           type StorageCallback = (
             changes: StorageChangeRecord,
@@ -1017,6 +1025,12 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   // Initialize APIs
   // Chord (#921 r1): each on its own, so one that fails leaves the rest as they're meant to be (one that threw left
   // `chrome.tabs` Electron's own, measured).
+  /**
+   * Chord (#921 r1, r3; #732): what `scripting`, `tabs` and `userScripts` are, in an extension's page or worker. Each is a
+   * getter of this script's own, which nothing else can change or replace (and nothing is looked up on the way): only
+   * this script says what it is, here as the page is made, and as an extension given more or less is brought back.
+   */
+  const slots: Record<string, (value: unknown) => void> = Object.create(null)
   Object.keys(apiDefinitions).forEach((key: any) => {
     try {
       injectApi(key)
@@ -1030,14 +1044,20 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     const definition = apiDefinitions[apiName]!
     // Chord (#921 r1, r3): these three stay as they're made here, whatever loads later; one there isn't stays nothing.
     const kept = !isContentScript && (apiName === 'scripting' || apiName === 'tabs' || apiName === 'userScripts')
-    const keep = (value: unknown) =>
-      Object.defineProperty(chrome, apiName, { value, enumerable: value !== undefined, writable: false, configurable: false })
+    const keep = (value: unknown) => {
+      let current = value
+      slots[apiName] = (now: unknown) => void (current = now)
+      // No setter: assigning to it is refused, as to a value that can't be written.
+      define(chrome, apiName, { __proto__: null, get: () => current, enumerable: value !== undefined, configurable: false } as PropertyDescriptor)
+    }
 
     // Allow APIs to opt-out of being available in this context.
     if (definition.shouldInject && !definition.shouldInject()) {
       if (kept) keep(undefined)
       return
     }
+    // One of these three that Electron hasn't made here is nothing: there's nothing of its to wrap (#867 r1).
+    if (kept && (typeof baseApi !== 'object' || baseApi === null)) return keep(undefined)
 
     const injectedApi = definition.factory(baseApi)
 
@@ -1052,12 +1072,13 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       return
     }
 
+    if (kept) return keep(injectedApi)
     Object.defineProperty(chrome, apiName, {
       value: injectedApi,
       enumerable: true,
-      // One Electron made writable stays so unless it's said (#921 r4, N1).
-      writable: !kept,
-      configurable: !kept,
+      // One Electron made writable stays so (#921 r4, N1).
+      writable: true,
+      configurable: true,
     })
   }
 
@@ -1101,7 +1122,15 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     /** A sender as the page that sent it, not as its frame. */
     const asPage = (sender: any) => {
       const url = read(sender, 'url')
-      return typeof url === 'string' && url.startsWith(`${FRAME}#`) ? { ...sender, url: decodeURIComponent(url.slice(FRAME.length + 1)), frameId: 0 } : sender
+      if (typeof url !== 'string' || !url.startsWith(`${FRAME}#`)) return sender
+      let page: string
+      try {
+        page = decodeURIComponent(url.slice(FRAME.length + 1))
+      } catch {
+        return sender
+      }
+      // Only ever one of the extension's own pages.
+      return page.startsWith(`${location.origin}/`) ? { ...sender, url: page, frameId: 0 } : sender
     }
     /** What's really listened with, for the events that say who sent something. */
     const hearers: Record<string, (callback: any) => any> = {
@@ -1245,6 +1274,21 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
           const definition = (apiDefinitions as any)[name]
           // With the same rule as when this page was made, and by what the extension has now.
           const ours = definition && (!definition.shouldInject || definition.shouldInject())
+          const slot = slots[name]
+          if (slot) {
+            // Only ever the library's own, made from what the frame has (with #923, already the library's: made again,
+            // it asks main again, and says no as this page's did). Given it since, it's there now; taken back, nothing.
+            if (!ours || !isObject(base)) {
+              slot(undefined)
+              continue
+            }
+            const mine = read(chrome, name)
+            const kept = isObject(mine) ? mine : {}
+            graft(kept, definition.factory(base), `${name}.`, 3, renewed)
+            slot(kept)
+            there.add(name)
+            continue
+          }
           if (ours || base !== undefined) there.add(name)
           if (!ours && !isObject(base)) continue
           const now = ours ? definition.factory(isObject(base) ? base : undefined) : base

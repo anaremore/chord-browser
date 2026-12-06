@@ -156,10 +156,12 @@ listens again for what the page listened for. Everything in it is the extension'
   an extension's own frame isn't asked about (measured). Chord
   never reloads an extension's page by itself, because it can hold a half-written note. A toast offers *Reload*.
 - The popup stays open while the card is up, though the focus leaves it.
-- **The messages such a page sends** come from the hidden frame, and `sender.url` is the frame's address (measured; only the page Chromium makes itself has living
-  APIs, no empty frame does). So the frame's address has the page's in it, and the library gives whoever of the extension hears it the page's, and frame 0.
+- **The messages such a page sends** come from the hidden frame, and `sender.url` is the frame's address (measured: in a frame, the extension's own
+  pages have living APIs; an empty frame, `srcdoc` and `about:blank` have none). So the frame's address has the page's in it, and the library gives whoever of the extension hears it the page's, and frame 0.
   A content script still sees the frame's. **A limit:** a worker that answers with `tabs.sendMessage(tab, …, { frameId: sender.frameId })` doesn't reach such a page, as what
   listens is in the hidden frame (measured). Without `frameId`, or with `documentId`, it does. So do ports and the message's own answer.
+- **A function the page took from `chrome`** before it was brought back (`const send = chrome.runtime.sendMessage`, or a polyfill's bound copy) stays dead.
+  Calls through the objects go on.
 - **A page that was loaded again meanwhile,** or opened after its extension was taken out, has living APIs of its own, and is left alone.
 - **It says again what it listens for** as it's brought back. If the extension went in an ordinary way before that (an update, a reload of its own), its pages were cut off and
   Chord had forgotten that.
