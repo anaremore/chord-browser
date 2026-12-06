@@ -361,7 +361,7 @@ test('who asks: a site’s frame by its own site, its prompt() too, a sandboxed 
   }
 });
 
-test('a blank frame’s prompt(): with no address, about:blank, made by a script and asked at once, one in one, and called inside it', async () => {
+test('a blank frame’s prompt(): with no address, about:blank, made by a script and asked at once, one in one, called inside it, about:blank with a query', async () => {
   const { app, page } = await open('/blank');
   try {
     const rows: [string, string][] = [
@@ -370,6 +370,7 @@ test('a blank frame’s prompt(): with no address, about:blank, made by a script
       ['made by a script', '(() => { const f = document.createElement("iframe"); document.body.append(f); return f.contentWindow.prompt("From made by a script", "before"); })()'],
       ['one in one', '(() => { const f = document.createElement("iframe"); document.body.append(f); const d = f.contentDocument; const g = d.createElement("iframe"); d.body.append(g); return g.contentWindow.prompt("From one in one", "before"); })()'],
       ['called inside it', 'frames[0].eval(\'prompt("From called inside it", "before")\')'],
+      ['about:blank with a query', '(() => { const f = document.createElement("iframe"); f.src = "about:blank?x"; document.body.append(f); return f.contentWindow.prompt("From about:blank with a query", "before"); })()'],
     ];
     for (const [what, code] of rows) {
       const heard = page.evaluate(code).catch((error: Error) => `gone: ${error.message.split('\n')[0]}`);

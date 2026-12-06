@@ -15,8 +15,8 @@
  * A blank frame of the page's own is mended from the page's world, as it's made: its `load` there comes as it's put in
  * the page, before the next line of the page's script, with Electron's already in it. Then so are blank frames in it.
  * These keep Electron's, which throws: a blank frame of a document the page has written anew (`document.open()`, which
- * takes the listener away); one in a shadow root (its `load` stays there); and one at `about:blank` with a query or a
- * hash (`about:blank#x`).
+ * takes the listener away); one in a shadow root (its `load` stays there); and one at `about:blank#…`, which gets no
+ * `load` at all.
  *
  * What a page can see of it: `String(prompt)` is `function () { [native code] }`, without the name Chromium's has (a
  * Proxy's is, as page.ts' others are). Its name, length and property are Chromium's; so are its errors, but for a
@@ -115,7 +115,7 @@ export function mendPrompt(refusal: string, chromiums: (message: string, text: s
           // Most of what loads is an image or a script: only a frame is looked into.
           if (apply(nameOf, event.target, []) !== 'iframe') return;
           child = apply(windowOf, event.target, []) as Win;
-          if (!child || child.location.href !== 'about:blank') return;
+          if (!child || !/^about:blank(?:$|[?#])/.test(child.location.href)) return;
           const electrons = child.prompt;
           if (typeof electrons !== 'function' || apply(has, ours, [electrons])) return;
           const childWay = () => {
