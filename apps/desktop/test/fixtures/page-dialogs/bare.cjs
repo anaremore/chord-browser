@@ -64,6 +64,24 @@ app.whenReady().then(async () => {
     other.once('destroyed', done);
     other.close();
   });
-  process.stdout.write(`RESULT ${JSON.stringify({ listeners, runsInAWorld, topPrompt, topPromptIs, framePrompt, asked, onePartAnswer, closing })}\n`);
+  // With preloads in every frame (#922): Electron refuses prompt() in a frame too; a world of Chord's own keeps Chromium's,
+  // which answers before the call returns (page-prompt.ts).
+  const window2 = new BaseWindow({ width: 600, height: 400, show: false });
+  const everyFrame = new WebContentsView({ webPreferences: { sandbox: true, nodeIntegrationInSubFrames: true, preload: require('node:path').join(__dirname, 'bare-preload.cjs') } });
+  window2.contentView.addChildView(everyFrame);
+  const worldAsked = [];
+  everyFrame.webContents.removeAllListeners('-run-dialog');
+  everyFrame.webContents.on('-run-dialog', (info, answer) => {
+    worldAsked.push(`${info.messageText} ${info.frame === everyFrame.webContents.mainFrame ? 'top' : 'frame'}`);
+    answer(true, 'typed');
+  });
+  await everyFrame.webContents.loadURL(`${origin}/`);
+  const withPreloads = {
+    framePrompt: await run(everyFrame.webContents.mainFrame.frames[0], 'prompt("In a frame", "before")'),
+    worldPrompt: await run(everyFrame.webContents.mainFrame.frames[0], 'worldPrompt("From the world")'),
+    asked: worldAsked,
+    electronsCame: await run(everyFrame.webContents.mainFrame.frames[0], 'electronsCame'),
+  };
+  process.stdout.write(`RESULT ${JSON.stringify({ listeners, runsInAWorld, topPrompt, topPromptIs, framePrompt, asked, onePartAnswer, closing, withPreloads })}\n`);
   app.exit(0);
 });

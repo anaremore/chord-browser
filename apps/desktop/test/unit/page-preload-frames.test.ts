@@ -1,6 +1,7 @@
 /**
  * Chord's page preload (preload/page.ts) where the session's frame preloads load in every frame (#922): in a tab of
- * yours it acts in the top frame only; in an agent's tab (main's answer, frame-gate.ts), in every frame. Its own parts
+ * yours it acts in the top frame only, but for `prompt()`, which Electron takes from every frame; in an agent's tab
+ * (main's answer, frame-gate.ts), in every frame. Its own parts
  * are stood in for: what's looked at is which of them it starts, and what it tells main.
  */
 import { afterEach, expect, it, vi } from 'vitest';
@@ -9,6 +10,7 @@ const seen = vi.hoisted(() => ({ agentTab: false, calls: [] as string[] }));
 const note = (what: string) => () => void seen.calls.push(what);
 vi.mock('electron', () => ({
   contextBridge: { executeInMainWorld: ({ func }: { func: { name?: string } }) => void seen.calls.push(`main world ${func.name || 'anonymous'}`) },
+  webFrame: {},
   ipcRenderer: {
     sendSync: (channel: string) => {
       seen.calls.push(`ask ${channel}`);
@@ -22,7 +24,7 @@ vi.mock('../../src/preload/agent-guard', () => ({ installAgentGuard: note('agent
 vi.mock('../../src/preload/copy-report', () => ({ installCopyReport: note('copy report') }));
 vi.mock('../../src/preload/agent-hold', () => ({ holdForAgent: function holdForAgent() {} }));
 vi.mock('../../src/preload/keep-listening', () => ({ keepListening: note('keep listening') }));
-vi.mock('../../src/preload/page-prompt', () => ({ ELECTRON_REFUSES: '', mendPrompt: function mendPrompt() {} }));
+vi.mock('../../src/preload/page-prompt', () => ({ ELECTRON_REFUSES: '', chromiumsPrompt: () => null, mendPrompt: function mendPrompt() {} }));
 vi.mock('../../src/preload/share-hook', () => ({ shareHook: function shareHook() {}, watchShares: () => ({ count: () => ({ live: 0, heard: 0 }), stop: () => 0 }) }));
 
 const globals = globalThis as unknown as Record<string, unknown>;
@@ -49,8 +51,8 @@ async function load(where: 'top' | 'frame', agentTab: boolean): Promise<string[]
   return seen.calls;
 }
 
-it('a frame of a page of yours: it asks main once, and does nothing else', async () => {
-  expect(await load('frame', false)).toEqual(['ask chord:agent-tab']);
+it('a frame of a page of yours: it asks main once, and gives back prompt(); nothing else', async () => {
+  expect(await load('frame', false)).toEqual(['ask chord:agent-tab', 'main world mendPrompt']);
 });
 
 it('a tab’s top frame of yours: its parts for your tabs, never an agent’s', async () => {

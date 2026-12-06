@@ -317,7 +317,7 @@ test('Tab goes round inside the card, both ways; OK waits its moment again each 
   }
 });
 
-test('who asks: a site’s frame by its own site, a sandboxed frame as part of the page, and the page’s words never name anyone', async () => {
+test('who asks: a site’s frame by its own site, its prompt() too, a sandboxed frame as part of the page, and the page’s words never name anyone', async () => {
   const { app, page } = await open('/framed');
   const frame = (part: string) => page.frames().find((f) => f !== page.mainFrame() && f.url().includes(part))!;
   try {
@@ -347,6 +347,14 @@ test('who asks: a site’s frame by its own site, a sandboxed frame as part of t
     await cardSaying(app, 'The frame’s');
     await card.getByRole('button', { name: 'OK' }).click();
     expect(await second.heard).toBe(true);
+    // prompt() too, in each frame, as at the top (page-prompt.ts).
+    for (const [what, who] of rows) {
+      const question = ask(who, 'prompt', `A prompt from ${what}`, 'before');
+      const prompted = await cardSaying(app, `A prompt from ${what}`);
+      await prompted.getByRole('textbox').fill(`typed in ${what}`);
+      await prompted.getByRole('button', { name: 'OK' }).click();
+      expect(await question.heard, what).toBe(`typed in ${what}`);
+    }
   } finally {
     await app.close();
   }
@@ -988,7 +996,7 @@ test('prompt() in the top page: as Chromium’s to a page that looks, its own le
       }, name);
     expect(await look('prompt')).toEqual(await look('confirm'));
     expect(await page.evaluate(() => [prompt.name, String(prompt)])).toEqual(['prompt', 'function () { [native code] }']);
-    // Its first call: one empty frame, come and gone; none after.
+    // Its calls add nothing to the page's document.
     await page.reload();
     await page.evaluate(() => {
       const w = window as unknown as { made: string[] };
@@ -1003,17 +1011,20 @@ test('prompt() in the top page: as Chromium’s to a page that looks, its own le
       await card.getByRole('button', { name: 'OK' }).click();
       expect(await question.heard).toBe(text);
     }
-    expect(await page.evaluate(() => [(window as unknown as { made: string[] }).made, window.length])).toEqual([['IFRAME'], 0]);
+    expect(await page.evaluate(() => [(window as unknown as { made: string[] }).made, window.length])).toEqual([[], 0]);
     expect(await page.evaluate(() => Object.getOwnPropertyNames(window).filter((n) => /chord|electron|refus|mend/i.test(n)))).toEqual([]);
 
-    // A page served with no site of its own can't look into its frame: as if you'd cancelled, never a throw.
+    // A page served with no site of its own asks as any.
     const boxed = createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': 'sandbox allow-scripts allow-modals' });
-      response.end('<title>Boxed</title><script>let r; try { r = String(prompt("?")); } catch (e) { r = String(e); } document.title = r;</script>');
+      response.end('<title>Boxed</title><script>let r; try { r = String(prompt("From a boxed page")); } catch (e) { r = String(e); } document.title = r;</script>');
     });
     await new Promise<void>((done) => boxed.listen(0, '127.0.0.1', () => done()));
-    await page.goto(`http://127.0.0.1:${(boxed.address() as AddressInfo).port}/`);
-    await expect(page).toHaveTitle('null');
+    void page.goto(`http://127.0.0.1:${(boxed.address() as AddressInfo).port}/`).catch(() => undefined);
+    const boxedCard = await cardSaying(app, 'From a boxed page');
+    await boxedCard.getByRole('textbox').fill('boxed');
+    await boxedCard.getByRole('button', { name: 'OK' }).click();
+    await expect(page).toHaveTitle('boxed');
     boxed.close();
 
     await page.goto(`${site.origin}/own-prompt`);
@@ -1078,7 +1089,7 @@ for (const withWhat of ['nothing', 'a debugger', 'DevTools'] as const) {
   });
 }
 
-test('Electron still replaces prompt(), still has its two listeners, and still hands questions over as Chord reads them', async () => {
+test('Electron still replaces prompt(), in a frame too, still has its two listeners, still hands questions over as Chord reads them, and a world of Chord’s own still has Chromium’s prompt()', async () => {
   // A failure here is an Electron that changed: page-prompt.ts and page-dialogs.ts are changed with it, or go
   // (docs/releasing/patch-runbook.md, the Electron checklist).
   const run = await alone([join(fixtures, 'bare.cjs')]);
@@ -1092,5 +1103,6 @@ test('Electron still replaces prompt(), still has its two listeners, and still h
     asked: [{ type: 'prompt', message: 'In a frame', text: 'before', origin: 'ours', ids: true, parts: ['frame', 'dialogType', 'messageText', 'defaultPromptText'] }],
     onePartAnswer: 'TypeError: Insufficient number of arguments.',
     closing: 'told, its frame there',
+    withPreloads: { framePrompt: 'Error: prompt() is not supported.', worldPrompt: 'typed', asked: ['From the world frame'], electronsCame: 'assigned after the preload' },
   });
 });
