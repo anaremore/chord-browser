@@ -459,21 +459,7 @@ function near(field: Element, el: Element, levels: number): boolean {
 }
 
 /**
- * The button a click on `target` submits a credential form with, or null (S17 §6, step 2). In a
- * `<form>`, only its submit buttons count; outside one, any button in the fields' scope. Never a
- * button that reads as a show-password toggle, help or recovery (by its words, `aria-pressed`, or
- * `aria-controls` naming the password field), nor one inside the password field's own wrapper.
- * `anchor` is the form's password field, or its username's for a first step; `kind`, the form's kind.
- *
- * An element with no button's role counts too when its words read as a submit (`plainSubmit`): SPAs sign in with a
- * `div`. Outside a `<form>`, it must be near the fields (within the scope's six levels).
- */
-export function submitButtonFor(target: Element, anchor: Element | null, form: HTMLFormElement | null, kind: string | null = null): Element | null {
-  return submitButtonWhy(target, anchor, form, kind).button;
-}
-
-/**
- * Main's answer, and why it's none (#66): `refused` is final (a toggle's or help's words, a pressed button, one holding
+ * The button a click on `target` submits a credential form with, and why it's none (#66): `refused` is final (a toggle's or help's words, a pressed button, one holding
  * or naming the field, the field's own wrapper, a form's non-submit); `no-scope` and `no-button` are where a shadow root
  * may have been in the way, which the component path (componentSubmit) may answer.
  */
@@ -557,16 +543,7 @@ export function safeSubmit(button: Element, anchor: Element): boolean {
   return !(wrapper && tagOf(wrapper) !== 'FORM' && contains(wrapper, button) && allIn(wrapper, 'input, select, textarea').length === 1);
 }
 
-/**
- * The form a click on `target` submits, or null (S17 §6, step 2): its `<form>`'s, or the formless fields' whose scope
- * holds the button. `anchorOf` gives each form's password field, or its username's for a first step. The agent's
- * click listener and the corpus's measure of false submit signals both use this.
- */
-export function submittedBy<T extends { readonly scanned: ScannedForm; readonly classified: { readonly kind: string } | null }>(target: Element, forms: readonly T[], anchorOf: (form: T) => Element | null): T | null {
-  return submittedWhy(target, forms, anchorOf).form;
-}
-
-/** `submittedBy`, with why it's none (#66, nit 1): a refusal of main's is final; only a scope or a button a root kept from main opens the component path. */
+/** The form a click on `target` submits, or why it's none (#66): a refusal of main's is final; only a scope or a button a root kept from main opens the component path. */
 export function submittedWhy<T extends { readonly scanned: ScannedForm; readonly classified: { readonly kind: string } | null }>(target: Element, forms: readonly T[], anchorOf: (form: T) => Element | null): { form: T | null; why: SubmitWhy } {
   const form = target.closest('form');
   const k = form ? forms.find((x) => x.scanned.form === form) : forms.find((x) => x.scanned.form === null);

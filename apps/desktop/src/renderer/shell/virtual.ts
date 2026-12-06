@@ -23,7 +23,7 @@ export interface Span {
   last: number;
 }
 
-export const EMPTY: Span = { first: 0, last: -1 };
+const EMPTY: Span = { first: 0, last: -1 };
 
 export const inSpan = (span: Span, index: number) => index >= span.first && index <= span.last;
 
@@ -200,11 +200,4 @@ export function rowChanges<E>(rows: Iterable<readonly [string, E]>, before: Plac
       if (!slots.has(id) && slot !== undefined && shows(slot) && !busy?.(el)) out.gone.push({ id, el, slot });
     }
   return out;
-}
-
-/** Places by the order rows are in: where something else (dnd-kit) left them. */
-export function slotsInOrder(ids: Iterable<string>): Map<string, number> {
-  const slots = new Map<string, number>();
-  for (const id of ids) if (!slots.has(id)) slots.set(id, slots.size);
-  return slots;
 }

@@ -9,7 +9,7 @@ export interface Area {
 }
 
 /** The browser window's smallest size at 100% (DESIGN.md §10). */
-export const BROWSER_MIN = { width: 720, height: 480 };
+const BROWSER_MIN = { width: 720, height: 480 };
 
 /**
  * Its smallest size at an interface size (#737): the height grows with it, up to the screen, so the sidebar keeps the
@@ -26,7 +26,7 @@ export function atLeastTall<T extends Area>(bounds: T, height: number, area: Are
 }
 
 /** A mini window's smallest size at 100% (DESIGN.md §7.9). */
-export const MINI_MIN = { width: 420, height: 320 };
+const MINI_MIN = { width: 420, height: 320 };
 
 /** Its smallest size at an interface size (#737): the width grows with it, up to the screen, as its bar does. */
 export function miniMinSize(scale: number, area: Area): { width: number; height: number } {

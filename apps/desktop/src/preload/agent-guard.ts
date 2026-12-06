@@ -32,7 +32,7 @@ type GuardWindow = {
   [AGENT_GUARD_KEY]?: unknown;
 };
 
-export const GUARDED_EVENTS = ['keydown', 'keypress', 'keyup', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend'] as const;
+const GUARDED_EVENTS = ['keydown', 'keypress', 'keyup', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend'] as const;
 
 /** The name main arms the guard with (page.ts makes it): random, so no page listens for it or fires it. */
 const GUARD_MARK = /^chord-guard-[0-9a-f]{32}$/;

@@ -27,7 +27,7 @@ const mb = (bytes: number): number => Math.floor(bytes / 1_000_000);
 /** *240 of 670 MB*. Never more than that: the size in words is a round one. */
 export const arrived = (kind: DictationKind, have: number): string => `${Math.min(mb(have), Number.parseInt(WAYS[kind].size, 10))} of ${WAYS[kind].size}`;
 /** *1.5 GB*. */
-export const gigabytes = (bytes: number): string => `${(Math.ceil(bytes / 100_000_000) / 10).toFixed(1)} GB`;
+const gigabytes = (bytes: number): string => `${(Math.ceil(bytes / 100_000_000) / 10).toFixed(1)} GB`;
 
 const WHY: Readonly<Record<SpeechStoppedWhy, string>> = {
   you: '',

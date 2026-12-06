@@ -776,7 +776,7 @@ Tabs attached to a message are always readable. Under *Ask every time* and *The 
 
 **Citations:** the prompt asks for `[[t1:"exact quote"]]` after a claim. The panel shows a numbered pill. Clicking it activates the tab and finds the quote, or opens the page with a text fragment. A PDF's pill names its page, found by searching the text Chord read.
 
-**Page diagnostics** (`page_diagnostics`, `apps/desktop/src/main/assistant/diagnostics.ts`). It reports the tab's console errors and warnings, uncaught exceptions and failed requests. It is not Chrome's remote debugging, and Chord never opens a debugging port.
+**Page diagnostics** (`page_diagnostics`, `apps/desktop/src/main/control/diagnostics.ts`). It reports the tab's console errors and warnings, uncaught exceptions and failed requests. It is not Chrome's remote debugging, and Chord never opens a debugging port.
 
 - **Asked once, then let go.** Main attaches the tab's debugger, enables the log and runtime domains, and detaches. The network domain is never enabled, so no request's headers, cookies or body is ever seen.
 - **Bounded and redacted.** The model gets the newest 200 errors and warnings, with text cut to 500 characters. Every address loses its query, fragment and any user name or password.

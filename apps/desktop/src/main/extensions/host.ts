@@ -93,7 +93,7 @@ function backoff(attempt: number, deadline: number): Promise<void> {
  * failed until the scope's registration completed, and a worker that didn't come up by itself stayed down). True once
  * started.
  */
-export async function startWorker(start: () => Promise<unknown>, deadline = Date.now() + WORKER_WAIT_MS, gone: () => boolean = () => false): Promise<boolean> {
+async function startWorker(start: () => Promise<unknown>, deadline = Date.now() + WORKER_WAIT_MS, gone: () => boolean = () => false): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
     const remaining = deadline - Date.now();
     if (remaining <= 0 || gone()) return false;
@@ -116,7 +116,7 @@ export async function startWorker(start: () => Promise<unknown>, deadline = Date
  * for ever: a worker that never listens) is waited for as long as it takes. The caller bounds its own wait, and a late
  * delivery still counts (round 1 of #541, SF2). True once delivered.
  */
-export async function deliver(send: () => Promise<boolean>, deadline = Date.now() + WORKER_WAIT_MS, gone: () => boolean = () => false): Promise<boolean> {
+async function deliver(send: () => Promise<boolean>, deadline = Date.now() + WORKER_WAIT_MS, gone: () => boolean = () => false): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
     // `gone`: the load it was for is over (#564): never sent to a later load of the same ID.
     if (deadline - Date.now() <= 0 || gone()) return false;
@@ -149,7 +149,7 @@ const LOAD_AGAIN_MS = 30_000;
 /** How often one ruleset is tried in one page: a changed file is refused once, for its old checksum, then taken. */
 const INDEX_TRIES = 3;
 /** How long a new version waits for its rulesets to be set before it loads: the extension is off meanwhile. */
-export const PRESET_MS = 5_000;
+const PRESET_MS = 5_000;
 /** Development only (#686's E2E): the stand-in kept in this long, to kill Chord while it is. */
 const PRESET_HOLD_MS = !app.isPackaged ? Number(process.env['CHORD_E2E_RULES_HOLD_MS']) || 0 : 0;
 

@@ -13,7 +13,7 @@ import type { WindowId } from '@chord/core';
 import type { Toast } from '@chord/ipc';
 
 /** A normal window that may show the toast: false if it can't now (presenting mode). */
-export interface PromptWindow {
+interface PromptWindow {
   id: WindowId;
   toast(toast: Toast): boolean;
 }

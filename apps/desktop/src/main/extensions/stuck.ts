@@ -13,9 +13,9 @@
 const known = (seconds: number | null): seconds is number => typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0;
 
 /** How long a page is given to come before this looks. On a computer with twice the work it could do, the slowest took 0.2 s. */
-export const COMES_MS = 2_000;
+const COMES_MS = 2_000;
 /** How long it's looked at then. */
-export const LOOK_MS = 4_000;
+const LOOK_MS = 4_000;
 /** The most processor time one that does nothing may have used meanwhile, in seconds: what it's measured in is coarse. */
 const IDLE_S = 0.02;
 

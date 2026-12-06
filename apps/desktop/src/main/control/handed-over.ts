@@ -238,7 +238,7 @@ export class HandedOver {
 }
 
 /** The outcomes recorded since, for a call's answer: all but those of `from` (the call answering now), taken. */
-export function takeLater(memory: ToolMemory, from: object | undefined): SendsLater[] {
+function takeLater(memory: ToolMemory, from: object | undefined): SendsLater[] {
   if (!memory.later) return [];
   const all = memory.later;
   const mine = all.filter((l) => l.from !== from || from === undefined);

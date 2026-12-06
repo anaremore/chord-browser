@@ -96,36 +96,36 @@ export interface DictationDeps {
 export type Started = 'started' | 'busy' | 'no';
 
 /** How long after the microphone opens the window may be without the keyboard: macOS's question has just given it back. */
-export const FOCUS_MS = 1000;
+const FOCUS_MS = 1000;
 
 /** The longest it asks for the microphone, the system's own question included. A driver that never answers would hold every window's dictation. */
-export const ASK_MS = 120_000;
+const ASK_MS = 120_000;
 
 /**
  * A view that sends nothing for this long has stopped, whatever it says: samples come ten times a second. It goes on sending zeros for a
  * microphone that has stopped, so that is the view's to see, and say (capture.ts).
  */
-export const STALL_MS = 5000;
+const STALL_MS = 5000;
 
 /**
  * The longest the last samples are waited for, once you're done. They come 150 ms after it (worklet.ts' TAIL), and a busy computer is late
  * with them: they're the end of what you said. All that comes by then counts. The view hears that you're done as late as main hears the view, so
  * something said after it may be in it: one word too many is in the box to be seen, and one too few is lost.
  */
-export const LAST_MS = 2000;
+const LAST_MS = 2000;
 
 /** Once one of those two is up there's this much more: a Chord that was busy all that time has what came meanwhile still to look at. */
-export const LATE_MS = 250;
+const LATE_MS = 250;
 /** How long the audio is kept for *Try again*, and a failure is shown. */
-export const KEPT_MS = 120_000;
+const KEPT_MS = 120_000;
 /** However slowly a speech model is coming, it's kept no longer than this (and two minutes more if that has just come). */
-export const MOST_KEPT_MS = 3600_000;
+const MOST_KEPT_MS = 3600_000;
 /**
  * Quieter than this, from 0 to 1, there's no sound at all: a muted or dead microphone, 80 dB under the loudest there can be. Only that
  * isn't given to the engine. Anything else is: a level that's too high would lose what someone said, and not say so. The engine then
  * writes a word or two for some noise with nobody talking, which is what `Written.speech` is for.
  */
-export const QUIET = 0.0001;
+const QUIET = 0.0001;
 
 /**
  * Words that came for a step count if there was speech in it or in the steps before it, together ten seconds: what a piece is judged by.
@@ -137,12 +137,12 @@ const HEARD_STEPS = 9;
 const SLOW_STEPS = 3;
 const STEP_MS = (STEP / DICTATION_RATE) * 1000;
 /** Or its words are this far behind, in seconds, whatever the reason: it's still loading, never answers, or is gone. */
-export const LAG_SECONDS = 10;
+const LAG_SECONDS = 10;
 /** They've caught up once they're no further behind than this. */
-export const CAUGHT_UP_SECONDS = 2.5;
+const CAUGHT_UP_SECONDS = 2.5;
 
 /** A dictation's words as they go in the box: the one place they all pass, piece by piece or as you talked. The engine leaves out the space before a price: `less than$600` (seen). */
-export const tidy = (pieces: readonly string[]): string =>
+const tidy = (pieces: readonly string[]): string =>
   pieces
     .map((text) => text.trim())
     .filter(Boolean)
@@ -881,7 +881,7 @@ function later(said: string, from: number, all: { text: string; period: boolean 
 }
 
 /** Words that come after `said`, which is in the box and doesn't change while you talk. */
-export function follow(said: string, text: string): string {
+function follow(said: string, text: string): string {
   const words = said === '' || said.endsWith(' ') ? text.trimStart() : text;
   const price = /\p{Ll}$/u.test(said) && /^\$\d/.test(words) ? ' ' : '';
   return price + words.replace(/(\p{Ll})\$(?=\d)/gu, '$1 $$');
