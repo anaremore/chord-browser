@@ -42,6 +42,7 @@ import { isReleaseAlert } from '../dialog-release';
 import { navigationUnderWay, reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
 import { frameSessionsOf, onTrip, tabTripped, tripTab } from './frame-sends';
 import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
+import { holdUnloads, releaseUnloads } from './unload-wait';
 import { WorkerHold } from './workers';
 
 /** How long after the assistant's last action in the tab what the page sends is still asked about. */
@@ -203,6 +204,8 @@ interface Lease {
   closeAsked: boolean;
   /** #624: when its close was last held (an unload kept then is that close, never "unsaved changes"). */
   closeHeldAt: number;
+  /** #633: its tab's unload waits on what it sent (unload-wait.ts), until the lease's listeners are off. */
+  unloads: boolean;
   /**
    * #338: the lease's own session on the page, for the binding the page's frames say a held print through (Runtime on
    * there, never in the page's own session, which the click (deep.ts) and page_diagnostics turn on and off). Its target.
@@ -641,6 +644,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     closeUntilScript: null,
     closeAsked: false,
     closeHeldAt: 0,
+    unloads: false,
     printSession: null,
     selfTarget: null,
     printToken: printTokenOf(contents),
@@ -693,6 +697,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     // S1: never longer than the action's own life (AFTER_MS on), renewed as actions go on.
     closeFar: () => Date.now() + AFTER_MS,
     closeHeld: (page) => noteMemberClose(lease, page),
+    unloads: (page, held) => (held ? holdUnloads(page, contents) : releaseUnloads(page, contents)),
     // A window joining now: held as the lease's own close is now (#665 r1, S6): far while an action runs, the tail's end
     // during it, none once idle (its close is its own then, and nothing would say it).
     // None once the lease is over (#665 r2, Opus's N1: a join's late deadline would outlive the end's zero).
@@ -907,6 +912,9 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   // #608, N1: the page closing itself: what's held fails, best effort (#624); Chord's own closes fail it first (tabs.ts' destroy).
   contents.on('close' as 'destroyed', lease.onClose);
   contents.on('did-frame-navigate', lease.onNavigate);
+  // #633: the tab's unload waits on what it sent, so a close with no beforeunload (another process's) is held as it goes.
+  holdUnloads(contents, contents);
+  lease.unloads = true;
   // #627 r3: no navigation under way anywhere in the tab (the browser's own word, nothing loading now): one that never
   // committed is over. And so as the lease begins (the tab's record outlives leases: nothing listened in between).
   lease.onStopped = () => {
@@ -1461,6 +1469,8 @@ function leaveFor(contents: WebContents, frame: string, waiting: boolean): void 
 }
 
 function debugOff(contents: WebContents, lease: Lease): void {
+  if (lease.unloads) releaseUnloads(contents, contents);
+  lease.unloads = false;
   contents.off('render-process-gone', lease.onGone);
   contents.off('close' as 'destroyed', lease.onClose);
   contents.off('did-frame-navigate', lease.onNavigate);

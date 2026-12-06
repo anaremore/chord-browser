@@ -1653,3 +1653,81 @@ for (const appearance of ['light', 'dark'] as const) {
     }
   });
 }
+
+/**
+ * #633: while the assistant acts in a tab, a page of its group that's closed with no beforeunload (a popup window its
+ * opener closes, from another process; the tab itself, by a sandboxed frame's top.close()) sends nothing as it goes:
+ * what its pagehide and unload send is held, and fails with the page. Linux container or CI.
+ */
+test('the assistant acting: a popup its opener closes, and a tab a sandboxed frame closes, send nothing as they go (#633)', async () => {
+  test.setTimeout(240_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+  const arrived: string[] = [];
+  let O = '';
+  const sends = (tag: string) =>
+    `addEventListener('pagehide', () => { fetch('/sent?${tag}-pagehide', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); navigator.sendBeacon('/sent?${tag}-beacon', 'x'); addEventListener('unload', () => void navigator.sendBeacon('/sent?${tag}-unload', 'x')); });`;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (req.method === 'POST') {
+      arrived.push(`${url.pathname}${url.search}`);
+      req.resume();
+      res.writeHead(200, { 'access-control-allow-origin': '*' });
+      return void res.end('ok');
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    if (url.pathname === '/kid') return void res.end(`<title>Kid</title><p>kid</p><script>${sends('kid')}</script>`);
+    res.end(
+      `<title>Host</title><main><button onclick="window.kid && window.kid.close()">Close the popup</button>` +
+        `<button onclick="document.getElementById('sb').contentWindow.postMessage('go', '*')">Close by the frame</button><button>Plain</button></main>` +
+        `<iframe id=sb sandbox="allow-scripts allow-top-navigation" srcdoc="<script>addEventListener('message', () => top.close());</script>"></iframe>` +
+        `<script>${sends('host')}</script>`,
+    );
+  });
+  await new Promise<void>((done) => server.listen(0, '0.0.0.0', done));
+  O = `http://localhost:${(server.address() as AddressInfo).port}`;
+  const setup = fresh();
+  const app = await launch(setup, '/', { CHORD_HOME_URL: `${O}/host` });
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await setUp(panel);
+    const alive = (part: string) => app.evaluate(({ webContents }, p) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL().includes(p)), part);
+    await expect.poll(() => alive(`${O}/host`), { timeout: 20_000 }).toBe(true);
+    // A popup window of another site (another process), opened before the assistant acts: a window of the tab's group.
+    await app.evaluate(({ webContents }, [host, kid]) => webContents.getAllWebContents().find((w) => w.getURL() === host)!.executeJavaScript(`window.kid = window.open('${kid}', 'kid', 'width=400,height=300'); 1`, true), [`${O}/host`, `${O.replace('localhost', '127.0.0.1')}/kid`] as const);
+    await expect.poll(() => alive('/kid')).toBe(true);
+    await shell.waitForTimeout(1000);
+    const acted = () => {
+      try {
+        return readFileSync(join(setup.config, 'acting.jsonl'), 'utf8').trim().split('\n').length;
+      } catch {
+        return 0;
+      }
+    };
+    const turn = async (button: string) => {
+      const start = acted();
+      await send(panel, `Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: button } }, { tool: 'click', name: button }, { sleep: 2000 }])}`);
+      await expect
+        .poll(
+          async () => {
+            const allow = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
+            if (await allow.isVisible().catch(() => false)) await allow.click({ timeout: 2000 }).catch(() => undefined);
+            return acted() > start;
+          },
+          { timeout: 60_000 },
+        )
+        .toBe(true);
+    };
+    await turn('Close the popup');
+    await expect.poll(() => alive('/kid'), { timeout: 10_000 }).toBe(false);
+    await turn('Close by the frame');
+    await expect.poll(() => alive(`${O}/host`), { timeout: 10_000 }).toBe(false);
+    await shell.waitForTimeout(2000);
+    expect(arrived).toEqual([]);
+  } finally {
+    await app.close();
+    server.close();
+    rmSync(setup.profile, { recursive: true, force: true });
+    rmSync(setup.config, { recursive: true, force: true });
+  }
+});
