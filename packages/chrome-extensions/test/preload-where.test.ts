@@ -119,6 +119,8 @@ it('an opaque document of an extension’s: its `chrome` is empty, and stays so'
 it.each<[string, string, unknown, boolean]>([
   ['its frame’s blank page, on its way to the extension’s document', 'iframe', 'about:blank?chord-fresh-frame', true],
   ['a <frame>’s', 'frame', 'about:blank?chord-fresh-frame', true],
+  ['its frame’s blank page at its own address (a fragment of its own)', 'iframe', 'about:blank?chord-fresh-frame#0f8c', true],
+  ['a blank page of another address of the page’s own', 'iframe', 'about:blank?chord-fresh-frames', false],
   ['its frame’s own document', 'iframe', `${EXT}/p.html`, false],
   ['a blank frame of the page’s own', 'iframe', 'about:blank', false],
   ['a frame of another origin (its address can’t be read)', 'iframe', new Error('cross-origin'), false],
@@ -384,5 +386,18 @@ it('one main holds in a shadow root: its blank page’s load is stopped there, o
   expect(rootHeard).toHaveLength(1)
   let stopped = false
   rootHeard[0]!({ target: f.el, stopImmediatePropagation: () => void (stopped = true) })
+  expect(stopped).toBe(true)
+})
+
+it('one main said stays, then holds after all (its extension’s navigation, after a site’s refused): waited for again', async () => {
+  const f = frameEl(`${EXT}/f.html`, BLANK)
+  page.frames = [f]
+  globals['location'] = { protocol: 'chrome-extension:', href: `${EXT}/p.html` }
+  globals['origin'] = EXT
+  await import('../src/preload')
+  tell('chord-frame-stays', f.el)
+  tell('chord-frame-held', f.el)
+  let stopped = false
+  page.loads[0]!({ isTrusted: true, stopImmediatePropagation: () => void (stopped = true) })
   expect(stopped).toBe(true)
 })

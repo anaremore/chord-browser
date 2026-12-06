@@ -18,7 +18,7 @@ const appDir = resolve(import.meta.dirname, '..');
 const baselineFile = join(appDir, 'test', 'e2e', 'perf-baseline.json');
 const lastReport = join(appDir, 'test-results', 'perf.json');
 /** perf.spec.ts's tests that measure against a baseline, by title. */
-const MEASURED_TESTS = 'launch: |memory: |frame preloads: ';
+const MEASURED_TESTS = 'launch: |memory: |frame preloads: |own frames: ';
 
 const fail = (message) => {
   console.error(`[perf:baseline] ${message}`);

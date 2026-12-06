@@ -40,7 +40,7 @@ function hideFreshFrameLoads() {
     } catch {
       return // Another origin's: not one of these.
     }
-    if (at === FRESH_FRAME) event.stopImmediatePropagation()
+    if (at === FRESH_FRAME || at?.startsWith(`${FRESH_FRAME}#`)) event.stopImmediatePropagation()
   }
   // On the document: a load never reaches the window on its way to a frame's element.
   document.addEventListener('load', hide, true)
@@ -52,6 +52,8 @@ function hideFreshFrameLoads() {
       if (!el) return
       held.add(el)
       heldFrames.add(el)
+      // Held after all (an earlier navigation of it was refused): waited for again.
+      stayed.delete(el)
       for (const f of heldFrames) if (!f.isConnected) heldFrames.delete(f)
       const root = el.getRootNode()
       if (root === document || roots.has(root)) return

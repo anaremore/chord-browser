@@ -86,7 +86,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
   writeFileSync(join(folder, 'stp.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe><script src="stp.js"></script></body></html>');
   writeFileSync(
     join(folder, 'stp.js'),
-    `const f = document.getElementById('f'); let at0 = null; const poll = () => { if (at0 !== null) return; let at; try { at = f.contentWindow.location.href; } catch {} if (at === 'about:blank?chord-fresh-frame' && document.readyState === 'complete') { at0 = performance.now(); window.stop(); } else if (!String(at).endsWith('/fn.html')) setTimeout(poll, 0); }; poll(); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { stopped: at0 !== null, within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
+    `const f = document.getElementById('f'); let at0 = null; const poll = () => { if (at0 !== null) return; let at; try { at = f.contentWindow.location.href; } catch {} if (String(at).startsWith('about:blank?chord-fresh-frame') && document.readyState === 'complete') { at0 = performance.now(); window.stop(); } else if (!String(at).endsWith('/fn.html')) setTimeout(poll, 0); }; poll(); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { stopped: at0 !== null, within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
   );
   writeFileSync(join(folder, 'srcb.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe><script src="srcb.js"></script></body></html>');
   writeFileSync(
@@ -98,6 +98,12 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
   writeFileSync(
     join(folder, 'adl.js'),
     `document.getElementById('f').addEventListener('load', () => { const g = document.createElement('iframe'); g.id = 'g'; g.src = 'fn.html?2'; document.body.append(g); }, { once: true }); addEventListener('load', () => { let r; try { r = document.getElementById('g').contentWindow.hello(); } catch (x) { r = x.name; } parent.postMessage({ fnp: location.search.slice(1), r }, '*'); });`,
+  );
+  // …and one whose frame of its own is a download: its load isn't held for it.
+  writeFileSync(join(folder, 'dlp.html'), '<!doctype html><html><body><script src="dlp.js"></script></body></html>');
+  writeFileSync(
+    join(folder, 'dlp.js'),
+    `const f = document.createElement('iframe'); f.src = URL.createObjectURL(new Blob(['x'], { type: 'application/octet-stream' })); document.body.append(f); const t0 = performance.now(); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { within: performance.now() - t0 < 5000 } }, '*'));`,
   );
   // A page a site can show, with a frame of its own page in it.
   writeFileSync(join(folder, 'warhost.html'), '<!doctype html><html><body><iframe src="plain.html"></iframe></body></html>');
@@ -420,9 +426,10 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       add((f) => (f.src = 'stp.html?stop'));
       add((f) => (f.src = 'srcb.html?src-blank'));
       add((f) => (f.src = 'adl.html?added-on-load'));
+      add((f) => (f.src = 'dlp.html?download'));
       add((f) => ((f.sandbox.value = ''), (f.src = 'echo.html?sandboxed')));
       add((f) => ((f.sandbox.value = 'allow-same-origin'), (f.src = 'echo.html?same-origin-no-scripts')));
-      await wait(() => ['attr-before', 'attr-after', 'manifest', 'fnp-framed', 'ld-framed', 'fnp-object', 'fnp-nested', 'fnp-embed', 'fnp-shadow-open', 'fnp-shadow-closed', 'fnp-stop', 'fnp-src-blank', 'fnp-added-on-load'].every((k) => k in said));
+      await wait(() => ['attr-before', 'attr-after', 'manifest', 'fnp-framed', 'ld-framed', 'fnp-object', 'fnp-nested', 'fnp-embed', 'fnp-shadow-open', 'fnp-shadow-closed', 'fnp-stop', 'fnp-src-blank', 'fnp-added-on-load', 'fnp-download'].every((k) => k in said));
       out.said = said;
       out.stopped = await settled(stopped, '/echo.html?stopped');
       out.inBlank = [await settled(inBlank, '/echo.html?in-blank'), apis(inBlank)];
@@ -452,7 +459,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       stopped: '/echo.html?stopped',
       inBlank: ['/echo.html?in-blank', own],
       said: { 'attr-before': { sbx: 'attr-before', ...none }, 'attr-after': { sbx: 'attr-after', ...none }, manifest: { sbx: 'manifest', ...none }, 'fnp-framed': 'hi', 'fnp-object': 'hi', 'fnp-nested': 'hi', 'fnp-embed': ['hi', 1], 'fnp-shadow-open': ['hi', 1], // A frame in a closed shadow root isn't seen from the preload: its load isn't waited for (a stated limit).
-        'fnp-shadow-closed': expect.any(Array), 'fnp-stop': { stopped: true, within: true }, 'fnp-src-blank': { changed: true, within: true }, 'fnp-added-on-load': 'hi', 'ld-framed': loadHeard },
+        'fnp-shadow-closed': expect.any(Array), 'fnp-stop': { stopped: true, within: true }, 'fnp-src-blank': { changed: true, within: true }, 'fnp-added-on-load': 'hi', 'fnp-download': { within: true }, 'ld-framed': loadHeard },
     });
     expect(popupFrames, 'a sandboxed frame that can run nothing loads').toContain('/echo.html?sandboxed');
     expect(popupFrames, 'one of the same origin that can run nothing isn’t reachable').not.toContain('/echo.html?same-origin-no-scripts');
@@ -559,11 +566,19 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     await expect.poll(async () => (await navs()).some((n) => n.startsWith('commit ') && n.endsWith('/fn.html'))).toBe(true);
     expect((await navs()).filter((n) => /\/fn\.html$|chord-fresh-frame/.test(n)).map((n) => n.replace(/chrome-extension:\/\/[a-p]+/, '')), 'webNavigation, of its frame').toEqual(['start /fn.html', 'commit /fn.html']);
     // A site's page with a page of the extension it may show, whose frame of the extension's own page the site sends, as
-    // that frame appears, to a page the extension doesn't let sites show: it never shows there.
+    // that frame appears, to a page the extension doesn't let sites show: Chord never sends it there for the site. What
+    // starts there in that page's frames, and by whom, as main hears it.
     const ext = /^chrome-extension:\/\/[a-p]{32}/.exec(inTab)![0];
     const host = `${site.origin}/notes?war-host`;
     expect(await app.evaluate(({ webContents }, [u, to]) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript(`chrome.tabs.create({ url: ${JSON.stringify(to)} }).then(() => 'opened', (e) => e.message)`), [inTab, host] as const)).toBe('opened');
     await pageWhere(app, (u) => u === host);
+    await app.evaluate(({ webContents }, u) => {
+      const starts: { url: string; by: string | undefined }[] = [];
+      (globalThis as Record<string, unknown>).echoStarts = starts;
+      webContents.getAllWebContents().find((c) => c.getURL() === u)!.on('did-start-navigation', (d) => {
+        if (d.url.includes('/echo.html?b1')) starts.push({ url: d.url, by: d.initiator?.origin });
+      });
+    }, host);
     for (let i = 0; i < 3; i++) {
       const sends = `new Promise((done) => {
         const f = document.createElement('iframe');
@@ -585,7 +600,55 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     }
     const warFrames = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.mainFrame.framesInSubtree.filter((f) => f.parent && f.parent !== f.top).map((f) => f.url.replace(/^chrome-extension:\/\/[a-p]+/, '')), host);
     await expect.poll(async () => (await warFrames()).filter((u) => /\/plain\.html$|\/echo\.html\?b1|^chrome-error/.test(u)).length).toBe(3);
-    expect((await warFrames()).filter((u) => u.includes('echo.html')), 'a page the site sent there').toEqual([]);
+    const echoStarts = (await app.evaluate(() => (globalThis as Record<string, unknown>).echoStarts)) as { by: string | undefined }[];
+    expect(echoStarts.filter((s) => s.by !== site.origin), 'navigations there that the site didn’t start').toEqual([]);
+    // The same page, whose frame of the extension's own page the site sends, as it appears, to a blank page of its own at
+    // the address such a frame shows first, and listens there for where the frame is sent next: it never hears.
+    const watching: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const watches = `new Promise((done) => {
+        const f = document.createElement('iframe');
+        f.src = ${JSON.stringify(`${ext}/warhost.html?read-${i}`)};
+        document.body.append(f);
+        window.heardTo ??= [];
+        let tries = 0;
+        const watch = (inner, n) => {
+          try {
+            inner.navigation.addEventListener('navigate', (e) => heardTo.push(e.destination.url));
+            return done('watching');
+          } catch (x) {
+            if (n > 500) return done('never ' + x.name);
+            setTimeout(() => watch(inner, n + 1), 0);
+          }
+        };
+        const t = () => {
+          try {
+            if (f.contentWindow.frames.length) {
+              const inner = f.contentWindow.frames[0];
+              inner.location = 'about:blank?chord-fresh-frame';
+              return watch(inner, 0);
+            }
+          } catch (x) {
+            return done('error ' + x.name);
+          }
+          if (++tries > 20000) return done('never');
+          setTimeout(t, 0);
+        };
+        t();
+      })`;
+      // (Its page there comes too late, now and then, and another document has the frame: then it has nothing to listen in.)
+      watching.push(await app.evaluate(({ webContents }, [u, code]) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript(code), [host, watches] as const));
+      // Once the page has stopped loading, and a script of main's run in that frame after anything main sent it: what the
+      // site heard.
+      await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.isLoading(), host)).toBe(false);
+      await app.evaluate(async ({ webContents }, [u, n]) => {
+        const inner = webContents.getAllWebContents().find((c) => c.getURL() === u)!.mainFrame.framesInSubtree.find((f) => f.parent?.url.endsWith(`/warhost.html?read-${n}`));
+        await inner?.executeJavaScript('0').catch(() => undefined);
+      }, [host, i] as const);
+    }
+    expect(watching.filter((w) => w !== 'never SecurityError'), 'the site watches its blank page').toContain('watching');
+    expect(watching.every((w) => w === 'watching' || w === 'never SecurityError'), watching.join()).toBe(true);
+    expect(await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript('heardTo'), host), 'where the extension’s frame was sent, as the site’s page there heard it').toEqual([]);
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {

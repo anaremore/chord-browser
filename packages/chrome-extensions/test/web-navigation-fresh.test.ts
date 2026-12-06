@@ -9,28 +9,42 @@ const { WebNavigationAPI } = await import('../src/browser/api/web-navigation')
 
 const FRESH_FRAME = 'about:blank?chord-fresh-frame'
 
-it('the blank page, and the start stopped as it starts, aren’t heard; the document after it is', () => {
+/** A tab with one frame (tree node 7), which Chord's main holds or not, and what extensions heard of it. */
+function tab(held: () => boolean) {
   const heard: string[] = []
   const store = new EventEmitter()
-  const router = { apiHandler: () => () => undefined, apiEvents: () => () => undefined, broadcastEvent: (name: string, details: { url: string }) => void heard.push(`${name} ${details.url}`) }
+  const router = { apiHandler: () => () => undefined, apiEvents: () => () => undefined, broadcastEvent: (name: string, details: { url: string }) => void heard.push(`${name.replace(/^webNavigation\./, '')} ${details.url}`) }
   new WebNavigationAPI({ router, store } as never)
   const top = { parent: null } as Record<string, unknown>
   top.top = top
-  const frame = { url: FRESH_FRAME, frameTreeNodeId: 7, processId: 1, parent: top, top }
+  const frame = { url: '', frameTreeNodeId: 7, processId: 1, parent: top, top }
   frames.set('1:2', frame)
-  const tab = Object.assign(new EventEmitter(), { id: 3, getURL: () => 'chrome-extension://x/p.html' })
-  store.emit('tab-added', tab)
-  // The start Chord's main stops as it starts (it holds the frame): unheard.
-  tab.emit('did-start-navigation', { url: 'chrome-extension://x/f.html', isSameDocument: false, frame, [Symbol.for('chord.stoppedStart')]: true })
-  for (const url of [FRESH_FRAME, 'chrome-extension://x/f.html']) {
+  const t = Object.assign(new EventEmitter(), { id: 3, getURL: () => 'chrome-extension://x/p.html' })
+  const holds = ((globalThis as Record<symbol, unknown>)[Symbol.for('chord.freshFrameHolds')] ??= new WeakMap()) as WeakMap<object, (id: number) => boolean>
+  holds.set(t, (id) => id === 7 && held())
+  store.emit('tab-added', t)
+  const goes = (url: string, more: object = {}) => {
     frame.url = url
-    tab.emit('did-start-navigation', { url, isSameDocument: false, frame })
-    tab.emit('did-frame-navigate', {}, url, 200, 'OK', false, 1, 2)
-    tab.emit('did-frame-finish-load', {}, false, 1, 2)
+    t.emit('did-start-navigation', { url, isSameDocument: false, frame, ...more })
+    t.emit('did-frame-navigate', {}, url, 200, 'OK', false, 1, 2)
+    t.emit('did-frame-finish-load', {}, false, 1, 2)
   }
-  expect(heard.map((h) => h.replace(/^webNavigation\./, ''))).toEqual([
-    'onBeforeNavigate chrome-extension://x/f.html',
-    'onCommitted chrome-extension://x/f.html',
-    'onCompleted chrome-extension://x/p.html',
-  ])
+  return { heard, goes, t, frame }
+}
+
+it('a held frame’s blank page, and the start stopped as it starts, aren’t heard; the document after it is', () => {
+  let held = true
+  const { heard, goes, t, frame } = tab(() => held)
+  // The start Chord's main stops as it starts (it holds the frame): unheard.
+  t.emit('did-start-navigation', { url: 'chrome-extension://x/f.html', isSameDocument: false, frame, [Symbol.for('chord.stoppedStart')]: true })
+  goes(`${FRESH_FRAME}#0f8c`)
+  held = false
+  goes('chrome-extension://x/f.html')
+  expect(heard).toEqual(['onBeforeNavigate chrome-extension://x/f.html', 'onCommitted chrome-extension://x/f.html', 'onCompleted chrome-extension://x/p.html'])
+})
+
+it('a blank page of that address in a frame main doesn’t hold (a site’s own): heard', () => {
+  const { heard, goes } = tab(() => false)
+  goes(FRESH_FRAME)
+  expect(heard).toEqual([`onBeforeNavigate ${FRESH_FRAME}`, `onCommitted ${FRESH_FRAME}`, 'onCompleted chrome-extension://x/p.html'])
 })

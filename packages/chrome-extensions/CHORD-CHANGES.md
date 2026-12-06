@@ -179,7 +179,7 @@ window, whether it's active, loading or playing) is every extension's.
   answer is kept on the preloads' world's global for the others, Chord's own among them. The
   package exports `./frame-gate` for them.
 - **`src/preload.ts`** (#941): in an extension's documents, a frame's blank page on its way to another of the
-  extension's documents (`about:blank?chord-fresh-frame`, which Chord's main sends it to first, so that document
+  extension's documents (`about:blank?chord-fresh-frame` and a fragment of its own, which Chord's main sends it to first, so that document
   gets a window of its own) is a load the page doesn't hear, in an iframe, frame, object or embed: a capture listener on
   the document, added before the page's first script, stops that one. Main tells the frame's element as it holds it
   (`chord-frame-held`, from the frame): an embed's next load is stopped then (its window can't be read), and a held frame
@@ -189,9 +189,10 @@ window, whether it's active, loading or playing) is every extension's.
   frame, object or embed with such an address whose document is still blank; not `srcdoc`, nor sandboxed without
   `allow-scripts`): a capture listener on the window, added before the page's first script, stops the trusted load and
   fires one untrusted `load` at the window once each has loaded (its own load dispatched again there, if its frames held
-  it), is gone or sent elsewhere by its element, main says it stays where it is (`chord-frame-stays`), or 10 s have
-  passed. Frames sent on meanwhile are waited for too. Its target is the window, not the document as the browser's is.
-- **`src/browser/api/web-navigation.ts`** (#941): that blank page (`about:blank?chord-fresh-frame`) isn't reported in its
+  it), is gone or sent elsewhere by its element, main says it stays where it is (`chord-frame-stays`, until it says it
+  holds it again), or 10 s have passed. Frames sent on meanwhile are waited for too. Its target is the window, not the document as the browser's is.
+- **`src/browser/api/web-navigation.ts`** (#941): that blank page (`about:blank?chord-fresh-frame`), in a frame Chord's
+  main holds (it keeps them for each page under `Symbol.for('chord.freshFrameHolds')`), isn't reported in its
   navigation events, nor is the start of a navigation Chord's main stops as it starts (it marks its details with
   `Symbol.for('chord.stoppedStart')`) (`getAllFrames` and `getFrame` still show a frame there while it's on it).
 - **`src/preload.ts`** (#941): a document at one of an extension's addresses whose origin is opaque (sandboxed by its
