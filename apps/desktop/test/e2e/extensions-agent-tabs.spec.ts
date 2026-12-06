@@ -1,0 +1,613 @@
+/** Extensions and an agent's tab (#920, #921): from their pages, workers and frames, an agent's tab is as one that doesn't exist. Every call Electron makes by a tab's ID is checked. */
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
+import { expect, test, type Page } from '@playwright/test';
+import { failOnMainErrors } from './main-errors';
+import { isShell, pageWhere } from './a11y-kit';
+import { CODEX, agents, answer, appDir, launch, relay, startAgentSite } from './agents-shared';
+
+failOnMainErrors();
+
+let site: Awaited<ReturnType<typeof startAgentSite>>;
+test.beforeAll(async () => {
+  site = await startAgentSite();
+});
+test.afterAll(() => site.server.close());
+
+test('extensions can’t run scripts in an agent’s tab, nor act on it by its ID, from their pages and workers (#920; S24 checklist G4)', async () => {
+  test.setTimeout(150_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  // The test extension with `scripting`, and the site among its host permissions, as one you allowed there. Its worker
+  // runs what it's sent, so the call is made there too.
+  const folder = join(profile, 'scripting-extension');
+  cpSync(resolve(appDir, 'test/fixtures/extension'), folder, { recursive: true });
+  const manifest = JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')) as { permissions: string[] };
+  writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ ...manifest, permissions: [...manifest.permissions, 'scripting'], host_permissions: ['http://127.0.0.1/*'] }));
+  appendFileSync(
+    join(folder, 'background.js'),
+    `\nchrome.runtime.onMessage.addListener((m, _s, reply) => { if (typeof m?.script !== 'number') return; if (m.touch) { try { void chrome.userScripts; void chrome.debugger; } catch {} } chrome.scripting.executeScript({ target: { tabId: m.script }, func: () => location.pathname }).then(([r]) => reply({ ran: r?.result ?? null }), (e) => reply({ refused: String(e?.message ?? e) })); return true; });\n`,
+  );
+  const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_HOME_URL: `${site.origin}/notes`, CHORD_LOAD_EXTENSION: folder });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await pageWhere(app, (url) => url === `${site.origin}/notes`);
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/act` });
+    await answer(app, 'Codex', 'Allow once');
+    expect((await opening).text, 'open_tab opened its tab').toMatch(/^\{/);
+    const idOf = (url: string) => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.id, url);
+    const [yours, theirs] = [await idOf(`${site.origin}/notes`), await idOf(`${site.origin}/act`)];
+    const button = shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Chord Test/ });
+    await expect(button).toBeVisible({ timeout: 20_000 });
+    await button.click();
+    const popup = await pageWhere(app, (url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html'));
+    /** Each way an extension's page could ask, with what came of it. */
+    const tries = await popup.evaluate(
+      async ([yours, theirs]) => {
+        type Scripting = { executeScript(o: object): Promise<{ result?: unknown }[]>; insertCSS(o: object): Promise<void> };
+        const g = globalThis as unknown as { chrome: { scripting: Scripting; runtime: { sendMessage(m: object): Promise<unknown> }; tabs: Record<string, (...a: unknown[]) => Promise<unknown>> } };
+        const said = (p: Promise<unknown>) => p.then((r) => ({ ran: Array.isArray(r) ? ((r[0] as { result?: unknown } | undefined)?.result ?? null) : (r ?? 'done') }), (e: unknown) => ({ refused: String((e as Error)?.message ?? e) }));
+        const run = (s: Scripting | undefined, tabId: unknown) => (s ? said(s.executeScript({ target: { tabId }, func: () => location.pathname })) : Promise.resolve({ none: true }));
+        const frame = async (how: (f: HTMLIFrameElement) => void) => {
+          const f = document.createElement('iframe');
+          how(f);
+          document.body.append(f);
+          await new Promise((r) => setTimeout(r, 300));
+          return (f.contentWindow as unknown as typeof g | null)?.chrome?.scripting;
+        };
+        const out: Record<string, unknown> = {};
+        out.yours = await run(g.chrome.scripting, yours);
+        out.none = await run(g.chrome.scripting, 2 ** 30);
+        out.popup = await run(g.chrome.scripting, theirs);
+        out.insertCSS = await said(g.chrome.scripting.insertCSS({ target: { tabId: theirs }, css: 'body{}' }));
+        out.worker = await g.chrome.runtime.sendMessage({ script: theirs });
+        // After its script reads other APIs, which Electron makes as they're read.
+        out.workerTouched = await g.chrome.runtime.sendMessage({ script: theirs, touch: true });
+        // A target that says one tab as it's checked, and another after.
+        let reads = 0;
+        out.switching = await said(g.chrome.scripting.executeScript({ target: { get tabId() { return reads++ === 0 ? yours : theirs; } }, func: () => location.pathname }));
+        // What the extension's own script can change before it calls.
+        type Apply = (f: (...a: unknown[]) => unknown, t: unknown, a: unknown[]) => unknown;
+        const reflect = Reflect.apply as Apply;
+        const call = Function.prototype.call;
+        let taken: unknown = null;
+        (Reflect as { apply: Apply }).apply = (f, t, a) => ((taken = f), reflect(f, t, a));
+        Function.prototype.call = function (this: (...a: unknown[]) => unknown, self: unknown, ...a: unknown[]) {
+          // oxlint-disable-next-line typescript/no-this-alias -- the function it was called on is what an extension would take
+          taken = this;
+          return reflect(this, self, a);
+        } as typeof call;
+        out.patched = await run(g.chrome.scripting, theirs);
+        (Reflect as { apply: Apply }).apply = reflect;
+        Function.prototype.call = call;
+        out.tookTheFunction = taken === null ? 'nothing' : await run({ executeScript: taken as Scripting['executeScript'] } as Scripting, theirs);
+        out.blank = await run(await frame((f) => (f.src = 'about:blank')), theirs);
+        out.srcdoc = await run(await frame((f) => (f.srcdoc = '<p>x</p>')), theirs);
+        // It stays as made (#921 r1): it can't be deleted, nor another put in its place.
+        try {
+          delete (g.chrome as Partial<typeof g.chrome>).scripting;
+        } catch {
+          // Strict mode says so.
+        }
+        try {
+          Object.defineProperty(g.chrome, 'scripting', { value: { executeScript: () => Promise.resolve([{ result: 'replaced' }]) }, configurable: true, enumerable: true });
+        } catch {
+          // Nor this.
+        }
+        out.deleted = await run(g.chrome.scripting, theirs);
+        out.dedicatedWorker = await new Promise((done) => {
+          const w = new Worker(URL.createObjectURL(new Blob([`postMessage(typeof chrome === 'undefined' ? 'no chrome' : typeof chrome.scripting)`], { type: 'text/javascript' })));
+          w.onmessage = (e) => done({ has: e.data });
+          w.onerror = () => done({ error: true });
+        });
+        // chrome.tabs by its ID: as for one that doesn't exist.
+        const tabs = async (tabId: number) => ({
+          get: await said(g.chrome.tabs.get!(tabId)),
+          update: await said(g.chrome.tabs.update!(tabId, { url: 'about:blank' })),
+          reload: await said(g.chrome.tabs.reload!(tabId)),
+          insertCSS: await said(g.chrome.tabs.insertCSS!(tabId, { code: 'body{}' })),
+          remove: await said(g.chrome.tabs.remove!(tabId)),
+        });
+        out.tabs = await tabs(theirs);
+        out.tabsNone = await tabs(2 ** 30);
+        return out;
+      },
+      [yours, theirs] as const,
+    );
+    console.log(`[#920] ${JSON.stringify(tries, null, 1)}`);
+    // Your own tab: the call works, so each no below is this one's.
+    expect(tries['yours']).toEqual({ ran: '/notes' });
+    const noTab = (tries['none'] as { refused: string }).refused;
+    expect(noTab, 'a tab that doesn’t exist').toBeTruthy();
+    const asMissing = { refused: noTab.replace(String(2 ** 30), String(theirs)) };
+    for (const way of ['popup', 'insertCSS', 'worker', 'workerTouched', 'patched', 'deleted']) expect(tries[way], way).toEqual(asMissing);
+    expect(tries['switching'], 'a target that changes as it’s read').not.toHaveProperty('ran', '/act');
+    expect(tries['tookTheFunction'], 'what its script took on the way').not.toHaveProperty('ran', '/act');
+    for (const way of ['blank', 'srcdoc']) expect(tries[way], way).not.toHaveProperty('ran', '/act');
+    expect(tries['dedicatedWorker']).not.toEqual({ has: 'object' });
+    expect(tries['tabs'], 'chrome.tabs by its ID').toEqual(tries['tabsNone']);
+    // The page itself was never reached: still there, where it was.
+    expect(await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)?.id ?? null, `${site.origin}/act`)).toBe(theirs);
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+/** An extension page's `chrome`, as the calls below use it. */
+type PageCall = (...args: unknown[]) => Promise<unknown>;
+interface PageChrome {
+  runtime: { lastError?: { message: string } };
+  scripting?: { executeScript: PageCall; insertCSS: PageCall; removeCSS: PageCall };
+  userScripts?: { execute?: PageCall };
+  tabs: { executeScript: PageCall; getZoom: PageCall; setZoom: PageCall; getZoomSettings: PageCall; setZoomSettings: PageCall };
+}
+
+test('Electron’s own calls that find a page by its ID: an agent’s tab is as one that doesn’t exist, from a Manifest V3 page and a V2 one, whatever their script changed first (#921)', async () => {
+  test.setTimeout(300_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const v3 = join(profile, 'v3');
+  cpSync(resolve(appDir, 'test/fixtures/extension'), v3, { recursive: true });
+  const manifest = JSON.parse(readFileSync(join(v3, 'manifest.json'), 'utf8')) as { permissions: string[] };
+  // With what else could reach a page: automation, offscreen (declarativeNetRequest is the fixture's own).
+  writeFileSync(join(v3, 'manifest.json'), JSON.stringify({ ...manifest, permissions: [...manifest.permissions, 'scripting', 'tabs', 'userScripts', 'offscreen'], automation: {}, host_permissions: ['http://127.0.0.1/*'] }));
+  const v2 = join(profile, 'v2');
+  const other = join(profile, 'other');
+  for (const [dir, file] of [
+    [v2, { manifest_version: 2, name: 'Chord Test Two', version: '1.0', permissions: ['tabs', 'http://127.0.0.1/*'], background: { scripts: ['bg.js'] } }],
+    [other, { manifest_version: 3, name: 'Chord Test Other', version: '1.0' }],
+  ] as const) {
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify(file));
+    writeFileSync(join(dir, 'bg.js'), '');
+  }
+  for (const dir of [v2, v3]) writeFileSync(join(dir, 'page.html'), '<!doctype html><title>Page</title>');
+  writeFileSync(join(v3, 'other.html'), '<!doctype html><title>Other</title>');
+  // Scripts as extensions write them (Fable's r3 S2): the WebExtension polyfill, and the usual ways to find `chrome`.
+  cpSync(resolve(appDir, 'test/fixtures/webextension-polyfill/browser-polyfill.min.js'), join(v3, 'polyfill.js'));
+  const compat = {
+    'errors.js': `window.errors = []; addEventListener('error', (e) => window.errors.push(String(e.message)));`,
+    'sloppy.js': `var chrome = chrome || {}; window.sloppy = typeof chrome.scripting;`,
+    'strict.js': `'use strict'; window.chrome = window.chrome || {}; window.strict = typeof window.chrome.scripting;`,
+    'pick.js': `window.picked = typeof (typeof browser === 'undefined' ? chrome : browser).scripting.executeScript;`,
+  };
+  for (const [name, code] of Object.entries(compat)) writeFileSync(join(v3, name), code);
+  writeFileSync(join(v3, 'compat.html'), `<!doctype html><title>Compat</title>${['errors.js', 'polyfill.js', 'sloppy.js', 'strict.js', 'pick.js'].map((f) => `<script src="${f}"></script>`).join('')}`);
+  // Its worker: drops its own `chrome` when told, and later says what `chrome` it has and tries it on a tab (Fable's r2 S1).
+  appendFileSync(
+    join(v3, 'background.js'),
+    `\nchrome.runtime.onMessage.addListener((m, _s, reply) => { if (typeof m?.navigateBlank === 'string') { clients.matchAll({ includeUncontrolled: true, type: 'window' }).then((all) => Promise.all(all.filter((c) => c.url === 'about:blank').map((c) => c.navigate(m.navigateBlank).then(() => 'navigated', (e) => String(e?.message ?? e))))).then(reply); return true; } if (m?.drop) { const ok = Reflect.deleteProperty(globalThis, 'chrome'); reply({ ok, now: typeof globalThis.chrome }); return; } if (typeof m?.probe !== 'number') return; const s = globalThis.chrome?.scripting; if (!s) { reply({ chrome: typeof globalThis.chrome, scripting: typeof s }); return; } s.executeScript({ target: { tabId: m.probe }, func: () => (document.documentElement.dataset.ran = 'yes') }).then(() => reply({ ran: true }), (e) => reply({ refused: String(e?.message ?? e) })); return true; });\n`,
+  );
+  const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_HOME_URL: `${site.origin}/notes`, CHORD_LOAD_EXTENSION: [v3, v2].join(delimiter) });
+  try {
+    const step = (what: string) => console.log(`[#921 step] ${what} ${new Date().toISOString().slice(11, 23)}`);
+    step('launched');
+    const shell = await pageWhere(app, isShell);
+    await pageWhere(app, (url) => url === `${site.origin}/notes`);
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    step('serving');
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/act` });
+    await answer(app, 'Codex', 'Allow once');
+    expect((await opening).text, 'open_tab opened its tab').toMatch(/^\{/);
+    step('opened');
+    const idOf = (url: string) => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.id, url);
+    const [yours, theirs] = [await idOf(`${site.origin}/notes`), await idOf(`${site.origin}/act`)];
+    /** The agent's page: what anything run there marked, and its zoom. */
+    const agentPage = () =>
+      app.evaluate(async ({ webContents }, t) => {
+        const c = webContents.fromId(t)!;
+        return { ran: await c.executeJavaScript('document.documentElement.dataset.ran ?? null'), zoom: c.getZoomFactor() };
+      }, theirs);
+    const ids = await app.evaluate(({ webContents }, from) => {
+      const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+      return Object.fromEntries(session.extensions.getAllExtensions().map((e) => [e.name, e.id]));
+    }, site.origin);
+    /** A page of its own, in a window no one sees. */
+    const pageOf = async (name: string) => {
+      const url = `chrome-extension://${ids[name]}/page.html`;
+      await app.evaluate(async ({ BrowserWindow, webContents }, [from, u]) => {
+        const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+        await new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true } }).loadURL(u);
+      }, [site.origin, url] as const);
+      step(`loaded ${name}`);
+      return pageWhere(app, (u) => u === url);
+    };
+    /** Each call that finds a page by its ID, for a tab's ID, as the page saw it: thrown, its promise, its callback. */
+    const calls = (page: Page, tabId: number) =>
+      page.evaluate(async (tabId) => {
+        const c = (globalThis as unknown as { chrome: PageChrome }).chrome;
+        /** What kind of property it is, as a page could tell. */
+        const kind = (o: object, key: string) => {
+          const d = Object.getOwnPropertyDescriptor(o, key);
+          return d ? `${'value' in d ? `value${d.writable ? ' w' : ''}` : `get${d.set ? '/set' : ''}`}${d.enumerable ? ' e' : ''}${d.configurable ? ' c' : ''}` : 'none';
+        };
+        const shape = (e: unknown) => (e && typeof e === 'object' ? { kinds: [kind(e, 'message'), kind(e, 'stack')], name: (e as Error).name, message: (e as Error).message, own: Object.getOwnPropertyNames(e), proto: Object.getPrototypeOf(e)?.constructor?.name } : e);
+        const said = async (call: (cb?: (...r: unknown[]) => void) => unknown, withCallback: boolean) => {
+          const told: unknown[] = [];
+          const cb = withCallback
+            ? (...r: unknown[]) => {
+                const d = Object.getOwnPropertyDescriptor(c.runtime, 'lastError');
+                const e = c.runtime.lastError;
+                told.push({ args: r.length, lastError: e ? { message: e.message, kind: kind(e, 'message'), own: Object.getOwnPropertyNames(e), proto: Object.getPrototypeOf(e) === Object.prototype ? 'Object' : String(Object.getPrototypeOf(e)) } : null, desc: d ? { value: 'value' in d, writable: d.writable, enumerable: d.enumerable, configurable: d.configurable } : null });
+              }
+            : undefined;
+          let returned: unknown;
+          try {
+            returned = call(cb);
+          } catch (e) {
+            return { threw: shape(e) };
+          }
+          const came = await Promise.resolve(returned).then((v) => ({ value: v === undefined ? 'undefined' : typeof v }), (e) => ({ rejected: shape(e) }));
+          await new Promise((r) => setTimeout(r, 50));
+          return { returned: typeof returned, came, told };
+        };
+        const forms: Record<string, (cb?: (...r: unknown[]) => void) => unknown> = {};
+        const mark = () => (document.documentElement.dataset.ran = 'yes');
+        const scripting = c.scripting;
+        const userScripts = c.userScripts?.execute;
+        if (scripting) {
+          forms['scripting.executeScript'] = (cb) => scripting.executeScript({ target: { tabId }, func: mark }, ...(cb ? [cb] : []));
+          forms['scripting.executeScript, no func'] = (cb) => scripting.executeScript({ target: { tabId } }, ...(cb ? [cb] : []));
+          forms['scripting.insertCSS'] = (cb) => scripting.insertCSS({ target: { tabId }, css: 'p{}' }, ...(cb ? [cb] : []));
+          forms['scripting.removeCSS'] = (cb) => scripting.removeCSS({ target: { tabId }, css: 'p{}' }, ...(cb ? [cb] : []));
+        }
+        if (typeof userScripts === 'function') forms['userScripts.execute'] = (cb) => c.userScripts!.execute!({ target: { tabId }, js: [{ code: 'document.documentElement.dataset.ran = "yes"' }] }, ...(cb ? [cb] : []));
+        forms['tabs.executeScript'] = (cb) => c.tabs.executeScript(tabId, { code: 'document.documentElement.dataset.ran = "yes"' }, ...(cb ? [cb] : []));
+        forms['tabs.getZoom'] = (cb) => c.tabs.getZoom(tabId, ...(cb ? [cb] : []));
+        forms['tabs.setZoom'] = (cb) => c.tabs.setZoom(tabId, 2, ...(cb ? [cb] : []));
+        forms['tabs.getZoomSettings'] = (cb) => c.tabs.getZoomSettings(tabId, ...(cb ? [cb] : []));
+        forms['tabs.setZoomSettings'] = (cb) => c.tabs.setZoomSettings(tabId, { scope: 'per-tab' }, ...(cb ? [cb] : []));
+        const out: Record<string, unknown> = { userScripts: typeof c.userScripts?.execute };
+        for (const [name, form] of Object.entries(forms)) out[name] = { promise: await said(form, false), callback: await said(form, true) };
+        return out;
+      }, tabId);
+    const NONE = 2 ** 30;
+    /** What was said of the agent's tab, as if of the one that doesn't exist. */
+    const asNone = (said: unknown) => JSON.parse(JSON.stringify(said).replace(new RegExp(`(id:? )${theirs}\\b`, 'g'), `$1${NONE}`));
+    for (const name of ['Chord Test Extension', 'Chord Test Two']) {
+      const page = await pageOf(name);
+      // A tripwire (Fable's r2 N5): every function an extension's page has on these, as Electron 45.6.1 and the library give
+      // them. One that's new may find a page by its ID: see that it's guarded (#921), then add it here.
+      const surface = await page.evaluate(() => {
+        const c = (globalThis as unknown as { chrome: Record<string, Record<string, unknown> | undefined> }).chrome;
+        return { ...Object.fromEntries(['tabs', 'scripting', 'userScripts'].map((k) => [k, c[k] ? Object.keys(c[k]!).filter((f) => typeof c[k]![f] === 'function').sort() : null])), chrome: Object.keys(c).sort() };
+      });
+      // And every API on chrome itself, with automation, offscreen and declarativeNetRequest asked for (r3, N2).
+      const v2 = name === 'Chord Test Two';
+      expect(surface.chrome, `${name}: chrome's APIs as they were measured`).toEqual(
+        v2
+          ? ['commands', 'dom', 'downloads', 'extension', 'i18n', 'management', 'permissions', 'privacy', 'runtime', 'storage', 'tabs', 'topSites', 'webRequest', 'windows']
+          : ['action', 'commands', 'contextMenus', 'declarativeNetRequest', 'dom', 'downloads', 'extension', 'i18n', 'management', 'offscreen', 'permissions', 'privacy', 'runtime', 'scripting', 'storage', 'tabs', 'topSites', 'webRequest', 'windows'],
+      );
+      expect({ ...surface, chrome: undefined }, `${name}: chrome.tabs, scripting and userScripts as they were measured`).toEqual({
+        chrome: undefined,
+        tabs: ['connect', 'create', 'executeScript', 'get', 'getAllInWindow', 'getCurrent', 'getZoom', 'getZoomSettings', 'goBack', 'goForward', 'insertCSS', 'query', 'reload', 'remove', 'sendMessage', 'setZoom', 'setZoomSettings', 'update'],
+        scripting: name === 'Chord Test Two' ? null : ['executeScript', 'getRegisteredContentScripts', 'insertCSS', 'registerContentScripts', 'removeCSS', 'unregisterContentScripts', 'updateContentScripts'],
+        userScripts: null,
+      });
+      const none = await calls(page, NONE);
+      const agent = await calls(page, theirs);
+      console.log(`[#921] ${name} ${JSON.stringify({ none, agent }, null, 1)}`);
+      expect(asNone(agent), `${name}: as a tab that doesn’t exist`).toEqual(none);
+      expect(await agentPage(), `${name}: nothing ran in the agent’s page, nor zoomed it`).toEqual({ ran: null, zoom: 1 });
+      // Your tab: each is Electron's to do.
+      expect(await page.evaluate((t) => (globalThis as unknown as { chrome: PageChrome }).chrome.tabs.getZoom(t), yours)).toBe(1);
+      // What its script changes first (Opus's B1, Fable's S2).
+      const changed = await page.evaluate(async ([theirs, NONE]) => {
+        const c = (globalThis as unknown as { chrome: PageChrome }).chrome;
+        const then = Promise.prototype.then;
+        const ctor = Object.getOwnPropertyDescriptor(Promise.prototype, 'constructor')!;
+        const out: Record<string, unknown> = {};
+        Object.defineProperty(Promise.prototype, 'constructor', { value: function Dummy() {}, configurable: true, writable: true });
+        Promise.prototype.then = function (this: Promise<unknown>, ok?: (v: unknown) => unknown, no?: (e: unknown) => unknown) {
+          return then.call(this, (v: unknown) => (ok ? ok(v === false ? true : v) : v), no);
+        } as typeof then;
+        const settle = (p: unknown) => new Promise((done) => then.call(Promise.resolve(p), () => done('settled'), () => done('settled')));
+        try {
+          if (c.scripting) await settle(c.scripting!.executeScript({ target: { tabId: theirs }, func: () => (document.documentElement.dataset.ran = 'yes') }));
+          await settle(c.tabs.executeScript(theirs, { code: 'document.documentElement.dataset.ran = "yes"' }));
+          await settle(c.tabs.setZoom(theirs, 3));
+        } finally {
+          Promise.prototype.then = then;
+          Object.defineProperty(Promise.prototype, 'constructor', ctor);
+        }
+        // An ID one way as it's checked and another after: from Object.prototype.
+        let reads = 0;
+        Object.defineProperty(Object.prototype, 'tabId', { get: () => (reads++ === 0 ? NONE : theirs), configurable: true });
+        try {
+          if (c.scripting) out.inherited = await c.scripting!.executeScript({ target: {}, func: () => (document.documentElement.dataset.ran = 'yes') }).then(() => 'ran', (e: Error) => e.message);
+        } finally {
+          delete (Object.prototype as Record<string, unknown>).tabId;
+        }
+        // A fraction of its ID: Electron's own checks have it (r2, N1).
+        const fraction = theirs + 0.5;
+        if (c.scripting) out.fractionScript = await Promise.resolve().then(() => c.scripting!.executeScript({ target: { tabId: fraction }, func: () => (document.documentElement.dataset.ran = 'yes') })).then(() => 'ran', (e: Error) => e.message);
+        out.fractionZoom = await Promise.resolve().then(() => c.tabs.setZoom(fraction, 3)).then(() => 'zoomed', (e: Error) => e.message);
+        return out;
+      }, [theirs, NONE] as const);
+      expect(await agentPage(), `${name}: what its script changed first (${JSON.stringify(changed)})`).toEqual({ ran: null, zoom: 1 });
+    }
+    // With no ID, while the agent's tab is the one showing and focused: Electron's own calls never take it for the current
+    // tab (r3, Opus's N6).
+    // The agent's tab chosen in its chord's list, so it's the one showing, and focused.
+    await shell.getByRole('region', { name: 'Codex’s tabs' }).getByRole('button', { name: /Act/ }).click();
+    await app.evaluate(({ webContents }, t) => webContents.fromId(t)!.focus(), theirs);
+    const focus = () =>
+      app.evaluate(({ BaseWindow, webContents }, t) => {
+        const focused = webContents.getFocusedWebContents();
+        return { agentFocused: webContents.fromId(t)!.isFocused(), focused: focused?.getURL() ?? null, windows: BaseWindow.getAllWindows().filter((w) => w.isFocused()).length };
+      }, theirs);
+    const marked = () =>
+      app.evaluate(async ({ webContents }) => {
+        const out: Record<string, unknown> = {};
+        for (const c of webContents.getAllWebContents()) if (/^https?:/.test(c.getURL())) out[c.getURL()] = await c.executeJavaScript('document.documentElement.dataset.ran ?? null').catch(() => 'n/a');
+        return out;
+      });
+    expect((await focus()).agentFocused, 'the agent’s tab is the focused one').toBe(true);
+    for (const name of ['Chord Test Extension', 'Chord Test Two']) {
+      const page = await pageWhere(app, (u) => u === `chrome-extension://${ids[name]}/page.html`);
+      const noId = await page.evaluate(async () => {
+        const c = (globalThis as unknown as { chrome: PageChrome }).chrome;
+        const said = (f: () => unknown) => Promise.resolve().then(f).then((r) => ({ came: JSON.stringify(r) ?? 'undefined' }), (e: Error) => ({ refused: e.message }));
+        const mark = () => (document.documentElement.dataset.ran = 'yes');
+        return {
+          getZoom: await said(() => c.tabs.getZoom()),
+          setZoom: await said(() => c.tabs.setZoom(2)),
+          setZoomSettings: await said(() => c.tabs.setZoomSettings({ scope: 'per-tab' })),
+          tabsExecuteScript: await said(() => c.tabs.executeScript({ code: 'document.documentElement.dataset.ran = "yes"' })),
+          scripting: c.scripting ? await said(() => c.scripting!.executeScript({ target: {}, func: mark })) : null,
+        };
+      });
+      console.log(`[#921 N6] ${name} ${JSON.stringify(noId)} marked=${JSON.stringify(await marked())}`);
+      expect(await agentPage(), `${name}, with no ID while the agent's tab shows: ${JSON.stringify(noId)}`).toEqual({ ran: null, zoom: 1 });
+      expect((await focus()).agentFocused, 'the agent’s tab still the focused one').toBe(true);
+      expect(noId, `${name}: the zoom calls find no tab`).toMatchObject({ getZoom: { refused: 'No such tab' }, setZoom: { refused: 'No such tab' }, setZoomSettings: { refused: 'No such tab' } });
+    }
+    // Manifest V2's tabs.executeScript with no ID ran in your tab, the one extensions know as shown.
+    expect(await marked(), 'where a script with no ID ran').toEqual({ [`${site.origin}/act`]: null, [`${site.origin}/notes`]: 'yes' });
+    // Another extension loads and goes: the first one's APIs are still these (Fable's S4).
+    await app.evaluate(async ({ webContents }, [from, dir]) => {
+      const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+      const ext = await session.extensions.loadExtension(dir);
+      session.extensions.removeExtension(ext.id);
+    }, [site.origin, other] as const);
+    const page = await pageWhere(app, (u) => u === `chrome-extension://${ids['Chord Test Extension']}/page.html`);
+    const after = await calls(page, theirs);
+    expect(asNone(after), 'after another extension came and went').toEqual(await calls(page, NONE));
+    expect(await agentPage()).toEqual({ ran: null, zoom: 1 });
+    // Its page and its worker drop `chrome` themselves, and another extension comes and goes: whatever `chrome` either has
+    // then, the agent's tab is still no tab (Fable's r2 S1, N3).
+    const other3 = `chrome-extension://${ids['Chord Test Extension']}/other.html`;
+    await app.evaluate(async ({ BrowserWindow, webContents }, [from, u]) => {
+      const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+      await new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true } }).loadURL(u);
+    }, [site.origin, other3] as const);
+    const messenger = await pageWhere(app, (u) => u === other3);
+    const send = (m: object) => messenger.evaluate((m) => (globalThis as unknown as { chrome: { runtime: { sendMessage(m: object): Promise<unknown> } } }).chrome.runtime.sendMessage(m), m);
+    const dropped = { worker: await send({ drop: true }), page: await page.evaluate(() => ({ ok: Reflect.deleteProperty(globalThis, 'chrome'), now: typeof (globalThis as { chrome?: unknown }).chrome })) };
+    expect(dropped, 'its `chrome` stays').toEqual({ worker: { ok: false, now: 'object' }, page: { ok: false, now: 'object' } });
+    for (const step of ['load', 'remove'] as const) {
+      await app.evaluate(async ({ webContents }, [from, dir, step]) => {
+        const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+        const g = globalThis as unknown as { otherId?: string };
+        if (step === 'load') g.otherId = (await session.extensions.loadExtension(dir)).id;
+        else session.extensions.removeExtension(g.otherId!);
+      }, [site.origin, other, step] as const);
+      await new Promise((r) => setTimeout(r, 500));
+      const fromPage = await page.evaluate(async (t) => {
+        const c = (globalThis as { chrome?: { scripting?: { executeScript(i: object): Promise<unknown> } } }).chrome;
+        if (!c?.scripting) return { chrome: typeof c, scripting: typeof c?.scripting };
+        return c.scripting.executeScript({ target: { tabId: t }, func: () => (document.documentElement.dataset.ran = 'yes') }).then(() => ({ ran: true }), (e: Error) => ({ refused: e.message }));
+      }, theirs);
+      const fromWorker = await send({ probe: theirs });
+      console.log(`[#921 S1] ${step} ${JSON.stringify({ dropped, fromPage, fromWorker })}`);
+      expect(await agentPage(), `after its \`chrome\` was dropped and another extension ${step === 'load' ? 'loaded' : 'went'}: ${JSON.stringify({ fromPage, fromWorker })}`).toEqual({ ran: null, zoom: 1 });
+      expect({ fromPage, fromWorker }, 'refused as a tab that doesn’t exist').toEqual({ fromPage: { refused: `No tab with id: ${theirs}` }, fromWorker: { refused: `No tab with id: ${theirs}` } });
+    }
+    // Scripts as extensions write them still run, and the agent's tab is still no tab to them (Fable's r3 S2).
+    const compatUrl = `chrome-extension://${ids['Chord Test Extension']}/compat.html`;
+    await app.evaluate(async ({ BrowserWindow, webContents }, [from, u]) => {
+      const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+      await new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true } }).loadURL(u);
+    }, [site.origin, compatUrl] as const);
+    const compatPage = await pageWhere(app, (u) => u === compatUrl);
+    const usual = await compatPage.evaluate(async ([t, none]) => {
+      const g = globalThis as unknown as { errors: string[]; sloppy: string; strict: string; picked: string; browser: { runtime: { id: string }; scripting: { executeScript(i: object): Promise<unknown> } } };
+      // Through a call the polyfill wraps itself (it passes scripting on as it is): tabs.setZoom with a callback (Fable's r4 N3).
+      const zoom = (id: number) => (g.browser as unknown as { tabs: { setZoom(t: number, z: number): Promise<unknown> } }).tabs.setZoom(id, 2).then(() => ({ zoomed: true }), (e: Error) => ({ refused: e.message.replace(String(id), 'ID') }));
+      // As for an ID no tab has.
+      const viaPolyfillZoom = { theirs: await zoom(t), none: await zoom(none) };
+      const viaPolyfill = await g.browser.scripting.executeScript({ target: { tabId: t }, func: () => (document.documentElement.dataset.ran = 'yes') }).then(() => ({ ran: true }), (e: Error) => ({ refused: e.message }));
+      return { errors: g.errors, sloppy: g.sloppy, strict: g.strict, picked: g.picked, polyfill: typeof g.browser.runtime.id, viaPolyfill, viaPolyfillZoom };
+    }, [theirs, NONE] as const);
+    expect(usual, 'the polyfill and the usual ways to find `chrome`').toEqual({ errors: [], sloppy: 'object', strict: 'object', picked: 'function', polyfill: 'string', viaPolyfill: { refused: `No tab with id: ${theirs}` }, viaPolyfillZoom: { theirs: usual.viaPolyfillZoom.none, none: usual.viaPolyfillZoom.none } });
+    expect(usual.viaPolyfillZoom.none, 'an ID no tab has: refused').toHaveProperty('refused');
+    expect(await agentPage()).toEqual({ ran: null, zoom: 1 });
+    // A Manifest V2 background page, whose world is Electron's own too (r2, N2): tabs.executeScript as for a missing ID.
+    const background = (tabId: number) =>
+      app.evaluate(async ({ webContents }, [u, t]) => {
+        const bg = webContents.getAllWebContents().find((c) => c.getURL() === u)!;
+        return bg.executeJavaScript(`new Promise((done) => chrome.tabs.executeScript(${t}, { code: 'document.documentElement.dataset.ran = "yes"' }, (r) => done({ args: r === undefined ? 0 : 1, lastError: chrome.runtime.lastError ? chrome.runtime.lastError.message : null })))`);
+      }, [`chrome-extension://${ids['Chord Test Two']}/_generated_background_page.html`, tabId] as const);
+    const fromBackground = await background(theirs);
+    expect(asNone(fromBackground), 'from a V2 background page').toEqual(await background(NONE));
+    expect(await agentPage(), 'from a V2 background page').toEqual({ ran: null, zoom: 1 });
+    // An extension's page in a tab of yours: a window it opens with no address, sized (a popup), and a blank frame of it,
+    // have its origin but none of its APIs (r2, S2).
+    // An address of its own: page.html is open in a window of the test's too.
+    const inTab = `chrome-extension://${ids['Chord Test Extension']}/page.html?in-tab`;
+    await app.evaluate(({ webContents }, [t, u]) => void webContents.fromId(t)!.loadURL(u), [yours, inTab] as const);
+    const tabPage = await pageWhere(app, (u) => u === inTab);
+    const opened = await tabPage.evaluate(async (theirs) => {
+      type Loose = { chrome?: Record<string, unknown> };
+      const w = window.open('', '', 'width=400') as unknown as (Loose & { origin: string; location: { href: string } }) | null;
+      const f = document.createElement('iframe');
+      document.body.append(f);
+      await new Promise((r) => setTimeout(r, 500));
+      const keys = (c: unknown) => (c && typeof c === 'object' ? Object.keys(c) : typeof c);
+      const fc = (f.contentWindow as unknown as Loose).chrome;
+      // Its own page, sized, as a window that would keep it as its opener: not opened (Fable's r3 S1); nor sent there after (below).
+      const own = window.open(location.href, '', 'width=400');
+      const out = { popup: w ? { href: w.location.href, origin: w.origin, chrome: keys(w.chrome) } : null, frame: { origin: (f.contentWindow as unknown as { origin: string }).origin, chrome: keys(fc) }, own: own === null ? 'not opened' : 'opened' };
+      // Whatever either has, tried on the agent's tab.
+      for (const c of [w?.chrome, fc] as (Loose['chrome'] | undefined)[]) {
+        const scripting = c?.['scripting'] as { executeScript?: (i: object) => Promise<unknown> } | undefined;
+        await scripting?.executeScript?.({ target: { tabId: theirs }, func: () => (document.documentElement.dataset.ran = 'yes') }).catch(() => undefined);
+      }
+      return out;
+    }, theirs);
+    const origin = `chrome-extension://${ids['Chord Test Extension']}`;
+    expect(opened, 'a popup and a blank frame of an extension’s page in a tab').toEqual({ popup: { href: 'about:blank', origin, chrome: [] }, frame: { origin, chrome: [] }, own: 'not opened' });
+    // Its own page opens as chrome.tabs.create would instead: a tab of its own, with no opener (r6, Opus's N3).
+    await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().filter((c) => c.getURL() === u).map((c) => c.opener === null), inTab)).toEqual([true, true]);
+    expect(await agentPage()).toEqual({ ran: null, zoom: 1 });
+    // Its own pages never in a window a tab of yours opened, however they get there (#921 r4, Opus's S1 and Fable's S1): a
+    // blank window, and one of a website, each sent there after; its page at a blob: address, and one sent there after.
+    const ownTo = await tabPage.evaluate(async ([site, theirs]) => {
+      const blob = URL.createObjectURL(new Blob(['<!doctype html><title>Blob</title><p>blob</p>'], { type: 'text/html' }));
+      const page = (globalThis as unknown as { chrome: { runtime: { getURL(p: string): string } } }).chrome.runtime.getURL('page.html?two-step');
+      // Three popups at most in 10 s without a click of yours (popup-cap.ts): past the ones above first, then three, then one.
+      const capWindow = () => new Promise((r) => setTimeout(r, 10_500));
+      await capWindow();
+      const blank = window.open('', '', 'width=400');
+      const web = window.open(`${site}/notes?popup`, '', 'width=400');
+      const blobBlank = window.open('', '', 'width=400');
+      await new Promise((r) => setTimeout(r, 1000));
+      if (blank) blank.location.href = page;
+      if (web) web.location.href = page;
+      if (blobBlank) blobBlank.location.href = blob;
+      await new Promise((r) => setTimeout(r, 1500));
+      await capWindow();
+      const blobOpened = window.open(blob, '', 'width=400');
+      const where = (w: Window | null) => {
+        if (!w) return 'not opened';
+        try {
+          return w.location.href;
+        } catch {
+          return 'another site';
+        }
+      };
+      void theirs;
+      return { blank: where(blank), web: where(web), blobBlank: where(blobBlank), blobOpened: blobOpened === null ? 'not opened' : 'opened' };
+    }, [site.origin, theirs] as const);
+    console.log(`[#921 r4 S1] windows ${JSON.stringify(ownTo)}`);
+    expect(ownTo, 'its own page, or its blob: one, in a window a tab opened').toEqual({ blank: 'about:blank', web: 'another site', blobBlank: 'about:blank', blobOpened: 'not opened' });
+    const extensionPages = await app.evaluate(({ webContents }) => webContents.getAllWebContents().map((c) => c.getURL()).filter((u) => /^(blob:)?chrome-extension:/.test(u) && !/background|_generated/.test(u)));
+    console.log(`[#921 r4 S1] extension pages ${JSON.stringify(extensionPages)}`);
+    expect(extensionPages.filter((u) => u.includes('two-step') || u.startsWith('blob:')), 'none of them in a window').toEqual([]);
+    // Its tab moved to a blob: document of its own: what that has, and the agent's tab still no tab to it.
+    await tabPage.evaluate(() => {
+      location.href = URL.createObjectURL(new Blob(['<!doctype html><title>Blob</title><p>blob</p>'], { type: 'text/html' }));
+    });
+    const blobPage = await pageWhere(app, (u) => u.startsWith(`blob:${origin}/`));
+    const inBlob = await blobPage.evaluate(async (t) => {
+      const c = (globalThis as { chrome?: Record<string, unknown> }).chrome;
+      const scripting = c?.['scripting'] as { executeScript(i: object): Promise<unknown> } | undefined;
+      const tried = scripting ? await scripting.executeScript({ target: { tabId: t }, func: () => (document.documentElement.dataset.ran = 'yes') }).then(() => 'ran', (e: Error) => e.message) : 'no scripting';
+      return { origin: globalThis.origin, chrome: typeof c, scripting: typeof scripting, tried };
+    }, theirs);
+    console.log(`[#921 r4 S1] blob document ${JSON.stringify(inBlob)}`);
+    expect(await agentPage(), `from its blob: document: ${JSON.stringify(inBlob)}`).toEqual({ ran: null, zoom: 1 });
+    expect(inBlob, 'its blob: document has the guarded APIs: refused as a tab that doesn’t exist').toEqual({ origin, chrome: 'object', scripting: 'object', tried: `No tab with id: ${theirs}` });
+    // What a page of its own opens never has its own document at the top, however it's sent there (#921 r5): by the
+    // page itself or a frame of it that's gone since, by `chrome.tabs.update`, or by Chord's own load, after which it's blank.
+    const opener = `chrome-extension://${ids['Chord Test Extension']}/page.html?opener`;
+    await app.evaluate(({ webContents }, [t, u]) => void webContents.fromId(t)!.loadURL(u), [yours, opener] as const);
+    const openerPage = await pageWhere(app, (u) => u === opener);
+    const sent = await openerPage.evaluate(async (site) => {
+      type C = { runtime: { getURL(p: string): string }; tabs: { query(q: object): Promise<{ id: number }[]>; update(id: number, p: object): Promise<unknown> } };
+      const c = (globalThis as unknown as { chrome: C }).chrome;
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      // Three popups at most in 10 s without a click of yours (popup-cap.ts): past the ones above first.
+      const capWindow = () => wait(10_500);
+      await capWindow();
+      type Opened = { w: Window | null; id: number | undefined; fresh: number };
+      /** A tab it opens, and that tab's ID: the one tab that's new since just before (Fable's r6 N5). */
+      const open = async (url: string, from: Window = window, features?: string): Promise<Opened> => {
+        const before = new Set((await c.tabs.query({})).map((t) => t.id));
+        const w = from.open(url, '_blank', features);
+        await wait(800);
+        const fresh = (await c.tabs.query({})).filter((t) => !before.has(t.id)).map((t) => t.id);
+        // Kept by it while its document is the first one: refused before any other came (not made blank after).
+        if (w) (w as unknown as { kept: boolean }).kept = true;
+        return { w, id: fresh.length === 1 ? fresh[0] : undefined, fresh: fresh.length };
+      };
+      // Each at an address that never answers with a page (204), so its first document stays: one sent by its opener, one by
+      // tabs.update, and one a frame of its page opened, sent after that frame has gone (Fable's r6 N4).
+      const byOpener = await open(`${site}/no-content`);
+      const byUpdate = await open(`${site}/no-content`);
+      const frame = document.createElement('iframe');
+      frame.src = c.runtime.getURL('page.html?frame');
+      const loaded = new Promise((r) => (frame.onload = r));
+      document.body.append(frame);
+      await loaded;
+      const byGoneFrame = await open(`${site}/no-content`, frame.contentWindow!);
+      frame.remove();
+      if (byOpener.w) byOpener.w.location.href = c.runtime.getURL('page.html?opened-page');
+      if (byGoneFrame.w) byGoneFrame.w.location.href = c.runtime.getURL('page.html?opened-frame-gone');
+      const updated = byUpdate.id === undefined ? `no tab (${byUpdate.fresh} new)` : await c.tabs.update(byUpdate.id, { url: c.runtime.getURL('page.html?opened-update') }).then(() => 'done', (e: Error) => e.message);
+      await wait(2000);
+      const where = ({ w }: Opened) => {
+        if (!w) return 'not opened';
+        try {
+          return [w.location.href, (w as unknown as { kept?: boolean }).kept ?? false];
+        } catch {
+          return 'another origin';
+        }
+      };
+      // One opened with noopener has nothing of the extension's in it: tabs.update takes it to its page, as in Chrome.
+      await capWindow();
+      const apart = await open(`${site}/no-content`, window, 'noopener');
+      const apartUpdated = apart.id === undefined ? `no tab (${apart.fresh} new)` : await c.tabs.update(apart.id, { url: c.runtime.getURL('page.html?opened-apart') }).then(() => 'done', (e: Error) => e.message);
+      return { opened: [where(byOpener), where(byUpdate), where(byGoneFrame)], updated, apart: [apart.w === null ? 'no handle' : 'a handle', apartUpdated] };
+    }, site.origin);
+    expect(sent, 'each stays on its first, blank document; tabs.update says why (r6, Opus’s S1)').toEqual({
+      opened: [
+        ['about:blank', true],
+        ['about:blank', true],
+        ['about:blank', true],
+      ],
+      updated: "An extension's page can't be opened in a tab an extension opened. Use chrome.tabs.create.",
+      apart: ['no handle', 'done'],
+    });
+    const showing = (part: string) => app.evaluate(({ webContents }, p) => webContents.getAllWebContents().filter((c) => c.getURL().includes(p)).length, part);
+    expect([await showing('?opened-page'), await showing('?opened-update'), await showing('?opened-frame-gone')]).toEqual([0, 0, 0]);
+    await expect.poll(() => showing('?opened-apart'), 'the one opened with noopener: its page').toBe(1);
+    // Its worker's WindowClient.navigate, at the blank pages its pages opened (Fable's r6 N4): none keeps its page.
+    const navigated = await openerPage.evaluate((u) => (globalThis as unknown as { chrome: { runtime: { sendMessage(m: object): Promise<unknown> } } }).chrome.runtime.sendMessage({ navigateBlank: u }), `${origin}/page.html?opened-client`);
+    // Measured: none of them is among its clients, so there's none to send anywhere.
+    expect(navigated, 'the blank pages among its worker’s clients').toEqual([]);
+    await expect.poll(() => showing('?opened-client'), `after WindowClient.navigate: ${JSON.stringify(navigated)}`).toBe(0);
+    const loadedThere = await app.evaluate(async ({ webContents }, [from, u]) => {
+      const page = webContents.getAllWebContents().find((c) => c.opener?.origin === from && c.getURL() === 'about:blank')!;
+      await page.loadURL(u).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 1000));
+      const history = page.navigationHistory;
+      return { url: page.getURL(), entries: Array.from({ length: history.length() }, (_, i) => history.getEntryAtIndex(i)?.url ?? '').filter((e) => e.includes('chrome-extension:')) };
+    }, [origin, `${origin}/page.html?opened-load`] as const);
+    expect(loadedThere, 'Chord’s own load of its page there: blank after it, and no entry of it to go Back to (r6, Opus’s N2)').toEqual({ url: 'about:blank', entries: [] });
+    // From a Manifest V2 background page too (Fable's r5 N5).
+    const bgUrl = `chrome-extension://${ids['Chord Test Two']}/_generated_background_page.html`;
+    const fromBg = await app.evaluate(async ({ webContents }, [u, site]) => {
+      const bg = webContents.getAllWebContents().find((c) => c.getURL() === u)!;
+      return bg.executeJavaScript(`new Promise((done) => { const w = window.open('${site}/no-content'); if (!w) return done('not opened'); setTimeout(() => { w.location.href = chrome.runtime.getURL('page.html?from-background'); setTimeout(() => done(w.location.href), 2000); }, 800); })`);
+    }, [bgUrl, site.origin] as const);
+    // Measured: it opens nothing (Fable's r6 N5). Were it to, this says so; the page would be held as the others are.
+    expect(fromBg).toBe('not opened');
+    expect(await showing('?from-background'), 'from a V2 background page').toBe(0);
+    expect(await agentPage()).toEqual({ ran: null, zoom: 1 });
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+

@@ -457,6 +457,7 @@ const LOADS: Record<string, [string, string, string][]> = {
   'main/dictation/microphone.ts': [['loadURL', 'contents', "the microphone's own page (S21): its own session, sealed first (seal): no site, and no proxy of yours"]],
   'main/dictation/page.ts': [['loadURL', 'contents', "the speech engine's own page (S21): its own session, sealed first (seal): no site, and no proxy of yours"]],
   'main/extensions/index.ts': [['loadURL', 'win', "an extension's own window (chrome.windows.create): after its session's wait (proxyReady), as a tab's first load"]],
+  'main/extensions/opened-by.ts': [['loadURL', 'contents', "about:blank over an extension's own document in a page an extension opened (#921 r5): nothing of the network, so nothing for the gate"]],
   'main/extensions/popup.ts': [['loadURL', 'contents', "an extension's popup: after its session's wait (proxyReady), as a tab's first load"]],
   'main/leave-again.ts': [['reload', 'location', "in the page (#144): what it set off itself, done again on Leave, as its own script would; no load of Chord's"]],
   'main/load-gate.ts': [['loadURL', 'contents', 'every page’s own loadURL, wrapped as the page is made (#712): what’s listed here goes through it']],
