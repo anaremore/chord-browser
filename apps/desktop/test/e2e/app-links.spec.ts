@@ -554,3 +554,111 @@ test('no app for a link; a card that goes with its page and waits for its tab; a
     await app.close();
   }
 });
+
+test('Always (#899): ticked on the card, a later click opens the app with no card and says so; Stop always, and Settings’ Remove, bring the card back', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/join');
+  try {
+    const tab = await pageWhere(app, (url) => url === `${origin}/join`);
+    const shell = await pageWhere(app, isShell);
+    const host = new URL(origin).host;
+    const card = await cardsIn(app);
+    const box = card.getByRole('checkbox', { name: `Always open ${program.name} from ${host}` });
+    // Off at first, and there once the app's path is known.
+    await expect(box).toBeVisible({ timeout: 15_000 });
+    await expect(box).not.toBeChecked();
+    await card.page().screenshot({ path: 'test-results/captures/app-link-always-card.png' }).catch(() => undefined);
+    await card.page().waitForTimeout(MEANT_MS);
+    await box.check();
+    const before = program.got().length;
+    await card.getByRole('button', { name: `Open ${program.name}` }).click();
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:meeting?n=1`]);
+
+    // The next click: no card, the app opens, and a toast says so.
+    await tab.locator('#more').click();
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:meeting?n=1`, `${OPENS}:meeting?n=2`]);
+    await tab.waitForTimeout(NONE_MS);
+    await expect(card).toHaveCount(0);
+    const opened = shell.getByRole('group', { name: `Opened ${program.name}` });
+    await expect(opened).toBeVisible();
+    await shell.screenshot({ path: 'test-results/captures/app-link-always-toast.png' }).catch(() => undefined);
+    await opened.getByRole('button', { name: 'Stop always' }).click();
+    const undo = shell.getByRole('group', { name: `${host} will ask before it opens ${program.name}` });
+    await expect(undo).toBeVisible();
+    await undo.getByRole('button', { name: 'Undo' }).click();
+
+    // Undo put it back: no card again. Settings lists it, and Remove takes it back.
+    await tab.locator('#more').click();
+    await expect.poll(() => program.got().length - before, { timeout: 15_000 }).toBe(3);
+    await shell.evaluate(() => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('app.settings'));
+    const settings = await pageWhere(app, (url) => url.startsWith('chord://settings') || url.includes('/settings/index.html'));
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Site permissions' }).click();
+    await expect(settings.getByText(`Always opens ${program.name}`)).toBeVisible();
+    await settings.screenshot({ path: 'test-results/captures/app-link-always-settings.png' }).catch(() => undefined);
+    await settings.getByRole('button', { name: `Remove: ${origin} always opens ${program.name}` }).click();
+    await expect(settings.getByText(`Always opens ${program.name}`)).toHaveCount(0);
+    await settings.close();
+    await tab.locator('#more').click();
+    await expect(card).toBeVisible();
+    expect(program.got().length - before).toBe(3);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Always in a private window (#899): kept for that window alone, never in Settings, and gone as it closes', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')));
+  try {
+    const shell = await pageWhere(app, isShell);
+    const host = new URL(origin).host;
+    const run = (on: Page, action: string) => on.evaluate((a) => (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run(a), action);
+    const privately = async () => {
+      const known = app.windows().filter((p) => isShell(p.url()));
+      await run(shell, 'window.newPrivate');
+      await expect.poll(() => app.windows().filter((p) => !p.isClosed() && isShell(p.url())).length, { timeout: 20_000 }).toBe(known.filter((p) => !p.isClosed()).length + 1);
+      const own = app.windows().find((p) => !p.isClosed() && isShell(p.url()) && !known.includes(p))!;
+      await own.evaluate(async (url) => {
+        const { state } = (window as unknown as Chord).chord;
+        const { windowId } = await state.snapshot();
+        await state.dispatch({ t: 'tab.open', windowId, url });
+      }, `${origin}/join`);
+      return own;
+    };
+    const cards = () => app.windows().filter((p) => !p.isClosed() && isPopover(p.url())).map((p) => p.getByRole('alertdialog'));
+    const cardSaying = async () => {
+      let found: ReturnType<Page['getByRole']> | undefined;
+      await expect.poll(async () => {
+        for (const card of cards()) if ((await card.count()) > 0) return Boolean((found = card));
+        return false;
+      }, { timeout: 20_000 }).toBe(true);
+      return found!;
+    };
+    const own = await privately();
+    const card = await cardSaying();
+    const box = card.getByRole('checkbox', { name: `Always open ${program.name} from ${host}` });
+    await expect(box).toBeVisible({ timeout: 15_000 });
+    await card.page().waitForTimeout(MEANT_MS);
+    await box.check();
+    const before = program.got().length;
+    await card.getByRole('button', { name: `Open ${program.name}` }).click();
+    await expect.poll(() => program.got().length - before, { timeout: 15_000 }).toBe(1);
+    // A click there: no card, it opens, and says so in that window.
+    const tab = app.windows().find((p) => !p.isClosed() && p.url() === `${origin}/join`)!;
+    await tab.locator('#more').click();
+    await expect.poll(() => program.got().length - before, { timeout: 15_000 }).toBe(2);
+    await expect(own.getByRole('group', { name: `Opened ${program.name}` })).toBeVisible();
+    // Never in Settings: those are the saved ones.
+    await run(shell, 'app.settings');
+    const settings = await pageWhere(app, (url) => url.startsWith('chord://settings') || url.includes('/settings/index.html'));
+    await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Site permissions' }).click();
+    await expect(settings.getByText(`Always opens ${program.name}`)).toHaveCount(0);
+    await settings.close();
+    // Closed, and a new private window asks again.
+    await run(own, 'window.close').catch(() => undefined);
+    await expect.poll(() => own.isClosed()).toBe(true);
+    await privately();
+    await expect(await cardSaying()).toContainText(`Open ${program.name}?`);
+    expect(program.got().length - before).toBe(2);
+  } finally {
+    await app.close();
+  }
+});
