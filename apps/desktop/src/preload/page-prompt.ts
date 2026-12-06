@@ -14,9 +14,8 @@
  *
  * A blank frame of the page's own is mended from the page's world, as it's made: its `load` there comes as it's put in
  * the page, before the next line of the page's script, with Electron's already in it. Then so are blank frames in it.
- * So is an `<object>`'s: but asked in the same task it's put in, it's a cancel (`null`), its window not yet among the
- * page's frames. These keep Electron's, which throws: a blank frame of a document the page has written anew
- * (`document.open()`, which takes the listener away); one in a shadow root (its `load` stays there); one at
+ * So is a blank `<object>`'s. These keep Electron's, which throws: a blank frame of a document the page has written
+ * anew (`document.open()`, which takes the listener away); one in a shadow root (its `load` stays there); one at
  * `about:blank#…`, which gets no `load` at all; an `<embed>`'s, whose window can't be had from it; and a frameset's
  * `<frame>`, which isn't looked into.
  *
@@ -62,7 +61,7 @@ export function mendPrompt(refusal: string, chromiums: (message: string, text: s
     prompt?: unknown;
     top: unknown;
     document: object;
-    location: { href: string };
+    location: { href: string; protocol: string; pathname: string };
     Proxy: ProxyConstructor;
     TypeError: new (message: string) => Error;
     EventTarget: { prototype: { addEventListener: Fn } };
@@ -132,7 +131,11 @@ export function mendPrompt(refusal: string, chromiums: (message: string, text: s
           const name = apply(nameOf, event.target, []);
           if (name !== 'iframe' && name !== 'object') return;
           child = apply(name === 'iframe' ? frameWindow : objectWindow, event.target, []) as Win;
-          if (!child || !/^about:blank(?:$|[?#])/.test(child.location.href) || apply(has, ours, [child.document])) return;
+          if (!child) return;
+          // about:blank, with a query or a hash or not: from the Location's own fields, which a page can't change, never
+          // with a RegExp, whose methods it can.
+          const { protocol, pathname } = child.location;
+          if (protocol !== 'about:' || pathname !== 'blank' || apply(has, ours, [child.document])) return;
           const electrons = child.prompt;
           if (typeof electrons !== 'function') return;
           const childWay = () => {

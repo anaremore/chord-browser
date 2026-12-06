@@ -51,6 +51,11 @@ it.each<[string, unknown, boolean]>([
   [`${EXT}./`, ['*'], false],
   [`${EXT}x/sandboxed.html`, ['sandboxed.html'], false],
   [`${EXT}b/sandboxed.html`, ['sandboxed.html'], false],
+  // Its root, with a query or a hash (r5 Fable, N3).
+  [`${EXT}?x`, ['*'], true],
+  [`${EXT}#x`, ['*'], true],
+  [`${EXT}?x`, ['sandboxed.html'], false],
+  [`${EXT}#sandboxed.html`, ['sandboxed.html'], false],
 ])('%s with sandbox pages %j: a sandbox page, %s', (url, pages, is) => {
   expect(isSandboxPage(url, session(pages))).toBe(is);
 });

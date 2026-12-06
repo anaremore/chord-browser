@@ -242,7 +242,7 @@ test('a site in Peek that asks for a password gets the sign-in box over Peek', a
   }
 });
 
-test('Peek’s DevTools, closed and opened at once, then Open as tab: the tab’s own DevTools open at once, and stay (#923)', async () => {
+test('Peek’s DevTools, closed and opened at once, then Open as tab: the tab’s own DevTools open at once, and stay; closed and opened at once, again (#923)', async () => {
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/pinned`, CHORD_E2E_HOOKS: '1' });
   try {
     const shell = await pageWhere(app, isShell);
@@ -288,6 +288,9 @@ test('Peek’s DevTools, closed and opened at once, then Open as tab: the tab’
       )
       .toBe(true);
     expect(await tools()).toBe(tabs);
+    // F12 to close the tab's, and F12 at once: they open again, once those are gone (#923 r5, S1).
+    await Promise.all([runAction(shell, 'app.devtools'), runAction(shell, 'app.devtools')]);
+    await expect.poll(async () => { const t = await tools(); return t !== null && t !== tabs; }, { message: 'the tab’s DevTools again' }).toBe(true);
   } finally {
     await app.close();
   }

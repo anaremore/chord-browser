@@ -386,17 +386,15 @@ test('a blank frame’s prompt(): with no address, about:blank, made by a script
   }
 });
 
-test('a blank object’s prompt(), asked once its frame is the page’s', async () => {
+test('a blank object’s prompt(), asked as it’s put in', async () => {
   const { app, page } = await open('/blank');
   try {
     const heard = page
-      .evaluate(async () => {
-        const n = window.length;
+      .evaluate(() => {
         const o = document.createElement('object');
         o.type = 'text/html';
         o.data = 'about:blank';
         document.body.append(o);
-        while (window.length === n) await new Promise((done) => setTimeout(done, 10));
         return (o.contentWindow as Window).prompt('From an object', 'before');
       })
       .catch((error: Error) => `gone: ${error.message.split('\n')[0]}`);

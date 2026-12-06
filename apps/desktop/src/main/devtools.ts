@@ -99,8 +99,10 @@ function keepToDevtools(contents: WebContents): void {
 /** Each page's DevTools window, while it's open (Electron's isDevToolsOpened doesn't count DevTools in a view of Chord's). */
 const windows = new WeakMap<WebContents, { window: BaseWindow; contents: WebContents; close: () => void }>();
 /**
- * The DevTools page of a page's DevTools window that's closed, till it's gone: Electron lets go of DevTools in a view of
- * Chord's only then, and opens no others on the page till then.
+ * A page's last DevTools page, closed (its DevTools window's, or its tab's), till it's gone: Electron lets go of DevTools
+ * in a view of Chord's only then, and opens no others on the page till then. What waits for it waits for its `destroyed`,
+ * which a closed page always sends (Electron's `close()`); if ever one didn't, its DevTools wouldn't open again on that
+ * page, as Electron wouldn't open them there either.
  */
 const leaving = new WeakMap<WebContents, WebContents>();
 /** Pages whose DevTools window opens once the last one's DevTools are gone, and what's inspected then. */
@@ -429,7 +431,11 @@ export class DevTools {
     // Out of the window that showed them first, then gone.
     this.deps.changed(nodeId, null);
     if (!entry.page.isDestroyed()) entry.page.closeDevTools();
-    if (!entry.contents.isDestroyed()) entry.contents.close();
+    if (!entry.contents.isDestroyed()) {
+      // Opened again before these are gone, they wait for them (show), as after a DevTools window.
+      if (!entry.page.isDestroyed()) leaving.set(entry.page, entry.contents);
+      entry.contents.close();
+    }
   }
 
   /** Into a window of their own, as they are (nothing reloads); the next ones open there too. */

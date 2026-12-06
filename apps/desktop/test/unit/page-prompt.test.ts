@@ -218,8 +218,13 @@ describe('a blank frame’s prompt()', () => {
       }),
     },
   };
-  type Win = Record<string | number, unknown> & { document: Doc; location: { href: string }; prompt: unknown };
-  const win = (calls: unknown[][], href = 'about:blank'): Win => ({ ...shared, Proxy, TypeError, WeakSet, top: {}, document: { loads: [] }, location: { href }, prompt: refuses(calls) });
+  type Win = Record<string | number, unknown> & { document: Doc; location: { href: string; protocol: string; pathname: string }; prompt: unknown };
+  /** A Location's fields, as Chromium's give them. */
+  const where = (href: string) => {
+    const url = new URL(href);
+    return { href, protocol: url.protocol, pathname: url.pathname };
+  };
+  const win = (calls: unknown[][], href = 'about:blank'): Win => ({ ...shared, Proxy, TypeError, WeakSet, top: {}, document: { loads: [] }, location: where(href), prompt: refuses(calls) });
   /** A frame put in `parent`: its `load`, as it comes. */
   const put = (parent: { document: Doc }, child: unknown, tag = 'iframe') => {
     for (const load of parent.document.loads) load({ target: tag === 'object' ? { tag, objectWin: child } : { tag, win: child } });
@@ -332,7 +337,10 @@ describe('a blank frame’s prompt()', () => {
     ['about:blank?x', true],
     ['about:blank#x', true],
     ['about:blankx', false],
+    ['about:blank/x', false],
     ['https://example.com/', false],
+    ['https://blank/', false],
+    ['data:blank', false],
     ['about:srcdoc', false],
   ])('a frame at %s: mended, %s', (href, is) => {
     const calls: unknown[][] = [];
@@ -351,6 +359,23 @@ describe('a blank frame’s prompt()', () => {
       reads.length = 0;
       put(top, child, tag);
       expect([child.prompt === electrons, reads]).toEqual([true, []]);
+    });
+  });
+
+  it('the page’s own RegExp changed: blank frames found as ever, without it (r5, N2)', () => {
+    const child = win([]);
+    const { test, exec } = RegExp.prototype;
+    withPage([child], (top, asked) => {
+      try {
+        RegExp.prototype.test = () => false;
+        RegExp.prototype.exec = () => null;
+        put(top, child);
+      } finally {
+        RegExp.prototype.test = test;
+        RegExp.prototype.exec = exec;
+      }
+      expect(call(child, 'still')).toBe('answer to still');
+      expect(asked).toEqual([['still', '', '0']]);
     });
   });
 

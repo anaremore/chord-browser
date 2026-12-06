@@ -30,7 +30,7 @@ vi.mock('electron', () => {
     setBounds() {}
     setBorderRadius() {}
   }
-  return { WebContentsView, nativeTheme: {}, screen: {} };
+  return { WebContentsView, nativeTheme: { on: () => undefined, off: () => undefined }, screen: {} };
 });
 vi.mock('../../src/main/own-window', () => ({
   ownWindow: () => {
@@ -45,13 +45,28 @@ vi.mock('../../src/main/own-window', () => ({
       },
       setTitle: () => undefined,
       getContentBounds: () => ({ width: 960, height: 640 }),
-      contentView: { addChildView: () => undefined },
+      contentView: { children: [] as unknown[], addChildView: () => undefined, removeChildView: () => undefined },
+      setWindowButtonPosition: () => undefined,
+      show: () => undefined,
+      focus: () => undefined,
     });
     return window;
   },
 }));
-vi.mock('../../src/main/platform', () => ({ backgroundHex: () => '#000', platform: 'darwin' }));
-vi.mock('../../src/main/window', () => ({ createUiView: () => undefined }));
+vi.mock('../../src/main/platform', () => ({
+  backgroundHex: () => '#000',
+  platform: 'darwin',
+  miniWindowChromeOptions: () => ({}),
+  onUiScale: () => () => undefined,
+  systemInfo: () => ({}),
+  titleBarOverlay: () => ({}),
+  trafficLightPosition: () => ({ x: 0, y: 0 }),
+  uiScale: () => 1,
+}));
+vi.mock('../../src/main/window', () => ({
+  // A DevTools window's bar.
+  createUiView: () => ({ webContents: Object.assign(new EventEmitter(), { isDestroyed: () => false, close: () => undefined }), setBounds: () => undefined }),
+}));
 vi.mock('../../src/main/ipc', () => ({ send: () => undefined }));
 vi.mock('../../src/main/control/input', () => ({ isAgentInput: () => false }));
 const { closeDevtoolsWindow, DevTools, devtoolsOpen, devtoolsPartition, toggleDevtoolsWindow } = await import('../../src/main/devtools');
@@ -75,6 +90,8 @@ function page() {
     closeDevTools: () => void made.calls.push('close'),
     inspectElement: (x: number, y: number) => void made.calls.push(`inspect ${x},${y}`),
     devToolsWebContents: { focus: () => undefined },
+    getURL: () => 'https://example.com/',
+    getTitle: () => 'Example',
   });
   return page;
 }
@@ -135,6 +152,9 @@ describe('a page that isn’t a tab’s (toggleDevtoolsWindow)', () => {
     expect([made.views.length, made.calls, devtoolsOpen(p as never, true), devtoolsOpen(p as never)]).toEqual([1, [], true, false]);
     await destroyed(0);
     expect([made.views.length, made.calls]).toEqual([2, ['set', 'open', 'inspect 5,6']]);
+    // F12 once more: closed, and nothing left on its way (r5 Fable, S2).
+    toggleDevtoolsWindow(p as never, {} as never);
+    expect([devtoolsOpen(p as never), devtoolsOpen(p as never, true)]).toEqual([false, false]);
   });
 
   it('F12 again while they’re on their way: closed before they open, Inspect asked before it or not (r5, N1)', async () => {
@@ -272,6 +292,34 @@ describe('a tab’s DevTools while its DevTools window’s are going (DevTools.s
     tools.toggle('n1');
     await gone();
     expect([made.views.length, made.calls]).toEqual([2, ['close', 'set', 'open', 'inspect 7,8']]);
+  });
+
+  it('a tab’s own, closed and opened again at once (F12 twice): opened once the old ones are gone (r5 Fable, S1)', async () => {
+    made.contents = [];
+    made.views = [];
+    made.calls = [];
+    const p = page();
+    const tools = tabsDevtools(p);
+    tools.show('n1');
+    made.calls = [];
+    tools.toggle('n1');
+    tools.toggle('n1');
+    tools.toggle('n1');
+    expect([made.views.length, made.calls, tools.placeOf('n1')]).toEqual([1, ['close'], null]);
+    await destroyed(0);
+    expect([made.views.length, made.calls, tools.placeOf('n1')]).toEqual([2, ['close', 'set', 'open'], 'docked']);
+  });
+
+  it('asked for in a window of their own meanwhile: opened there (r5 Fable, N3)', async () => {
+    made.contents = [];
+    made.views = [];
+    made.calls = [];
+    const p = page();
+    toggleDevtoolsWindow(p as never, {} as never);
+    const tools = tabsDevtools(p);
+    expect(tools.show('n1', 'window')).toBe(true);
+    await gone();
+    expect(tools.placeOf('n1')).toBe('window');
   });
 
   it('its DevTools window closed already (F12 there), its DevTools not yet gone: they open once those are', async () => {
