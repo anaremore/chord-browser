@@ -45,6 +45,13 @@ Run these once the account has usage again (or with another account), using the 
 - The list of features is a denylist; a new default-on tool in a later Codex would be caught by the tripwire, not prevented. Duet records the tested version (0.160.1) and warns about older ones.
 - ⚠ Duet's Codex chats may show in the user's own Codex history.
 
+## OpenAI's policy (fetched 2026-10-22)
+
+- OpenAI's app-server docs: a local or open-source app using app-server authentication "can continue", though OpenAI recommends Sign in with ChatGPT. App-server authentication "has never been permitted for commercial or hosted services." Chord is local, open source and not hosted, so it fits.
+- Sign in with ChatGPT for open-source apps has the app run the OAuth flow and hold the tokens, which conflicts with Duet's no-credentials rule. Chord keeps `account/read` as its only auth touchpoint, and would adopt Sign in with ChatGPT only if forced.
+- A staff post on 2026-09-08 says OpenAI supports "pure OSS clients". It's not a written term.
+- **Risk:** OpenAI narrows app-server authentication to Sign in with ChatGPT. Medium likelihood, high impact for Codex chats.
+
 ## How it's tested without the CLI
 
 `apps/desktop/test/unit/fixtures/fake-codex.mjs` speaks the app-server protocol, including a dynamic tool call, a declined file change and an out-of-bounds command item; the adapter's unit tests check the tool round trip, the auto-decline, the tripwire and the usage-limit mapping.

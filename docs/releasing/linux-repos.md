@@ -10,7 +10,7 @@ Chord's `.deb` and `.rpm` packages go into signed apt and dnf repositories on [C
 
 [`.github/workflows/linux-repos.yml`](../../.github/workflows/linux-repos.yml) runs when a GitHub release is **published** (not when the draft is created), and by hand from *Actions → Linux package repos → Run workflow*.
 
-1. **Gate.** If the repository secret `CLOUDSMITH_API_KEY` is missing, it writes a notice and the upload job is skipped. The run is green.
+1. **Gate.** If the release isn't Chord's (its tag isn't `v1.2.3`: Chord Player's releases are here too), or the repository secret `CLOUDSMITH_API_KEY` is missing, it writes a notice and the upload job is skipped. The run is green. Run by hand with a tag that isn't Chord's, it fails.
 2. **Download** the release's `.deb` and `.rpm` files and `SHA256SUMS.txt` with `gh release download`.
 3. **Check** every package against `SHA256SUMS.txt`, which the release workflow wrote next to the builds it smoke-tested. A release without a `.deb` fails; one without an `.rpm` warns and updates only apt.
 4. **Upload** each file with the Cloudsmith CLI (`cloudsmith-io/cloudsmith-cli-action` v3.1.1, pinned by commit; CLI 1.30.0) to `any-distro/any-version`: one package serves every Debian, Ubuntu, Fedora and RHEL release ✅. The CLI waits until Cloudsmith has processed each package, and fails if it can't.

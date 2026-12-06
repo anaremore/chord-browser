@@ -12,6 +12,11 @@ export interface ChromeExtensionImpl {
     reloadTab?(tab: Electron.WebContents, bypassCache: boolean): void;
     goTab?(tab: Electron.WebContents, way: 'back' | 'forward'): void;
     /**
+     * Chord (#920): a page that's no tab to extensions (an agent's). No script of theirs is run in it by its ID: the call is
+     * refused as for a tab that doesn't exist.
+     */
+    hiddenTab?(contents: Electron.WebContents): boolean;
+    /**
      * Populate additional details to a tab descriptor which gets passed back to
      * background pages and content scripts.
      */

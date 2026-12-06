@@ -1,22 +1,21 @@
 # Testing Chord on a Mac
 
-Chord is built and tested mostly on Windows, with macOS covered by CI runners. This guide is for a real Mac: building from source, running the suites, and checking by hand what automation can't see. Read README.md, then skim ARCHITECTURE.md, DESIGN.md and ROADMAP.md for what Chord is and how it's put together.
+Chord is built and tested mostly on Windows, with macOS covered by CI runners. This guide is for a real Mac: building from source, running the suites, and checking by hand what automation can't see. Read README.md, then skim ARCHITECTURE.md, DESIGN.md and ROADMAP.md.
 
 ## House rules
 
-- **No native modal dialogs** (message boxes, confirm boxes) anywhere in Chord. Use in-app UI and undo toasts.
-- **Every Electron process you start** must install `uncaughtException` and `unhandledRejection` handlers that exit, so no error box ever appears. Chord's own main process already logs these instead of showing a box, and E2E fails on them.
-- **Screenshots of Chord only:** `page.screenshot` from Playwright, or `screencapture -l <window id>` of a Chord window. Never capture the whole screen or other apps.
-- **Never push to `main`.** Push branches named `mac/<topic>`; the maintainer merges them.
-- **No personal email addresses** in any file.
-- **Commits end with** `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- **No native modal dialogs** (message or confirm boxes). Use in-app UI and undo toasts.
+- **Every Electron process you start** installs `uncaughtException` and `unhandledRejection` handlers that exit, so no error box appears.
+- **Screenshots of Chord only:** `page.screenshot`, or `screencapture -l <window id>`.
+- **Never push to `main`.** Push `mac/<topic>` branches; the maintainer merges them.
+- **No personal email addresses** in any file. Commits end with the attribution line the repo's agent instructions give.
 
 ## Setup (once)
 
 ```sh
-xcode-select --install                  # Command Line Tools (git, compilers)
+xcode-select --install
 brew install node@24 gh                 # or Node 24 from nodejs.org; gh is optional
-brew link --overwrite --force node@24   # node@24 is keg-only, so this puts node on your PATH
+brew link --overwrite --force node@24   # node@24 is keg-only
 corepack enable && corepack prepare pnpm@10.33.0 --activate
 git clone https://github.com/anaremore/chord-browser.git ~/Projects/chord-browser
 cd ~/Projects/chord-browser && pnpm install
@@ -24,77 +23,43 @@ cd ~/Projects/chord-browser && pnpm install
 
 ## Automated checks
 
-Keep the Mac awake and unlocked, and leave it alone while the E2E suites run: they open real Chord windows.
+Keep the Mac awake and unlocked, and leave it alone: the E2E suites open real Chord windows.
 
 ```sh
 pnpm typecheck && pnpm lint && pnpm test          # types, lint, unit tests
 pnpm --filter @chord/desktop build
 pnpm --filter @chord/desktop test:e2e             # dev-build E2E (every spec in test/e2e)
-pnpm --filter @chord/desktop package:dir          # an unsigned Chord.app in apps/desktop/release/mac*/
+pnpm --filter @chord/desktop package:dir          # an unsigned Chord.app in the release output
 pnpm --filter @chord/desktop test:packaged        # the packaged smoke tests
 ```
 
-Each step must exit 0. If something fails, keep the failure details from `apps/desktop/test-results/`. When a failure is macOS-only, fix the root cause on a `mac/fix-<topic>` branch, with a test, rather than skipping it.
+Each step must exit 0. Keep the failure details the run writes to its test-results folder. A macOS-only failure gets its root cause fixed on a `mac/fix-<topic>` branch, with a test, not skipped.
 
-To run Chord yourself from source: `pnpm --filter @chord/desktop dev`. Use `--user-data-dir=<folder>` on a packaged app to keep a test profile separate. A brand-new profile starts with first-run onboarding; `--no-first-run` skips it.
+From source: `pnpm --filter @chord/desktop dev`. On a packaged app, `--user-data-dir=<folder>` keeps a test profile separate; `--no-first-run` skips onboarding.
 
 ## By hand
 
-Use the packaged app: either `apps/desktop/release/mac-arm64/Chord.app`, or the `chord-mac-arm64` artifact from the latest **Release** run in GitHub Actions, which is the real install path. Mark each item pass or fail, with a note and a screenshot of Chord's window where it helps.
+Use the packaged app: the unsigned `Chord.app` from `package:dir`, or the `chord-mac-arm64` artifact from the latest **Release** run in GitHub Actions (the real install path). Mark each item pass or fail, with a note and a screenshot where it helps.
 
-1. **Install:**
-   - Open the `.dmg` from the artifact and drag Chord to Applications.
-   - On first launch, System Settings → Privacy & Security → **Open Anyway** should work.
-   - Is the icon right in the Dock, Finder and ⌘Tab?
-   - On macOS 26, is it shown on a gray backdrop?
-2. **First run:** with a fresh profile, onboarding should take under a minute. The mark animates, the name and colors change the real sidebar live, and pinned sites land in Pinned.
-3. **Keyboard.** Automation can't test these on macOS, so check them all:
-   - ⌘T, ⌘L, ⌘W, ⌘⇧T, ⌘1–9, ⌘S (sidebar), ⌘F, ⌘, (Settings), ⌘⌥/ (shortcuts), ⌘N, ⌘⇧N.
-   - Each should work with a web page focused, and only once.
-   - With a page that handles ⌘S itself (Google Docs, for one), the page should get it.
-4. **Window:**
-   - Traffic lights are placed correctly.
-   - Vibrancy behind the sidebar looks right.
-   - Settings → Appearance: Window tint at 0%, 50% and 100%, and color scheme Light, Dark and System.
-   - Resizing the sidebar and collapsing it to the minimal bar both work, as does peek from the left edge.
-5. **Several windows:**
-   - ⌘N opens a window, and the Window menu lists both.
-   - Clicking a tab that's open in the other window moves it.
-   - ⌘⇧N opens a dark private window, even when the system is in light mode.
-6. **Default browser:**
-   - Settings → General → **Make default**: does macOS ask to confirm?
-   - A link clicked in Mail or Notes should open in Chord.
-7. **Sign-ins:**
-   - Sign into Google in one chord.
-   - Make a second chord with "Keep sign-ins separate" and sign into another account there.
-   - Each chord should keep its own account.
-8. **Extensions:**
-   - Install uBlock Origin Lite and a password manager (Bitwarden, 1Password or Proton Pass) from the Chrome Web Store.
-   - Popups open from the sidebar shelf, the password manager signs in, and autofill works on a login page.
-   - Desktop-app pairing works, if you have the app.
-9. **Picture-in-picture:**
-   - Play a YouTube video with sound, then switch tabs; it pops out.
-   - "Back to tab" returns you to the tab.
-   - ✕ pauses the video and leaves you where you are.
-   - Check it over a full-screen app and across Spaces.
-10. **Updates:** after installing a newer build over an older one, macOS may ask about *Chord Safe Storage* in the keychain. Always Allow should work, and your tabs should still be there.
-11. **Camera, microphone and location:** allow a site's request in Chord (a Meet test call, then a map's *show my location*). macOS asks once for each, in Chord's words ("Sites you allow can…"), and the site works after you allow it.
-12. **Accessibility** (DESIGN.md §10). Turn on VoiceOver (⌘F5), and keep Full Keyboard Access off unless noted:
-    - **F6** from a page lands on the tab on screen in the sidebar; VoiceOver says "Today, tree" or "Pinned, tree", the tab's title, "selected", and "1 of 3"; ⇧F6 goes back.
-    - In the tree: ↑ ↓ read each row, → / ← open and close a folder (VoiceOver says expanded or collapsed), Space then ↓ then Space moves a row and VoiceOver says where it went.
-    - **⌘T:** VoiceOver says "New tab, dialog", then the field; ↓ reads each result as it becomes active, without leaving the field; Esc puts you back where you were.
-    - **Chords:** switching (⌘2, or ← → on the switcher) is announced: "Work chord, 3 pinned, 7 today".
-    - **A toast** (Clear Today): read once, on its own; ⌘Z undoes it.
-    - **Settings:** each switch is read with its description; ↺ is named for its setting; radio groups are one Tab stop with arrow keys.
-    - **What a page asks,** and *Leave this page?*: [page-cards.md](page-cards.md).
-    - **Assistant:** a reply isn't read word by word while it streams; "The assistant finished answering." is; a card asking to read more is announced, and ⌘↵ in the message field allows it.
-    - **System Settings → Accessibility → Display:** Reduce motion makes chord switches and the command bar appear without moving; Reduce transparency makes the sidebar solid while Chord runs, with no restart; Increase contrast leaves every text readable.
+1. **Install:** drag Chord from the `.dmg` to Applications. On first launch, System Settings → Privacy & Security → **Open Anyway** works. Right icon in the Dock, Finder and ⌘Tab? On macOS 26, not on a gray backdrop?
+2. **First run:** onboarding takes under a minute. The mark animates; the name and colors change the sidebar live; pinned sites land in Pinned.
+3. **Keyboard** (automation can't test these on macOS): ⌘T, ⌘L, ⌘W, ⌘⇧T, ⌘1–9, ⌘S, ⌘F, ⌘,, ⌘⌥/, ⌘N, ⌘⇧N. Each works with a page focused, and only once. A page that handles ⌘S itself gets it.
+4. **Window:** traffic lights placed right; vibrancy behind the sidebar. Settings → Appearance: Window tint at 0%, 50%, 100%; color scheme Light, Dark, System. Sidebar resize, minimal-bar collapse and peek from the left edge work.
+5. **Several windows:** ⌘N opens one, and the Window menu lists both. Clicking a tab open in the other moves it. ⌘⇧N opens a dark private window, even in light mode.
+6. **Default browser:** Settings → General → **Make default**: does macOS ask to confirm? A link from Mail or Notes opens in Chord.
+7. **Sign-ins:** sign into Google in one chord; a second with "Keep sign-ins separate" and another account. Each keeps its own.
+8. **Extensions:** install an ad blocker and a password manager. Popups open from the sidebar shelf; the manager signs in; autofill works. Desktop-app pairing, if you have the app.
+9. **Picture-in-picture:** play a video with sound and switch tabs: it pops out. "Back to tab" returns you; ✕ pauses and leaves you where you are. Check over a full-screen app and across Spaces.
+10. **Updates:** after a newer build over an older, macOS may ask about *Chord Safe Storage*. Always Allow works; tabs stay.
+11. **Camera, microphone, location:** allow a site's request (a video-call test page; *show my location* on a map). macOS asks once for each, in Chord's words ("Sites you allow can…"), and the site works after you allow it.
+12. **Accessibility** (DESIGN.md §10), VoiceOver on (⌘F5), Full Keyboard Access off:
+    - **F6** lands on the on-screen sidebar tab: "Today, tree" or "Pinned, tree", the title, "selected", "1 of 3". ⇧F6 goes back. In the tree: ↑ ↓ read rows; → / ← open and close folders; Space, ↓, Space moves a row and says where.
+    - **⌘T:** "New tab, dialog", then the field; ↓ reads each result without leaving the field; Esc goes back. **Chords:** switching (⌘2, or ← → on the switcher) says "Work chord, 3 pinned, 7 today". **A toast** (Clear Today) is read once; ⌘Z undoes it.
+    - **Settings:** each switch is read with its description; ↺ is named; radio groups are one Tab stop.
+    - **What a page asks** and *Leave this page?*: [page-cards.md](page-cards.md).
+    - **Assistant:** a streaming reply isn't read word by word; "The assistant finished answering." is. A card asking to read more is announced; ⌘↵ allows it.
+    - **System Settings → Accessibility → Display:** Reduce motion makes chord switches and the command bar appear without moving; Reduce transparency makes the sidebar solid, with no restart; Increase contrast keeps every text readable.
 
 ## Reporting
 
-Write `docs/testing/reports/macos-<YYYY-MM-DD>.md`:
-- the Mac model, chip and macOS version;
-- each automated step's result;
-- the by-hand checklist with pass or fail and notes.
-
-Push it on `mac/qa-<YYYY-MM-DD>`. Screenshots are big, so keep them out of git: list them in the report by file name and share them in the chat.
+Report in the PR or chat: Mac model, chip, macOS version; each automated step's result; the by-hand pass or fail with notes. Screenshots stay out of git: name them in the chat.
