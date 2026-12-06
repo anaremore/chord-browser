@@ -779,8 +779,9 @@ test('what’s given to an extension while it’s used is what Chromium gives it
     const started = Date.now();
     expect(await hook('extensionGive', both)).toBe(true);
     console.log(`[#732] given in ${Date.now() - started} ms`);
-    // Chord tells what a running one was given by the manifest Electron has of it (one that comes back by itself, say).
-    expect(await app.evaluate(({ webContents }, [home, id]) => (webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getExtension(id)!.manifest as Record<string, unknown>)['chord_given'], [store.origin, store.id] as const)).toEqual({ host_permissions: both.sites, permissions: both.permissions });
+    // Chord tells what a running one was given by the manifest Electron has of it (one that comes back by itself, say),
+    // and the list it put in whole, which its own manifest doesn't have (#855 r1, N2).
+    expect(await app.evaluate(({ webContents }, [home, id]) => (webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getExtension(id)!.manifest as Record<string, unknown>)['chord_given'], [store.origin, store.id] as const)).toEqual({ host_permissions: both.sites, permissions: both.permissions, unlisted: ['host_permissions'] });
     expect(await can()).toEqual(BOTH);
     await app.close();
 
