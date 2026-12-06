@@ -63,6 +63,7 @@ Memory and launch times depend on the machine, and CI's runners of one kind aren
 - **Memory** is each process's private memory as Chromium counts it: on Linux, `RssAnon` plus `VmSwap`; on Windows, `app.getAppMetrics()`. The spec waits 3 s after load and collects garbage first. Each number is the median of three launches.
 - **Warm launches** are judged against bare Electron (`apps/desktop/test/fixtures/bare-electron/main.mjs`), launched just before each of Chord's seven.
 - **The frame preloads' cost** (`frame preloads:` in perf.spec.ts) is held the same way: what the preloads in subframes add to a news page with 60 frames, each on a site of its own, on − off (its load, a frame's first script, the memory of its processes; their CPU time is reported). Each is a difference of two medians of ten, so the margin is half again, or 15 ms or 5 MB, whichever is more.
+- **An extension page's own frames** (`own frames:` in perf.spec.ts) is held the same way: an extension's page with 5 frames of its own pages in its markup, from opening it to the load it hears (its load waits for those frames; each goes through a blank page first), the median of ten. The margin is the same.
 - **A failure** says what grew, from what to what, past which limit, and how to take a new baseline. History lives in git.
 
 **Take a new baseline** when a change means to grow a number, and commit `perf-baseline.json` with it:

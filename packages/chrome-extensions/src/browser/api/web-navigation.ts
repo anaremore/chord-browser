@@ -1,3 +1,4 @@
+// Modified by Chord contributors, 2026-12-06: a frame's blank page on its way to an extension's own document (Chord's main, extensions/fresh-frames.ts) is no navigation of its (#941). See CHORD-CHANGES.md in this package.
 import * as electron from 'electron'
 import { ExtensionContext } from '../context'
 import { ExtensionEvent } from '../router'
@@ -6,6 +7,9 @@ import debug from 'debug'
 const d = debug('electron-chrome-extensions:webNavigation')
 
 type DocumentLifecycle = 'prerender' | 'active' | 'cached' | 'pending_deletion'
+
+/** Chord: the blank page a frame shows on its way to an extension's own document (Chord's main has the same address). */
+const FRESH_FRAME = 'about:blank?chord-fresh-frame'
 
 const getFrame = (frameProcessId: number, frameRoutingId: number) =>
   electron.webFrameMain.fromId(frameProcessId, frameRoutingId)
@@ -112,6 +116,7 @@ export class WebNavigationAPI {
   }
 
   private sendNavigationEvent = (eventName: string, details: { url: string }) => {
+    if (details.url === FRESH_FRAME) return
     d(`${eventName} [url: ${details.url}]`)
     this.ctx.router.broadcastEvent(`webNavigation.${eventName}`, details)
   }
@@ -243,7 +248,7 @@ export class WebNavigationAPI {
     frameRoutingId: number,
   ) => {
     const frame = getFrame(frameProcessId, frameRoutingId)
-    if (!frame) return
+    if (!frame || frame.url === FRESH_FRAME) return
 
     const url = tab.getURL()
     const details: chrome.webNavigation.WebNavigationParentedCallbackDetails = {

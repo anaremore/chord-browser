@@ -984,7 +984,9 @@ if (!app.requestSingleInstanceLock()) {
   // A Manifest V2 background page never shows an extension's own document in a frame (#923).
   app.on('web-contents-created', (_event, contents) => fenceBackgroundPage(contents));
   // An extension's document in a frame of its own document always gets a window of its own, so its frame preloads run.
-  app.on('web-contents-created', (_event, contents) => freshExtensionFrames(contents));
+  // Only the user's extensions: Chromium's PDF viewer, and any Chord loads itself, go on as they are. Before the extensions
+  // are there, every one counts.
+  app.on('web-contents-created', (_event, contents) => freshExtensionFrames(contents, (session, id) => browser?.extensions.installed(session, id) ?? true));
   // A site or proxy asking for a username and password: Chord's own box over the tab, or cancelled.
   app.on('login', (event, contents, details, info, callback) => {
     if (httpAuth.login(contents, details, info, callback)) event.preventDefault();

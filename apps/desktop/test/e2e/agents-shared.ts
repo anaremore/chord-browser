@@ -1112,6 +1112,8 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     asked.push(`${String(req.headers.host).split(':')[0]} ${req.url}`);
     // #115 (M1): icons. One of the page's own origin that redirects to another origin; the others, plain pictures.
     if (req.url === '/fav-redirect') return void (res.writeHead(302, { location: `${thirdOrigin}/fav-target.png` }), res.end());
+    // #941: a redirect to wherever ?to= says.
+    if (req.url?.startsWith('/302?')) return void (res.writeHead(302, { location: new URLSearchParams(req.url.slice(5)).get('to') ?? '/' }), res.end());
     if (req.url === '/fav-cookie.png') iconCookies.push(String(req.headers.cookie ?? ''));
     if (req.url === '/fav-own.png' || req.url === '/fav-other.png' || req.url === '/fav-target.png' || req.url === '/fav-cookie.png') {
       return void (res.writeHead(200, { 'content-type': 'image/png' }), res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')));

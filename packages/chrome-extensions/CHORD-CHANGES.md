@@ -180,9 +180,15 @@ window, whether it's active, loading or playing) is every extension's.
   package exports `./frame-gate` for them.
 - **`src/preload.ts`** (#941): in an extension's documents, a frame's blank page on its way to another of the
   extension's documents (`about:blank?chord-fresh-frame`, which Chord's main sends it to first, so that document
-  gets a window of its own) is a load the page doesn't hear: a capture listener on the document, added before the
-  page's first script, stops that one. The page hears its frame's own document's load.
+  gets a window of its own) is a load the page doesn't hear, in an iframe, frame, object or embed: a capture listener on
+  the document, added before the page's first script, stops that one. The page hears its frame's own document's load.
+- **`src/preload.ts`** (#941): in an extension's documents, the document's load waits for frames in it still on their
+  way to one of the extension's documents (an iframe or frame with such a `src` whose document is still blank; not
+  `srcdoc`, nor sandboxed without `allow-scripts`): a capture listener on the window, added before the page's first
+  script, stops the trusted load and fires one untrusted `load` once each has loaded, is gone, or 10 s have passed.
+- **`src/browser/api/web-navigation.ts`** (#941): that blank page (`about:blank?chord-fresh-frame`) isn't reported in its
+  navigation events (`getAllFrames` and `getFrame` still show a frame there while it's on it).
 - **`src/preload.ts`** (#941): a document at one of an extension's addresses whose origin is opaque (sandboxed by its
-  frame's attribute, opened by such a frame, or a sandbox page of its manifest) gets no extension APIs, as in Chrome: in
+  frame's attribute, or a sandbox page of its manifest) gets no extension APIs, as in Chrome: in
   the page's world, `chrome` is a frozen empty object that can't be replaced (or, if Electron's can't be, its
   `scripting`, `tabs` and `userScripts` read as undefined).

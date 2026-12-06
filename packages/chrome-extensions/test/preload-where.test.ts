@@ -24,9 +24,31 @@ const ID = 'a'.repeat(32)
 const EXT = `chrome-extension://${ID}`
 const globals = globalThis as unknown as Record<string, unknown>
 
-globalThis.document = { addEventListener: (type: string, listener: (event: object) => void, capture: boolean) => void (type === 'load' && capture && loads.push(listener)) } as never
+globalThis.document = {
+  addEventListener: (type: string, listener: (event: object) => void, capture: boolean) => void (type === 'load' && capture && loads.push(listener)),
+  querySelectorAll: () => page.frames,
+} as never
+/** The window's capture listeners for its own `load`, what it dispatched again, its frames, and the mutation observers made. */
+const page = vi.hoisted(() => ({ loads: [] as ((event: object) => void)[], dispatched: 0, frames: [] as object[], observers: [] as (() => void)[] }))
+globals['window'] = {
+  addEventListener: (type: string, listener: (event: object) => void, capture: boolean) => void (type === 'load' && capture && page.loads.push(listener)),
+  dispatchEvent: (event: Event) => void (event.type === 'load' && page.dispatched++),
+}
+globals['MutationObserver'] = class {
+  constructor(private readonly seen: () => void) {}
+  observe() {
+    page.observers.push(this.seen)
+  }
+  disconnect() {
+    page.observers = page.observers.filter((o) => o !== this.seen)
+  }
+}
 afterEach(() => {
   loads.length = 0
+  page.loads = []
+  page.dispatched = 0
+  page.frames = []
+  page.observers = []
   // Main's answer, kept for the document's other preloads (frame-gate.ts): each row is a document of its own.
   delete (globalThis as Record<symbol, unknown>)[Symbol.for('chord.agentTabPage')]
   delete globals['location']
@@ -118,3 +140,102 @@ it.each<[string, 'top' | 'frame', boolean, number]>([
   await import('../src/preload')
   expect([into.extension, into.contentScripts]).toEqual([[], worlds])
 })
+
+/** A frame element of the page: its address, its document (as the page can read it), what's set on it. */
+function frameEl(src: string, doc: { URL: string; readyState: string } | null | 'cross-origin', more: { srcdoc?: boolean; sandbox?: string[] } = {}) {
+  const heard: (() => void)[] = []
+  const el = {
+    localName: 'iframe',
+    src,
+    isConnected: true,
+    doc,
+    sandbox: more.sandbox ? { length: more.sandbox.length, contains: (t: string) => more.sandbox!.includes(t) } : { length: 0, contains: () => false },
+    hasAttribute: (n: string) => n === 'srcdoc' && !!more.srcdoc,
+    get contentDocument() {
+      if (el.doc === 'cross-origin') throw new Error('cross-origin')
+      return el.doc
+    },
+    addEventListener: (type: string, fn: () => void) => void (type === 'load' && heard.push(fn)),
+    /** Its own document has loaded. */
+    load(url: string) {
+      el.doc = { URL: url, readyState: 'complete' }
+      for (const fn of heard) fn()
+    },
+  }
+  return el
+}
+const BLANK = { URL: 'about:blank', readyState: 'complete' }
+
+/** The page's load as it comes (trusted or not): whether it was stopped. */
+async function pageLoads(trusted = true) {
+  globals['location'] = { protocol: 'chrome-extension:', href: `${EXT}/p.html` }
+  globals['origin'] = EXT
+  await import('../src/preload')
+  let stopped = false
+  page.loads[0]!({ isTrusted: trusted, stopImmediatePropagation: () => void (stopped = true) })
+  return stopped
+}
+
+// #941: its load waits for its frames on their way to the extension's own documents, as it would without Chord's hold.
+it('its load: as it comes when no frame of its is on its way', async () => {
+  page.frames = [frameEl(`${EXT}/f.html`, { URL: `${EXT}/f.html`, readyState: 'complete' }), frameEl('https://site.test/', 'cross-origin')]
+  expect([await pageLoads(), page.dispatched]).toEqual([false, 0])
+})
+
+it('its load: held for a frame on its way, and dispatched again once (when its own document has loaded)', async () => {
+  const f = frameEl(`${EXT}/f.html`, BLANK)
+  const other = frameEl(`${EXT}/g.html?x`, { URL: 'about:blank?chord-fresh-frame', readyState: 'complete' })
+  page.frames = [f, other]
+  expect(await pageLoads()).toBe(true)
+  f.load(`${EXT}/f.html`)
+  expect(page.dispatched).toBe(0)
+  other.load(`${EXT}/g.html?x`)
+  other.load(`${EXT}/g.html?y`)
+  expect([page.dispatched, page.observers.length]).toEqual([1, 0])
+})
+
+it.each<[string, ReturnType<typeof frameEl>]>([
+  ['another extension’s', frameEl(`chrome-extension://${'b'.repeat(32)}/f.html`, BLANK)],
+  ['a site’s', frameEl('https://site.test/', BLANK)],
+  ['a srcdoc', frameEl(`${EXT}/f.html`, BLANK, { srcdoc: true })],
+  ['one that can run nothing (never sent on)', frameEl(`${EXT}/f.html`, BLANK, { sandbox: ['allow-same-origin'] })],
+  ['one whose document it can’t read', frameEl(`${EXT}/f.html`, 'cross-origin')],
+  ['one with its document already', frameEl(`${EXT}/f.html`, { URL: `${EXT}/f.html`, readyState: 'complete' })],
+])('its load isn’t held for %s', async (_what, f) => {
+  page.frames = [f]
+  expect(await pageLoads()).toBe(false)
+})
+
+it('a sandboxed frame that can run scripts is waited for', async () => {
+  page.frames = [frameEl(`${EXT}/f.html`, BLANK, { sandbox: ['allow-scripts', 'allow-same-origin'] })]
+  expect(await pageLoads()).toBe(true)
+})
+
+it('its load: dispatched again once the frame on its way is gone', async () => {
+  const f = frameEl(`${EXT}/f.html`, BLANK)
+  page.frames = [f]
+  expect(await pageLoads()).toBe(true)
+  f.isConnected = false
+  for (const seen of [...page.observers]) seen()
+  expect(page.dispatched).toBe(1)
+})
+
+it('its load: dispatched again after 10 s at most', async () => {
+  vi.useFakeTimers()
+  try {
+    page.frames = [frameEl(`${EXT}/f.html`, BLANK)]
+    expect(await pageLoads()).toBe(true)
+    vi.advanceTimersByTime(9_999)
+    expect(page.dispatched).toBe(0)
+    vi.advanceTimersByTime(1)
+    expect(page.dispatched).toBe(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('its load dispatched again (not the browser’s) goes to the page', async () => {
+  page.frames = [frameEl(`${EXT}/f.html`, BLANK)]
+  expect(await pageLoads(false)).toBe(false)
+})
+

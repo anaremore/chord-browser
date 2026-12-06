@@ -14,13 +14,14 @@ const BLANK = `location.replace(${JSON.stringify(FRESH_FRAME)})`;
 type Origin = string | (() => string);
 
 /** A page with one frame (tree node 7, process 1, routing 2) whose own origin is `origin` (as it changes: `frame.at`). */
-function page(origin: Origin = EXT, sandboxPages?: string[]) {
+function page(origin: Origin = EXT, sandboxPages?: string[], installed?: (session: unknown, id: string) => boolean) {
   const contents = Object.assign(new EventEmitter(), {
     session: { extensions: { getExtension: (id: string) => (id === ID ? { manifest: sandboxPages ? { sandbox: { pages: sandboxPages } } : {} } : null) } },
   });
   const ran: string[] = [];
   const frame = {
     at: origin,
+    detached: false,
     frameTreeNodeId: 7,
     get origin() {
       return typeof frame.at === 'function' ? frame.at() : frame.at;
@@ -29,14 +30,14 @@ function page(origin: Origin = EXT, sandboxPages?: string[]) {
   };
   frames.clear();
   frames.set('1:2', frame);
-  freshExtensionFrames(contents as never);
-  const go = (event: 'will-frame-navigate' | 'will-redirect' | 'did-start-navigation', url: string, more: { isMainFrame?: boolean; isSameDocument?: boolean; frame?: null } = {}) => {
+  freshExtensionFrames(contents as never, installed as never);
+  const go = (event: 'will-frame-navigate' | 'will-redirect' | 'did-start-navigation', url: string, more: { isMainFrame?: boolean; isSameDocument?: boolean; frame?: object | null } = {}) => {
     const details = { url, isMainFrame: false, isSameDocument: false, frame, prevented: false, preventDefault: () => void (details.prevented = true), ...more };
     contents.emit(event, details);
     return details.prevented;
   };
   const committed = (url: string) => contents.emit('did-frame-navigate', {}, url, 200, 'OK', false, 1, 2);
-  const failed = () => contents.emit('did-fail-load', {}, -20, 'BLOCKED', '', false, 1, 2);
+  const failed = (provisional = false) => contents.emit(provisional ? 'did-fail-provisional-load' : 'did-fail-load', {}, -3, 'ABORTED', '', false, 1, 2);
   const loaded = () => contents.emit('did-frame-finish-load', {}, false, 1, 2);
   return { go, committed, failed, loaded, ran, frame };
 }
@@ -155,5 +156,32 @@ describe('a frame sent to an extension’s own document', () => {
     await Promise.resolve();
     p.loaded();
     expect(p.ran).toEqual([BLANK]);
+  });
+
+  it('an extension the user doesn’t have (Chromium’s PDF viewer, one Chord loads itself): never held', () => {
+    const asked: string[] = [];
+    const p = page(EXT, undefined, (_session, id) => (asked.push(id), false));
+    expect(p.go('will-frame-navigate', `${EXT}/frame.html`)).toBe(false);
+    p.go('did-start-navigation', `${SITE}/to-the-extension`);
+    expect(p.go('will-redirect', `${EXT}/frame.html`)).toBe(false);
+    expect([p.ran, asked]).toEqual([[], [ID, ID]]);
+  });
+
+  it('where it began is forgotten once that fails before it commits', () => {
+    const p = page();
+    p.go('did-start-navigation', `${SITE}/a`);
+    p.failed(true);
+    expect(p.go('will-redirect', `${EXT}/frame.html`)).toBe(true);
+    expect(p.ran).toEqual([]);
+  });
+
+  it('frames gone are let go of, once more than a few are followed', () => {
+    const p = page();
+    p.go('did-start-navigation', `${SITE}/a`);
+    p.frame.detached = true;
+    for (let id = 100; id < 165; id++) p.go('did-start-navigation', `${SITE}/b`, { frame: { frameTreeNodeId: id, origin: EXT, detached: false } });
+    // Where it began is gone with it: a redirect there now is refused, not held.
+    expect(p.go('will-redirect', `${EXT}/frame.html`)).toBe(true);
+    expect(p.ran).toEqual([]);
   });
 });

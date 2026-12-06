@@ -333,6 +333,11 @@ export class Extensions {
     return host;
   }
 
+  /** Whether `id` is one of this session's extensions the user has (Chord loaded it as theirs): not one Chromium or Chord loads itself. */
+  installed(session: Session, id: string): boolean {
+    return this.hostForSession(session)?.loadedFrom(id) != null;
+  }
+
   private hostForSession(session: Session): ExtensionHost | undefined {
     for (const host of this.hosts.values()) if (host.session === session) return host;
     return undefined;
