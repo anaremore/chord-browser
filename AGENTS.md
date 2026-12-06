@@ -101,7 +101,7 @@ pnpm deadcode                  # Knip, on demand only
 
 ## Where to read (a section, not the file)
 
-ARCHITECTURE.md is about 420 KB and DESIGN.md about 190 KB; the S15, S17 and S18 records are 150–190 KB each.
+ARCHITECTURE.md is about 170 KB and DESIGN.md about 110 KB; the S15, S17 and S18 records are 45–60 KB each.
 Find the heading with `grep -n "^## " <file>` and read that section.
 
 | Working on | Read |
