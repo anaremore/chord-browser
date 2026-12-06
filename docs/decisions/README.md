@@ -17,4 +17,4 @@ docs/decisions/S20-<name>/
 ```
 
 Add a file when a record needs one (`open-questions.md`, a spike's `evidence.md`), and keep each one short enough to
-read whole. The records up to S19 stay as they are.
+read whole. S1–S19 hold settled choices, security contracts and stated limits, each in a single file. S20+ use one folder per record.

@@ -21,6 +21,16 @@ The spike is `spikes/s10-duet/claude.mjs` (session, tools, interrupt) and `auth.
 | How full is the context? (2026-10-23) | Each `result` carries `usage` with `iterations` (one per request in the turn: `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`) and `modelUsage[<model>]` with `contextWindow` (1,000,000 for `claude-haiku-5-5`) and `maxOutputTokens`. `system/init.model` names the model. Duet's context meter uses these (ARCHITECTURE.md §11.2). |
 | Inside WSL? (2026-10-23) | `wsl.exe -e` passes every argument through unchanged, the empty `--tools ""` included. The protocol, tools, resume and deleting the session file work through it (checked with the fake CLI inside Ubuntu 22.04; this computer's WSL has only Claude Code 1.0.34, too old for browse mode). |
 
+## Anthropic's policy (fetched 2026-10-22)
+
+- Anthropic's legal page (undated): developers building on Claude, the Agent SDK included, "should use API key authentication". Third-party apps may not offer Claude.ai login, route Free, Pro or Max plan credentials for their users, or collect or intermediate Claude.ai credentials.
+- Running Claude Code in your own products "requires agreeing to our Commercial Terms" unless agreed otherwise. Chord ships no Anthropic code and spawns the user's own unmodified `claude`, the carve-out the page names. Chord never reads its credentials.
+- Chord may say in plain text that it runs Claude Code, but may not use the Claude Code or Anthropic names or logos in its own name.
+- 2026-06-15: Anthropic paused its planned move of SDK, `claude -p` and third-party app usage off subscription limits. The 2026-10-07 support article says: "You can still use the Claude Agent SDK, `claude -p`, and third-party apps with your subscription limits."
+- **Risk:** Claude Code's docs say `--bare` "will become the default for `-p` in a future release", and in bare mode it never reads OAuth credentials. If that ships without an opt-out, subscription `-p` hosts break. Watch the changelog.
+- With `ANTHROPIC_API_KEY` set, `-p` always bills that key. Setup says *Using your API key* when `authMethod` is `api_key`.
+- The legal page reserves the right to enforce its restrictions without prior notice.
+
 ## How it's tested without the CLI
 
 `apps/desktop/test/e2e/fake-claude.mjs` speaks the same protocol (control channel, tools, interrupt, session files under `CLAUDE_CONFIG_DIR`, the bad-resume exit). The adapter's unit tests and Duet's E2E run against it, so CI needs no sign-in or network.
