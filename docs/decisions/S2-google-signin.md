@@ -16,7 +16,7 @@
 
 ## Decision
 
-Ship B: the standard Chromium user agent, the same format other Chromium browsers send (`src/main/user-agent.ts`).
+Ship B: the standard Chromium user agent, the same format other Chromium browsers send (`apps/desktop/src/main/user-agent.ts`).
 
 - **Why, when A also works for Google:** some sites sniff "Electron" and serve degraded or blocked pages, and the extra tokens buy nothing.
 - **This is not impersonation:**

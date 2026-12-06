@@ -11,6 +11,8 @@ export declare class TabsAPI {
     /** Chord: every extension's, whole. What goes to one goes through `seenBy`. */
     private getTabDetails;
     private seenBy;
+    /** Chord (#920): false for a page that's no tab to extensions. Any other ID is Electron's to answer, as before. */
+    private scriptable;
     private get;
     private getAllInWindow;
     private getCurrent;

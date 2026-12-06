@@ -1,5 +1,6 @@
 // First, so launch timing starts before any other module runs (ARCHITECTURE.md §1).
 import { launchTimings, markLaunch } from './perf';
+import { fenceIfOpenedByExtension } from './extensions/opened-by';
 import {
   ARCHIVE_AFTER_MS,
   blockingOffSites,
@@ -972,6 +973,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('web-contents-created', (_event, contents) => passwordDetector.attachOther(contents));
   // Which frame each sign-in box's request came from: tracked on every page from its first navigation.
   app.on('web-contents-created', (_event, contents) => httpAuth.attachPage(contents));
+  // A page an extension's document opened never shows an extension's own document (#921 r5).
+  app.on('web-contents-created', (_event, contents) => fenceIfOpenedByExtension(contents));
   // A site or proxy asking for a username and password: Chord's own box over the tab, or cancelled.
   app.on('login', (event, contents, details, info, callback) => {
     if (httpAuth.login(contents, details, info, callback)) event.preventDefault();

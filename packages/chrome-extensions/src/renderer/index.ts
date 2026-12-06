@@ -1,4 +1,4 @@
-// Modified by Chord contributors, 2026-12-03: what an extension's script can call is its own extension's alone, and gone from its world once the APIs are made; only the APIs it was granted; chrome.runtime.lastError. See CHORD-CHANGES.md in this package.
+// Modified by Chord contributors, 2026-12-05: no script of an extension's is run in an agent's tab by its ID (#920). 2026-12-03: what an extension's script can call is its own extension's alone, and gone from its world once the APIs are made; only the APIs it was granted; chrome.runtime.lastError. See CHORD-CHANGES.md in this package.
 import { ipcRenderer, contextBridge, webFrame } from 'electron'
 import { addExtensionListener, removeExtensionListener } from './event'
 
@@ -18,6 +18,8 @@ type ConnectNativeCallback = (connectionId: string, send: (message: any) => void
  * on whose a message is (src/browser/sender.ts); this keeps it out of an extension's hands too.
  */
 const bridgeFor = (extensionId: string) => {
+  // Read once, as the bridge is made (#921 r2, N4).
+  const inWorker = process.type === 'service-worker'
   const invoke = async (fnName: string, args: any[]) => {
     if (process.env.NODE_ENV === 'development') {
       console.log(fnName, args)
@@ -74,6 +76,27 @@ const bridgeFor = (extensionId: string) => {
     disconnectNative: (connectionId: string) => {
       invoke('runtime.disconnectNative', [connectionId]).catch(() => undefined)
     },
+
+    /**
+     * Chord (#920, #921 r1): whether a page can be scripted by its ID, a plain true or false. A frame has it from main before
+     * this returns: in a world the frame shares with the extension's script (a Manifest V2 background page's), a promise
+     * of the world's could be made to say anything, and so could Electron's own `invoke` there. A service worker can't
+     * wait that way: undefined, and `scriptableLater` gives it to a function of the world's.
+     */
+    scriptableNow: (tabId: unknown): boolean | undefined => {
+      if (inWorker) return undefined
+      try {
+        return ipcRenderer.sendSync('crx-scriptable', extensionId, tabId) === true
+      } catch {
+        return false
+      }
+    },
+    scriptableLater: (tabId: unknown, answer: (ok: boolean) => void) => {
+      invoke('tabs.scriptable', [tabId]).then(
+        (ok) => answer(ok === true),
+        () => answer(false),
+      )
+    },
   }
 }
 
@@ -109,11 +132,22 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   const granted = (permission: string) =>
     ((manifest.permissions as string[] | undefined) ?? []).includes(permission)
 
+  /**
+   * Chord (#920, #921 r1): built-ins taken as this runs, before the extension's own script does, so nothing it changes later
+   * is called on the way to a no. Electron's own calls are made with these too.
+   */
+  const apply = Reflect.apply
+  const define = Object.defineProperty
+  const NativeError = Error
+  const NativePromise = Promise
+  // On the way to main's answer too (#921 r4, B1): nothing read from a global as a call is made.
+  const isInteger = Number.isInteger
+
   /** Chord: calls back with `chrome.runtime.lastError` set, as Chrome does for a call that failed. */
   const failWith = (message: string, callback: () => void) => {
     const runtime = chrome.runtime as any
     try {
-      Object.defineProperty(runtime, 'lastError', { value: { message }, configurable: true, enumerable: true })
+      define(runtime, 'lastError', { value: { message }, configurable: true, enumerable: true })
     } catch {
       // Nothing to set it on: called back all the same.
     }
@@ -144,6 +178,176 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
         (error: any) => failWith(String(error?.message ?? error), callback),
       )
     }
+
+  /**
+   * Chord (#920, #921 r1): Electron's own APIs that find a page by its ID find any page in the session (measured: scripting's
+   * three, tabs.executeScript, the zoom four). One that's no tab to extensions (an agent's, which no list has) is asked of
+   * main first. For a yes, Electron's call is made as it was asked. For a no, Electron's call is made all the same, with
+   * every argument as given but the ID, which is one no page has, and the ID asked about is put back in its error's message
+   * and in `lastError`'s: its checks, its words and its callback are Electron's own, as for a tab that doesn't exist.
+   * Main's answer is a plain true or false (B1), and the tab's ID is read once: that's the ID Electron gets, as an own
+   * property of a copy (N2). In a service worker the answer comes later, so there the call returns a promise for what
+   * Electron's would have given, and an error it throws as it's called is that promise's.
+   */
+  const NO_PAGE = 2147483647
+  const descriptor = Object.getOwnPropertyDescriptor
+  const indexOf = String.prototype.indexOf
+  const slice = String.prototype.slice
+  const then = NativePromise.prototype.then
+  /** The text with the ID no page has, as said for `tabId`. */
+  const said = (text: string, tabId: unknown) => {
+    const at = apply(indexOf, text, [`${NO_PAGE}`]) as number
+    return at < 0 ? text : `${apply(slice, text, [0, at])}${tabId}${apply(slice, text, [at + `${NO_PAGE}`.length])}`
+  }
+  /**
+   * Its `key` as said of `tabId`, kept the kind of property it is: a value, V8's own accessor (an error's `stack`) set through
+   * its setter, or a getter alone (Electron's `lastError.message`) in front of its own. False where it can't be.
+   */
+  const putBackIn = (value: object, key: string, tabId: unknown): boolean => {
+    const d = descriptor(value, key)
+    if (!d) return true
+    if (d.get) {
+      const get = d.get
+      const text = apply(get, value, [])
+      if (typeof text !== 'string' || text === said(text, tabId)) return true
+      if (d.set) {
+        apply(d.set, value, [said(text, tabId)])
+        return true
+      }
+      // A getter alone (`lastError.message`): one that says it of `tabId`, the same kind of property.
+      if (!d.configurable) return false
+      define(value, key, { __proto__: null, get: function (this: unknown) { return said(`${apply(get, this, [])}`, tabId) }, enumerable: d.enumerable, configurable: true } as PropertyDescriptor)
+      return true
+    }
+    if (typeof d.value !== 'string' || d.value === said(d.value, tabId)) return true
+    if (!d.writable && !d.configurable) return false
+    define(value, key, { __proto__: null, ...d, value: said(d.value, tabId) } as PropertyDescriptor)
+    return true
+  }
+  /** What Electron said of the ID no page has, said of `tabId`: its message (its stack is left as it is). */
+  const putBack = (value: unknown, tabId: unknown): unknown => {
+    if (typeof value !== 'object' || value === null) return value
+    putBackIn(value, 'message', tabId)
+    return value
+  }
+  /** A callback that, called with `chrome.runtime.lastError` set, finds it as it would be for `tabId`: Electron's own, its message put back. */
+  const calledBackFor = (callback: unknown, tabId: unknown) =>
+    typeof callback !== 'function'
+      ? callback
+      : function (this: unknown, ...results: unknown[]) {
+          try {
+            const lastError = descriptor(chrome.runtime as unknown as object, 'lastError')?.value
+            if (typeof lastError === 'object' && lastError !== null) putBackIn(lastError, 'message', tabId)
+          } catch {
+            // As it is: called back all the same.
+          }
+          return apply(callback, this, results)
+        }
+  /** Electron's call for an ID no page has, said as for `tabId`. */
+  const asMissing = (call: () => unknown, tabId: unknown) => {
+    let result: unknown
+    try {
+      result = call()
+    } catch (error) {
+      throw putBack(error, tabId)
+    }
+    try {
+      return apply(then, result, [undefined, (error: unknown) => { throw putBack(error, tabId) }])
+    } catch {
+      // No promise: as it is.
+      return result
+    }
+  }
+  /**
+   * The arguments as given from `from` on, after `first`; for a no (`refused`), the last one's callback finds `lastError`
+   * said of `tabId`. Made with nothing an array's prototype can step into.
+   */
+  const instead = (first: unknown, args: unknown[], from: number, refused: boolean, tabId?: unknown): unknown[] => {
+    const out: unknown[] = []
+    define(out, 0, { __proto__: null, value: first, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+    const last = args.length - 1
+    for (let i = from; i <= last; i++) {
+      const value = refused && i === last ? calledBackFor(args[i], tabId) : args[i]
+      define(out, i - from + 1, { __proto__: null, value, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+    }
+    return out
+  }
+  const scriptableNow = electron.scriptableNow
+  const scriptableLater = electron.scriptableLater
+  const decided = (tabId: unknown, yes: () => unknown, no: () => unknown): unknown => {
+    const now = scriptableNow(tabId)
+    if (now === true) return yes()
+    if (now === false) return asMissing(no, tabId)
+    return new NativePromise((resolve, reject) => {
+      scriptableLater(tabId, (ok: boolean) => {
+        try {
+          resolve(ok === true ? yes() : asMissing(no, tabId))
+        } catch (error) {
+          reject(error)
+        }
+      })
+    })
+  }
+  /** An object or a function: what Electron reads properties of. */
+  const readable = (value: unknown): value is Record<string, unknown> =>
+    (typeof value === 'object' && value !== null) || typeof value === 'function'
+  /**
+   * The arguments as given, each object among them copied before main is asked (#921 r3, B1): nothing of the extension's
+   * runs between the answer and Electron's call. A function is passed as it is: it's a callback, which Electron calls.
+   */
+  const copied = (args: unknown[], from: number): unknown[] => {
+    const out: unknown[] = []
+    for (let i = from; i < args.length; i++) {
+      const value = args[i]
+      define(out, i, { __proto__: null, value: readable(value) && typeof value !== 'function' ? { ...value } : value, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+    }
+    return out
+  }
+  const guardedInjection = (native: unknown, owner: unknown): any => {
+    if (typeof native !== 'function') return native
+    return (...args: unknown[]) => {
+      const given = args[0]
+      if (!readable(given)) return apply(native, owner, args)
+      // Each is read once, and all of it before main is asked (B1).
+      const target = given.target
+      const base = { ...given }
+      if (!readable(target)) {
+        define(base, 'target', { __proto__: null, value: target, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+        return apply(native, owner, instead(base, copied(args, 1), 1, false))
+      }
+      const tabId = target.tabId
+      const to = { ...target }
+      const rest = copied(args, 1)
+      const copy = (id: unknown) => {
+        const t: Record<string, unknown> = { ...to }
+        // An own property, undefined too (#921 r4, N2): nothing to be found on its prototype.
+        define(t, 'tabId', { __proto__: null, value: id, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+        const out: Record<string, unknown> = { ...base }
+        define(out, 'target', { __proto__: null, value: t, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+        return out
+      }
+      // Not a whole number: no page's, and Electron's own checks refuse it.
+      if (!isInteger(tabId)) return apply(native, owner, instead(copy(tabId), rest, 1, false))
+      return decided(
+        tabId,
+        () => apply(native, owner, instead(copy(tabId), rest, 1, false)),
+        () => apply(native, owner, instead(copy(NO_PAGE), rest, 1, true, tabId)),
+      )
+    }
+  }
+  /** Electron's own call that takes a tab's ID first (optional), which it finds in the whole session. */
+  const guardedById = (native: unknown, owner: unknown): any => {
+    if (typeof native !== 'function') return native
+    return (...args: unknown[]) => {
+      const tabId = args[0]
+      if (typeof tabId !== 'number') return apply(native, owner, args)
+      // Its details copied before main is asked (B1).
+      const own = copied(args, 1)
+      define(own, 0, { __proto__: null, value: tabId, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+      if (!isInteger(tabId)) return apply(native, owner, own)
+      return decided(tabId, () => apply(native, owner, own), () => apply(native, owner, instead(NO_PAGE, own, 1, true, tabId)))
+    }
+  }
 
   // Chord: an ImageData (or one like it) and its pixels, which cross to main as they are.
   const isImageData = (value: unknown): value is ImageData =>
@@ -641,9 +845,28 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       },
     },
 
+    // Chord (#920): its own, with what runs in a tab asked of main first, wherever Electron gives it (#921 r1).
+    scripting: {
+      shouldInject: () => !isContentScript && (granted('scripting') || 'scripting' in chrome),
+      factory: (base) => ({
+        ...base,
+        executeScript: guardedInjection(base.executeScript, base),
+        insertCSS: guardedInjection(base.insertCSS, base),
+        removeCSS: guardedInjection(base.removeCSS, base),
+      }) as any,
+    },
+
+    // Chord (#921 r1): the same for user scripts run in a tab, where Electron has them.
+    userScripts: {
+      shouldInject: () => !isContentScript && (granted('userScripts') || 'userScripts' in chrome),
+      // Electron has it only where it's on: undefined otherwise, though it's a key of `chrome` (measured).
+      factory: (base: any) => (typeof base?.execute === 'function' ? { ...base, execute: guardedInjection(base.execute, base) } : base) as any,
+    },
+
     tabs: {
       shouldInject: () => !isContentScript,
       factory: (base) => {
+        const executeScriptById = guardedById(base.executeScript, base) as ((...args: unknown[]) => any) | undefined
         const api = {
           ...base,
           create: invokeExtension('tabs.create'),
@@ -663,14 +886,18 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
               })
               return api.executeScript(activeTab.id, arg1, arg2)
             } else {
-              return (base.executeScript as typeof chrome.tabs.executeScript)(
-                arg1 as number,
-                arg2 as chrome.tabs.InjectDetails,
-                arg3 as () => {},
-              )
+              // Chord (#920): not in a page that's no tab to extensions. Where Electron has none (Manifest V3), its call
+              // fails as before, whatever the tab.
+              if (typeof executeScriptById !== 'function') return apply(base.executeScript as Function, base, [arg1, arg2, arg3])
+              return executeScriptById(arg1, arg2, arg3)
             }
           },
           get: invokeExtension('tabs.get'),
+          // Chord (#921 r1, S2): Electron's own, which find a page by its ID.
+          getZoom: guardedById(base.getZoom, base),
+          setZoom: guardedById(base.setZoom, base),
+          getZoomSettings: guardedById(base.getZoomSettings, base),
+          setZoomSettings: guardedById(base.setZoomSettings, base),
           getCurrent: invokeExtension('tabs.getCurrent'),
           getAllInWindow: invokeExtension('tabs.getAllInWindow'),
           insertCSS: invokeExtension('tabs.insertCSS'),
@@ -757,25 +984,51 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   }
 
   // Initialize APIs
+  // Chord (#921 r1): each on its own, so one that fails leaves the rest as they're meant to be (one that threw left
+  // `chrome.tabs` Electron's own, measured).
   Object.keys(apiDefinitions).forEach((key: any) => {
+    try {
+      injectApi(key)
+    } catch (error) {
+      console.error(`Adding chrome.${key} failed`, error)
+    }
+  })
+  function injectApi(key: any) {
     const apiName: keyof typeof chrome = key
     const baseApi = chrome[apiName] as any
     const definition = apiDefinitions[apiName]!
+    // Chord (#921 r1, r3): these three stay as they're made here, whatever loads later; one there isn't stays nothing.
+    const kept = !isContentScript && (apiName === 'scripting' || apiName === 'tabs' || apiName === 'userScripts')
+    const keep = (value: unknown) =>
+      Object.defineProperty(chrome, apiName, { value, enumerable: value !== undefined, writable: false, configurable: false })
 
     // Allow APIs to opt-out of being available in this context.
-    if (definition.shouldInject && !definition.shouldInject()) return
+    if (definition.shouldInject && !definition.shouldInject()) {
+      if (kept) keep(undefined)
+      return
+    }
 
     const injectedApi = definition.factory(baseApi)
 
     // Factories can patch native-backed APIs in place to preserve identity.
-    if (baseApi && injectedApi === baseApi) return
+    if (baseApi && injectedApi === baseApi) {
+      if (kept) keep(baseApi)
+      return
+    }
+    // Chord: nothing to put there.
+    if (injectedApi === undefined) {
+      if (kept) keep(undefined)
+      return
+    }
 
     Object.defineProperty(chrome, apiName, {
       value: injectedApi,
       enumerable: true,
-      configurable: true,
+      // One Electron made writable stays so unless it's said (#921 r4, N1).
+      writable: !kept,
+      configurable: !kept,
     })
-  })
+  }
 
   // Mirror `chrome` object to `browser` object
   if (browser && browser !== chrome) {
@@ -784,6 +1037,25 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       enumerable: true,
       configurable: true,
     })
+  }
+
+  // Chord (#921 r2, r3): in an extension's pages and workers, the global `chrome` stays this object, as `scripting`, `tabs`
+  // and `userScripts` stay on it. A getter, and a setter that keeps it: what a script assigns (`window.chrome =
+  // window.chrome || {}`, strict or not) is taken without an error, and `chrome` is still this one. `browser` is the
+  // extension's own (Electron has none; a polyfill puts one there).
+  if (!isContentScript) {
+    const kept = chrome
+    const d = Object.getOwnPropertyDescriptor(globalThis, 'chrome')
+    try {
+      Object.defineProperty(globalThis, 'chrome', {
+        get: () => kept,
+        set: () => {},
+        enumerable: d?.enumerable ?? true,
+        configurable: false,
+      })
+    } catch (error) {
+      console.error('Keeping chrome failed', error)
+    }
   }
 
   // Do not freeze `chrome`: Electron may need to materialize native APIs

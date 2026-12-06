@@ -4,6 +4,7 @@
  * updater, the install step Electron skips (runtime.onInstalled and manifest
  * rulesets), the toolbar buttons each window shows, and their popups.
  */
+import { mayShow, NOT_HERE } from './opened-by';
 import {
   activeTabId,
   extensionKey,
@@ -111,8 +112,10 @@ export interface ExtensionsDeps {
   liveTabs(): Iterable<[NodeId, WebContents]>;
   /**
    * An outside agent's tab (S18): never one extensions' chrome.tabs lists or is told is shown (the owner,
-   * 2026-11-23). Their content scripts still run there: Electron injects them for the whole profile session, which an
-   * agent's tab shares for the chord's sign-ins (a stated limit; Settings → Agents says so).
+   * 2026-11-23). Their content scripts still run there, those in their manifests and those they register as they run
+   * (`chrome.scripting.registerContentScripts`): Electron injects them for the whole profile session, which an agent's
+   * tab shares for the chord's sign-ins (a stated limit; Settings → Agents says "your extensions still run in agents'
+   * tabs").
    */
   agentPage?(contents: WebContents): boolean;
   ensureTab(nodeId: NodeId): WebContents | undefined;
@@ -383,9 +386,15 @@ export class Extensions {
       },
       // Through the tab's session gate (#326): never before its proxy is set or its rules are on, and a load already
       // waiting there (a new tab's about:blank) is dropped for it, never landing over the extension's page.
-      navigateTab: (contents, url) => this.deps.tabMoves.load(contents, url),
+      // Never an extension's own document in a page an extension opened (#921 r5): refused, so the extension can use
+      // tabs.create instead (r6, Opus's S1).
+      navigateTab: (contents, url) => {
+        if (!mayShow(contents, url)) throw new Error(NOT_HERE);
+        this.deps.tabMoves.load(contents, url);
+      },
       reloadTab: (contents, bypassCache) => this.deps.tabMoves.reload(contents, { ignoreCache: bypassCache }),
       goTab: (contents, way) => this.deps.tabMoves.go(contents, way),
+      agentTab: (contents) => Boolean(this.deps.agentPage?.(contents)),
       tabFacts: (contents) => {
         const state = this.deps.state();
         const nodeId = this.deps.nodeFor(contents);

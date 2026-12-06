@@ -110,6 +110,7 @@ import { MediaWatcher } from './media';
 import { liveOf, Peeks } from './peek';
 import type { Going } from './agents/chords';
 import { noLongerShared, sharesEnded } from './agents/shares';
+import { AgentPages } from './agents/agent-pages';
 import { buildAgentTabMenu, buildAppMenu, buildChordMenu, buildFavoriteMenu, buildFolderMenu, buildSplitMenu, buildTabMenu, OPTIONS_MENU_WIDTH, type AgentShareMenu } from './menu';
 import { AppLinks, type AppLinksDeps } from './app-links/broker';
 import { handedOver } from './load-gate';
@@ -301,6 +302,8 @@ export class Browser {
   readonly passwordAssist: PasswordAssist;
   /** Each tab's page, to its tab: the menu and the save cards are a tab's. */
   private readonly tabOfPage = new WeakMap<WebContents, NodeId>();
+  /** Pages that were ever an outside agent's (S18), until they're gone (#921 r1). */
+  private readonly agentPages = new AgentPages();
   /** The sign-in box each window last gave the keyboard to, so a box takes it once. */
   private readonly authFocused = new Map<WindowId, string>();
   /** The browser window used most recently: menus, Settings and links from Settings act on it. */
@@ -613,7 +616,10 @@ export class Browser {
       },
       onContentsCreated: (contents, nodeId) => {
         attachShortcuts(contents, this.keyboard);
-        if (this.isAgentNode(nodeId)) this.agentContents?.(contents, nodeId);
+        if (this.isAgentNode(nodeId)) {
+          this.agentPages.mark(contents);
+          this.agentContents?.(contents, nodeId);
+        }
         // What a page of yours asks is Chord's card over it (#240). An agent's tab asks no one: refused and held (S18).
         else {
           this.pageDialogs.attach(contents);
@@ -1029,10 +1035,12 @@ export class Browser {
       windows: () => this.windows.values(),
       windowById: (windowId) => this.windows.get(windowId),
       // An outside agent's tab: never in extensions' chrome.tabs (the owner, 2026-11-23).
-      agentPage: (contents) => {
-        const nodeId = this.tabOfPage.get(contents);
-        return Boolean(nodeId && this.isAgentNode(nodeId));
-      },
+      // Once an agent's, until it's gone (#921 r1, Fable's S1).
+      agentPage: (contents) =>
+        this.agentPages.has(contents, () => {
+          const nodeId = this.tabOfPage.get(contents);
+          return Boolean(nodeId && this.isAgentNode(nodeId));
+        }),
       // Extensions never open tabs in a private window (they don't run there).
       lastWindow: () => this.lastNormalWindow(),
       quitting: () => this.quitting,
