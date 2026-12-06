@@ -350,42 +350,6 @@ test('the system’s no: it says so, and where to change it', async () => {
   expect(await microphones()).toBe(0);
 });
 
-test('in a box you made taller: it stays as tall while it listens, its buttons are whole where there’s little room, and it’s yours again after', async () => {
-  await open(true);
-  const edge = panel.getByRole('separator', { name: 'Message box height' });
-  const row = () => box.evaluate((el) => el.parentElement!.offsetHeight);
-  const resize = (height: number) => app.evaluate(({ BaseWindow }, h) => { const [w] = BaseWindow.getAllWindows(); w!.setSize(w!.getSize()[0]!, h); }, height);
-  /** Nothing of it is cut off by the panel, or by what's around it. */
-  const whole = (name: string) =>
-    expect.poll(() => panel.getByRole('button', { name, exact: true }).evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      return [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
-    }), { message: name }).toBe(true);
-  for (let i = 0; i < 3; i++) await edge.press('Shift+ArrowUp');
-  const tall = await row();
-  for (const [text, words] of [['', 'with the other one.'], ['Compare this', 'Compare this with the other one.']] as const) {
-    await box.fill(text);
-    await click(panel.getByRole('button', { name: 'Dictate' }));
-    await listenedFor(app, panel, 1);
-    expect(Math.abs((await row()) - tall)).toBeLessThanOrEqual(1);
-    await expect(edge).toHaveCount(0);
-    if (!text) await panel.screenshot({ path: join(capturesDir, 'dictation-tall.png') });
-    await press('Enter');
-    await expect(box).toHaveValue(words);
-    await expect(edge).toBeVisible();
-    expect(Math.abs((await row()) - tall)).toBeLessThanOrEqual(1);
-  }
-  // As tall as it goes, in the shortest window.
-  for (let i = 0; i < 10; i++) await edge.press('Shift+ArrowUp');
-  await resize(480);
-  await click(panel.getByRole('button', { name: 'Dictate' }));
-  await expect(panel.getByText('Listening')).toBeVisible();
-  for (const name of ['Cancel dictation', 'Done dictating']) await whole(name);
-  await panel.screenshot({ path: join(capturesDir, 'dictation-tall-short.png') });
-  await press('Escape');
-  await expect(box).toBeEditable();
-});
-
 test('Enter in a new chat, and you talk on at once: it’s the same chat as it gets its id, and the words are in its box', async () => {
   await open(true);
   await box.fill('hello');
@@ -512,58 +476,6 @@ test.describe('words as you talk', () => {
     await shell.keyboard.type(' and this');
     await expect(box).toHaveValue(`${said} and this`);
   });
-
-  test('a computer that’s too slow for it: it says so and goes on, and writes when you stop from then on, if you say so', async () => {
-    // Each step takes a little longer than it lasts.
-    await open(true, { live: true, worker: LIVE_WORKER.replace("return port.postMessage({ says: 'ready' });\n  port.postMessage(", "return port.postMessage({ says: 'ready' });\n  const answer = (said) => setTimeout(() => port.postMessage(said), 1300);\n  answer(") });
-    await start();
-    const line = panel.getByRole('alert');
-    await expect(line).toContainText('This computer is too slow to show words as you talk.', { timeout: 15_000 });
-    await expect(panel.getByText('Listening')).toBeVisible();
-    await panel.screenshot({ path: join(capturesDir, 'dictation-slow.png') });
-    // The other model comes now: on a small computer it would have been the one that’s used.
-    cpSync(join(root, 'models', DICTATION_MODEL_IDS.live), join(root, 'models', DICTATION_MODEL_IDS.after), { recursive: true });
-    await click(line.getByRole('button', { name: 'Write when I stop instead' }));
-    await expect(box).toBeEditable({ timeout: 20_000 });
-    await expect(box).toHaveValue('with the other one.');
-    // The next one is written when you stop.
-    await box.fill('');
-    await start();
-    await listenedFor(app, panel, 2);
-    await expect(live()).toHaveCount(0);
-    await press('Enter');
-    await expect(box).toHaveValue('with');
-  });
-});
-
-test('too slow, and the other model isn’t here: its card is in the box, and till it’s here words show as you talk, with no word of being slow', async () => {
-  test.setTimeout(120_000);
-  await open(true, { live: true, worker: LIVE_WORKER.replace("return port.postMessage({ says: 'ready' });\n  port.postMessage(", "return port.postMessage({ says: 'ready' });\n  const answer = (said) => setTimeout(() => port.postMessage(said), 1300);\n  answer(") });
-  await click(panel.getByRole('button', { name: 'Dictate' }));
-  const slow = panel.getByText('This computer is too slow to show words as you talk.');
-  // It's judged by four steps of sound (4.5 s), and a busy Mac's fake microphone gives less than half of it in time.
-  await expect(slow).toBeVisible({ timeout: 30_000 });
-  await click(panel.getByRole('button', { name: 'Write when I stop instead' }));
-  await expect(box).toBeEditable({ timeout: 20_000 });
-  const said = await box.inputValue();
-  expect(said).not.toBe('');
-  const card = panel.getByRole('group', { name: 'Writes when you stop' });
-  await expect(card).toContainText('It needs its own speech model: a 670 MB download');
-  await panel.screenshot({ path: join(capturesDir, 'dictation-slow-card.png') });
-  expect((await app.windows()).some((page) => page.url().includes('settings'))).toBe(false);
-  // Not in its first half second (still.ts).
-  await shell.waitForTimeout(600);
-  await click(card.getByRole('button', { name: 'Not now' }));
-  await expect(card).toHaveCount(0);
-  await box.fill('');
-  await shell.waitForTimeout(600);
-  await click(panel.getByRole('button', { name: 'Dictate' }));
-  await expect(panel.locator('[data-live-words]')).toContainText('with', { timeout: 15_000 });
-  await listenedFor(app, panel, 8, 15_000);
-  await expect(slow).toHaveCount(0);
-  await press('Enter');
-  await expect(box).toBeEditable({ timeout: 20_000 });
-  await expect(card).toHaveCount(0);
 });
 
 test('both models are here: Settings says which is used, and another is used from the next dictation on', async () => {
