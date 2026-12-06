@@ -29,13 +29,24 @@ it.each<[string, () => object, boolean]>([
   ['an opaque origin (a sandboxed page of its)', () => ({ opener: { origin: 'null' } }), false],
   ['none', () => ({ opener: null }), false],
   [
-    'one that can’t be told',
+    'one that can’t be told (r6, Fable’s N3: held)',
     () => ({
       get opener() {
         throw new Error('Object has been destroyed');
       },
     }),
-    false,
+    true,
+  ],
+  [
+    'a frame whose origin can’t be read (held)',
+    () => ({
+      opener: {
+        get origin() {
+          throw new Error('Render frame was disposed before WebFrameMain could be accessed');
+        },
+      },
+    }),
+    true,
   ],
 ])('opened by %s: %s', (_what, contents, is) => {
   expect(openedByExtension(contents() as never)).toBe(is);

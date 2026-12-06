@@ -50,3 +50,17 @@ describe('which pages are an agent’s', () => {
     expect(source, 'the extensions’ agentPage is AgentPages’ answer').toMatch(/agentPage: \(contents\) =>\s*this\.agentPages\.has\(contents, /);
   });
 });
+
+describe('pages an extension’s document opened (#921 r6, Fable’s N2)', () => {
+  it('main/index.ts holds each page as it’s made: every page Electron makes, before its first document changes', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(new URL('../../src/main/index.ts', import.meta.url), 'utf8');
+    expect(source).toMatch(/app\.on\('web-contents-created', \(_event, contents\) => fenceIfOpenedByExtension\(contents\)\);/);
+  });
+
+  it('chrome.tabs.update (navigateTab) asks mayShow first, and refuses with what to use instead', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(new URL('../../src/main/extensions/index.ts', import.meta.url), 'utf8');
+    expect(source).toMatch(/navigateTab: \(contents, url\) => \{\s*if \(!mayShow\(contents, url\)\) throw new Error\(NOT_HERE\);\s*this\.deps\.tabMoves\.load\(contents, url\);\s*\}/);
+  });
+});

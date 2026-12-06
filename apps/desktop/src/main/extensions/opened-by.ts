@@ -1,23 +1,29 @@
 /**
  * Pages an extension's document opened (#921 r5): a tab, a Peek or mini window, or a popup window, from its page, its
- * popup, its background page or one of its frames in a page. Such a page never shows an extension's own document at the
- * top: its first document was the extension's, and what the extension did to it there stays in a document of the same
- * origin that comes after it. Every way there is refused: the page's own navigation and redirects, `chrome.tabs.update`
- * (navigateTab, refused with an error), and, as a backstop for any other, a document of an extension's that commits there
- * is replaced by a blank one, and its entry taken from the page's history.
- */
+ * popup, its background page or one of its frames in a page. One of the extension's own documents is never kept at the
+ * top of such a page: its first document was the extension's to change, and a document of the same origin that comes
+ * after it would keep those changes. A navigation or redirect there is refused before it commits; \`chrome.tabs.update\`
+ * (navigateTab) is refused with an error; and one Chord or you load there, or that comes any other way, is replaced by a
+ * blank one, its entry taken from the page's history. */
 import type { WebContents } from 'electron';
 
 /** An extension's own document's address: its page, or a blob: or filesystem: one it made. */
 export const isExtensionAddress = (url: string): boolean => /^(blob:|filesystem:)?chrome-extension:/i.test(url);
 
-/** Whether the frame that opened `contents` is an extension's document (by its origin). */
+/** Whether the frame that opened `contents` is an extension's document (by its origin), or might be: one whose origin can't be read counts. */
 export function openedByExtension(contents: Pick<WebContents, 'opener'>): boolean {
+  let opener: WebContents['opener'];
   try {
-    return /^chrome-extension:\/\//i.test(contents.opener?.origin ?? '');
+    opener = contents.opener;
   } catch {
-    // Its opener is gone, or can't be told: as one with none.
-    return false;
+    // Can't be told: held, as one of an extension's would be (#921 r6, Fable's N3).
+    return true;
+  }
+  if (!opener) return false;
+  try {
+    return /^chrome-extension:\/\//i.test(opener.origin);
+  } catch {
+    return true;
   }
 }
 

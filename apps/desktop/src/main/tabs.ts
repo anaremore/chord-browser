@@ -475,7 +475,6 @@ interface FloatingPage {
   private: boolean;
 }
 
-
 export class TabManager {
   /** Agent tabs loading their blank first page (createView): its navigation is never the tab's. */
   private readonly priming = new WeakSet<WebContents>();

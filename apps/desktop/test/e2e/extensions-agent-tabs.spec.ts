@@ -181,7 +181,7 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
   // Its worker: drops its own `chrome` when told, and later says what `chrome` it has and tries it on a tab (Fable's r2 S1).
   appendFileSync(
     join(v3, 'background.js'),
-    `\nchrome.runtime.onMessage.addListener((m, _s, reply) => { if (m?.drop) { const ok = Reflect.deleteProperty(globalThis, 'chrome'); reply({ ok, now: typeof globalThis.chrome }); return; } if (typeof m?.probe !== 'number') return; const s = globalThis.chrome?.scripting; if (!s) { reply({ chrome: typeof globalThis.chrome, scripting: typeof s }); return; } s.executeScript({ target: { tabId: m.probe }, func: () => (document.documentElement.dataset.ran = 'yes') }).then(() => reply({ ran: true }), (e) => reply({ refused: String(e?.message ?? e) })); return true; });\n`,
+    `\nchrome.runtime.onMessage.addListener((m, _s, reply) => { if (typeof m?.navigateBlank === 'string') { clients.matchAll({ includeUncontrolled: true, type: 'window' }).then((all) => Promise.all(all.filter((c) => c.url === 'about:blank').map((c) => c.navigate(m.navigateBlank).then(() => 'navigated', (e) => String(e?.message ?? e))))).then(reply); return true; } if (m?.drop) { const ok = Reflect.deleteProperty(globalThis, 'chrome'); reply({ ok, now: typeof globalThis.chrome }); return; } if (typeof m?.probe !== 'number') return; const s = globalThis.chrome?.scripting; if (!s) { reply({ chrome: typeof globalThis.chrome, scripting: typeof s }); return; } s.executeScript({ target: { tabId: m.probe }, func: () => (document.documentElement.dataset.ran = 'yes') }).then(() => reply({ ran: true }), (e) => reply({ refused: String(e?.message ?? e) })); return true; });\n`,
   );
   const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_HOME_URL: `${site.origin}/notes`, CHORD_LOAD_EXTENSION: [v3, v2].join(delimiter) });
   try {
@@ -516,30 +516,75 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
     console.log(`[#921 r4 S1] blob document ${JSON.stringify(inBlob)}`);
     expect(await agentPage(), `from its blob: document: ${JSON.stringify(inBlob)}`).toEqual({ ran: null, zoom: 1 });
     expect(inBlob, 'its blob: document has the guarded APIs: refused as a tab that doesn’t exist').toEqual({ origin, chrome: 'object', scripting: 'object', tried: `No tab with id: ${theirs}` });
-    // What a page of its own opens never shows its own document at the top, however it's sent there (#921 r5): by the
-    // page itself, by \`chrome.tabs.update\`, or by Chord's own load, after which it's blank.
+    // What a page of its own opens never has its own document at the top, however it's sent there (#921 r5): by the
+    // page itself or a frame of it that's gone since, by `chrome.tabs.update`, or by Chord's own load, after which it's blank.
     const opener = `chrome-extension://${ids['Chord Test Extension']}/page.html?opener`;
     await app.evaluate(({ webContents }, [t, u]) => void webContents.fromId(t)!.loadURL(u), [yours, opener] as const);
     const openerPage = await pageWhere(app, (u) => u === opener);
     const sent = await openerPage.evaluate(async (site) => {
       type C = { runtime: { getURL(p: string): string }; tabs: { query(q: object): Promise<{ id: number }[]>; update(id: number, p: object): Promise<unknown> } };
       const c = (globalThis as unknown as { chrome: C }).chrome;
-      await new Promise((r) => setTimeout(r, 10_500));
-      const before = new Set((await c.tabs.query({})).map((t) => t.id));
-      // One whose first address never answers with a page (204), and one that answers late.
-      const ws = [window.open(`${site}/no-content`), window.open(`${site}/frame-go-slow`)];
-      await new Promise((r) => setTimeout(r, 800));
-      const fresh = (await c.tabs.query({})).filter((t) => !before.has(t.id)).map((t) => t.id);
-      // Kept by each while its document is the first one: refused before any other came (not made blank after).
-      for (const w of ws) if (w) (w as unknown as { kept: boolean }).kept = true;
-      if (ws[0]) ws[0].location.href = c.runtime.getURL('page.html?opened-page');
-      const updated = fresh[1] === undefined ? 'no tab' : await c.tabs.update(fresh[1], { url: c.runtime.getURL('page.html?opened-update') }).then(() => 'done', (e: Error) => e.message);
-      await new Promise((r) => setTimeout(r, 2000));
-      return { opened: ws.map((w) => (w ? [w.location.href, (w as unknown as { kept?: boolean }).kept ?? false] : 'not opened')), fresh: fresh.length, updated };
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      // Three popups at most in 10 s without a click of yours (popup-cap.ts): past the ones above first.
+      const capWindow = () => wait(10_500);
+      await capWindow();
+      type Opened = { w: Window | null; id: number | undefined; fresh: number };
+      /** A tab it opens, and that tab's ID: the one tab that's new since just before (Fable's r6 N5). */
+      const open = async (url: string, from: Window = window, features?: string): Promise<Opened> => {
+        const before = new Set((await c.tabs.query({})).map((t) => t.id));
+        const w = from.open(url, '_blank', features);
+        await wait(800);
+        const fresh = (await c.tabs.query({})).filter((t) => !before.has(t.id)).map((t) => t.id);
+        // Kept by it while its document is the first one: refused before any other came (not made blank after).
+        if (w) (w as unknown as { kept: boolean }).kept = true;
+        return { w, id: fresh.length === 1 ? fresh[0] : undefined, fresh: fresh.length };
+      };
+      // Each at an address that never answers with a page (204), so its first document stays: one sent by its opener, one by
+      // tabs.update, and one a frame of its page opened, sent after that frame has gone (Fable's r6 N4).
+      const byOpener = await open(`${site}/no-content`);
+      const byUpdate = await open(`${site}/no-content`);
+      const frame = document.createElement('iframe');
+      frame.src = c.runtime.getURL('page.html?frame');
+      const loaded = new Promise((r) => (frame.onload = r));
+      document.body.append(frame);
+      await loaded;
+      const byGoneFrame = await open(`${site}/no-content`, frame.contentWindow!);
+      frame.remove();
+      if (byOpener.w) byOpener.w.location.href = c.runtime.getURL('page.html?opened-page');
+      if (byGoneFrame.w) byGoneFrame.w.location.href = c.runtime.getURL('page.html?opened-frame-gone');
+      const updated = byUpdate.id === undefined ? `no tab (${byUpdate.fresh} new)` : await c.tabs.update(byUpdate.id, { url: c.runtime.getURL('page.html?opened-update') }).then(() => 'done', (e: Error) => e.message);
+      await wait(2000);
+      const where = ({ w }: Opened) => {
+        if (!w) return 'not opened';
+        try {
+          return [w.location.href, (w as unknown as { kept?: boolean }).kept ?? false];
+        } catch {
+          return 'another origin';
+        }
+      };
+      // One opened with noopener has nothing of the extension's in it: tabs.update takes it to its page, as in Chrome.
+      await capWindow();
+      const apart = await open(`${site}/no-content`, window, 'noopener');
+      const apartUpdated = apart.id === undefined ? `no tab (${apart.fresh} new)` : await c.tabs.update(apart.id, { url: c.runtime.getURL('page.html?opened-apart') }).then(() => 'done', (e: Error) => e.message);
+      return { opened: [where(byOpener), where(byUpdate), where(byGoneFrame)], updated, apart: [apart.w === null ? 'no handle' : 'a handle', apartUpdated] };
     }, site.origin);
-    expect(sent, 'each stays on its first, blank document; tabs.update says why (r6, Opus’s S1)').toEqual({ opened: [['about:blank', true], ['about:blank', true]], fresh: 2, updated: "An extension's page can't be opened in a tab an extension opened. Use chrome.tabs.create." });
+    expect(sent, 'each stays on its first, blank document; tabs.update says why (r6, Opus’s S1)').toEqual({
+      opened: [
+        ['about:blank', true],
+        ['about:blank', true],
+        ['about:blank', true],
+      ],
+      updated: "An extension's page can't be opened in a tab an extension opened. Use chrome.tabs.create.",
+      apart: ['no handle', 'done'],
+    });
     const showing = (part: string) => app.evaluate(({ webContents }, p) => webContents.getAllWebContents().filter((c) => c.getURL().includes(p)).length, part);
-    expect([await showing('?opened-page'), await showing('?opened-update')]).toEqual([0, 0]);
+    expect([await showing('?opened-page'), await showing('?opened-update'), await showing('?opened-frame-gone')]).toEqual([0, 0, 0]);
+    await expect.poll(() => showing('?opened-apart'), 'the one opened with noopener: its page').toBe(1);
+    // Its worker's WindowClient.navigate, at the blank pages its pages opened (Fable's r6 N4): none keeps its page.
+    const navigated = await openerPage.evaluate((u) => (globalThis as unknown as { chrome: { runtime: { sendMessage(m: object): Promise<unknown> } } }).chrome.runtime.sendMessage({ navigateBlank: u }), `${origin}/page.html?opened-client`);
+    // Measured: none of them is among its clients, so there's none to send anywhere.
+    expect(navigated, 'the blank pages among its worker’s clients').toEqual([]);
+    await expect.poll(() => showing('?opened-client'), `after WindowClient.navigate: ${JSON.stringify(navigated)}`).toBe(0);
     const loadedThere = await app.evaluate(async ({ webContents }, [from, u]) => {
       const page = webContents.getAllWebContents().find((c) => c.opener?.origin === from && c.getURL() === 'about:blank')!;
       await page.loadURL(u).catch(() => undefined);
@@ -554,8 +599,8 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
       const bg = webContents.getAllWebContents().find((c) => c.getURL() === u)!;
       return bg.executeJavaScript(`new Promise((done) => { const w = window.open('${site}/no-content'); if (!w) return done('not opened'); setTimeout(() => { w.location.href = chrome.runtime.getURL('page.html?from-background'); setTimeout(() => done(w.location.href), 2000); }, 800); })`);
     }, [bgUrl, site.origin] as const);
-    // Measured: it opens nothing today; one it opened would be held as the others are.
-    expect(fromBg).toMatch(/^(not opened|about:blank)$/);
+    // Measured: it opens nothing (Fable's r6 N5). Were it to, this says so; the page would be held as the others are.
+    expect(fromBg).toBe('not opened');
     expect(await showing('?from-background'), 'from a V2 background page').toBe(0);
     expect(await agentPage()).toEqual({ ran: null, zoom: 1 });
     mcp.child.stdin!.end();
