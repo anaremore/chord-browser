@@ -663,13 +663,13 @@ describe('a view is given the keyboard only where it’s listed (#797)', () => {
     // A card in a window of the page's own (a mini window's, a popup's).
     'page-dialog-card.ts': ['if (!this.deps.settle(contents) && when()) to.focus();'],
     // The password menu closing gives the field its page back; a page that asks before it's left is brought up with the
-    // keyboard (#144: in a Chord window its focus is heard as yours, window-keyboard.ts' watchPage); Inspect brings popped-out
-    // developer tools forward.
-    'browser.ts': ['contents.focus();', 'await this.player.focus();', 'contents.focus();', 'contents.devToolsWebContents?.focus();'],
+    // keyboard (#144: in a Chord window its focus is heard as yours, window-keyboard.ts' watchPage).
+    'browser.ts': ['contents.focus();', 'await this.player.focus();', 'contents.focus();'],
     'context-menu.ts': ['if (contents.isDevToolsOpened()) contents.devToolsWebContents?.focus();'],
     // After an agent's action, back to the page that had it, only in the window in front.
     'control/page.ts': ['if (back && !back.isDestroyed()) back.focus();'],
-    'devtools.ts': ['if (!entry.contents.isDestroyed()) entry.contents.focus();', 'entry.contents.focus();'],
+    // Developer tools, opened or Inspected, in a window of their own (a page's that isn't a tab's: #923) or a tab's.
+    'devtools.ts': ['open.contents.focus();', 'contents.focus();', 'if (!entry.contents.isDestroyed()) entry.contents.focus();', 'entry.contents.focus();'],
     'find.ts': ['if (refocus) contents.focus();'],
     // Windows of their own.
     'mini-window.ts': ['contents.focus();'],
