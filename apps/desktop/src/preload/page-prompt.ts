@@ -17,7 +17,8 @@
  * So is an `<object>`'s: but asked in the same task it's put in, it's a cancel (`null`), its window not yet among the
  * page's frames. These keep Electron's, which throws: a blank frame of a document the page has written anew
  * (`document.open()`, which takes the listener away); one in a shadow root (its `load` stays there); one at
- * `about:blank#…`, which gets no `load` at all; and an `<embed>`'s, whose window can't be had from it.
+ * `about:blank#…`, which gets no `load` at all; an `<embed>`'s, whose window can't be had from it; and a frameset's
+ * `<frame>`, which isn't looked into.
  *
  * What a page can see of it: `String(prompt)` is `function () { [native code] }`, without the name Chromium's has (a
  * Proxy's is, as page.ts' others are). Its name, length and property are Chromium's; so are its errors, but for a
@@ -83,7 +84,8 @@ export function mendPrompt(refusal: string, chromiums: (message: string, text: s
   /**
    * `win`'s prompt over Electron's, for the document it has now; `way` finds `win` from this frame, or says it's gone.
    * Kept after `win` has moved on to another document, it asks nothing: that's a cancel, as it would be in a frame that's
-   * gone, and Electron's isn't touched (asked from another site's window, it takes the caller's renderer down).
+   * gone (asking on through here for a window gone to another site took the caller's renderer down; measured in Chord).
+   * Electron's alone doesn't.
    */
   const mended = (win: Win, electrons: Fn, way: () => string | undefined) => {
     const { Proxy: WinProxy, TypeError: WinTypeError } = win;

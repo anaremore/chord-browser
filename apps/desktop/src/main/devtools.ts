@@ -106,9 +106,12 @@ const leaving = new WeakMap<WebContents, WebContents>();
 /** Pages whose DevTools window opens once the last one's DevTools are gone, and what's inspected then. */
 const waitingWindows = new WeakMap<WebContents, { inspect?: { x: number; y: number } }>();
 
-/** Whether a page's DevTools are open, or on their way: Electron's own, or in a window of Chord's (toggleDevtoolsWindow). */
-export function devtoolsOpen(page: WebContents): boolean {
-  return page.isDevToolsOpened() || windows.has(page) || waitingWindows.has(page);
+/**
+ * Whether a page's DevTools are open: Electron's own, or in a window of Chord's (toggleDevtoolsWindow). `orComing`: or
+ * on their way, while the last ones go (a popup kept open for them as you look away; never a page's loads).
+ */
+export function devtoolsOpen(page: WebContents, orComing = false): boolean {
+  return page.isDevToolsOpened() || windows.has(page) || (orComing && waitingWindows.has(page));
 }
 
 /** The last DevTools of a page's DevTools window, while they're still there (`leaving`). */
@@ -145,11 +148,13 @@ export function toggleDevtoolsWindow(page: WebContents, session: Session, inspec
     return;
   }
   // Its last DevTools window's still going (F12 twice, quickly): these open once those are gone, as a tab's do (DevTools.show).
+  // F12 again meanwhile closes them, before they've opened; Inspect shows its element once they are.
   const last = stillLeaving(page);
   if (last) {
     const waiting = waitingWindows.get(page);
     if (waiting) {
       if (inspect) waiting.inspect = inspect;
+      else waitingWindows.delete(page);
       return;
     }
     const wait: { inspect?: { x: number; y: number } } = { inspect };

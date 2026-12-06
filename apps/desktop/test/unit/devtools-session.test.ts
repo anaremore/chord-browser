@@ -118,7 +118,7 @@ describe('a page that isn’t a tab’s (toggleDevtoolsWindow)', () => {
     expect(devtoolsOpen(p as never)).toBe(true);
   });
 
-  it('F12 to close, then F12 at once (r4, N2): opened once the old ones are gone; F12 and Inspect meanwhile open nothing more, the element shown then', async () => {
+  it('F12 to close, then F12 at once (r4, N2): opened once the old ones are gone; Inspect meanwhile, the latest element shown then', async () => {
     made.views = [];
     made.contents = [];
     made.calls = [];
@@ -126,26 +126,32 @@ describe('a page that isn’t a tab’s (toggleDevtoolsWindow)', () => {
     toggleDevtoolsWindow(p as never, {} as never);
     toggleDevtoolsWindow(p as never, {} as never);
     made.calls = [];
-    toggleDevtoolsWindow(p as never, {} as never);
     toggleDevtoolsWindow(p as never, {} as never);
     toggleDevtoolsWindow(p as never, {} as never, { x: 1, y: 2 });
-    expect([made.views.length, made.calls, devtoolsOpen(p as never)]).toEqual([1, [], true]);
+    // Inspect keeps them on their way.
+    expect(devtoolsOpen(p as never, true)).toBe(true);
+    toggleDevtoolsWindow(p as never, {} as never, { x: 5, y: 6 });
+    // On their way: counted so by a popup as you look away, not by what holds its loads (r5, N2).
+    expect([made.views.length, made.calls, devtoolsOpen(p as never, true), devtoolsOpen(p as never)]).toEqual([1, [], true, false]);
     await destroyed(0);
-    expect([made.views.length, made.calls]).toEqual([2, ['set', 'open', 'inspect 1,2']]);
+    expect([made.views.length, made.calls]).toEqual([2, ['set', 'open', 'inspect 5,6']]);
   });
 
-  it('Inspect while they’re on their way, then F12: the element still shown, once', async () => {
-    made.views = [];
-    made.contents = [];
-    made.calls = [];
-    const p = page();
-    toggleDevtoolsWindow(p as never, {} as never);
-    toggleDevtoolsWindow(p as never, {} as never);
-    made.calls = [];
-    toggleDevtoolsWindow(p as never, {} as never, { x: 3, y: 4 });
-    toggleDevtoolsWindow(p as never, {} as never);
-    await destroyed(0);
-    expect([made.views.length, made.calls]).toEqual([2, ['set', 'open', 'inspect 3,4']]);
+  it('F12 again while they’re on their way: closed before they open, Inspect asked before it or not (r5, N1)', async () => {
+    for (const inspect of [undefined, { x: 3, y: 4 }]) {
+      made.views = [];
+      made.contents = [];
+      made.calls = [];
+      const p = page();
+      toggleDevtoolsWindow(p as never, {} as never);
+      toggleDevtoolsWindow(p as never, {} as never);
+      made.calls = [];
+      toggleDevtoolsWindow(p as never, {} as never, inspect);
+      toggleDevtoolsWindow(p as never, {} as never);
+      expect(devtoolsOpen(p as never, true)).toBe(false);
+      await destroyed(0);
+      expect([made.views.length, made.calls]).toEqual([1, []]);
+    }
   });
 
   it('on their way, then closed (closeDevtoolsWindow): never opened', async () => {
@@ -196,7 +202,8 @@ it('what asks whether a page’s DevTools are open counts those in a window of C
   const index = read('extensions/index.ts');
   // A popup's and an extension's window's loads, and a popup's closing as you look away.
   expect(popup).toContain('onlyOwnLoads(contents, { on: () => !devtoolsOpen(contents) });');
-  expect(popup).toContain("if (this.host.window.isFocused() && !devtoolsOpen(contents)) this.close('blur');");
+  // Kept open for DevTools on their way too; loads only for those open (r5, N2).
+  expect(popup).toContain("if (this.host.window.isFocused() && !devtoolsOpen(contents, true)) this.close('blur');");
   expect(index).toContain('onlyOwnLoads(win.webContents, { on: () => !devtoolsOpen(win.webContents) });');
   expect(popup).toMatch(/if \(contents\) \{\n\s+closeDevtoolsWindow\(contents\);/);
   for (const file of ['extensions/popup.ts', 'extensions/index.ts']) expect(read(file).match(/devtoolsOpen\(/g)?.length, file).toBe(file.endsWith('popup.ts') ? 2 : 1);

@@ -185,7 +185,9 @@ describe('a blank frame’s prompt()', () => {
   interface Doc {
     loads: Listener[];
   }
-  /** What every stand-in window has of its own; the getters read the stand-in element's fields. */
+  /** Each time a frame's or an object's window is asked for. */
+  const reads: string[] = [];
+  /** What every stand-in window has of its own; the getters read the stand-in element's fields, as Chromium's only of their own kind. */
   const shared = {
     EventTarget: {
       prototype: {
@@ -196,14 +198,31 @@ describe('a blank frame’s prompt()', () => {
       },
     },
     Element: { prototype: Object.defineProperty({}, 'localName', { get: function (this: { tag: string }) { return this.tag; } }) },
-    HTMLIFrameElement: { prototype: Object.defineProperty({}, 'contentWindow', { get: function (this: { win: unknown }) { return this.win; } }) },
-    HTMLObjectElement: { prototype: Object.defineProperty({}, 'contentWindow', { get: function (this: { win: unknown }) { return this.win; } }) },
+    HTMLIFrameElement: {
+      prototype: Object.defineProperty({}, 'contentWindow', {
+        get: function (this: { tag: string; win: unknown }) {
+          reads.push(this.tag);
+          if (this.tag !== 'iframe') throw new TypeError('Illegal invocation');
+          return this.win;
+        },
+      }),
+    },
+    // Each its own, as Chromium's: one's getter on another's element finds nothing.
+    HTMLObjectElement: {
+      prototype: Object.defineProperty({}, 'contentWindow', {
+        get: function (this: { tag: string; objectWin: unknown }) {
+          reads.push(this.tag);
+          if (this.tag !== 'object') throw new TypeError('Illegal invocation');
+          return this.objectWin;
+        },
+      }),
+    },
   };
   type Win = Record<string | number, unknown> & { document: Doc; location: { href: string }; prompt: unknown };
   const win = (calls: unknown[][], href = 'about:blank'): Win => ({ ...shared, Proxy, TypeError, WeakSet, top: {}, document: { loads: [] }, location: { href }, prompt: refuses(calls) });
   /** A frame put in `parent`: its `load`, as it comes. */
   const put = (parent: { document: Doc }, child: unknown, tag = 'iframe') => {
-    for (const load of parent.document.loads) load({ target: { tag, win: child } });
+    for (const load of parent.document.loads) load({ target: tag === 'object' ? { tag, objectWin: child } : { tag, win: child } });
   };
 
   /** The page, with `frames` as its window's; `body` runs with it mended, and everything is put back after. */
@@ -329,8 +348,9 @@ describe('a blank frame’s prompt()', () => {
     const child = win([]);
     const electrons = child.prompt;
     withPage([child], (top) => {
+      reads.length = 0;
       put(top, child, tag);
-      expect(child.prompt).toBe(electrons);
+      expect([child.prompt === electrons, reads]).toEqual([true, []]);
     });
   });
 
