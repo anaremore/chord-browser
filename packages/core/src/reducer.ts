@@ -4,6 +4,7 @@
  * Returns Immer patches (for mirrors and persistence) and effects (for main to
  * carry out against real WebContentsViews).
  */
+import { isWholeAlways } from './app-link-kinds';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { enablePatches, produceWithPatches, type Draft, type Patch } from 'immer';
 import { blockingSite, cleanOffSites } from './ad-blocking';
@@ -45,6 +46,7 @@ import {
   type ProfileId,
   type Section,
   type SidebarNode,
+  type AppLinkAlways,
   type SitePermission,
   type SplitDirection,
   type SplitNode,
@@ -231,6 +233,8 @@ export type Command =
   | { t: 'permission.set'; origin: string; permissions: SitePermission[]; decision: PermissionDecision | null }
   /** Forget everything decided for a site (Settings → Site permissions). */
   | { t: 'permission.forget'; origin: string }
+  /** A site's links of this kind open this app with no card (#899); with null, they ask again. Undo is the same command with what was there. */
+  | { t: 'appLink.always'; origin: string; kind: string; always: AppLinkAlways | null }
   /** The page zoom you chose for a site; 1 forgets it. */
   | { t: 'zoom.set'; host: string; factor: number }
   /**
@@ -2539,6 +2543,20 @@ function run(draft: Draft<State>, cmd: Command, ctx: Context, effects: Effect[])
     case 'permission.forget':
       delete draft.sitePermissions[cmd.origin];
       return;
+
+    case 'appLink.always': {
+      if (cmd.always) {
+        if (!isWholeAlways(cmd.origin, cmd.kind, cmd.always)) return;
+        const { program, path, at } = cmd.always;
+        (draft.appLinksAlways[cmd.origin] ??= {})[cmd.kind] = { program, path, at };
+        return;
+      }
+      const site = draft.appLinksAlways[cmd.origin];
+      if (!site?.[cmd.kind]) return;
+      delete site[cmd.kind];
+      if (Object.keys(site).length === 0) delete draft.appLinksAlways[cmd.origin];
+      return;
+    }
 
     case 'zoom.set': {
       if (!cmd.host) return;

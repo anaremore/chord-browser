@@ -250,6 +250,11 @@
   font: var(--text-body);
 }
 
+/* Room for the *Always* box while it may still come: a box's own height (#899). */
+.appLinkAlwaysRoom {
+  visibility: hidden;
+}
+
 /* What an extension asks for (#591; S24's mock.html). */
 .accessHead {
   display: flex;
