@@ -156,17 +156,18 @@ window, whether it's active, loading or playing) is every extension's.
 
 ## 2026-12-05
 
-- **`src/browser/impl.ts`, `src/browser/api/tabs.ts`, `src/renderer/index.ts`** (#920): a `hiddenTab` hook, for pages that are
-  no tab to extensions (Chord's agents' tabs). Electron's own `chrome.scripting` (`executeScript`, `insertCSS`, `removeCSS`)
-  and `chrome.tabs.executeScript` find a page by its ID, any page in the session. So the extension's world asks main first
-  (`tabs.scriptable`), and a page the hook names is refused with the same error as a tab that doesn't exist. The library's
-  own `chrome.tabs` calls never had such a page, as it's never added as a tab.
-  Also `chrome.tabs.executeScript` (Manifest V2), `getZoom`, `setZoom`, `getZoomSettings` and `setZoomSettings`, and
-  `chrome.userScripts.execute` where Electron has it: Electron's own, which find a page by its ID too. Main's answer is a
-  plain true or false: a frame has it before the call returns (`crx-scriptable`, a synchronous message), a service worker
-  in a function of its own. No promise the extension's script can reach is waited on, and the built-ins used are taken
-  before its script runs. For a no, Electron's call is still made, with an ID no page has (2147483647), and the ID is put
-  back in its error's message and `lastError`'s: its checks, words and callbacks are its own. `scripting` is wrapped
-  wherever Electron gives it. `scripting`, `tabs` and `userScripts` stay as they're made on `chrome`, and the global
-  `chrome` stays that object, in an extension's pages and workers (an assignment to it is taken and changes nothing).
-  `browser` is the extension's own.
+- **`src/browser/impl.ts`, `src/browser/api/tabs.ts`, `src/browser/router.ts`, `src/renderer/index.ts`, `src/preload.ts`**
+  (#920, #921): a `hiddenTab` hook, for pages that are no tab to extensions (Chord's agents' tabs). Electron's own
+  `chrome.scripting` (`executeScript`, `insertCSS`, `removeCSS`) and `chrome.tabs.executeScript` find a page by its ID,
+  any page in the session. So the extension's world asks main first (`tabs.scriptable`), and a page the hook names is
+  refused with the same error as a tab that doesn't exist. The library's own `chrome.tabs` calls never had such a page,
+  as it's never added as a tab. Also `chrome.tabs.executeScript` (Manifest V2), `getZoom`, `setZoom`, `getZoomSettings`
+  and `setZoomSettings`, and `chrome.userScripts.execute` where Electron has it: Electron's own, which find a page by
+  its ID too. Main's answer is a plain true or false: a frame has it before the call returns (`crx-scriptable`, a
+  synchronous message), a service worker in a function of its own. No promise the extension's script can reach is waited
+  on, and the built-ins used are taken before its script runs. For a no, Electron's call is still made, with an ID no
+  page has (2147483647), and the ID is put back in its error's message and `lastError`'s: its checks, words and
+  callbacks are its own. `scripting` is wrapped wherever Electron gives it. `scripting`, `tabs` and `userScripts` stay
+  as they're made on `chrome`, and the global `chrome` stays that object, in an extension's pages and workers (an
+  assignment to it is taken and changes nothing). `browser` is the extension's own. The APIs go to the extension's
+  documents by their own origin (`src/preload.ts`): its pages, and blob: and filesystem: documents it made.

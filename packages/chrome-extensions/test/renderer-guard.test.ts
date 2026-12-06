@@ -276,6 +276,24 @@ describe('what the extension’s own script can change first', () => {
     expect(calls.map(([, [given]]) => Object.getOwnPropertyDescriptor((given as Injection).target!, 'tabId')?.value)).toEqual([YOURS, 2147483647])
   })
 
+  it('a target with no tabId: Electron gets one of its own, undefined, and its own check (r4, N2)', async () => {
+    await Promise.resolve(chrome.scripting.executeScript({ target: { allFrames: true }, func: () => 1 })).catch(() => undefined)
+    const target = (calls[0]![1][0] as Injection).target!
+    expect([Object.getOwnPropertyDescriptor(target, 'tabId'), asked.now]).toEqual([{ value: undefined, writable: true, enumerable: true, configurable: true }, []])
+  })
+
+  it('scripting, tabs and userScripts on chrome: neither written over nor redefined; the rest as Electron made them (r4, N1)', () => {
+    const kinds = Object.fromEntries(['scripting', 'tabs', 'userScripts', 'runtime'].map((key) => {
+      const d = Object.getOwnPropertyDescriptor(chrome, key)
+      return [key, d && { writable: d.writable, configurable: d.configurable }]
+    }))
+    expect(kinds).toEqual({ scripting: { writable: false, configurable: false }, tabs: { writable: false, configurable: false }, userScripts: { writable: false, configurable: false }, runtime: kinds['runtime'] })
+    expect(kinds['runtime']).not.toEqual({ writable: false, configurable: false })
+    const scripting = chrome.scripting
+    expect(() => ((chrome as unknown as Loose).scripting = {})).toThrow(TypeError)
+    expect(chrome.scripting).toBe(scripting)
+  })
+
   it('an array index set on Array.prototype: the ID Electron gets is still the one checked', async () => {
     Object.defineProperty(Array.prototype, '0', { set() {}, get: () => AGENT, configurable: true })
     try {

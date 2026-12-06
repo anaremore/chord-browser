@@ -149,7 +149,7 @@ interface PageChrome {
 }
 
 test('Electron’s own calls that find a page by its ID: an agent’s tab is as one that doesn’t exist, from a Manifest V3 page and a V2 one, whatever their script changed first (#921)', async () => {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   const v3 = join(profile, 'v3');
   cpSync(resolve(appDir, 'test/fixtures/extension'), v3, { recursive: true });
@@ -514,6 +514,47 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
     console.log(`[#921 r4 S1] blob document ${JSON.stringify(inBlob)}`);
     expect(await agentPage(), `from its blob: document: ${JSON.stringify(inBlob)}`).toEqual({ ran: null, zoom: 1 });
     expect(inBlob, 'its blob: document has the guarded APIs: refused as a tab that doesn’t exist').toEqual({ origin, chrome: 'object', scripting: 'object', tried: `No tab with id: ${theirs}` });
+    // What a page of its own opens never shows its own document at the top, however it's sent there (#921 r5): by the
+    // page itself, by \`chrome.tabs.update\`, or by Chord's own load, after which it's blank.
+    const opener = `chrome-extension://${ids['Chord Test Extension']}/page.html?opener`;
+    await app.evaluate(({ webContents }, [t, u]) => void webContents.fromId(t)!.loadURL(u), [yours, opener] as const);
+    const openerPage = await pageWhere(app, (u) => u === opener);
+    const sent = await openerPage.evaluate(async (site) => {
+      type C = { runtime: { getURL(p: string): string }; tabs: { query(q: object): Promise<{ id: number }[]>; update(id: number, p: object): Promise<unknown> } };
+      const c = (globalThis as unknown as { chrome: C }).chrome;
+      await new Promise((r) => setTimeout(r, 10_500));
+      const before = new Set((await c.tabs.query({})).map((t) => t.id));
+      // One whose first address never answers with a page (204), and one that answers late.
+      const ws = [window.open(`${site}/no-content`), window.open(`${site}/frame-go-slow`)];
+      await new Promise((r) => setTimeout(r, 800));
+      const fresh = (await c.tabs.query({})).filter((t) => !before.has(t.id)).map((t) => t.id);
+      // Kept by each while its document is the first one: refused before any other came (not made blank after).
+      for (const w of ws) if (w) (w as unknown as { kept: boolean }).kept = true;
+      if (ws[0]) ws[0].location.href = c.runtime.getURL('page.html?opened-page');
+      const updated = fresh[1] === undefined ? 'no tab' : await c.tabs.update(fresh[1], { url: c.runtime.getURL('page.html?opened-update') }).then(() => 'done', (e: Error) => e.message);
+      await new Promise((r) => setTimeout(r, 2000));
+      return { opened: ws.map((w) => (w ? [w.location.href, (w as unknown as { kept?: boolean }).kept ?? false] : 'not opened')), fresh: fresh.length, updated };
+    }, site.origin);
+    expect(sent, 'each stays on its first, blank document').toEqual({ opened: [['about:blank', true], ['about:blank', true]], fresh: 2, updated: 'done' });
+    const showing = (part: string) => app.evaluate(({ webContents }, p) => webContents.getAllWebContents().filter((c) => c.getURL().includes(p)).length, part);
+    expect([await showing('?opened-page'), await showing('?opened-update')]).toEqual([0, 0]);
+    const loadedThere = await app.evaluate(async ({ webContents }, [from, u]) => {
+      const page = webContents.getAllWebContents().find((c) => c.opener?.origin === from && c.getURL() === 'about:blank')!;
+      await page.loadURL(u).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 1000));
+      return page.getURL();
+    }, [origin, `${origin}/page.html?opened-load`] as const);
+    expect(loadedThere, 'Chord’s own load of its page there: blank after it').toBe('about:blank');
+    // From a Manifest V2 background page too (Fable's r5 N5).
+    const bgUrl = `chrome-extension://${ids['Chord Test Two']}/_generated_background_page.html`;
+    const fromBg = await app.evaluate(async ({ webContents }, [u, site]) => {
+      const bg = webContents.getAllWebContents().find((c) => c.getURL() === u)!;
+      return bg.executeJavaScript(`new Promise((done) => { const w = window.open('${site}/no-content'); if (!w) return done('not opened'); setTimeout(() => { w.location.href = chrome.runtime.getURL('page.html?from-background'); setTimeout(() => done(w.location.href), 2000); }, 800); })`);
+    }, [bgUrl, site.origin] as const);
+    // Measured: it opens nothing today; one it opened would be held as the others are.
+    expect(fromBg).toMatch(/^(not opened|about:blank)$/);
+    expect(await showing('?from-background'), 'from a V2 background page').toBe(0);
+    expect(await agentPage()).toEqual({ ran: null, zoom: 1 });
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {

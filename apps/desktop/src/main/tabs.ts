@@ -4,6 +4,7 @@
  * sleep: its page closes, and its back/forward history (scroll position
  * included) comes back when it's shown again.
  */
+import { isExtensionAddress } from './extensions/opened-by';
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
@@ -474,8 +475,6 @@ interface FloatingPage {
   private: boolean;
 }
 
-/** An extension's own page: its address, or a blob: one made in it (#921 r4). */
-const isExtensionAddress = (url: string): boolean => /^(blob:)?chrome-extension:/i.test(url);
 
 export class TabManager {
   /** Agent tabs loading their blank first page (createView): its navigation is never the tab's. */
