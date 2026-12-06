@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DEFAULT_PROFILE, profilePartition } from '@chord/core';
 import { describe, expect, it, vi } from 'vitest';
 
-const made = vi.hoisted(() => ({ views: [] as { webPreferences: { session: unknown } }[], calls: [] as string[], later: [] as (() => void)[] }));
+const made = vi.hoisted(() => ({ views: [] as { webPreferences: { session: unknown } }[], contents: [] as unknown[], calls: [] as string[], later: [] as (() => void)[] }));
 vi.mock('electron', () => {
   class WebContentsView {
     webContents: EventEmitter;
@@ -21,9 +21,11 @@ vi.mock('electron', () => {
         focus: () => undefined,
         close: () => undefined,
       });
+      made.contents.push(this.webContents);
     }
     setBackgroundColor() {}
     setBounds() {}
+    setBorderRadius() {}
   }
   return { WebContentsView, nativeTheme: {}, screen: {} };
 });
@@ -49,7 +51,7 @@ vi.mock('../../src/main/platform', () => ({ backgroundHex: () => '#000', platfor
 vi.mock('../../src/main/window', () => ({ createUiView: () => undefined }));
 vi.mock('../../src/main/ipc', () => ({ send: () => undefined }));
 vi.mock('../../src/main/control/input', () => ({ isAgentInput: () => false }));
-const { closeDevtoolsWindow, devtoolsOpen, devtoolsPartition, toggleDevtoolsWindow } = await import('../../src/main/devtools');
+const { closeDevtoolsWindow, DevTools, devtoolsOpen, devtoolsPartition, toggleDevtoolsWindow } = await import('../../src/main/devtools');
 
 describe('DevTools’ partitions are never a profile’s', () => {
   const profiles = [DEFAULT_PROFILE, 'work', 'devtools', 'chord-devtools', 'private-1', 'private-devtools'];
@@ -130,4 +132,57 @@ it('no page’s DevTools open anywhere but a view Chord made, but Chord’s UI�
   const menu = readFileSync(join(main, 'context-menu.ts'), 'utf8');
   expect(menu.indexOf('if (web) return;')).toBeGreaterThan(-1);
   expect(menu.indexOf('if (web) return;')).toBeLessThan(menu.indexOf('contents.openDevTools('));
+});
+
+describe('a tab’s DevTools while its DevTools window’s are going (DevTools.show, #923 r4)', () => {
+  const tabsDevtools = (p: ReturnType<typeof page>) =>
+    new DevTools({
+      page: () => p as never,
+      sessionFor: () => ({}) as never,
+      uiSession: {} as never,
+      settings: () => ({ window: false, side: 'right' }) as never,
+      remember: () => undefined,
+      changed: () => undefined,
+      nearBounds: () => undefined,
+      wire: () => undefined,
+      openUrl: () => undefined,
+      reveal: () => undefined,
+    });
+  /** The page's DevTools window's view, gone at last. */
+  const gone = async () => {
+    for (const late of made.later.splice(0)) late();
+    (made.contents[0] as EventEmitter).emit('destroyed');
+    await new Promise((done) => setImmediate(done));
+  };
+
+  it('they open once those are gone; F12 again meanwhile opens nothing more', async () => {
+    made.contents = [];
+    made.views = [];
+    made.calls = [];
+    const p = page();
+    toggleDevtoolsWindow(p as never, {} as never);
+    const tools = tabsDevtools(p);
+    made.calls = [];
+    expect(tools.show('n1')).toBe(true);
+    expect(tools.show('n1')).toBe(true);
+    tools.toggle('n1');
+    expect(made.calls).toEqual(['close']);
+    await gone();
+    expect(made.calls).toEqual(['close', 'set', 'open']);
+    expect(tools.placeOf('n1')).toBe('docked');
+  });
+
+  it('Inspect meanwhile: nothing thrown, and the element shown once they’re open', async () => {
+    made.contents = [];
+    made.views = [];
+    made.calls = [];
+    const p = page();
+    toggleDevtoolsWindow(p as never, {} as never);
+    const tools = tabsDevtools(p);
+    made.calls = [];
+    expect(() => tools.inspect('n1', 7, 8)).not.toThrow();
+    expect(made.calls).toEqual(['close']);
+    await gone();
+    expect(made.calls).toEqual(['close', 'set', 'open', 'inspect 7,8']);
+  });
 });

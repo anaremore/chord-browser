@@ -51,6 +51,11 @@ export interface DevtoolsDeps {
   reveal(nodeId: NodeId): void;
 }
 
+/** A tab's DevTools to be opened once its DevTools window's are gone: the element to show then, if Inspect asked. */
+interface Waiting {
+  inspect?: { x: number; y: number };
+}
+
 interface Entry {
   nodeId: NodeId;
   page: WebContents;
@@ -280,8 +285,8 @@ function barState(page: WebContents, settings: DevtoolsSettings): DevtoolsBar {
 
 export class DevTools {
   private readonly open = new Map<NodeId, Entry>();
-  /** Tabs whose DevTools open once their DevTools window's are gone (show). */
-  private readonly waiting = new Set<NodeId>();
+  /** Tabs whose DevTools open once their DevTools window's are gone (show), and what's inspected then. */
+  private readonly waiting = new Map<NodeId, Waiting>();
 
   constructor(private readonly deps: DevtoolsDeps) {}
 
@@ -332,6 +337,8 @@ export class DevTools {
       this.focus(existing);
       return true;
     }
+    // On their way already (below).
+    if (this.waiting.has(nodeId)) return true;
     if (place === 'window' && this.deps.quitting?.()) return false;
     const page = this.deps.page(nodeId);
     if (!page || page.isDestroyed()) return false;
@@ -339,15 +346,15 @@ export class DevTools {
     // These open once those are gone.
     const closing = closeDevtoolsWindow(page);
     if (closing) {
-      if (!this.waiting.has(nodeId)) {
-        this.waiting.add(nodeId);
-        closing.once('destroyed', () =>
-          setImmediate(() => {
-            this.waiting.delete(nodeId);
-            this.show(nodeId, place);
-          }),
-        );
-      }
+      const waiting: Waiting = {};
+      this.waiting.set(nodeId, waiting);
+      closing.once('destroyed', () =>
+        setImmediate(() => {
+          if (this.waiting.get(nodeId) !== waiting) return;
+          this.waiting.delete(nodeId);
+          if (this.show(nodeId, place) && waiting.inspect) this.inspect(nodeId, waiting.inspect.x, waiting.inspect.y);
+        }),
+      );
       return true;
     }
     if (page.isDevToolsOpened()) page.closeDevTools();
@@ -422,7 +429,13 @@ export class DevTools {
   /** Inspect: the element at a point in the page, with DevTools open (and opened, if they weren't). */
   inspect(nodeId: NodeId, x: number, y: number): void {
     if (!this.show(nodeId)) return;
-    const entry = this.open.get(nodeId)!;
+    const entry = this.open.get(nodeId);
+    // Still on their way (show): the element is shown once they're open.
+    if (!entry) {
+      const waiting = this.waiting.get(nodeId);
+      if (waiting) waiting.inspect = { x, y };
+      return;
+    }
     if (!entry.page.isDestroyed()) entry.page.inspectElement(x, y);
     this.focus(entry);
   }
