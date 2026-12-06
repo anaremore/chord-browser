@@ -47,8 +47,9 @@ export interface RemakeDeps {
 
 const REMAKE_TIMEOUT_MS = 5000;
 
+/** The host's frames have the frame preloads, as every web page's (#922; tabs.ts' PAGE_PREFERENCES). */
 export const defaultHost = (session: Session): WebContentsView =>
-  new WebContentsView({ webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, javascript: true } });
+  new WebContentsView({ webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true, javascript: true } });
 
 /**
  * One remake: the guest, on `about:blank`, sandboxed as `policy` says; or null (cancelled, timed out, or it didn't
@@ -81,7 +82,8 @@ export async function remakeGuest(session: Session, policy: SandboxPolicy, deps:
         return {
           action: 'allow',
           outlivesOpener: true,
-          overrideBrowserWindowOptions: { show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, javascript: policy.scripts } },
+          // The tab's page from now on: the frame preloads in its frames, as a tab's (#922; tabs.ts' PAGE_PREFERENCES).
+          overrideBrowserWindowOptions: { show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true, javascript: policy.scripts } },
           createWindow: (options) => {
             const contents = (options as { webContents: WebContents }).webContents;
             // Too late (the wait is over, null given): never left open (#617 r1, Opus's N3).

@@ -10,7 +10,11 @@
       "types": "./types/index.d.ts",
       "default": "./src/index.ts"
     },
-    "./preload": "./src/preload.ts"
+    "./preload": "./src/preload.ts",
+    "./frame-gate": {
+      "types": "./types/frame-gate.d.ts",
+      "default": "./src/frame-gate.ts"
+    }
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

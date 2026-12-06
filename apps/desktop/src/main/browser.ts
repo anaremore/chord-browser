@@ -83,7 +83,7 @@ import { placeOnDisplays } from './bounds';
 import { buildActs } from './assistant/preview';
 import { attachContextMenu } from './context-menu';
 import { clicksTheTab, isAgentInput, usesTheTab } from './control/input';
-import { DevTools } from './devtools';
+import { DevTools, toggleDevtoolsWindow } from './devtools';
 import { DrmNotices, drmServiceFor, findBrowsers, launchEnv } from './drm';
 import { Effects } from './effects/service';
 import { CHECK_WAIT_MS } from './player/install-state';
@@ -169,6 +169,8 @@ export interface BrowserOptions {
   initial: State;
   uiSession: Session;
   profileSession(profileId: string): Session;
+  /** The profile whose session this is, if it's one made already (never makes one). */
+  profileOf(session: Session): string | undefined;
   /** Answers permission requests; connected here once the store exists. */
   permissions: PermissionBroker;
   /** The programs links open (#712): the system's. */
@@ -837,6 +839,8 @@ export class Browser {
         attachContextMenu(contents, {
           surface: 'web',
           inspect: true,
+          // In a window of their own, in Chord's DevTools session (never the popup's own).
+          inspectElement: (x, y) => this.toggleDevtoolsOf(contents, { x, y }),
           searchEngine: () => this.store.state.settings.searchEngine,
           // Links from a sign-in window open beside the page that opened it.
           openTab: (url, background) => {
@@ -922,9 +926,7 @@ export class Browser {
       page: (nodeId) => this.tabs.get(nodeId)?.webContents,
       sessionFor: (nodeId) => {
         const node = nodeOf(this.store.state, nodeId);
-        const chord = node ? this.store.state.chords[node.chordId] : undefined;
-        // What DevTools fetch (source maps) goes to the page's site: a private window's stays in its memory, and a chord's own proxy carries it.
-        return options.devtoolsSession(chord && (isPrivateProfile(chord.profileId) || chord.proxy) ? chord.profileId : null);
+        return this.devtoolsSessionOf(node ? this.store.state.chords[node.chordId] : undefined);
       },
       uiSession: options.uiSession,
       settings: () => this.store.state.settings.devtools,
@@ -975,6 +977,7 @@ export class Browser {
       },
       chords: () => sortedChords(this.store.state).map((c) => ({ id: c.id, name: c.name, icon: c.icon })),
       promote: (nodeId, chordId, page) => this.promoteMini(nodeId, chordId, page),
+      toggleDevtools: (page) => this.toggleDevtoolsOf(page),
       wire: (bar) => {
         attachShortcuts(bar, this.keyboard);
         attachContextMenu(bar, {
@@ -1053,11 +1056,7 @@ export class Browser {
       windowById: (windowId) => this.windows.get(windowId),
       // An outside agent's tab: never in extensions' chrome.tabs (the owner, 2026-11-23).
       // Once an agent's, until it's gone (#921 r1, Fable's S1).
-      agentPage: (contents) =>
-        this.agentPages.has(contents, () => {
-          const nodeId = this.tabOfPage.get(contents);
-          return Boolean(nodeId && this.isAgentNode(nodeId));
-        }),
+      agentPage: (contents) => this.isAgentPage(contents),
       // Extensions never open tabs in a private window (they don't run there).
       lastWindow: () => this.lastNormalWindow(),
       quitting: () => this.quitting,
@@ -1340,6 +1339,17 @@ export class Browser {
   }
 
   /** An outside agent's tab (S18). */
+  /**
+   * Whether a page is an outside agent's tab's: once an agent's, until it's gone (#921 r1, Fable's S1). Extensions'
+   * chrome.tabs never list it, and each frame's preloads ask it (frame-gate.ts' AGENT_TAB_ASK, main/index.ts).
+   */
+  isAgentPage(contents: WebContents): boolean {
+    return this.agentPages.has(contents, () => {
+      const nodeId = this.tabOfPage.get(contents);
+      return Boolean(nodeId && this.isAgentNode(nodeId));
+    });
+  }
+
   private isAgentNode(nodeId: NodeId): boolean {
     const node = nodeOf(this.store.state, nodeId);
     return node ? isAgentChord(this.store.state, node.chordId) : false;
@@ -2717,8 +2727,7 @@ export class Browser {
         else if (action === 'nav.reload' || action === 'nav.hardReload') this.tabs.reload(page, { ignoreCache: action === 'nav.hardReload', yours: true });
         else if (action === 'address.copy') clipboard.writeText(page.getURL());
         else if (action === 'page.print') page.print();
-        else if (page.isDevToolsOpened()) page.closeDevTools();
-        else page.openDevTools({ mode: 'detach' });
+        else this.toggleDevtoolsOf(page);
         return true;
       case 'nothing':
         return false;
@@ -2799,9 +2808,21 @@ export class Browser {
       this.devtools.inspect(nodeId, x, y);
       return;
     }
-    if (!contents.isDevToolsOpened()) contents.openDevTools({ mode: 'detach' });
-    contents.inspectElement(x, y);
-    contents.devToolsWebContents?.focus();
+    this.toggleDevtoolsOf(contents, { x, y });
+  }
+
+  /** The DevTools session for a chord's pages: what they fetch (source maps) goes to the page's site, so a private window's stays in its memory, and a chord's own proxy carries it. */
+  private devtoolsSessionOf(chord: { profileId: string; proxy?: unknown } | undefined): Session {
+    return this.options.devtoolsSession(chord && (isPrivateProfile(chord.profileId) || chord.proxy) ? chord.profileId : null);
+  }
+
+  /** A page that isn't a tab's (Peek's, a mini window's, a popup's, an extension's window's): its DevTools in a window, in the DevTools session of the chord whose sign-ins it has. */
+  toggleDevtoolsOf(page: WebContents, inspect?: { x: number; y: number }): void {
+    if (page.isDestroyed()) return;
+    const profileId = this.options.profileOf(page.session);
+    const chords = Object.values(this.store.state.chords).filter((c) => c.profileId === profileId);
+    const chord = chords.find((c) => c.proxy) ?? chords[0];
+    toggleDevtoolsWindow(page, this.devtoolsSessionOf(chord), inspect);
   }
 
   /**
@@ -4186,11 +4207,9 @@ export class Browser {
         this.openSettings('shortcuts');
         return true;
       case 'app.devtools':
-        // Peek's page: popped out, in a window of Electron's own (DESIGN.md §7.16). A tab's: docked, or in their window.
-        if (peek) {
-          if (peek.isDevToolsOpened()) peek.closeDevTools();
-          else peek.openDevTools({ mode: 'detach' });
-        } else if (active && this.devtoolsAllowed(active)) this.devtools.toggle(active);
+        // Peek's page: popped out, in a plain window (DESIGN.md §7.16). A tab's: docked, or in their window.
+        if (peek) this.toggleDevtoolsOf(peek);
+        else if (active && this.devtoolsAllowed(active)) this.devtools.toggle(active);
         return true;
       case 'app.devtoolsSide':
         if (active && this.devtools.placeOf(active) === 'docked') {

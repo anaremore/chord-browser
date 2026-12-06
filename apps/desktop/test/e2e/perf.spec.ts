@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { availableParallelism, cpus, release, tmpdir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
-import { grew, launchLimit, memoryLimit, runnerKey, UPDATE_COMMAND, type Baselines, type Measured } from './baselines';
+import { framePreloadsLimit, grew, launchLimit, memoryLimit, runnerKey, UPDATE_COMMAND, type Baselines, type Measured } from './baselines';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -32,7 +32,7 @@ interface Check {
 }
 
 interface Row {
-  group: 'launch' | 'memory';
+  group: 'launch' | 'memory' | 'preloads';
   name: string;
   scenario: string;
   motion: 'on' | 'off' | null;
@@ -101,7 +101,8 @@ function record(row: Omit<Row, 'cpuBusy'>): void {
   rows.push(row as Row);
   for (const c of row.checks) {
     if (c.baseline !== undefined) {
-      const what = `${row.name} (${row.scenario}, ${RUNNER})`;
+      // A row with more than one check (the frame preloads') says which.
+      const what = `${row.name}${row.checks.length > 1 ? `, ${c.label}` : ''} (${row.scenario}, ${RUNNER})`;
       const why = Number.isFinite(c.value)
         ? grew(what, c.value, c.baseline, c.limit, c.unit)
         : `${what}: not measured, where the baseline has ${c.baseline} ${c.unit}. If it's meant to be gone, take a new baseline: ${UPDATE_COMMAND}`;
@@ -135,7 +136,7 @@ test.afterAll(() => {
     enforced: ENFORCE,
     budgets: BUDGET,
     environment,
-    measured: RUNNER && (all.launch !== undefined || all.memoryMb) ? { ...all, runner: RUNNER } : null,
+    measured: RUNNER && (all.launch !== undefined || all.memoryMb || all.framePreloads) ? { ...all, runner: RUNNER } : null,
     results: rows,
   };
   writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
@@ -163,7 +164,23 @@ function table(): string {
 function startSite(): Promise<{ server: Server; origin: string }> {
   const server = createServer((req, res) => {
     const n = /^\/perf\/(\d+)$/.exec(req.url ?? '')?.[1];
+    // An ad's 40 KB script.
+    if (req.url === '/inner.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript' });
+      return void res.end(Array.from({ length: 1100 }, (_, i) => `var ad${i} = { n: ${i}, s: 'an ad' };`).join('\n'));
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    // A news front page (S17 §5's): 30 stories, each with an ad's frame from a site of its own running a 40 KB script,
+    // and each with a 1×1 frame from another site of its own (neutral names: Chord's ad blocking took one called ad1). 61 frames, each in a process of its own; each says
+    // when its first script ran, for the frame preloads' cost (#922).
+    const port = (server.address() as AddressInfo).port;
+    if (req.url === '/frames/61') {
+      const stories = Array.from({ length: 30 }, (_, i) => `<article><h2>Story ${i}</h2><p>${'Words of a story. '.repeat(30)}</p><iframe src="http://s${i}.test:${port}/inner?${i}" style="width:300px;height:60px"></iframe></article>`);
+      return void res.end(`<title>Frames</title><script>window.firsts=[];addEventListener('message',(e)=>firsts.push(e.data))</script><h1>News</h1>${stories.join('')}`);
+    }
+    const ad = /^\/inner\?(\d+)$/.exec(req.url ?? '')?.[1];
+    if (ad !== undefined) return void res.end(`<script>top.postMessage(performance.now(),'*')</script><script src="/inner.js"></script><p>${'An ad. '.repeat(20)}</p><iframe src="http://t${ad}.test:${port}/pixel" width="1" height="1"></iframe>`);
+    if (req.url === '/pixel') return void res.end(`<script>top.postMessage(performance.now(),'*')</script>`);
     res.end(n ? `<title>Page ${n}</title><h1>Page ${n}</h1><p>${'Words on a page. '.repeat(40)}</p>` : '<title>Home</title><p>Home</p>');
   });
   return new Promise((done) => server.listen(0, '127.0.0.1', () => done({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` })));
@@ -175,7 +192,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => site.server.close());
 
-async function launch(env: Record<string, string>, profile = mkdtempSync(join(tmpdir(), 'chord-perf-'))): Promise<ElectronApplication> {
+async function launch(env: Record<string, string>, profile = mkdtempSync(join(tmpdir(), 'chord-perf-')), args: string[] = []): Promise<ElectronApplication> {
   const childEnv: Record<string, string> = {
     ...(process.env as Record<string, string>),
     CHORD_USER_DATA: profile,
@@ -186,7 +203,7 @@ async function launch(env: Record<string, string>, profile = mkdtempSync(join(tm
     ...env,
   };
   delete childEnv['ELECTRON_RUN_AS_NODE'];
-  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env: childEnv, cwd: appDir }));
+  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run', ...args], env: childEnv, cwd: appDir }));
 }
 
 async function bareElectronLaunch(profile: string): Promise<number> {
@@ -449,5 +466,86 @@ test("memory: Chord's own processes, idle with one window and one page", async (
       checks: [againstBaseline('private', memoryMb[name] ?? NaN, BASELINE?.memoryMb?.[name], memoryLimit, 'MB')],
       detail: { launches: launches.map((m) => round(m.get(name) ?? NaN)) },
     });
+  }
+});
+
+/* ---------- Frame preloads ---------- */
+
+/**
+ * The session's frame preloads (Chord's page preload, the extensions' and the passwords sentinel) load in every frame
+ * of a tab, and each acts only where it's meant (#922). A news page with 60 frames, each on a site of its own and so in
+ * a process of its own (S17 §5's), loaded in a fresh hidden window on the tabs' session with them in subframes and
+ * without, ten of each, alternated: the page's load time, the median frame's time to its first script (a preload runs
+ * before it), the memory of the processes the page's frames are in, once idle, and their CPU time. Each on − off is held
+ * to the same runner's baseline (perf-baseline.json, framePreloadsLimit).
+ */
+test('frame preloads: a page with 60 other sites’ frames, with the preloads in subframes against without', async () => {
+  test.setTimeout(900_000);
+  // Each ad's site, and each of its frames', is this machine.
+  const app = await launch({}, undefined, ['--host-resolver-rules=MAP *.test 127.0.0.1']);
+  try {
+    await pageWhere(app, (u) => u.startsWith(site.origin));
+    await app.evaluate(({ webContents }, from) => {
+      const tabs = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+      (globalThis as unknown as { framesSession: Electron.Session }).framesSession = tabs;
+    }, site.origin);
+    const load = async (inSubframes: boolean) => {
+      const r = await app.evaluate(async ({ BrowserWindow }, [url, on]) => {
+        const session = (globalThis as unknown as { framesSession: Electron.Session }).framesSession;
+        const win = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: on } });
+        (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow = win;
+        await win.loadURL(url);
+        const read = () => win.webContents.executeJavaScript('({ firsts: window.firsts.slice(), load: (() => { const n = performance.getEntriesByType("navigation")[0]; return n ? n.loadEventEnd - n.startTime : NaN; })() })') as Promise<{ firsts: number[]; load: number }>;
+        let page = await read();
+        for (let i = 0; i < 150 && (page.firsts.length < 60 || win.webContents.mainFrame.framesInSubtree.length < 61); i++) page = await new Promise((done) => setTimeout(() => done(read()), 100));
+        return { ...page, frames: win.webContents.mainFrame.framesInSubtree.length, urls: win.webContents.mainFrame.framesInSubtree.map((f) => `${f.url} ${f.origin} ${f.osProcessId}`) };
+      }, [`${site.origin}/frames/61`, inSubframes] as const);
+      await new Promise((done) => setTimeout(done, 1500));
+      const memoryMb = await app.evaluate(({ app: electronApp }) => {
+        const win = (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow;
+        const pids = new Set(win.webContents.mainFrame.framesInSubtree.map((f) => f.osProcessId));
+        return electronApp.getAppMetrics().filter((m) => pids.has(m.pid)).map((m) => ({ pid: m.pid, kb: m.memory.privateBytes ?? m.memory.workingSetSize, cpuS: m.cpu.cumulativeCPUUsage ?? NaN }));
+      });
+      await app.evaluate(() => (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow.destroy());
+      const status = (pid: number, key: string) => Number(new RegExp(`^${key}:\\s+(\\d+) kB`, 'm').exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ?? NaN);
+      const mb = memoryMb.reduce((sum, { pid, kb }) => sum + (process.platform === 'linux' ? status(pid, 'RssAnon') + status(pid, 'VmSwap') : kb) / 1024, 0);
+      expect([r.frames, r.firsts.length], r.urls.join('\n')).toEqual([61, 60]);
+      expect(r.firsts).toHaveLength(60);
+      return { loadMs: r.load, firstScriptMs: median(r.firsts), memoryMb: mb, processes: memoryMb.length, cpuS: memoryMb.reduce((sum, { cpuS }) => sum + cpuS, 0) };
+    };
+    type One = Awaited<ReturnType<typeof load>>;
+    const runs = { off: [] as One[], on: [] as One[] };
+    // One of each first, not counted: the first loads warm the caches.
+    await load(false);
+    await load(true);
+    for (let pass = 0; pass < 10; pass++) for (const on of pass % 2 ? [true, false] : [false, true]) runs[on ? 'on' : 'off'].push(await load(on));
+    const med = (xs: One[], k: 'loadMs' | 'firstScriptMs' | 'memoryMb') => median(xs.map((x) => x[k]).filter(Number.isFinite));
+    const delta = (k: 'loadMs' | 'firstScriptMs' | 'memoryMb') => round(med(runs.on, k) - med(runs.off, k));
+    // Held to what the same runner measured before (perf-baseline.json), as launch and memory are.
+    const cost = { pageLoadMs: delta('loadMs'), firstScriptMs: delta('firstScriptMs'), memoryMb: delta('memoryMb') };
+    measured.framePreloads = cost;
+    record({
+      group: 'preloads',
+      name: 'Frame preloads in subframes',
+      scenario: 'a page, 60 other sites’ frames',
+      motion: null,
+      locked: null,
+      checks: [
+        againstBaseline('page load, on − off', cost.pageLoadMs, BASELINE?.framePreloads?.pageLoadMs, (b) => framePreloadsLimit(b, 'ms'), 'ms'),
+        againstBaseline('frame’s first script, on − off', cost.firstScriptMs, BASELINE?.framePreloads?.firstScriptMs, (b) => framePreloadsLimit(b, 'ms'), 'ms'),
+        againstBaseline('page’s processes memory, on − off', cost.memoryMb, BASELINE?.framePreloads?.memoryMb, (b) => framePreloadsLimit(b, 'MB'), 'MB'),
+      ],
+      detail: Object.fromEntries(
+        (['off', 'on'] as const).flatMap((side) => [
+          [`${side}LoadMs`, runs[side].map((x) => round(x.loadMs))],
+          [`${side}FirstScriptMs`, runs[side].map((x) => round(x.firstScriptMs))],
+          [`${side}MemoryMb`, runs[side].map((x) => round(x.memoryMb))],
+          [`${side}Processes`, runs[side].map((x) => x.processes)],
+          [`${side}CpuS`, runs[side].map((x) => round(x.cpuS))],
+        ]),
+      ),
+    });
+  } finally {
+    await app.close();
   }
 });

@@ -25,7 +25,7 @@ vi.mock('../../src/main/window', async () => {
 });
 vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 vi.mock('../../src/main/platform', () => ({ platform: 'linux', applyMaterial: vi.fn(), onUiScale: () => () => undefined, systemInfo: () => ({}), titleBarOverlay: () => ({}), trafficLightPosition: () => ({ x: 0, y: 0 }), windowChromeOptions: () => ({}) }));
-const { TabManager } = await import('../../src/main/tabs');
+const { TabManager, fromTop } = await import('../../src/main/tabs');
 const { frameFlags, hostPage, blankAnswered, remakeGuest } = await import('../../src/main/sandbox-remake');
 
 const KEPT = 'kept' as NodeId;
@@ -545,7 +545,7 @@ describe('a JavaScript-off page stays so (#617 r2, Fable’s B1)', () => {
 
   it('every view around such a page is made with its preferences whole, JavaScript off: the remade page’s, and its popup’s tab', async () => {
     const t = await remadeOff();
-    expect(prefs(t.manager.get(KEPT))).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, javascript: false });
+    expect(prefs(t.manager.get(KEPT))).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true, javascript: false });
     const { child } = ask(t.guest);
     const childTab = t.made.find((n) => n.url === 'https://child.example/')!;
     expect((t.manager.get(childTab.id) as unknown as FakeView).page).toBe(child);
@@ -557,7 +557,7 @@ describe('a JavaScript-off page stays so (#617 r2, Fable’s B1)', () => {
     await settle();
     ask(scripted.guest);
     const tab = on.made.find((n) => n.url === 'https://child.example/')!;
-    expect(prefs(on.manager.get(tab.id))).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false });
+    expect(prefs(on.manager.get(tab.id))).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true });
   });
 
   it('a popup window it opens (window features) is JavaScript off too, and what that opens (wirePopup)', async () => {
@@ -635,5 +635,19 @@ describe('a JavaScript-off page stays so (#617 r2, Fable’s B1)', () => {
     expect(guest.loadURL).not.toHaveBeenCalled();
     expect(t.manager.get(KEPT)).toBeUndefined();
     expect(t.live()?.sandboxBlocked).toBe(true);
+  });
+});
+
+/** #923: what only a page's top frame may send (the badge, a copy report) needs a sender that's still there and is its main frame. */
+describe('fromTop', () => {
+  const top = { parent: null };
+  const contents = { mainFrame: top } as never;
+  it.each<[string, unknown, boolean]>([
+    ['no sender (gone)', null, false],
+    ['a subframe', { parent: top }, false],
+    ['a top frame that isn’t this page’s main frame', { parent: null }, false],
+    ['its main frame', top, true],
+  ])('%s', (_what, senderFrame, is) => {
+    expect(fromTop({ senderFrame } as never, contents)).toBe(is);
   });
 });

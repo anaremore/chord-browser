@@ -15,7 +15,7 @@
  *   every time (Windows Security, on Windows). Chord says autofill isn't
  *   available, and such a request just waits, as Chrome's does until you pick
  *   a passkey. A passkey you ask for (the site's "Use a passkey") works as before.
- * - `prompt()`, which throws in Electron's top pages (page-prompt.ts).
+ * - `prompt()`, which throws in Electron's pages and their frames (page-prompt.ts).
  * - The app badge (`navigator.setAppBadge`), which Electron puts on Chord's
  *   own icon, one page's over another's. The tab's page reports it to Chord
  *   instead, which shows it on the tab and adds them up for its icon
@@ -24,12 +24,13 @@
  * Changed functions keep reading as built-in, wrapped in a Proxy (or bound),
  * so a site that checks for tampered APIs sees Chromium's.
  */
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webFrame } from 'electron';
 import { installAgentGuard, installFrameGuard } from './agent-guard';
+import { agentTabPage } from './frame-reach';
 import { installCopyReport } from './copy-report';
 import { holdForAgent } from './agent-hold';
 import { keepListening } from './keep-listening';
-import { ELECTRON_REFUSES, mendPrompt } from './page-prompt';
+import { ELECTRON_REFUSES, chromiumsPrompt, mendPrompt } from './page-prompt';
 import { shareHook, watchShares } from './share-hook';
 
 /** The page's globals this touches (the preload's project has no DOM types; this runs in the page's own world). */
@@ -126,12 +127,8 @@ function compatibility(report: (badge: Badge) => void): void {
   }
 }
 
-/**
- * Sandboxed preloads get Electron's `additionalArguments` in `process.argv`: `process` is the preload's own
- * (a variable of its scope, not a property of globalThis).
- */
-const AGENT_TAB_ARG = '--chord-agent-tab';
-const agentTab = typeof process !== 'undefined' && Array.isArray(process.argv) && process.argv.includes(AGENT_TAB_ARG);
+/** Whether this frame's page is an agent's tab's: asked of main, once, as it starts (frame-gate.ts; #923 r1). */
+const agentTab = agentTabPage((channel) => ipcRenderer.sendSync(channel));
 
 // Is this the tab's top frame (in an agent's tab, the preload runs in its frames too)?
 const isTop = (() => {
@@ -203,12 +200,14 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   const report = (badge: Badge) => ipcRenderer.send('page:badge', badge);
   contextBridge.executeInMainWorld({ func: compatibility, args: [report] });
 }
-// `prompt()`, which Electron takes away from a tab's top page (#240); an agent's tab has its own, which refuses.
-if (!agentTab && isTop && protocol !== 'devtools:' && protocol !== 'chrome:') {
-  contextBridge.executeInMainWorld({ func: mendPrompt, args: [ELECTRON_REFUSES] });
+// `prompt()`, which Electron takes away from a tab's top page and each frame in it, blank ones too (#240); an agent's tab
+// has its own, which refuses.
+if (!agentTab && protocol !== 'devtools:' && protocol !== 'chrome:') {
+  const chromiums = (message: string, text: string, way: string) => chromiumsPrompt(webFrame, message, text, way);
+  contextBridge.executeInMainWorld({ func: mendPrompt, args: [ELECTRON_REFUSES, chromiums] });
 }
 // A tab of yours: the same typing guard as an agent's tab's, dormant until the assistant types or presses a key here
-// (S18 M2e-2a, F4), in the top frame only (your tabs' frames get no preload: focus that ends in one is refused).
+// (S18 M2e-2a, F4), in the top frame only (in your tabs' frames below it this preload does nothing: focus that ends in one is refused).
 if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
   installAgentGuard(globalThis as unknown as Parameters<typeof installAgentGuard>[0]);
   // The page copying: reported, so the assistant's lease puts back only what the page copied (copy-report.ts). Put back
@@ -242,8 +241,8 @@ if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
     ipcRenderer.send('page:share', { id: ask.id, value: ask.op === 'stop' ? shares.stop() : shares.count() }),
   );
 }
-// An outside agent's tab: every frame of it, whatever its address (an about:blank, srcdoc or blob: frame takes its
-// parent's origin, and its pickers and dialogs would be the page's), but never an extension's or DevTools' page.
+// An outside agent's tab: each frame of it these preloads load in, whatever its address, but never an extension's or
+// DevTools' page.
 if (agentTab && protocol !== 'chrome-extension:' && protocol !== 'devtools:') {
   const held = (kind: 'dialog' | 'file', detail: string) => ipcRenderer.send('page:agentHeld', { kind, detail: String(detail).slice(0, 500) });
   contextBridge.executeInMainWorld({ func: holdForAgent, args: [held] });

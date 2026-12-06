@@ -61,7 +61,8 @@ export class ExtensionPages {
       if (wanted && (wanted.signal?.aborted || !wanted.still())) throw new Error('No longer wanted');
     };
     go();
-    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    // The frame preloads in its frames too, as in every extension page (#922): a frame of the extension's own there gets #921's checks.
+    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: true } });
     const contents = view.webContents;
     // Held until it closes: a view nothing refers to can be collected, and its page goes with it, mid-request.
     this.open.add(view);
@@ -91,7 +92,8 @@ export class ExtensionPages {
    */
   empty(extensionId: string, { withoutWorker = false }: { withoutWorker?: boolean } = {}): EmptyPage {
     if (this.closed) throw new Error('Chord is quitting');
-    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    // As run's: the frame preloads in its frames (#922).
+    const view = new WebContentsView({ webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: true } });
     this.open.add(view);
     const { webContents: contents } = view;
     const still = () => {

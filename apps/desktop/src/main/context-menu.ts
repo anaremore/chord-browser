@@ -37,8 +37,9 @@ interface MenuDeps {
   inspect: boolean;
   /**
    * How Inspect opens developer tools on the element at a point: a tab's page
-   * opens Chord's own, docked or in their window (DESIGN.md §7.16). Without
-   * it, Electron's own open popped out (Chord's UI, popups).
+   * opens Chord's own, docked or in their window (DESIGN.md §7.16); any
+   * other page's, a window of their own in Chord's DevTools session. Without
+   * it, a web page offers none, and Chord's UI opens Electron's own popped out.
    */
   inspectElement?(x: number, y: number): void;
   /** The engine for "Search … for" on selected text. */
@@ -205,8 +206,10 @@ function buildContextMenu(contents: WebContents, params: ContextMenuParams, deps
       ...(web ? { accelerator: accel('app.devtools') } : {}),
       click: () => {
         if (deps.inspectElement) return deps.inspectElement(params.x, params.y);
+        // A web page's DevTools load in Chord's DevTools session, never the page's own: its caller opens them (inspectElement).
+        if (web) return;
         // Chord's UI views fill the window, so docked devtools would have nowhere to go.
-        if (!web && !contents.isDevToolsOpened()) contents.openDevTools({ mode: 'detach' });
+        if (!contents.isDevToolsOpened()) contents.openDevTools({ mode: 'detach' });
         contents.inspectElement(params.x, params.y);
         if (contents.isDevToolsOpened()) contents.devToolsWebContents?.focus();
       },

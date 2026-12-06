@@ -17,7 +17,8 @@ const clicks = new WeakMap<WebContents, { href: string; at: number }>();
 /** Hears the page preload's `page:linkClick` reports for this page's top frame. */
 export function hearLinkClicks(contents: WebContents): void {
   contents.ipc.on('page:linkClick', (event, raw: unknown) => {
-    if (event.senderFrame !== contents.mainFrame || typeof raw !== 'object' || raw === null) return;
+    // The top frame's own preload only (#923 r1, N1): never a frame below it, nor one that's gone.
+    if (!event.senderFrame || event.senderFrame.parent || event.senderFrame !== contents.mainFrame || typeof raw !== 'object' || raw === null) return;
     const href = (raw as { href?: unknown }).href;
     // The page cancelled the click after all (#629 r1, Opus's S1): it's taken back.
     if (href === null) return void clicks.delete(contents);
