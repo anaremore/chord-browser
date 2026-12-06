@@ -168,4 +168,5 @@ window, whether it's active, loading or playing) is every extension's.
   before its script runs. For a no, Electron's call is still made, with an ID no page has (2147483647), and the ID is put
   back in its error's message and `lastError`'s: its checks, words and callbacks are its own. `scripting` is wrapped
   wherever Electron gives it. `scripting`, `tabs` and `userScripts` stay as they're made on `chrome`, and the global
-  `chrome` (and `browser`) stays that object, in an extension's pages and workers.
+  `chrome` stays that object, in an extension's pages and workers (an assignment to it is taken and changes nothing).
+  `browser` is the extension's own.

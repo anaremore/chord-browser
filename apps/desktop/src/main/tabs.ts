@@ -474,6 +474,9 @@ interface FloatingPage {
   private: boolean;
 }
 
+/** An extension's own page: its address, or a blob: one made in it (#921 r4). */
+const isExtensionAddress = (url: string): boolean => /^(blob:)?chrome-extension:/i.test(url);
+
 export class TabManager {
   /** Agent tabs loading their blank first page (createView): its navigation is never the tab's. */
   private readonly priming = new WeakSet<WebContents>();
@@ -1588,8 +1591,9 @@ export class TabManager {
     // A link to another program (#712), with a size or not: no window and no tab, whatever comes of it.
     // By the page that asks: a floating page's and a popup's are refused, with a size too (Electron would show an empty window).
     if (from && handedOver(url, from.session)) return from === opener ? this.programLink(opener, url) : { action: 'deny' };
-    // An extension's own page in a window that keeps its opener: never (#921 r3), as from its popup and its other pages.
-    if (/^chrome-extension:/i.test(url)) return { action: 'deny' };
+    // An extension's own page, at its blob: addresses too, in a window that keeps its opener: never (#921 r3, r4), as from its
+    // popup and its other pages. Nor sent there after (wirePopup).
+    if (isExtensionAddress(url)) return { action: 'deny' };
     if (!intent && disposition === 'new-window' && features) {
       return {
         action: 'allow',
@@ -2013,6 +2017,12 @@ export class TabManager {
     if (scriptsOff.has(opener)) scriptsOff.add(contents);
     // Its navigations too: a caught tab moving a popup window it opened (#605 r1, Fable's limit).
     guardRelatedNavigations(contents);
+    // Never to an extension's own page, its blob: ones too, whoever sends it there (#921 r4): as openFrom never opens one.
+    const extensionTop = (details: { isMainFrame: boolean; url: string; preventDefault(): void }) => {
+      if (details.isMainFrame && isExtensionAddress(details.url)) details.preventDefault();
+    };
+    contents.on('will-frame-navigate', extensionTop);
+    contents.on('will-redirect', extensionTop);
     // Popups follow the same rules as their opener, so a sign-in window can't spawn unchecked windows.
     hearSandboxReports(contents);
     watchGestures(contents);

@@ -140,6 +140,8 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   const define = Object.defineProperty
   const NativeError = Error
   const NativePromise = Promise
+  // On the way to main's answer too (#921 r4, B1): nothing read from a global as a call is made.
+  const isInteger = Number.isInteger
 
   /** Chord: calls back with `chrome.runtime.lastError` set, as Chrome does for a call that failed. */
   const failWith = (message: string, callback: () => void) => {
@@ -270,12 +272,14 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     }
     return out
   }
+  const scriptableNow = electron.scriptableNow
+  const scriptableLater = electron.scriptableLater
   const decided = (tabId: unknown, yes: () => unknown, no: () => unknown): unknown => {
-    const now = electron.scriptableNow(tabId)
+    const now = scriptableNow(tabId)
     if (now === true) return yes()
     if (now === false) return asMissing(no, tabId)
     return new NativePromise((resolve, reject) => {
-      electron.scriptableLater(tabId, (ok: boolean) => {
+      scriptableLater(tabId, (ok: boolean) => {
         try {
           resolve(ok === true ? yes() : asMissing(no, tabId))
         } catch (error) {
@@ -289,7 +293,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     (typeof value === 'object' && value !== null) || typeof value === 'function'
   /**
    * The arguments as given, each object among them copied before main is asked (#921 r3, B1): nothing of the extension's
-   * runs between the answer and Electron's call. A function, which Electron reads as an object, is copied as one (N1).
+   * runs between the answer and Electron's call. A function is passed as it is: it's a callback, which Electron calls.
    */
   const copied = (args: unknown[], from: number): unknown[] => {
     const out: unknown[] = []
@@ -316,14 +320,14 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       const rest = copied(args, 1)
       const copy = (id: unknown) => {
         const t: Record<string, unknown> = { ...to }
+        // An own property, undefined too (#921 r4, N2): nothing to be found on its prototype.
         define(t, 'tabId', { __proto__: null, value: id, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
-        if (id === undefined) delete t.tabId
         const out: Record<string, unknown> = { ...base }
         define(out, 'target', { __proto__: null, value: t, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
         return out
       }
       // Not a whole number: no page's, and Electron's own checks refuse it.
-      if (!Number.isInteger(tabId)) return apply(native, owner, instead(copy(tabId), rest, 1, false))
+      if (!isInteger(tabId)) return apply(native, owner, instead(copy(tabId), rest, 1, false))
       return decided(
         tabId,
         () => apply(native, owner, instead(copy(tabId), rest, 1, false)),
@@ -340,7 +344,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       // Its details copied before main is asked (B1).
       const own = copied(args, 1)
       define(own, 0, { __proto__: null, value: tabId, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
-      if (!Number.isInteger(tabId)) return apply(native, owner, own)
+      if (!isInteger(tabId)) return apply(native, owner, own)
       return decided(tabId, () => apply(native, owner, own), () => apply(native, owner, instead(NO_PAGE, own, 1, true, tabId)))
     }
   }
@@ -1020,6 +1024,8 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     Object.defineProperty(chrome, apiName, {
       value: injectedApi,
       enumerable: true,
+      // One Electron made writable stays so unless it's said (#921 r4, N1).
+      writable: !kept,
       configurable: !kept,
     })
   }

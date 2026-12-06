@@ -418,12 +418,17 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
       await new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true } }).loadURL(u);
     }, [site.origin, compatUrl] as const);
     const compatPage = await pageWhere(app, (u) => u === compatUrl);
-    const usual = await compatPage.evaluate(async (t) => {
+    const usual = await compatPage.evaluate(async ([t, none]) => {
       const g = globalThis as unknown as { errors: string[]; sloppy: string; strict: string; picked: string; browser: { runtime: { id: string }; scripting: { executeScript(i: object): Promise<unknown> } } };
+      // Through a call the polyfill wraps itself (it passes scripting on as it is): tabs.setZoom with a callback (Fable's r4 N3).
+      const zoom = (id: number) => (g.browser as unknown as { tabs: { setZoom(t: number, z: number): Promise<unknown> } }).tabs.setZoom(id, 2).then(() => ({ zoomed: true }), (e: Error) => ({ refused: e.message.replace(String(id), 'ID') }));
+      // As for an ID no tab has.
+      const viaPolyfillZoom = { theirs: await zoom(t), none: await zoom(none) };
       const viaPolyfill = await g.browser.scripting.executeScript({ target: { tabId: t }, func: () => (document.documentElement.dataset.ran = 'yes') }).then(() => ({ ran: true }), (e: Error) => ({ refused: e.message }));
-      return { errors: g.errors, sloppy: g.sloppy, strict: g.strict, picked: g.picked, polyfill: typeof g.browser.runtime.id, viaPolyfill };
-    }, theirs);
-    expect(usual, 'the polyfill and the usual ways to find `chrome`').toEqual({ errors: [], sloppy: 'object', strict: 'object', picked: 'function', polyfill: 'string', viaPolyfill: { refused: `No tab with id: ${theirs}` } });
+      return { errors: g.errors, sloppy: g.sloppy, strict: g.strict, picked: g.picked, polyfill: typeof g.browser.runtime.id, viaPolyfill, viaPolyfillZoom };
+    }, [theirs, NONE] as const);
+    expect(usual, 'the polyfill and the usual ways to find `chrome`').toEqual({ errors: [], sloppy: 'object', strict: 'object', picked: 'function', polyfill: 'string', viaPolyfill: { refused: `No tab with id: ${theirs}` }, viaPolyfillZoom: { theirs: usual.viaPolyfillZoom.none, none: usual.viaPolyfillZoom.none } });
+    expect(usual.viaPolyfillZoom.none, 'an ID no tab has: refused').toHaveProperty('refused');
     expect(await agentPage()).toEqual({ ran: null, zoom: 1 });
     // A Manifest V2 background page, whose world is Electron's own too (r2, N2): tabs.executeScript as for a missing ID.
     const background = (tabId: number) =>
@@ -448,7 +453,7 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
       await new Promise((r) => setTimeout(r, 500));
       const keys = (c: unknown) => (c && typeof c === 'object' ? Object.keys(c) : typeof c);
       const fc = (f.contentWindow as unknown as Loose).chrome;
-      // Its own page, sized, as a window that would keep it as its opener: not opened (Fable's r3 S1).
+      // Its own page, sized, as a window that would keep it as its opener: not opened (Fable's r3 S1); nor sent there after (below).
       const own = window.open(location.href, '', 'width=400');
       const out = { popup: w ? { href: w.location.href, origin: w.origin, chrome: keys(w.chrome) } : null, frame: { origin: (f.contentWindow as unknown as { origin: string }).origin, chrome: keys(fc) }, own: own === null ? 'not opened' : 'opened' };
       // Whatever either has, tried on the agent's tab.
@@ -461,6 +466,54 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
     const origin = `chrome-extension://${ids['Chord Test Extension']}`;
     expect(opened, 'a popup and a blank frame of an extension’s page in a tab').toEqual({ popup: { href: 'about:blank', origin, chrome: [] }, frame: { origin, chrome: [] }, own: 'not opened' });
     expect(await agentPage()).toEqual({ ran: null, zoom: 1 });
+    // Its own pages never in a window a tab of yours opened, however they get there (#921 r4, Opus's S1 and Fable's S1): a
+    // blank window, and one of a website, each sent there after; its page at a blob: address, and one sent there after.
+    const ownTo = await tabPage.evaluate(async ([site, theirs]) => {
+      const blob = URL.createObjectURL(new Blob(['<!doctype html><title>Blob</title><p>blob</p>'], { type: 'text/html' }));
+      const page = (globalThis as unknown as { chrome: { runtime: { getURL(p: string): string } } }).chrome.runtime.getURL('page.html?two-step');
+      // Three popups at most in 10 s without a click of yours (popup-cap.ts): past the ones above first, then three, then one.
+      const capWindow = () => new Promise((r) => setTimeout(r, 10_500));
+      await capWindow();
+      const blank = window.open('', '', 'width=400');
+      const web = window.open(`${site}/notes?popup`, '', 'width=400');
+      const blobBlank = window.open('', '', 'width=400');
+      await new Promise((r) => setTimeout(r, 1000));
+      if (blank) blank.location.href = page;
+      if (web) web.location.href = page;
+      if (blobBlank) blobBlank.location.href = blob;
+      await new Promise((r) => setTimeout(r, 1500));
+      await capWindow();
+      const blobOpened = window.open(blob, '', 'width=400');
+      const where = (w: Window | null) => {
+        if (!w) return 'not opened';
+        try {
+          return w.location.href;
+        } catch {
+          return 'another site';
+        }
+      };
+      void theirs;
+      return { blank: where(blank), web: where(web), blobBlank: where(blobBlank), blobOpened: blobOpened === null ? 'not opened' : 'opened' };
+    }, [site.origin, theirs] as const);
+    console.log(`[#921 r4 S1] windows ${JSON.stringify(ownTo)}`);
+    expect(ownTo, 'its own page, or its blob: one, in a window a tab opened').toEqual({ blank: 'about:blank', web: 'another site', blobBlank: 'about:blank', blobOpened: 'not opened' });
+    const extensionPages = await app.evaluate(({ webContents }) => webContents.getAllWebContents().map((c) => c.getURL()).filter((u) => /^(blob:)?chrome-extension:/.test(u) && !/background|_generated/.test(u)));
+    console.log(`[#921 r4 S1] extension pages ${JSON.stringify(extensionPages)}`);
+    expect(extensionPages.filter((u) => u.includes('two-step') || u.startsWith('blob:')), 'none of them in a window').toEqual([]);
+    // Its tab moved to a blob: document of its own: what that has, and the agent's tab still no tab to it.
+    await tabPage.evaluate(() => {
+      location.href = URL.createObjectURL(new Blob(['<!doctype html><title>Blob</title><p>blob</p>'], { type: 'text/html' }));
+    });
+    const blobPage = await pageWhere(app, (u) => u.startsWith(`blob:${origin}/`));
+    const inBlob = await blobPage.evaluate(async (t) => {
+      const c = (globalThis as { chrome?: Record<string, unknown> }).chrome;
+      const scripting = c?.['scripting'] as { executeScript(i: object): Promise<unknown> } | undefined;
+      const tried = scripting ? await scripting.executeScript({ target: { tabId: t }, func: () => (document.documentElement.dataset.ran = 'yes') }).then(() => 'ran', (e: Error) => e.message) : 'no scripting';
+      return { origin: globalThis.origin, chrome: typeof c, scripting: typeof scripting, tried };
+    }, theirs);
+    console.log(`[#921 r4 S1] blob document ${JSON.stringify(inBlob)}`);
+    expect(await agentPage(), `from its blob: document: ${JSON.stringify(inBlob)}`).toEqual({ ran: null, zoom: 1 });
+    expect(inBlob, 'its blob: document has the guarded APIs: refused as a tab that doesn’t exist').toEqual({ origin, chrome: 'object', scripting: 'object', tried: `No tab with id: ${theirs}` });
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {

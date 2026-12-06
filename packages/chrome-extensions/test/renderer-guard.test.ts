@@ -196,6 +196,8 @@ describe.each([
     if (!worker) return
     Object.defineProperty(process, 'type', { value: 'service-worker', configurable: true })
     // A worker's bridge, made in one (it reads where it is once).
+    // The pinned accessor takes an assignment and keeps what it has: gone first, so this worker's guard is alone (r4, S2).
+    delete (globalThis as Loose).chrome
     ;(globalThis as Loose).chrome = electronApis(calls)
     inject()
     chrome = (globalThis as Loose).chrome as Chrome
@@ -212,6 +214,8 @@ describe.each([
       expect(JSON.parse(JSON.stringify(agent).replaceAll(String(AGENT), String(MISSING)))).toEqual(missing)
       expect(calls.slice(before).some(([, args]) => JSON.stringify(args).includes(`:${AGENT}`) || args[0] === AGENT)).toBe(false)
       expect(worker ? asked.later : asked.now).toContain(AGENT)
+      // Asked one way only: a worker's guard isn't over a frame's (r4, S2).
+      expect(worker ? asked.now : asked.later).toEqual([])
     })
 
     it('your tab: Electron’s call, with your ID', async () => {
@@ -353,6 +357,8 @@ describe('what the extension’s own script can change first', () => {
   it('in a worker, main’s later answer refused: a no (r2, N1)', async () => {
     Object.defineProperty(process, 'type', { value: 'service-worker', configurable: true })
     try {
+      // The pinned accessor takes an assignment and keeps what it has: gone first, so this worker's guard is alone (r4, S2).
+      delete (globalThis as Loose).chrome
       ;(globalThis as Loose).chrome = electronApis(calls)
       inject()
       chrome = (globalThis as Loose).chrome as Chrome
@@ -386,6 +392,8 @@ describe('what the extension’s own script can change first', () => {
   it('in a worker, main’s later answer something other than true: a no (r3, N4)', async () => {
     Object.defineProperty(process, 'type', { value: 'service-worker', configurable: true })
     try {
+      // The pinned accessor takes an assignment and keeps what it has: gone first, so this worker's guard is alone (r4, S2).
+      delete (globalThis as Loose).chrome
       ;(globalThis as Loose).chrome = electronApis(calls)
       inject()
       chrome = (globalThis as Loose).chrome as Chrome
@@ -424,6 +432,60 @@ describe('what the extension’s own script can change first', () => {
     expect(Object.getOwnPropertyDescriptor(given as object, 'func')).toHaveProperty('value')
     const [, [, details]] = calls[1]!
     expect(Object.getOwnPropertyDescriptor(details as object, 'code')).toEqual({ value: '1', writable: true, enumerable: true, configurable: true })
+  })
+
+  it('Number.isInteger, and Number itself, changed after it’s made: an agent’s tab is still asked of main, and a no (r4, B1)', async () => {
+    const number = globalThis.Number
+    const isInteger = Number.isInteger
+    try {
+      Number.isInteger = () => false
+      ;(globalThis as Loose).Number = { isInteger: () => false }
+      await Promise.resolve(chrome.scripting.executeScript({ target: { tabId: AGENT }, func: () => 1 })).catch(() => undefined)
+      await Promise.resolve(chrome.tabs.setZoom(AGENT, 2)).catch(() => undefined)
+    } finally {
+      ;(globalThis as Loose).Number = number
+      Number.isInteger = isInteger
+    }
+    expect(asked.now).toEqual([AGENT, AGENT])
+    expect([...given]).toEqual([2147483647])
+  })
+
+  it.each<[string, unknown]>([
+    ['a fraction', 2.5],
+    ['NaN', NaN],
+    ['Infinity', Infinity],
+  ])('%s for an ID: Electron’s own check, with that ID, and main isn’t asked (r4, B1)', async (_what, tabId) => {
+    await Promise.resolve(chrome.scripting.executeScript({ target: { tabId }, func: () => 1 })).catch(() => undefined)
+    await Promise.resolve(chrome.tabs.getZoom(tabId as number)).catch(() => undefined)
+    expect([asked.now, [...given]]).toEqual([[], [tabId]])
+  })
+
+  it('what the extension changes as main is asked: Electron gets the call as it was asked (r4, N4)', async () => {
+    const target = { tabId: YOURS, frameIds: [0] }
+    const injection: Record<string, unknown> = { target, func: () => 1, world: 'ISOLATED' }
+    const details: Record<string, unknown> = { code: '1', runAt: 'document_idle' }
+    const settings: Record<string, unknown> = { mode: 'automatic' }
+    const changes = [
+      () => {
+        target.tabId = AGENT
+        target.frameIds = [1]
+        injection['world'] = 'MAIN'
+      },
+      () => (details['code'] = '2'),
+      () => (settings['mode'] = 'manual'),
+    ]
+    asked.onAsk = () => changes.shift()?.()
+    try {
+      await chrome.scripting.executeScript(injection as never)
+      await chrome.tabs.executeScript(YOURS, details as never)
+      await chrome.tabs.setZoomSettings(YOURS, settings as never)
+    } finally {
+      asked.onAsk = undefined
+    }
+    expect([changes, details['code'], settings['mode']]).toEqual([[], '2', 'manual'])
+    const [[, [sent]], [, [, sentDetails]], [, [, sentSettings]]] = calls as [string, unknown[]][]
+    expect(sent).toMatchObject({ target: { tabId: YOURS, frameIds: [0] }, world: 'ISOLATED' })
+    expect([sentDetails, sentSettings]).toEqual([{ code: '1', runAt: 'document_idle' }, { mode: 'automatic' }])
   })
 
   it('an injection or target given as a function: read as an object, and asked of main (r3, N1)', async () => {

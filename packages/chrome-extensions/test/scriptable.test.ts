@@ -37,6 +37,7 @@ it.each<[string, unknown, boolean]>([
   ['your tab', 1, true],
   ['an agent’s tab', 2, false],
   ['an agent’s tab that has gone', 3, false],
+  ['your tab that has gone (r4, N4)', 4, false],
   ['no page at all (B1: none to find now, so none later)', 99, false],
   ['not a number', '2', false],
   ['a fraction of an agent’s ID', 2.5, false],
@@ -45,6 +46,7 @@ it.each<[string, unknown, boolean]>([
   pages.set(1, { isDestroyed: () => false, agent: false })
   pages.set(2, { isDestroyed: () => false, agent: true })
   pages.set(3, { isDestroyed: () => true, agent: true })
+  pages.set(4, { isDestroyed: () => true, agent: false })
   const library = new ElectronChromeExtensions({ license: 'GPL-3.0', session: session() as never, preloadPath: import.meta.filename, hiddenTab: (c) => (c as unknown as { agent: boolean }).agent })
   const tabs = (library as unknown as { api: { tabs: { scriptable(event: unknown, tabId: unknown): boolean } } }).api.tabs
   expect(tabs.scriptable({}, tabId)).toBe(scriptable)
