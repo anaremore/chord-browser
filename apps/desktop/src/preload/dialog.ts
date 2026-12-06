@@ -13,6 +13,7 @@ const api: PageDialogApi = {
     onState: (listener) => subscribe('dialog:state', listener),
     drawn: (id) => invoke('dialog:drawn', { id }),
     answer: (id, { ok, text, stop }) => invoke('dialog:answer', { id, ok, text, stop }),
+    appLink: (id, open) => invoke('dialog:appLink', { id, open }),
   },
 };
 
