@@ -2,7 +2,7 @@
  * Pages an extension's document opened (#921 r5): a tab, a Peek or mini window, or a popup window, from its page, its
  * popup, its background page or one of its frames in a page. One of the extension's own documents is never kept at the
  * top of such a page: its first document was the extension's to change, and a document of the same origin that comes
- * after it would keep those changes. A navigation or redirect there is refused before it commits; \`chrome.tabs.update\`
+ * after it would keep those changes. A navigation or redirect there is refused before it commits; `chrome.tabs.update`
  * (navigateTab) is refused with an error; and one Chord or you load there, or that comes any other way, is replaced by a
  * blank one, its entry taken from the page's history. */
 import type { WebContents } from 'electron';
