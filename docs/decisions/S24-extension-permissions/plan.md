@@ -103,26 +103,41 @@ known or can't be read. *(Reading the clipboard was here too. It gives nothing i
 
 ## When it may ask
 
-All of these, or it's told *no* with no card. Chrome gives an error for the first two, and so does Chord.
+All of these, or it's told *no* with no card. Chrome gives an error for the first two, and so does Chord. The click is looked for first, as in Chrome: without one, nothing
+of what it asks for is read.
 
 1. **Its own manifest lists it as optional, and Chord can give it.** If the ask has anything that does nothing in Chord, all of it is refused,
-   with an error that says Chord can't give it. Never half a yes.
+   with an error that says Chord can't give it. Never half a yes. So is an ask for more than 1,000 things, or 100,000 characters, at once.
 2. **You clicked, or pressed Enter or Space,** within the last 5 s in one of its own pages, or on its button or its menu item. Other
    keys don't count. Chord hears that itself, and the page's word isn't used. The assistant's and agents' input don't count. One
    click gives one ask.
 3. **Its page is the top one.** A click and an ask count only where the page in the tab, popup or window is that extension's own. Its
    page framed in a website, or in another extension's page, is refused, since the click could have been meant for what's around it.
 4. **Nothing of it runs:** it's not being added, updated or loaded. An update that's held is at rest, and doesn't count.
-5. **It has no other card up anywhere,** and no other extension's card is up in that window.
-6. **You haven't said *Not now* twice to the same list** since Chord started.
+5. **It has no other card up anywhere,** and no other extension's card is up in that window. If one comes there later, this one goes, as a no.
+6. **You haven't said *Not now* twice in a row to its cards** since Chord started, whatever they said (decided 2026-12-04). After that it isn't asked about again until
+   Chord starts again, whatever it asks for. *Allow* starts the count anew. *(It was twice to a card that says the same. One more site each time made another card.)*
 7. **It's Manifest V3.** A V2 extension's asks stay refused, as today.
 
-What it already has is a yes at once, with no card, as in Chrome.
+What it already has is a yes at once, with no card. It needs a click too, as in Chrome, but doesn't use it up.
+
+**What there's nothing to say of has no card either,** as `alarms`, `idle`, or `webNavigation` beside `tabs`. An install and an update say nothing of these, so a
+card for them would be empty. It needs the same click and the same page, and is given the same way. Two *Not now* don't stop it, as nothing is asked of you.
+
+**A click is used up** by the first ask it could have been for, whatever comes of that. One made while the card is up is never for the next card: it goes with it. Nor is
+one in the half second after your answer, which is the second of a double click and falls into the page beneath. So a double click can't bring a second card.
+
+**Only *Not now* counts towards the two.** A card that went with its page doesn't, and *Allow* starts them again.
+
+**A site that another one in the ask covers is left out.** It gives nothing more, and the card doesn't name it.
+
+**A site's path counts for nothing,** as in Chrome, whose own example asks for `https://www.google.com/`. What's read, shown and given is the whole site.
 
 The card belongs to what asked. It goes, as a no, when that page closes, goes elsewhere or is no longer the one shown, the window closes, the
 extension is removed, or after 5 minutes. If its worker asked, the card doesn't go because the worker is stopped for being idle.
 
-**Its buttons are dead for 500 ms,** and that time starts again at every click or key in that window while they are. So someone clicking or
+**Its buttons are dead until it's on screen, and for 500 ms from then.** That time starts again at every click or key in that window while they are, and whenever the card moves. Main counts it. Whoever draws the card says that it's
+there; until that's heard, the buttons do nothing, however late it is. So someone clicking or
 typing fast never hits one.
 
 **Limits:** a keyboard shortcut, and a click in a website where its content script runs, don't count as a click on the extension. Chrome counts
@@ -141,6 +156,8 @@ All of it in the extension's queue, in this order. Nothing is taken out until ev
 6. Its worker is up, and Chromium has read its scripts (#721's two turns). Both together wait at most 3 s.
 7. Its open pages are brought back.
 8. The answer goes to the page that asked, and `permissions.onAdded` to its pages and worker.
+
+If it isn't over in the time an extension's turn has, it's a *no*, with the same toast, and it can ask again.
 
 If 4 or 5 fails, the manifest is made again from the record as it was, and loaded. The answer is *no*, and a toast says it didn't work.
 
