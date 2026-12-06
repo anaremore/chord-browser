@@ -23,9 +23,7 @@ export function holdForAgent(held: (kind: 'dialog' | 'file', detail: string) => 
     // As above.
   }
   const answers: Record<string, unknown> = { alert: undefined, confirm: false, prompt: null };
-  for (const name of Object.keys(answers)) {
-    const original = page[name];
-    if (typeof original !== 'function') continue;
+  const hold = (name: string, original: unknown) =>
     Object.defineProperty(page, name, {
       value: new Proxy(original as (...args: unknown[]) => unknown, {
         apply: (_target, _self, args) => {
@@ -34,6 +32,24 @@ export function holdForAgent(held: (kind: 'dialog' | 'file', detail: string) => 
         },
       }),
       writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  for (const name of Object.keys(answers)) {
+    const original = page[name];
+    if (typeof original !== 'function') continue;
+    hold(name, original);
+  }
+  // In a frame below the top, Electron puts its own prompt (which throws) there after this runs, by assigning it, before
+  // the page's first script (page-prompt.ts): held as it comes.
+  if (page['top'] !== globalThis && typeof page['prompt'] === 'function') {
+    const before = page['prompt'];
+    Object.defineProperty(page, 'prompt', {
+      get: () => before,
+      set: (electrons: unknown) => {
+        if (typeof electrons === 'function') hold('prompt', electrons);
+        else Object.defineProperty(page, 'prompt', { value: electrons, writable: true, enumerable: true, configurable: true });
+      },
       enumerable: true,
       configurable: true,
     });

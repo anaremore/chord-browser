@@ -14,7 +14,8 @@ function page(electrons: unknown, where: 'top' | 'frame' = 'top', chromiumsOwn: 
   const before = Object.getOwnPropertyDescriptor(globalThis, 'prompt');
   globals.top = where === 'top' ? globalThis : {};
   globals.prompt = where === 'top' ? electrons : chromiumsOwn;
-  mendPrompt(ELECTRON_REFUSES, (message, text) => {
+  mendPrompt(ELECTRON_REFUSES, (message, text, way) => {
+    expect(way).toBe('');
     asked.push([message, text]);
     return `answer to ${message}`;
   });
@@ -130,7 +131,22 @@ describe('chromiumsPrompt', () => {
   it('runs Chromium’s prompt in its own world, the words as strings, and gives its answer back', () => {
     const f = frame(() => 'typed');
     expect(chromiumsPrompt(f, 'Name?', 'x')).toBe('typed');
-    expect(f.runs).toEqual([[PROMPT_WORLD, 'prompt("Name?", "x")']]);
+    expect(f.runs).toEqual([[PROMPT_WORLD, '[].reduce((w, i) => w[i], window).prompt("Name?", "x")']]);
+  });
+
+  it('a frame of the page’s own: found by its way from this frame', () => {
+    const f = frame(() => 'typed');
+    expect(chromiumsPrompt(f, 'Name?', 'x', '0.2')).toBe('typed');
+    const code = f.runs[0]![1];
+    expect(code).toBe('[0,2].reduce((w, i) => w[i], window).prompt("Name?", "x")');
+    const frames = [{}, {}, { prompt: (...a: unknown[]) => a }];
+    expect(new Function('window', `return ${code}`)([frames])).toEqual(['Name?', 'x']);
+  });
+
+  it.each([['a'], ['0.'], ['.0'], ['-1'], ['0,1'], ['1e3'], ['12345'], [Array(33).fill('0').join('.')], [3 as unknown as string]])('a way that isn’t one: nothing run, a cancel (%s)', (way) => {
+    const f = frame(() => 'typed');
+    expect(chromiumsPrompt(f, 'Name?', 'x', way)).toBeNull();
+    expect(f.runs).toEqual([]);
   });
 
   it('words that look like code stay words', () => {
@@ -138,9 +154,9 @@ describe('chromiumsPrompt', () => {
     const words = '"); alert(1); (" </script>';
     chromiumsPrompt(f, words, words);
     const code = f.runs[0]![1];
-    expect(code).toBe(`prompt(${JSON.stringify(words)}, ${JSON.stringify(words)})`);
+    expect(code).toBe(`[].reduce((w, i) => w[i], window).prompt(${JSON.stringify(words)}, ${JSON.stringify(words)})`);
     // The code it runs, read back: a call with exactly those two strings.
-    expect(new Function('prompt', `return ${code}`)((...a: unknown[]) => a)).toEqual([words, words]);
+    expect(new Function('window', `return ${code}`)({ prompt: (...a: unknown[]) => a })).toEqual([words, words]);
   });
 
   it.each([

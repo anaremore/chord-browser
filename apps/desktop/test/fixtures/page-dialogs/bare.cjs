@@ -7,7 +7,8 @@ app.enableSandbox();
 app.whenReady().then(async () => {
   const server = http.createServer((request, response) => {
     response.writeHead(200, { 'content-type': 'text/html' });
-    response.end(request.url === '/' ? '<title>Top</title><iframe src="/frame"></iframe>' : '<title>Frame</title>');
+    const blank = '<title>Blank</title><iframe></iframe><iframe src="about:blank"></iframe><script>globalThis.atScript = blankLoads.length</script>';
+    response.end(request.url === '/blank' ? blank : request.url === '/' ? '<title>Top</title><iframe src="/frame"></iframe>' : '<title>Frame</title>');
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const origin = `http://127.0.0.1:${server.address().port}`;
@@ -79,9 +80,20 @@ app.whenReady().then(async () => {
   const withPreloads = {
     framePrompt: await run(everyFrame.webContents.mainFrame.frames[0], 'prompt("In a frame", "before")'),
     worldPrompt: await run(everyFrame.webContents.mainFrame.frames[0], 'worldPrompt("From the world")'),
-    asked: worldAsked,
+    asked: worldAsked.slice(),
     electronsCame: await run(everyFrame.webContents.mainFrame.frames[0], 'electronsCame'),
   };
-  process.stdout.write(`RESULT ${JSON.stringify({ listeners, runsInAWorld, topPrompt, topPromptIs, framePrompt, asked, onePartAnswer, closing, withPreloads })}\n`);
+  await everyFrame.webContents.loadURL(`${origin}/blank`);
+  const blankTop = everyFrame.webContents.mainFrame;
+  const blankFrames = {
+    preload: await run(blankTop, 'typeof frames[0].worldPrompt'),
+    prompt: await run(blankTop, 'frames[0].prompt("Blank")'),
+    loadsBeforeTheNextScript: await run(blankTop, 'atScript'),
+    loads: await run(blankTop, 'JSON.stringify(blankLoads)'),
+    madeByAScript: await run(blankTop, '(() => { const n = blankLoads.length; document.body.append(document.createElement("iframe")); return blankLoads.length - n; })()'),
+    worldPrompt: await run(blankTop, 'worldPromptAt([0], "From the world, for a blank frame")'),
+    asked: worldAsked.slice(1),
+  };
+  process.stdout.write(`RESULT ${JSON.stringify({ listeners, runsInAWorld, topPrompt, topPromptIs, framePrompt, asked, onePartAnswer, closing, withPreloads, blankFrames })}\n`);
   app.exit(0);
 });

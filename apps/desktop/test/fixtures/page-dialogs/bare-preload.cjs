@@ -26,3 +26,33 @@ contextBridge.executeInMainWorld({
     });
   },
 });
+// A blank frame has no preload: page-prompt.ts mends it from here, at its `load` in this document, which comes as it's put
+// in, with Electron's prompt already in it; and asks Chromium's for it, by its way from this frame.
+const worldPromptAt = (way, message) => {
+  let answer = 'no answer before the call returned';
+  webFrame.executeJavaScriptInIsolatedWorld(4470, [{ code: `${JSON.stringify(way)}.reduce((w, i) => w[i], window).prompt(${JSON.stringify(message)}, "before")` }], false, (result) => (answer = result));
+  return answer;
+};
+contextBridge.executeInMainWorld({
+  func: (ask) => {
+    const page = globalThis;
+    page.worldPromptAt = ask;
+    page.blankLoads = [];
+    page.document.addEventListener(
+      'load',
+      (event) => {
+        const frame = event.target.contentWindow;
+        const own = Object.getOwnPropertyDescriptor(frame, 'prompt');
+        let said;
+        try {
+          said = String(frame.prompt('At its load'));
+        } catch (error) {
+          said = String(error);
+        }
+        page.blankLoads.push(`${frame.location.href}, ${own && 'value' in own ? 'its own' : 'not its own'}: ${said}`);
+      },
+      true,
+    );
+  },
+  args: [worldPromptAt],
+});

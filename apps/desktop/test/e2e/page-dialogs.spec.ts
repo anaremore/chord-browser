@@ -40,6 +40,7 @@ test.beforeAll(async () => {
     '/framed':
       '<title>Framed</title><h1>Framed</h1><iframe id=same src="/inner"></iframe><iframe id=cross src="http://localhost:{port}/inner"></iframe>' +
       '<iframe id=boxed sandbox="allow-scripts allow-modals" src="/inner?boxed"></iframe>',
+    '/blank': '<title>Blank</title><h1>Blank</h1><iframe id=none></iframe><iframe id=blank src="about:blank"></iframe>',
     '/popper': '<title>Popper</title><button id=b onclick="window.open(`/inner?popup`, `p`, `width=480,height=360`)">open</button>',
     '/loop': '<title>Loop</title><script>var n = 0; function go() { setTimeout(() => { for (;;) { alert("Again"); n++; } }, 0); }</script>',
     // Asks, then loads itself again: ten times at most.
@@ -354,6 +355,29 @@ test('who asks: a site’s frame by its own site, its prompt() too, a sandboxed 
       await prompted.getByRole('textbox').fill(`typed in ${what}`);
       await prompted.getByRole('button', { name: 'OK' }).click();
       expect(await question.heard, what).toBe(`typed in ${what}`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test('a blank frame’s prompt(): with no address, about:blank, made by a script and asked at once, one in one, and called inside it', async () => {
+  const { app, page } = await open('/blank');
+  try {
+    const rows: [string, string][] = [
+      ['no address', 'frames[0].prompt("From no address", "before")'],
+      ['about:blank', 'frames[1].prompt("From about:blank", "before")'],
+      ['made by a script', '(() => { const f = document.createElement("iframe"); document.body.append(f); return f.contentWindow.prompt("From made by a script", "before"); })()'],
+      ['one in one', '(() => { const f = document.createElement("iframe"); document.body.append(f); const d = f.contentDocument; const g = d.createElement("iframe"); d.body.append(g); return g.contentWindow.prompt("From one in one", "before"); })()'],
+      ['called inside it', 'frames[0].eval(\'prompt("From called inside it", "before")\')'],
+    ];
+    for (const [what, code] of rows) {
+      const heard = page.evaluate(code).catch((error: Error) => `gone: ${error.message.split('\n')[0]}`);
+      const card = await cardSaying(app, `From ${what}`);
+      await expect(card.getByRole('alertdialog', { name: `${new URL(site.origin).host} asks`, exact: true }), what).toBeVisible();
+      await card.getByRole('textbox').fill(`typed in ${what}`);
+      await card.getByRole('button', { name: 'OK' }).click();
+      expect(await heard, what).toBe(`typed in ${what}`);
     }
   } finally {
     await app.close();
@@ -1089,7 +1113,7 @@ for (const withWhat of ['nothing', 'a debugger', 'DevTools'] as const) {
   });
 }
 
-test('Electron still replaces prompt(), in a frame too, still has its two listeners, still hands questions over as Chord reads them, and a world of Chord’s own still has Chromium’s prompt()', async () => {
+test('Electron still replaces prompt(), in a frame too, still has its two listeners, still hands questions over as Chord reads them, and a world of Chord’s own still has Chromium’s prompt(), for a blank frame too', async () => {
   // A failure here is an Electron that changed: page-prompt.ts and page-dialogs.ts are changed with it, or go
   // (docs/releasing/patch-runbook.md, the Electron checklist).
   const run = await alone([join(fixtures, 'bare.cjs')]);
@@ -1104,5 +1128,16 @@ test('Electron still replaces prompt(), in a frame too, still has its two listen
     onePartAnswer: 'TypeError: Insufficient number of arguments.',
     closing: 'told, its frame there',
     withPreloads: { framePrompt: 'Error: prompt() is not supported.', worldPrompt: 'typed', asked: ['From the world frame'], electronsCame: 'assigned after the preload' },
+    // A blank frame: no preload, Electron's prompt; its load comes as it's put in, with Electron's there; and a world of
+    // Chord's own answers for it, by its way from the page (page-prompt.ts).
+    blankFrames: {
+      preload: 'undefined',
+      prompt: 'Error: prompt() is not supported.',
+      loadsBeforeTheNextScript: '2',
+      loads: JSON.stringify(Array(2).fill('about:blank, its own: Error: prompt() is not supported.')),
+      madeByAScript: '1',
+      worldPrompt: 'typed',
+      asked: ['From the world, for a blank frame frame'],
+    },
   });
 });

@@ -1,15 +1,20 @@
 /**
  * `prompt()` in a tab's pages (#240). Electron puts one that throws *prompt() is not supported.* (its window_setup.cc)
- * in each frame whose world it sets up, before any script and with no setting for it: the top frame, and, since the
- * session's preloads load in every frame (#922), every frame below it too, its own world and the preloads' alike. A world
- * of Chord's own that Electron doesn't set up (PROMPT_WORLD) keeps Chromium's. So the first time Electron's throws, the
- * page's `prompt` asks Chromium's there instead, for the same frame: Chromium asks for that frame, as in every other
- * browser, and Chord shows it (main/page-dialogs.ts).
+ * in each frame whose world it sets up, before any script and with no setting for it: the top frame; since the session's
+ * preloads load in frames too (#922), each frame they load in, its own world and the preloads' alike; and a blank frame
+ * (about:blank: no address, or made by a script), which has no preload. A world of Chord's own that Electron doesn't set
+ * up (PROMPT_WORLD) keeps Chromium's. So the first time Electron's throws, the page's `prompt` asks Chromium's there
+ * instead, for the same frame: Chromium asks for that frame, as in every other browser, and Chord shows it
+ * (main/page-dialogs.ts).
  *
  * The page's side (`mendPrompt`) runs in the page's world before the page's first script, and keeps its own hold of what
  * it uses, so a page that changes those changes nothing here. A page that sets `prompt` itself has its own. Of Chord's, it
- * has one function (`chromiumsPrompt`, through the bridge), which takes two strings and gives back the answer: what the
- * page could already have from `prompt()`.
+ * has one function (`chromiumsPrompt`, through the bridge), which takes two strings and the way to a frame of the page's
+ * own, and gives back the answer: what the page could already have from `prompt()`.
+ *
+ * A blank frame of the page's own is mended from the page's world, as it's made: its `load` there comes as it's put in
+ * the page, before the next line of the page's script, with Electron's already in it. Then so are blank frames in it. A
+ * blank frame of a document the page has written anew (`document.open()`) isn't: that takes the listener away.
  *
  * What a page can see of it: `String(prompt)` is `function () { [native code] }`, without the name Chromium's has (a
  * Proxy's is, as page.ts' others are). Its name, length and property are Chromium's; so are its errors, but for a
@@ -17,8 +22,7 @@
  * page's own, it says *Illegal invocation*, where Chromium's would ask for that window.
  *
  * Electron's refusal is told by its words. If Electron changes them, or stops putting it there, page-dialogs.spec.ts'
- * *Electron still replaces prompt()* fails: then this is changed, or goes. That test also holds what this rests on: that
- * PROMPT_WORLD's `prompt` is Chromium's in a frame, and answers before the call returns.
+ * *Electron still replaces prompt()* fails: then this is changed, or goes. That test also holds what this rests on.
  */
 export const ELECTRON_REFUSES = 'prompt() is not supported.';
 
@@ -30,12 +34,15 @@ interface Worlds {
 }
 
 /**
- * Chromium's `prompt()` for this frame, from the preloads' world: run in PROMPT_WORLD, whose script runs, and answers,
- * before this returns. If ever it didn't, the answer is `null`, as if you'd cancelled.
+ * Chromium's `prompt()`, from the preloads' world: run in PROMPT_WORLD, whose script runs, and answers, before this
+ * returns. `way` is the frame's, from this one: '' for this frame, '0.2' for its first frame's third. If ever it didn't
+ * answer, or the frame isn't there, the answer is `null`, as if you'd cancelled.
  */
-export function chromiumsPrompt(frame: Worlds, message: string, text: string): string | null {
+export function chromiumsPrompt(frame: Worlds, message: string, text: string, way = ''): string | null {
+  if (typeof way !== 'string' || !/^(?:\d{1,4}(?:\.\d{1,4}){0,31})?$/.test(way)) return null;
+  const steps = way === '' ? [] : way.split('.').map(Number);
   let answer: string | null = null;
-  const code = `prompt(${JSON.stringify(String(message))}, ${JSON.stringify(String(text))})`;
+  const code = `${JSON.stringify(steps)}.reduce((w, i) => w[i], window).prompt(${JSON.stringify(String(message))}, ${JSON.stringify(String(text))})`;
   frame
     .executeJavaScriptInIsolatedWorld(PROMPT_WORLD, [{ code }], false, (result) => {
       answer = typeof result === 'string' ? result : null;
@@ -45,44 +52,101 @@ export function chromiumsPrompt(frame: Worlds, message: string, text: string): s
 }
 
 /** Put into the page's world whole (contextBridge.executeInMainWorld): it can use nothing outside itself. */
-export function mendPrompt(refusal: string, chromiums: (message: string, text: string) => string | null): void {
+export function mendPrompt(refusal: string, chromiums: (message: string, text: string, way: string) => string | null): void {
   type Fn = (...args: unknown[]) => unknown;
-  const page = globalThis as unknown as { prompt?: unknown; top: unknown };
-  const { apply, defineProperty } = Reflect;
-  const PageError = Error;
-  const PageTypeError = TypeError;
+  interface Win {
+    prompt?: unknown;
+    top: unknown;
+    document: object;
+    location: { href: string };
+    Proxy: ProxyConstructor;
+    TypeError: new (message: string) => Error;
+    EventTarget: { prototype: { addEventListener: Fn } };
+    HTMLIFrameElement: { prototype: object };
+    WeakSet: WeakSetConstructor;
+    [index: number]: unknown;
+  }
+  const page = globalThis as unknown as Win;
+  const { apply, defineProperty, getOwnPropertyDescriptor } = Reflect;
+  const ours = new page.WeakSet<object>();
+  const { add, has } = page.WeakSet.prototype;
   // As Chromium's: missing or undefined is '', anything else its string (a Symbol throws).
   const text = (value: unknown): string => (value === undefined ? '' : `${value as string}`);
-  let refused = false;
-  const mended = (electrons: Fn) =>
-    new Proxy(electrons, {
+  const refuses = (error: unknown) => typeof error === 'object' && error !== null && getOwnPropertyDescriptor(error, 'message')?.value === refusal;
+
+  /** `win`'s prompt over Electron's; `way` finds `win` from this frame, or says it's gone. */
+  const mended = (win: Win, electrons: Fn, way: () => string | undefined) => {
+    const { Proxy: WinProxy, TypeError: WinTypeError } = win;
+    let refused = false;
+    const fn = new WinProxy(electrons, {
       apply(target, self, args: unknown[]) {
         if (!refused) {
           try {
             return apply(target, self, args);
           } catch (error) {
-            if (!(error instanceof PageError) || error.message !== refusal) throw error;
+            if (!refuses(error)) throw error;
           }
           refused = true;
         }
-        // As Chromium's, called on anything but the page's window.
-        if (self !== undefined && self !== null && self !== page) throw new PageTypeError('Illegal invocation');
-        return chromiums(text(args[0]), text(args[1]));
+        // As Chromium's, called on anything but its window.
+        if (self !== undefined && self !== null && self !== win) throw new WinTypeError('Illegal invocation');
+        const message = text(args[0]);
+        const words = text(args[1]);
+        const there = way();
+        return there === undefined ? null : chromiums(message, words, there);
       },
     });
-  const own = (value: unknown) => defineProperty(page, 'prompt', { value, writable: true, enumerable: true, configurable: true });
+    apply(add, ours, [fn]);
+    return fn;
+  };
+  const own = (win: Win, value: unknown) => defineProperty(win, 'prompt', { value, writable: true, enumerable: true, configurable: true });
+
+  /** Blank frames of `win`'s document, as each is put in it: theirs mended, and blank frames in them in turn. */
+  const watch = (win: Win, way: () => string | undefined) => {
+    try {
+      const windowOf = getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow')?.get as Fn;
+      const onLoad = (event: { target: unknown }) => {
+        let child: Win;
+        try {
+          child = apply(windowOf, event.target, []) as Win;
+          if (!child || child.location.href !== 'about:blank') return;
+          const electrons = child.prompt;
+          if (typeof electrons !== 'function' || apply(has, ours, [electrons])) return;
+          const childWay = () => {
+            const up = way();
+            if (up === undefined) return undefined;
+            for (let i = 0; ; i++) {
+              const frame = win[i];
+              if (frame === undefined) return undefined;
+              if (frame === child) return up === '' ? `${i}` : `${up}.${i}`;
+            }
+          };
+          own(child, mended(child, electrons as Fn, childWay));
+          watch(child, childWay);
+        } catch {
+          // Not an iframe, or another site's (it has its own preload), or gone.
+        }
+      };
+      apply(win.EventTarget.prototype.addEventListener, win.document, ['load', onLoad, true]);
+    } catch {
+      // A document that can't be listened to: its blank frames keep Electron's.
+    }
+  };
+
   const there = page.prompt;
   if (typeof there !== 'function') return;
+  const here = () => '';
+  watch(page, here);
   // At the top, Electron's is there before this runs. In a frame below, it's put there after, by assigning it, and before
   // the page's first script: so it's mended as it comes, and from then on it's as at the top.
   if (page.top === globalThis) {
-    own(mended(there as Fn));
+    own(page, mended(page, there as Fn, here));
     return;
   }
   defineProperty(page, 'prompt', {
     get: () => there,
     set: (electrons: unknown) => {
-      own(typeof electrons === 'function' ? mended(electrons as Fn) : electrons);
+      own(page, typeof electrons === 'function' ? mended(page, electrons as Fn, here) : electrons);
     },
     enumerable: true,
     configurable: true,

@@ -200,10 +200,10 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   const report = (badge: Badge) => ipcRenderer.send('page:badge', badge);
   contextBridge.executeInMainWorld({ func: compatibility, args: [report] });
 }
-// `prompt()`, which Electron takes away from a tab's top page and each frame in it (#240); an agent's tab has its own,
-// which refuses.
+// `prompt()`, which Electron takes away from a tab's top page and each frame in it, blank ones too (#240); an agent's tab
+// has its own, which refuses.
 if (!agentTab && protocol !== 'devtools:' && protocol !== 'chrome:') {
-  const chromiums = (message: string, text: string) => chromiumsPrompt(webFrame, message, text);
+  const chromiums = (message: string, text: string, way: string) => chromiumsPrompt(webFrame, message, text, way);
   contextBridge.executeInMainWorld({ func: mendPrompt, args: [ELECTRON_REFUSES, chromiums] });
 }
 // A tab of yours: the same typing guard as an agent's tab's, dormant until the assistant types or presses a key here
