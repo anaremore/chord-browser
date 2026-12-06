@@ -5,24 +5,66 @@ import { injectIntoContentScripts, injectIntoExtension } from './renderer'
 
 /**
  * Chord: a frame of this document sent to another of the extension's documents shows a blank page of its own first (Chord's
- * main, extensions/fresh-frames.ts, has the same address). Its load is stopped here, in this world, before any of the page's
- * listeners hear it: this one is added before the page's first script runs. The page hears its frame's own document's load.
+ * main, extensions/fresh-frames.ts, has the same address and event names). Its load is stopped here, in this world, before
+ * any of the page's listeners hear it: this one is added before the page's first script runs. The page hears its frame's
+ * own document's load.
  */
 const FRESH_FRAME = 'about:blank?chord-fresh-frame'
+/** Main, from the frame, as it holds it (its next load is its blank page's), or when it stays where it is. */
+const HELD_EVENT = 'chord-frame-held'
+const STAYS_EVENT = 'chord-frame-stays'
+const FRAME_NAMES = ['iframe', 'frame', 'object', 'embed']
+/** Frames main said stay where they are: this document's load doesn't wait for them. */
+const stayed = new WeakSet<Element>()
+/** Frames main said it holds: in an open shadow root too, where the document's windows don't list them. */
+const heldFrames = new Set<Element>()
+/** The frame's element an event from it came from: itself, in an open shadow root too. */
+const frameOf = (event: Event): Element | undefined => {
+  const el = event.composedPath()[0] as Element | undefined
+  return el && FRAME_NAMES.includes(el.localName) ? el : undefined
+}
 function hideFreshFrameLoads() {
+  // Embeds main holds: an embed's window can't be read from here, so its next load is its blank page's.
+  const held = new WeakSet<Element>()
+  const roots = new WeakSet<object>()
+  const hide = (event: Event) => {
+    const frame = event.target as HTMLIFrameElement | null
+    if (!frame || !FRAME_NAMES.includes(frame.localName)) return
+    if (!('contentWindow' in frame)) {
+      if (held.delete(frame)) event.stopImmediatePropagation()
+      return
+    }
+    let at: string | undefined
+    try {
+      at = frame.contentWindow?.location.href
+    } catch {
+      return // Another origin's: not one of these.
+    }
+    if (at === FRESH_FRAME) event.stopImmediatePropagation()
+  }
   // On the document: a load never reaches the window on its way to a frame's element.
+  document.addEventListener('load', hide, true)
+  // A held one in a shadow root: its load is heard there, so it's stopped there too.
   document.addEventListener(
-    'load',
+    HELD_EVENT,
     (event) => {
-      const frame = event.target as HTMLIFrameElement | null
-      if (!frame || !['iframe', 'frame', 'object', 'embed'].includes(frame.localName)) return
-      let at: string | undefined
-      try {
-        at = frame.contentWindow?.location.href
-      } catch {
-        return // Another origin's: not one of these.
-      }
-      if (at === FRESH_FRAME) event.stopImmediatePropagation()
+      const el = frameOf(event)
+      if (!el) return
+      held.add(el)
+      heldFrames.add(el)
+      for (const f of heldFrames) if (!f.isConnected) heldFrames.delete(f)
+      const root = el.getRootNode()
+      if (root === document || roots.has(root)) return
+      roots.add(root)
+      root.addEventListener('load', hide, true)
+    },
+    true,
+  )
+  document.addEventListener(
+    STAYS_EVENT,
+    (event) => {
+      const el = frameOf(event)
+      if (el) (held.delete(el), stayed.add(el))
     },
     true,
   )
@@ -34,71 +76,98 @@ const LOAD_WAITS_MS = 10_000
 /**
  * Chord: this document's load waits for its frames on their way to the extension's own documents (held by Chord's main,
  * as above), as it would without that: its load, as it comes, is stopped before the page's listeners hear it, and
- * dispatched again once those frames have loaded (or are gone, or LOAD_WAITS_MS on). Added before the page's first script.
- * The load dispatched again is the window's own (its target the window; the browser's is the document).
+ * dispatched again once those frames' documents have loaded, theirs dispatched again too if their own frames held them (or
+ * they're gone, or main said they stay, or LOAD_WAITS_MS on). Added before the page's first script. The load dispatched
+ * again is the window's own (its target the window; the browser's is the document).
  */
 function loadWaitsForFrames(extensionOrigin: string) {
   const blank = (d: Document) => /^about:blank(?:[?#]|$)/.test(d.URL)
-  /** Its document, null if it has none; undefined if it can't be read (another origin's: not one of these). */
-  const documentOf = (el: Element): Document | null | undefined => {
+  const documentOf = (w: Window): Document | undefined => {
     try {
-      return (el as HTMLIFrameElement | HTMLObjectElement).contentDocument
+      return w.document
     } catch {
-      return undefined
+      return undefined // Another origin's: not one of these.
     }
   }
-  /** The frames in `d` sent to one of the extension's documents. An embed's document can't be read: it isn't one. */
-  const own = (d: Document): Element[] =>
-    [...d.querySelectorAll('iframe, frame, object')].filter((el) => {
-      const f = el as HTMLIFrameElement
-      // One that can run nothing isn't sent on (Chord's main can't run its blank page's step there): it stays blank.
-      if (f.hasAttribute('srcdoc') || (f.sandbox?.length && !f.sandbox.contains('allow-scripts'))) return false
-      const address = el.localName === 'object' ? (el as HTMLObjectElement).data : f.src
-      return /^(?:blob:|filesystem:)?(chrome-extension:\/\/[a-p]{32})(?=[/?#]|$)/i.exec(address)?.[1]?.toLowerCase() === extensionOrigin
-    })
+  /** Whether `el` is sent to one of the extension's documents, and can be sent on (main runs its blank page's step there). */
+  const addressed = (el: Element): boolean => {
+    const f = el as HTMLIFrameElement
+    if (f.hasAttribute('srcdoc') || (f.sandbox?.length && !f.sandbox.contains('allow-scripts'))) return false
+    const address = el.localName === 'object' ? (el as HTMLObjectElement).data : f.src
+    return /^(?:blob:|filesystem:)?(chrome-extension:\/\/[a-p]{32})(?=[/?#]|$)/i.exec(address ?? '')?.[1]?.toLowerCase() === extensionOrigin
+  }
+  type Frame = { el: Element; w: Window }
   /**
-   * Whether `el` is done: gone, or its own document has loaded and so have its own frames (whose load its document's
-   * waits for too). Nested no deeper than `depth`.
+   * `win`'s frames still blank on their way to one of the extension's documents: by its windows (embeds' too), and, in this
+   * document, those main said it holds (in an open shadow root too).
    */
-  const loaded = (el: Element, depth = 0): boolean => {
-    if (!el.isConnected) return true
-    const d = documentOf(el)
-    if (!d) return true
-    if (blank(d) || d.readyState !== 'complete') return false
-    return depth >= 8 || own(d).every((f) => loaded(f, depth + 1))
+  const onTheirWay = (win: Window): Frame[] => {
+    const all: Frame[] = []
+    let n = 0
+    try {
+      n = win.length
+    } catch {
+      return all
+    }
+    for (let i = 0; i < n; i++) {
+      try {
+        const w = win[i] as Window
+        const el = w.frameElement
+        if (el) all.push({ el, w })
+      } catch {
+        // Another origin's.
+      }
+    }
+    if (win === window)
+      for (const el of heldFrames) {
+        const w = (el as HTMLIFrameElement).contentWindow
+        if (w && el.isConnected && !all.some((f) => f.el === el)) all.push({ el, w })
+      }
+    return all.filter(({ el, w }) => {
+      const d = documentOf(w)
+      return !!d && blank(d) && !stayed.has(el) && addressed(el)
+    })
   }
   window.addEventListener(
     'load',
     (event) => {
       if (!event.isTrusted) return
-      const waiting = own(document).filter((f) => {
-        const d = documentOf(f)
-        return !!d && blank(d)
-      })
+      const waiting = onTheirWay(window)
       if (!waiting.length) return
       event.stopImmediatePropagation()
-      let done = false
+      const done = new WeakSet<Element>()
+      let over = false
       const again = () => {
-        if (done) return
-        done = true
+        if (over) return
+        over = true
         gone.disconnect()
         clearTimeout(cap)
         window.dispatchEvent(new Event('load'))
       }
-      const check = () => void (waiting.every((f) => loaded(f)) && again())
-      // Its own document's load (the blank page's never reaches its element: stopped above); and, while its own frames
-      // are still on their way, its document's load once they've loaded (its window's, the one it has now).
-      for (const f of waiting)
-        f.addEventListener('load', () => {
-          check()
-          try {
-            ;(f as HTMLIFrameElement).contentWindow?.addEventListener('load', check, { once: true })
-          } catch {
-            // Another origin's by now: its element's load is enough.
+      const check = () => {
+        if (over || !waiting.every((f) => done.has(f.el) || stayed.has(f.el) || !f.el.isConnected || !addressed(f.el))) return
+        // Any sent on since (by its load's listeners, say): waited for too.
+        const more = onTheirWay(window).filter((f) => !waiting.some((g) => g.el === f.el))
+        if (!more.length) return again()
+        for (const f of more) follow(f)
+      }
+      const follow = (f: Frame) => {
+        waiting.push(f)
+        // Its own document's load (the blank page's never reaches its element: stopped above). If that document's load
+        // waits for frames of its own, it's done once that's dispatched again there.
+        f.el.addEventListener('load', () => {
+          const d = documentOf(f.w)
+          if (!d || !blank(d)) {
+            if (d && onTheirWay(f.w).length) f.w.addEventListener('load', (e) => void (!e.isTrusted && (done.add(f.el), check())))
+            else done.add(f.el)
           }
+          check()
         })
+      }
+      for (const f of waiting.splice(0)) follow(f)
       const gone = new MutationObserver(check)
-      gone.observe(document, { childList: true, subtree: true })
+      gone.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data'] })
+      document.addEventListener(STAYS_EVENT, () => queueMicrotask(check), true)
       const cap = setTimeout(again, LOAD_WAITS_MS)
     },
     true,

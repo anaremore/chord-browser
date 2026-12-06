@@ -31,7 +31,7 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
       host_permissions: ['http://127.0.0.1/*'],
       // Its content script on localhost too: the other site a pinned tab's link opens in Peek.
       content_scripts: [{ matches: ['http://127.0.0.1/*', 'http://localhost/*'], js: ['content.js'], run_at: 'document_start' }],
-      web_accessible_resources: [{ resources: ['frame.html', 'frame.js'], matches: ['http://127.0.0.1/*', 'http://localhost/*'] }],
+      web_accessible_resources: [{ resources: ['frame.html', 'frame.js', 'warhost.html'], matches: ['http://127.0.0.1/*', 'http://localhost/*'] }],
       sandbox: { pages: ['sbx-m.html'] },
     }),
   );
@@ -72,6 +72,35 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
   writeFileSync(join(folder, 'mid.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe></body></html>');
   writeFileSync(join(folder, 'fnn.html'), '<!doctype html><html><head><script src="fnn.js"></script></head><body><iframe id="f" src="mid.html"></iframe></body></html>');
   writeFileSync(join(folder, 'fnn.js'), `addEventListener('load', () => { let r; try { r = document.getElementById('f').contentWindow.document.getElementById('f').contentWindow.hello(); } catch (e) { r = e.name; } parent.postMessage({ fnp: location.search.slice(1), r }, '*'); });`);
+  // …in an embed (read through its window), and in a shadow root (open, closed): what it can call, and how many loads
+  // its element heard.
+  writeFileSync(join(folder, 'fne.html'), '<!doctype html><html><body><embed id="f" src="fn.html" type="text/html"><script src="fne.js"></script></body></html>');
+  writeFileSync(join(folder, 'fne.js'), `const e = document.getElementById('f'); let n = 0; e.addEventListener('load', () => n++); addEventListener('load', () => { let r; try { r = frames[0].hello(); } catch (x) { r = x.name; } parent.postMessage({ fnp: location.search.slice(1), r: [r, n] }, '*'); });`);
+  writeFileSync(join(folder, 'fns.html'), '<!doctype html><html><body><script src="fns.js"></script></body></html>');
+  writeFileSync(
+    join(folder, 'fns.js'),
+    `const h = document.createElement('div'); document.body.append(h); const root = h.attachShadow({ mode: location.search.slice(1).replace('shadow-', '') }); const f = document.createElement('iframe'); let n = 0; f.addEventListener('load', () => n++); f.src = 'fn.html'; root.append(f); addEventListener('load', () => { let r; try { r = f.contentWindow.hello(); } catch (x) { r = x.name; } parent.postMessage({ fnp: location.search.slice(1), r: [r, n] }, '*'); });`,
+  );
+  // …whose load, held for its frame, isn't held on once main takes the frame nowhere: stop() as the frame is on its blank
+  // page; and its frame sent to about:blank by its src.
+  writeFileSync(join(folder, 'stp.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe><script src="stp.js"></script></body></html>');
+  writeFileSync(
+    join(folder, 'stp.js'),
+    `const f = document.getElementById('f'); let at0 = null; const poll = () => { if (at0 !== null) return; let at; try { at = f.contentWindow.location.href; } catch {} if (at === 'about:blank?chord-fresh-frame' && document.readyState === 'complete') { at0 = performance.now(); window.stop(); } else if (!String(at).endsWith('/fn.html')) setTimeout(poll, 0); }; poll(); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { stopped: at0 !== null, within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
+  );
+  writeFileSync(join(folder, 'srcb.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe><script src="srcb.js"></script></body></html>');
+  writeFileSync(
+    join(folder, 'srcb.js'),
+    `const f = document.getElementById('f'); let at0 = null; document.addEventListener('readystatechange', () => { if (document.readyState === 'complete') setTimeout(() => { at0 = performance.now(); f.src = 'about:blank'; }); }); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { changed: at0 !== null, within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
+  );
+  // …and one whose frame's load puts another frame of its own in it: its load waits for that one too.
+  writeFileSync(join(folder, 'adl.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe><script src="adl.js"></script></body></html>');
+  writeFileSync(
+    join(folder, 'adl.js'),
+    `document.getElementById('f').addEventListener('load', () => { const g = document.createElement('iframe'); g.id = 'g'; g.src = 'fn.html?2'; document.body.append(g); }, { once: true }); addEventListener('load', () => { let r; try { r = document.getElementById('g').contentWindow.hello(); } catch (x) { r = x.name; } parent.postMessage({ fnp: location.search.slice(1), r }, '*'); });`,
+  );
+  // A page a site can show, with a frame of its own page in it.
+  writeFileSync(join(folder, 'warhost.html'), '<!doctype html><html><body><iframe src="plain.html"></iframe></body></html>');
   // A page of its own that keeps what's posted to it.
   writeFileSync(join(folder, 'echo.html'), '<!doctype html><html><head><script src="echo.js"></script></head><body>echo</body></html>');
   writeFileSync(join(folder, 'echo.js'), `addEventListener('message', (e) => void chrome.storage.local.set({ ['echo-' + e.data]: location.pathname }));`);
@@ -385,9 +414,15 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       add((f) => (f.src = 'ld.html?framed'));
       add((f) => (f.src = 'fno.html?object'));
       add((f) => (f.src = 'fnn.html?nested'));
+      add((f) => (f.src = 'fne.html?embed'));
+      add((f) => (f.src = 'fns.html?shadow-open'));
+      add((f) => (f.src = 'fns.html?shadow-closed'));
+      add((f) => (f.src = 'stp.html?stop'));
+      add((f) => (f.src = 'srcb.html?src-blank'));
+      add((f) => (f.src = 'adl.html?added-on-load'));
       add((f) => ((f.sandbox.value = ''), (f.src = 'echo.html?sandboxed')));
       add((f) => ((f.sandbox.value = 'allow-same-origin'), (f.src = 'echo.html?same-origin-no-scripts')));
-      await wait(() => ['attr-before', 'attr-after', 'manifest', 'fnp-framed', 'ld-framed', 'fnp-object', 'fnp-nested'].every((k) => k in said));
+      await wait(() => ['attr-before', 'attr-after', 'manifest', 'fnp-framed', 'ld-framed', 'fnp-object', 'fnp-nested', 'fnp-embed', 'fnp-shadow-open', 'fnp-shadow-closed', 'fnp-stop', 'fnp-src-blank', 'fnp-added-on-load'].every((k) => k in said));
       out.said = said;
       out.stopped = await settled(stopped, '/echo.html?stopped');
       out.inBlank = [await settled(inBlank, '/echo.html?in-blank'), apis(inBlank)];
@@ -416,7 +451,8 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       back: '/plain.html',
       stopped: '/echo.html?stopped',
       inBlank: ['/echo.html?in-blank', own],
-      said: { 'attr-before': { sbx: 'attr-before', ...none }, 'attr-after': { sbx: 'attr-after', ...none }, manifest: { sbx: 'manifest', ...none }, 'fnp-framed': 'hi', 'fnp-object': 'hi', 'fnp-nested': 'hi', 'ld-framed': loadHeard },
+      said: { 'attr-before': { sbx: 'attr-before', ...none }, 'attr-after': { sbx: 'attr-after', ...none }, manifest: { sbx: 'manifest', ...none }, 'fnp-framed': 'hi', 'fnp-object': 'hi', 'fnp-nested': 'hi', 'fnp-embed': ['hi', 1], 'fnp-shadow-open': ['hi', 1], // A frame in a closed shadow root isn't seen from the preload: its load isn't waited for (a stated limit).
+        'fnp-shadow-closed': expect.any(Array), 'fnp-stop': { stopped: true, within: true }, 'fnp-src-blank': { changed: true, within: true }, 'fnp-added-on-load': 'hi', 'ld-framed': loadHeard },
     });
     expect(popupFrames, 'a sandboxed frame that can run nothing loads').toContain('/echo.html?sandboxed');
     expect(popupFrames, 'one of the same origin that can run nothing isn’t reachable').not.toContain('/echo.html?same-origin-no-scripts');
@@ -522,6 +558,34 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     const navs = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript('navs') as Promise<string[]>, inTab);
     await expect.poll(async () => (await navs()).some((n) => n.startsWith('commit ') && n.endsWith('/fn.html'))).toBe(true);
     expect((await navs()).filter((n) => /\/fn\.html$|chord-fresh-frame/.test(n)).map((n) => n.replace(/chrome-extension:\/\/[a-p]+/, '')), 'webNavigation, of its frame').toEqual(['start /fn.html', 'commit /fn.html']);
+    // A site's page with a page of the extension it may show, whose frame of the extension's own page the site sends, as
+    // that frame appears, to a page the extension doesn't let sites show: it never shows there.
+    const ext = /^chrome-extension:\/\/[a-p]{32}/.exec(inTab)![0];
+    const host = `${site.origin}/notes?war-host`;
+    expect(await app.evaluate(({ webContents }, [u, to]) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript(`chrome.tabs.create({ url: ${JSON.stringify(to)} }).then(() => 'opened', (e) => e.message)`), [inTab, host] as const)).toBe('opened');
+    await pageWhere(app, (u) => u === host);
+    for (let i = 0; i < 3; i++) {
+      const sends = `new Promise((done) => {
+        const f = document.createElement('iframe');
+        f.src = ${JSON.stringify(`${ext}/warhost.html?${i}`)};
+        document.body.append(f);
+        let tries = 0;
+        const t = () => {
+          try {
+            if (f.contentWindow.frames.length) return void ((f.contentWindow.frames[0].location = ${JSON.stringify(`${ext}/echo.html?b1`)}), done('sent'));
+          } catch (x) {
+            return done('error ' + x.name);
+          }
+          if (++tries > 20000) return done('never');
+          setTimeout(t, 0);
+        };
+        t();
+      })`;
+      expect(await app.evaluate(({ webContents }, [u, code]) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript(code), [host, sends] as const), 'the site sent it').toBe('sent');
+    }
+    const warFrames = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.mainFrame.framesInSubtree.filter((f) => f.parent && f.parent !== f.top).map((f) => f.url.replace(/^chrome-extension:\/\/[a-p]+/, '')), host);
+    await expect.poll(async () => (await warFrames()).filter((u) => /\/plain\.html$|\/echo\.html\?b1|^chrome-error/.test(u)).length).toBe(3);
+    expect((await warFrames()).filter((u) => u.includes('echo.html')), 'a page the site sent there').toEqual([]);
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {
@@ -557,6 +621,9 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
     writeFileSync(join(dir, 'manifest.json'), JSON.stringify(file));
     writeFileSync(join(dir, 'bg.js'), '');
   }
+  // Its background page puts a frame of its own page in itself as it loads: none shows there (#923), and its load isn't
+  // held for it.
+  writeFileSync(join(v2, 'bg.js'), `const f = document.createElement('iframe'); f.src = 'page.html?bg-load'; document.documentElement.append(f); addEventListener('load', () => { window.bgLoad = Math.round(performance.now()); });`);
   for (const dir of [v2, v3]) writeFileSync(join(dir, 'page.html'), '<!doctype html><title>Page</title>');
   writeFileSync(join(v2, 'sandboxed.html'), '<!doctype html><title>Sandboxed</title>');
   writeFileSync(join(v2, 'x y.html'), '<!doctype html><title>Named with a space</title>');
@@ -843,6 +910,8 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
     }, `chrome-extension://${ids['Chord Test Two']}/_generated_background_page.html`);
     expect(backgroundFrames.filter((f) => /page\.html\?in-background|^blob:|x%20y\.html|\/\/sandboxed\.html/.test(f.replace(/^chrome-extension:\/\//, ''))), 'its own page, a blob: one, one named with a space, and //sandboxed.html').toEqual([]);
     expect(backgroundFrames, 'its sandbox page').toContain(`chrome-extension://${ids['Chord Test Two']}/sandboxed.html`);
+    const bgLoad = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript('window.bgLoad ?? null'), `chrome-extension://${ids['Chord Test Two']}/_generated_background_page.html`);
+    expect(bgLoad === null ? null : bgLoad < 5000, 'its load, not held for its own page in a frame').toBe(true);
     // An extension's page in a tab of yours: a window it opens with no address, sized (a popup), and a blank frame of it,
     // have its origin but none of its APIs (r2, S2).
     // An address of its own: page.html is open in a window of the test's too.

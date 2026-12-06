@@ -579,7 +579,8 @@ test('own frames: an extension page with 5 frames of its own pages in its markup
     const once = () =>
       app.evaluate(async ({ BrowserWindow }, u) => {
         const session = (globalThis as unknown as { framesSession: Electron.Session }).framesSession;
-        const win = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: { session, sandbox: true, contextIsolation: true } });
+        // As a tab's page is made (PAGE_PREFERENCES in tabs.ts): the session's preloads in its frames too.
+        const win = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true } });
         await win.loadURL(u);
         let heard: number | null = null;
         for (let i = 0; i < 250 && heard === null; i++) {

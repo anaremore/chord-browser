@@ -181,12 +181,16 @@ window, whether it's active, loading or playing) is every extension's.
 - **`src/preload.ts`** (#941): in an extension's documents, a frame's blank page on its way to another of the
   extension's documents (`about:blank?chord-fresh-frame`, which Chord's main sends it to first, so that document
   gets a window of its own) is a load the page doesn't hear, in an iframe, frame, object or embed: a capture listener on
-  the document, added before the page's first script, stops that one. The page hears its frame's own document's load.
+  the document, added before the page's first script, stops that one. Main tells the frame's element as it holds it
+  (`chord-frame-held`, from the frame): an embed's next load is stopped then (its window can't be read), and a held frame
+  in an open shadow root gets the same listener on its root. The page hears its frame's own document's load.
 - **`src/preload.ts`** (#941): in an extension's documents, the document's load waits for frames in it still on their
-  way to one of the extension's documents (an iframe, frame or object with such an address whose document is still
-  blank; not `srcdoc`, nor sandboxed without `allow-scripts`): a capture listener on the window, added before the page's
-  first script, stops the trusted load and fires one untrusted `load` at the window once each has loaded (with its own
-  such frames), is gone, or 10 s have passed. Its target is the window, not the document as the browser's is.
+  way to one of the extension's documents (found by the document's windows, and those main said it holds: an iframe,
+  frame, object or embed with such an address whose document is still blank; not `srcdoc`, nor sandboxed without
+  `allow-scripts`): a capture listener on the window, added before the page's first script, stops the trusted load and
+  fires one untrusted `load` at the window once each has loaded (its own load dispatched again there, if its frames held
+  it), is gone or sent elsewhere by its element, main says it stays where it is (`chord-frame-stays`), or 10 s have
+  passed. Frames sent on meanwhile are waited for too. Its target is the window, not the document as the browser's is.
 - **`src/browser/api/web-navigation.ts`** (#941): that blank page (`about:blank?chord-fresh-frame`) isn't reported in its
   navigation events, nor is the start of a navigation Chord's main stops as it starts (it marks its details with
   `Symbol.for('chord.stoppedStart')`) (`getAllFrames` and `getFrame` still show a frame there while it's on it).

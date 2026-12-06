@@ -24,22 +24,30 @@ const ID = 'a'.repeat(32)
 const EXT = `chrome-extension://${ID}`
 const globals = globalThis as unknown as Record<string, unknown>
 
+/** The document's listeners for other events (main's word on its frames), by type. */
+const heard = vi.hoisted(() => ({} as Record<string, ((event: object) => void)[]>))
 globalThis.document = {
-  addEventListener: (type: string, listener: (event: object) => void, capture: boolean) => void (type === 'load' && capture && loads.push(listener)),
-  querySelectorAll: (selector: string) => inSelector(page.frames, selector),
+  addEventListener: (type: string, listener: (event: object) => void, capture: boolean) => {
+    if (type === 'load') return void (capture && loads.push(listener))
+    ;(heard[type] ??= []).push(listener)
+  },
 } as never
-/** The ones of `frames` a selector of element names picks. */
-const inSelector = (frames: object[], selector: string) => frames.filter((f) => selector.split(/,\s*/).includes((f as { localName: string }).localName))
 /** The window's capture listeners for its own `load`, what it dispatched again, its frames, and the mutation observers made. */
-const page = vi.hoisted(() => ({ loads: [] as ((event: object) => void)[], dispatched: 0, frames: [] as object[], observers: [] as (() => void)[] }))
-globals['window'] = {
+const page = vi.hoisted(() => ({ loads: [] as ((event: object) => void)[], dispatched: 0, frames: [] as { w: object }[], observers: [] as (() => void)[], attributes: [] as string[] }))
+/** A window whose frames' windows are `frames()`, by index, as a page's are. */
+const windowOf = (frames: () => { w: object }[], own: object) =>
+  new Proxy(own, {
+    get: (target, key) => (key === 'length' ? frames().length : typeof key === 'string' && /^\d+$/.test(key) ? frames()[Number(key)]?.w : Reflect.get(target, key)),
+  })
+globals['window'] = windowOf(() => page.frames, {
   addEventListener: (type: string, listener: (event: object) => void, capture: boolean) => void (type === 'load' && capture && page.loads.push(listener)),
   dispatchEvent: (event: Event) => void (event.type === 'load' && page.dispatched++),
-}
+})
 globals['MutationObserver'] = class {
   constructor(private readonly seen: () => void) {}
-  observe() {
+  observe(_target: object, options: { attributeFilter?: string[] }) {
     page.observers.push(this.seen)
+    page.attributes = options.attributeFilter ?? []
   }
   disconnect() {
     page.observers = page.observers.filter((o) => o !== this.seen)
@@ -51,6 +59,7 @@ afterEach(() => {
   page.dispatched = 0
   page.frames = []
   page.observers = []
+  for (const type of Object.keys(heard)) delete heard[type]
   // Main's answer, kept for the document's other preloads (frame-gate.ts): each row is a document of its own.
   delete (globalThis as Record<symbol, unknown>)[Symbol.for('chord.agentTabPage')]
   delete globals['location']
@@ -143,36 +152,57 @@ it.each<[string, 'top' | 'frame', boolean, number]>([
   expect([into.extension, into.contentScripts]).toEqual([[], worlds])
 })
 
-/** A frame element of the page: its address, its document (as the page can read it), what's set on it. */
-type Doc = { URL: string; readyState: string; querySelectorAll?: (selector: string) => object[] }
-function frameEl(src: string, doc: Doc | null | 'cross-origin', more: { srcdoc?: boolean; sandbox?: string[]; localName?: string } = {}) {
-  const heard: (() => void)[] = []
-  const windowHeard: (() => void)[] = []
+/** A frame of the page: its element (its address, what's set on it), and its window (its document as the page can read it). */
+type Doc = { URL: string; readyState: string }
+function frameEl(src: string, doc: Doc | 'cross-origin', more: { srcdoc?: boolean; sandbox?: string[]; localName?: string } = {}) {
+  const elHeard: (() => void)[] = []
+  const winHeard: ((event: { isTrusted: boolean }) => void)[] = []
+  const localName = more.localName ?? 'iframe'
+  const state = { doc, frames: [] as ReturnType<typeof frameEl>[] }
+  const w = windowOf(() => state.frames, {
+    get document() {
+      if (state.doc === 'cross-origin') throw new Error('cross-origin')
+      return state.doc
+    },
+    get frameElement() {
+      return el
+    },
+    addEventListener: (type: string, fn: (event: { isTrusted: boolean }) => void) => void (type === 'load' && winHeard.push(fn)),
+  })
   const el = {
-    localName: more.localName ?? 'iframe',
+    localName,
     // An object's address is its `data` (it has no `src`).
-    src: more.localName === 'object' ? '' : src,
+    src: localName === 'object' ? '' : src,
     data: src,
-    /** Its document's window's load listeners, and that load (its preload's, dispatched again). */
-    contentWindow: { addEventListener: (type: string, fn: () => void) => void (type === 'load' && windowHeard.push(fn)), load: () => windowHeard.splice(0).forEach((fn) => fn()) },
     isConnected: true,
-    doc,
     sandbox: more.sandbox ? { length: more.sandbox.length, contains: (t: string) => more.sandbox!.includes(t) } : { length: 0, contains: () => false },
     hasAttribute: (n: string) => n === 'srcdoc' && !!more.srcdoc,
-    get contentDocument() {
-      if (el.doc === 'cross-origin') throw new Error('cross-origin')
-      return el.doc
+    ...(localName === 'embed' ? {} : { contentWindow: w }),
+    getRootNode: () => globalThis.document,
+    addEventListener: (type: string, fn: () => void) => void (type === 'load' && elHeard.push(fn)),
+  }
+  return {
+    el,
+    w,
+    state,
+    /** Its own document has loaded (with frames of its own in it): its element's load. */
+    load(url: string, frames: ReturnType<typeof frameEl>[] = []) {
+      state.doc = { URL: url, readyState: 'complete' }
+      state.frames = frames
+      for (const fn of elHeard) fn()
     },
-    addEventListener: (type: string, fn: () => void) => void (type === 'load' && heard.push(fn)),
-    /** Its own document has loaded. */
-    load(url: string, frames: object[] = []) {
-      el.doc = { URL: url, readyState: 'complete', querySelectorAll: (selector: string) => inSelector(frames, selector) }
-      for (const fn of heard) fn()
+    /** Its document's load, dispatched again there (its own frames held it). */
+    loadAgain() {
+      for (const fn of winHeard.splice(0)) fn({ isTrusted: false })
     },
   }
-  return el
 }
 const BLANK = { URL: 'about:blank', readyState: 'complete' }
+/** Main's word on a frame, as its element hears it. */
+const tell = (type: string, el: object) => {
+  for (const fn of heard[type] ?? []) fn({ composedPath: () => [el] })
+}
+const settle = () => new Promise<void>((done) => queueMicrotask(done))
 
 /** The page's load as it comes (trusted or not): whether it was stopped. */
 async function pageLoads(trusted = true) {
@@ -214,17 +244,43 @@ it.each<[string, ReturnType<typeof frameEl>]>([
   expect(await pageLoads()).toBe(false)
 })
 
+it('its load isn’t held for one main said stays where it is', async () => {
+  const f = frameEl(`${EXT}/f.html`, BLANK)
+  page.frames = [f]
+  globals['location'] = { protocol: 'chrome-extension:', href: `${EXT}/p.html` }
+  globals['origin'] = EXT
+  await import('../src/preload')
+  tell('chord-frame-stays', f.el)
+  let stopped = false
+  page.loads[0]!({ isTrusted: true, stopImmediatePropagation: () => void (stopped = true) })
+  expect(stopped).toBe(false)
+})
+
 it('a sandboxed frame that can run scripts is waited for', async () => {
   page.frames = [frameEl(`${EXT}/f.html`, BLANK, { sandbox: ['allow-scripts', 'allow-same-origin'] })]
   expect(await pageLoads()).toBe(true)
 })
 
-it('its load: dispatched again once the frame on its way is gone', async () => {
+it.each<[string, (f: ReturnType<typeof frameEl>) => void, string | null]>([
+  ['is gone', (f) => void (f.el.isConnected = false), null],
+  ['is sent somewhere else by its element (about:blank)', (f) => void (f.el.src = 'about:blank'), 'src'],
+  ['an object of it is sent somewhere else (about:blank)', (f) => void (f.el.data = 'about:blank'), 'data'],
+])('its load: dispatched again once the frame on its way %s', async (_what, change, attribute) => {
+  const f = frameEl(`${EXT}/f.html`, BLANK, { localName: attribute === 'data' ? 'object' : 'iframe' })
+  page.frames = [f]
+  expect(await pageLoads()).toBe(true)
+  change(f)
+  // The observer hears an attribute's change only if it watches it.
+  if (attribute === null || page.attributes.includes(attribute)) for (const seen of [...page.observers]) seen()
+  expect(page.dispatched).toBe(1)
+})
+
+it('its load: dispatched again once main says the frame on its way stays where it is (stopped, refused)', async () => {
   const f = frameEl(`${EXT}/f.html`, BLANK)
   page.frames = [f]
   expect(await pageLoads()).toBe(true)
-  f.isConnected = false
-  for (const seen of [...page.observers]) seen()
+  tell('chord-frame-stays', f.el)
+  await settle()
   expect(page.dispatched).toBe(1)
 })
 
@@ -247,12 +303,24 @@ it('its load dispatched again (not the browser’s) goes to the page', async () 
   expect(await pageLoads(false)).toBe(false)
 })
 
-
-it('an object of its own on its way is waited for; an embed, whose document can’t be read, isn’t', async () => {
-  const o = frameEl(`${EXT}/f.html`, BLANK, { localName: 'object' })
-  page.frames = [o, frameEl(`${EXT}/g.html`, BLANK, { localName: 'embed' })]
+it.each(['object', 'embed'])('an %s of its own on its way is waited for', async (localName) => {
+  const o = frameEl(`${EXT}/f.html`, BLANK, { localName })
+  page.frames = [o]
   expect(await pageLoads()).toBe(true)
   o.load(`${EXT}/f.html`)
+  expect(page.dispatched).toBe(1)
+})
+
+it('one main holds, not among the document’s windows (in a shadow root): waited for', async () => {
+  const f = frameEl(`${EXT}/f.html`, BLANK)
+  globals['location'] = { protocol: 'chrome-extension:', href: `${EXT}/p.html` }
+  globals['origin'] = EXT
+  await import('../src/preload')
+  tell('chord-frame-held', f.el)
+  let stopped = false
+  page.loads[0]!({ isTrusted: true, stopImmediatePropagation: () => void (stopped = true) })
+  expect(stopped).toBe(true)
+  f.load(`${EXT}/f.html`)
   expect(page.dispatched).toBe(1)
 })
 
@@ -265,7 +333,56 @@ it('its load waits for its frame’s own frames on their way too (its frame’s 
   f.load(`${EXT}/mid.html`, [inner])
   expect(page.dispatched).toBe(0)
   inner.load(`${EXT}/f.html`)
+  expect(page.dispatched).toBe(0)
   // Its document's load, dispatched again there.
-  f.contentWindow.load()
+  f.loadAgain()
   expect(page.dispatched).toBe(1)
+})
+
+it('a frame sent on as its frames load (by their load’s listeners): waited for too', async () => {
+  const f = frameEl(`${EXT}/f.html`, BLANK)
+  const g = frameEl(`${EXT}/g.html`, BLANK)
+  page.frames = [f]
+  expect(await pageLoads()).toBe(true)
+  page.frames = [f, g]
+  f.load(`${EXT}/f.html`)
+  expect(page.dispatched).toBe(0)
+  g.load(`${EXT}/g.html`)
+  expect(page.dispatched).toBe(1)
+})
+
+it('an embed main holds: its next load (its blank page’s) is stopped, the one after isn’t; one that stays, none', async () => {
+  globals['location'] = { protocol: 'chrome-extension:', href: `${EXT}/p.html` }
+  globals['origin'] = EXT
+  await import('../src/preload')
+  const loadOf = (target: object) => {
+    let stopped = false
+    loads[0]!({ target, stopImmediatePropagation: () => void (stopped = true) })
+    return stopped
+  }
+  const e = frameEl(`${EXT}/f.html`, BLANK, { localName: 'embed' }).el
+  expect(loadOf(e)).toBe(false)
+  tell('chord-frame-held', e)
+  expect([loadOf(e), loadOf(e)]).toEqual([true, false])
+  tell('chord-frame-held', e)
+  tell('chord-frame-stays', e)
+  expect(loadOf(e)).toBe(false)
+})
+
+it('one main holds in a shadow root: its blank page’s load is stopped there, once a listener is on that root', async () => {
+  globals['location'] = { protocol: 'chrome-extension:', href: `${EXT}/p.html` }
+  globals['origin'] = EXT
+  await import('../src/preload')
+  const rootHeard: ((event: object) => void)[] = []
+  const root = { addEventListener: (type: string, fn: (event: object) => void, capture: boolean) => void (type === 'load' && capture && rootHeard.push(fn)) }
+  const f = frameEl(`${EXT}/f.html`, BLANK)
+  f.el.getRootNode = () => root as never
+  const at = { href: 'about:blank?chord-fresh-frame' }
+  ;(f.el as Record<string, unknown>)['contentWindow'] = { location: at }
+  tell('chord-frame-held', f.el)
+  tell('chord-frame-held', f.el)
+  expect(rootHeard).toHaveLength(1)
+  let stopped = false
+  rootHeard[0]!({ target: f.el, stopImmediatePropagation: () => void (stopped = true) })
+  expect(stopped).toBe(true)
 })
