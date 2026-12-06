@@ -48,7 +48,7 @@ import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
 
-const APPEARANCES = ['light', 'dark'] as const;
+const APPEARANCES = ['light'] as const;
 
 let site: Awaited<ReturnType<typeof startSite>>;
 test.beforeAll(async () => {

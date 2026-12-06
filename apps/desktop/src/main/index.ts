@@ -364,7 +364,7 @@ let profileSession: (profileId: string) => Session;
 const updates = new UpdateChecker({
   enabled: () => browser?.store.state.settings.checkForUpdates ?? false,
   onAvailable: (release) => browser?.announce(`update:${release.version}`, `${release.name} is out`, { label: 'What’s new', url: release.url }),
-  onReady: (release) => browser?.announceUpdateReady(`update:${release.version}`, `${release.name} is ready`),
+  onReady: (release) => browser?.announceUpdateReady(`update:${release.version}`, `${release.name} is ready`, release.name),
   installer: new UpdateInstaller(),
 });
 /**
@@ -678,11 +678,14 @@ function registerIpc(): void {
   handle('settings:checkForUpdates', () => updates.checkNow());
   handle('update:restart', () => {
     // Asked before the installer starts, which it does before Chord quits (#144).
+    // Kept open by a page's question (*Stay*): the update's toast, which its button took down, comes back (#907).
     const restart = () => {
-      if (browser!.mayQuit(restart)) updates.restart();
+      if (browser!.mayQuit(restart, () => browser?.updateRestartStayed())) updates.restart();
     };
     restart();
   });
+  handle('update:ready', () => browser?.updateReadyNow() ?? null);
+  handle('update:dismiss', () => browser?.dismissUpdate());
   handle('settings:makeDefaultBrowser', async () => {
     await makeDefaultBrowser();
     return defaultBrowserStatus();

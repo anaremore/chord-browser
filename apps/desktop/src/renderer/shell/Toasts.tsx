@@ -11,6 +11,7 @@
  */
 import type { Toast, ToastAction } from '@chord/ipc';
 import { durations, space } from '@chord/tokens';
+import { X } from 'lucide-react';
 import { AnimatePresence, motion, type Transition } from 'motion/react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { api } from './api';
@@ -36,6 +37,11 @@ interface Place {
 export function keepFocusFrom(card: HTMLElement | null): void {
   if (!card?.contains(document.activeElement)) return;
   document.querySelector<HTMLElement>('[role="tree"] [role="treeitem"][tabindex="0"]')?.focus();
+}
+
+/** One that stays was closed with its ✕: a downloaded update's isn't brought back in another window (its sidebar button stays). */
+function closed(toast: Toast): void {
+  if (toast.action && 'update' in toast.action) void api.updates.dismiss();
 }
 
 function runAction(action: ToastAction | undefined): void {
@@ -76,14 +82,15 @@ function ToastCard({
   const [alsoDone, setAlsoDone] = useState(false);
   const also = alsoDone ? undefined : toast.also;
   useEffect(() => {
-    if (paused) return;
+    // One that stays (#893) has no clock: it goes when it's answered or closed.
+    if (paused || toast.stays) return;
     const started = Date.now();
     const timer = setTimeout(onDone, left.current);
     return () => {
       clearTimeout(timer);
       left.current -= Date.now() - started;
     };
-  }, [paused, onDone]);
+  }, [paused, onDone, toast.stays]);
   // Its height places the toasts above it (transforms and clipping don't change it).
   useLayoutEffect(() => {
     const el = card.current;
@@ -98,7 +105,8 @@ function ToastCard({
       <span id={messageId} className={styles.toastMessage}>
         {toast.message}
       </span>
-      {(toast.secondary || toast.action) && (
+      {/* One that stays has its ✕ whatever else it has (#907, Neon's N1). */}
+      {(toast.secondary || toast.action || toast.stays) && (
         <span className={styles.toastActions}>
           {[toast.secondary, toast.action].map(
             (action) =>
@@ -118,6 +126,22 @@ function ToastCard({
                   {action.label}
                 </button>
               ),
+          )}
+          {toast.stays && (
+            <button
+              type="button"
+              className={styles.toastClose}
+              aria-label="Close"
+              title="Close"
+              aria-describedby={messageId}
+              onClick={() => {
+                closed(toast);
+                keepFocusFrom(card.current);
+                onDone();
+              }}
+            >
+              <X size={14} strokeWidth={1.75} />
+            </button>
           )}
         </span>
       )}
@@ -151,7 +175,8 @@ function ToastCard({
       transition={transition}
       // A click on the toast itself, not one of its buttons, dismisses it, as a notification's does.
       onClick={(event) => {
-        if ((event.target as HTMLElement).closest('button')) return;
+        // One that stays goes only by its own buttons.
+        if ((event.target as HTMLElement).closest('button') || toast.stays) return;
         keepFocusFrom(card.current);
         onDone();
       }}
