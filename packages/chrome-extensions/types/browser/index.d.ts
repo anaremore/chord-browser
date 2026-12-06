@@ -81,6 +81,9 @@ export declare class ElectronChromeExtensions extends EventEmitter {
     }>;
     /** Chord (#732): its own pages that are open, at the top of a tab, a popup or a window, each as the document it is now. */
     private openPages;
+    private readonly documents;
+    /** Chord (#732): which document is at the top there, counted from when it was first asked: Electron's frame stays the same one as its page is loaded again. */
+    private documentOf;
     private asks;
     /** Chord (#732): true once a page has its APIs back, or is another document by now. */
     private bringBack;

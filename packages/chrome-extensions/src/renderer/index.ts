@@ -1129,7 +1129,9 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       } catch {
         return sender
       }
-      // Only ever one of the extension's own pages.
+      // Only ever one of the extension's own pages. Its URL and frame (a top page's, 0) only (#867 r2, N1): its documentId stays the frame's, one for that
+      // page's document as long as it's open, so a listener that tells senders apart by it still can. It names no tab's frame (the sender has no tab, as
+      // any extension page's), so nothing is sent to the frame by it: a reply goes back through sendResponse or the port, as ever.
       return page.startsWith(`${location.origin}/`) ? { ...sender, url: page, frameId: 0 } : sender
     }
     /** What's really listened with, for the events that say who sent something. */

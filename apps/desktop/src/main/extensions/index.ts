@@ -1028,8 +1028,25 @@ export class Extensions {
         }
       };
       try {
-        // Its open pages are brought back either way: they were cut off as it was taken out.
-        const loaded = await host.inOneGo(id, load, () => this.readyAgain(host, id));
+        // Its open pages are brought back either way: they were cut off as it was taken out. If they can't be (a load of it before this one still
+        // holds them), it's given all the same, as loadAgainKeeping takes back: what's staged is put or undone, never left beside the manifest (#867 r2, S1).
+        let loading = false;
+        let loaded: boolean;
+        try {
+          loaded = await host.inOneGo(
+            id,
+            () => {
+              loading = true;
+              return load();
+            },
+            () => this.readyAgain(host, id),
+          );
+        } catch (error) {
+          // Its load ran (and said why it failed, its own files put or undone): only its pages weren't brought back.
+          if (loading) return this.unsaved.get(key) === added;
+          console.error(`Giving ${e.name} (${e.id}) what you allowed with its pages kept was refused; given without:`, error);
+          loaded = await load();
+        }
         if (!loaded) return false;
         // The same as its pages came back.
         if (this.unsaved.get(key) !== added) {

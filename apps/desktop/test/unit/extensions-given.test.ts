@@ -240,6 +240,16 @@ describe('giving', () => {
     }
   });
 
+  it('given while its pages can’t be kept going: given all the same, nothing staged left beside the manifest (#867 r2, S1)', async () => {
+    const t = await chord();
+    pages.refused = true;
+    try {
+      expect([await t.extensions.give('default', ID, A), t.has(), t.record()!.access!.given, readdirSync(t.path)]).toEqual([true, [...OWN_HAS, 'https://a.example/*'], A, ['manifest.json']]);
+    } finally {
+      pages.refused = false;
+    }
+  });
+
   it('what’s given and taken back is as Settings shows it then', async () => {
     const t = await chord();
     t.looks = 0;

@@ -428,6 +428,20 @@ describe('what the page listens for', () => {
     expect([heard.length, toMain('crx-remove-listener', 'storage.session.onChanged')]).toEqual([1, 1])
   })
 
+  it('`storage.onChanged` where the library made `storage` already (a frame of a page brought back, its session says so): left as it is, never listening for the session a second time (#867 r2, N3)', () => {
+    for (const madeAlready of [false, true]) {
+      const made = chromium(['storage'], true)
+      if (madeAlready) Object.assign(made.storage!, { session: { [Symbol.for('chord.madeByLibrary')]: true } })
+      vi.stubGlobal('chrome', made)
+      inject()
+      main.sent.length = 0
+      page()['storage']!['onChanged']!.addListener(() => undefined)
+      expect([madeAlready, toMain('crx-add-listener', 'storage.session.onChanged')]).toEqual([madeAlready, madeAlready ? 0 : 1])
+      id = String.fromCharCode(97 + n++).repeat(32)
+      vi.stubGlobal('location', { origin: `chrome-extension://${id}`, href: `chrome-extension://${id}/p.html` })
+    }
+  })
+
   it('one of the library’s events, until it’s told not to', () => {
     opened('storage')
     main.sent.length = 0

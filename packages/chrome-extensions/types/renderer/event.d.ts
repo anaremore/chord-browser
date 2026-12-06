@@ -5,4 +5,6 @@ type Callback = (...args: any[]) => void;
  */
 export declare const addExtensionListener: (extensionId: string, name: string, callback: Callback) => number;
 export declare const removeExtensionListener: (extensionId: string, name: string, key: number) => void;
+/** Chord (#732): main hears once more what's listened for here, and passes over what it knows. */
+export declare const tellExtensionListeners: (extensionId: string) => void;
 export {};

@@ -79,6 +79,8 @@ export declare class ExtensionRouter {
     };
     /** Chord (#732): extensions taken out and loaded again in one go, as they're given more or have it taken back. */
     private loadingAgain;
+    /** Of those, the ones that are out now. One that went by itself is still among Electron's for a while. */
+    private outNow;
     private goneCallbacks;
     /** Chord: told as an extension is gone, for what it had set to go with it. Not as it's only being loaded again. */
     onGone(callback: (extensionId: string) => void): void;
