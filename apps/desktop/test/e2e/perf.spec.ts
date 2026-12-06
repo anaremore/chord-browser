@@ -165,15 +165,21 @@ function startSite(): Promise<{ server: Server; origin: string }> {
   const server = createServer((req, res) => {
     const n = /^\/perf\/(\d+)$/.exec(req.url ?? '')?.[1];
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    // A page with 20 other sites' frames (localhost is another site than 127.0.0.1), each saying when its first
-    // script ran, for the frame preloads' cost (#922).
-    if (req.url === '/frames/20') {
-      const port = (server.address() as AddressInfo).port;
-      return void res.end(
-        `<title>Frames</title><script>window.firsts=[];addEventListener('message',(e)=>firsts.push(e.data))</script><h1>Frames</h1>${`<iframe src="http://localhost:${port}/frame-ad" style="width:300px;height:60px"></iframe>`.repeat(20)}`,
-      );
+    // A news front page (S17 §5's): 30 stories, each with an ad frame from a site of its own running a 40 KB script,
+    // and each ad with a 1×1 frame from another site of its own. 61 frames, each in a process of its own; each says
+    // when its first script ran, for the frame preloads' cost (#922).
+    const port = (server.address() as AddressInfo).port;
+    if (req.url === '/frames/61') {
+      const stories = Array.from({ length: 30 }, (_, i) => `<article><h2>Story ${i}</h2><p>${'Words of a story. '.repeat(30)}</p><iframe src="http://ad${i}.test:${port}/frame-ad?${i}" style="width:300px;height:60px"></iframe></article>`);
+      return void res.end(`<title>Frames</title><script>window.firsts=[];addEventListener('message',(e)=>firsts.push(e.data))</script><h1>News</h1>${stories.join('')}`);
     }
-    if (req.url === '/frame-ad') return void res.end(`<script>parent.postMessage(performance.now(),'*')</script><p>${'An ad. '.repeat(20)}</p>`);
+    const ad = /^\/frame-ad\?(\d+)$/.exec(req.url ?? '')?.[1];
+    if (ad !== undefined) return void res.end(`<script>top.postMessage(performance.now(),'*')</script><script src="/ad.js"></script><p>${'An ad. '.repeat(20)}</p><iframe src="http://px${ad}.test:${port}/frame-px" width="1" height="1"></iframe>`);
+    if (req.url === '/frame-px') return void res.end(`<script>top.postMessage(performance.now(),'*')</script>`);
+    if (req.url === '/ad.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript' });
+      return void res.end(Array.from({ length: 2000 }, (_, i) => `var ad${i} = { n: ${i}, s: 'an ad' };`).join('\n'));
+    }
     res.end(n ? `<title>Page ${n}</title><h1>Page ${n}</h1><p>${'Words on a page. '.repeat(40)}</p>` : '<title>Home</title><p>Home</p>');
   });
   return new Promise((done) => server.listen(0, '127.0.0.1', () => done({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` })));
@@ -185,7 +191,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => site.server.close());
 
-async function launch(env: Record<string, string>, profile = mkdtempSync(join(tmpdir(), 'chord-perf-'))): Promise<ElectronApplication> {
+async function launch(env: Record<string, string>, profile = mkdtempSync(join(tmpdir(), 'chord-perf-')), args: string[] = []): Promise<ElectronApplication> {
   const childEnv: Record<string, string> = {
     ...(process.env as Record<string, string>),
     CHORD_USER_DATA: profile,
@@ -196,7 +202,7 @@ async function launch(env: Record<string, string>, profile = mkdtempSync(join(tm
     ...env,
   };
   delete childEnv['ELECTRON_RUN_AS_NODE'];
-  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env: childEnv, cwd: appDir }));
+  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run', ...args], env: childEnv, cwd: appDir }));
 }
 
 async function bareElectronLaunch(profile: string): Promise<number> {
@@ -471,9 +477,10 @@ test("memory: Chord's own processes, idle with one window and one page", async (
  * median frame's time to its first script (a preload runs before it), and the memory of the processes the page's
  * frames are in, once idle. Each on − off is held to the same runner's baseline (perf-baseline.json, framePreloadsLimit).
  */
-test('frame preloads: a page with 20 other sites’ frames, with the preloads in subframes against without', async () => {
-  test.setTimeout(240_000);
-  const app = await launch({});
+test('frame preloads: a page with 61 other sites’ frames, with the preloads in subframes against without', async () => {
+  test.setTimeout(900_000);
+  // Each ad's site, and each of its frames', is this machine.
+  const app = await launch({}, undefined, ['--host-resolver-rules=MAP *.test 127.0.0.1']);
   try {
     await pageWhere(app, (u) => u.startsWith(site.origin));
     await app.evaluate(({ webContents }, from) => {
@@ -488,21 +495,21 @@ test('frame preloads: a page with 20 other sites’ frames, with the preloads in
         await win.loadURL(url);
         const read = () => win.webContents.executeJavaScript('({ firsts: window.firsts.slice(), load: (() => { const n = performance.getEntriesByType("navigation")[0]; return n ? n.loadEventEnd - n.startTime : NaN; })() })') as Promise<{ firsts: number[]; load: number }>;
         let page = await read();
-        for (let i = 0; i < 50 && page.firsts.length < 20; i++) page = await new Promise((done) => setTimeout(() => done(read()), 100));
+        for (let i = 0; i < 150 && page.firsts.length < 60; i++) page = await new Promise((done) => setTimeout(() => done(read()), 100));
         return { ...page, frames: win.webContents.mainFrame.framesInSubtree.length };
-      }, [`${site.origin}/frames/20`, inSubframes] as const);
+      }, [`${site.origin}/frames/61`, inSubframes] as const);
       await new Promise((done) => setTimeout(done, 1500));
       const memoryMb = await app.evaluate(({ app: electronApp }) => {
         const win = (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow;
         const pids = new Set(win.webContents.mainFrame.framesInSubtree.map((f) => f.osProcessId));
-        return electronApp.getAppMetrics().filter((m) => pids.has(m.pid)).map((m) => ({ pid: m.pid, kb: m.memory.privateBytes ?? m.memory.workingSetSize }));
+        return electronApp.getAppMetrics().filter((m) => pids.has(m.pid)).map((m) => ({ pid: m.pid, kb: m.memory.privateBytes ?? m.memory.workingSetSize, cpuS: m.cpu.cumulativeCPUUsage ?? NaN }));
       });
       await app.evaluate(() => (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow.destroy());
       const status = (pid: number, key: string) => Number(new RegExp(`^${key}:\\s+(\\d+) kB`, 'm').exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ?? NaN);
       const mb = memoryMb.reduce((sum, { pid, kb }) => sum + (process.platform === 'linux' ? status(pid, 'RssAnon') + status(pid, 'VmSwap') : kb) / 1024, 0);
-      expect(r.frames).toBe(21);
-      expect(r.firsts).toHaveLength(20);
-      return { loadMs: r.load, firstScriptMs: median(r.firsts), memoryMb: mb, processes: memoryMb.length };
+      expect(r.frames).toBe(61);
+      expect(r.firsts).toHaveLength(60);
+      return { loadMs: r.load, firstScriptMs: median(r.firsts), memoryMb: mb, processes: memoryMb.length, cpuS: memoryMb.reduce((sum, { cpuS }) => sum + cpuS, 0) };
     };
     type One = Awaited<ReturnType<typeof load>>;
     const runs = { off: [] as One[], on: [] as One[] };
@@ -518,7 +525,7 @@ test('frame preloads: a page with 20 other sites’ frames, with the preloads in
     record({
       group: 'preloads',
       name: 'Frame preloads in subframes',
-      scenario: 'a page, 20 other sites’ frames',
+      scenario: 'a page, 61 other sites’ frames',
       motion: null,
       locked: null,
       checks: [
@@ -532,6 +539,7 @@ test('frame preloads: a page with 20 other sites’ frames, with the preloads in
           [`${side}FirstScriptMs`, runs[side].map((x) => round(x.firstScriptMs))],
           [`${side}MemoryMb`, runs[side].map((x) => round(x.memoryMb))],
           [`${side}Processes`, runs[side].map((x) => x.processes)],
+          [`${side}CpuS`, runs[side].map((x) => round(x.cpuS))],
         ]),
       ),
     });
