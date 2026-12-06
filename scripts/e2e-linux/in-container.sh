@@ -72,7 +72,7 @@ case "$display" in
     export XDG_RUNTIME_DIR="$(mktemp -d)"
     chmod 700 "$XDG_RUNTIME_DIR"
     . scripts/e2e-linux/start-display.sh
-    start_display weston '[ -S "$XDG_RUNTIME_DIR/wayland-chord" ]' weston --backend=headless --socket=wayland-chord --idle-time=0
+    start_display weston '[ -S "$XDG_RUNTIME_DIR/wayland-chord" ]' weston --backend=headless --width=1280 --height=1024 --socket=wayland-chord --idle-time=0
     unset DISPLAY
     export WAYLAND_DISPLAY=wayland-chord XDG_SESSION_TYPE=wayland
     pnpm --filter @chord/desktop test:e2e "$@"

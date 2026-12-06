@@ -10,6 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { windowsHaveKeys } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -120,6 +121,7 @@ test('a PDF opens in its tab with the PDF viewer, and one sent as an attachment 
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/doc.pdf`, CHORD_DOWNLOADS_DIR: downloads });
   try {
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     const overlay = await pageWhere(app, isOverlay);
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('doc.pdf');
     // Chromium's viewer shows it: its extension's page is part of the tab.
@@ -245,6 +247,7 @@ test('a site that asks for a password gets Chord’s own box: a wrong answer say
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/private` });
   try {
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     const overlay = await pageWhere(app, isOverlay);
     const popover = await pageWhere(app, isPopover);
     const box = popover.getByRole('alertdialog', { name: `Sign in to ${site.origin}` });
@@ -295,6 +298,7 @@ test('a sign-in box comes back with its tab and has the keyboard again; once you
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/staging` });
   try {
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     const overlay = await pageWhere(app, isOverlay);
     const popover = await pageWhere(app, isPopover);
     const box = popover.getByRole('alertdialog', { name: `Sign in to ${site.origin}` });
@@ -483,6 +487,7 @@ test('page zoom is remembered for the site: in its other tabs, from the wheel, a
   let wheeled: number;
   try {
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     const overlay = await pageWhere(app, isOverlay);
     await pageWhere(app, (url) => url === a);
     await runAction(shell, 'view.zoomIn');
