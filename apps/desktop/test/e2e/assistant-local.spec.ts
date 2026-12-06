@@ -391,6 +391,13 @@ wait();
     await expect(ollamaRow).toContainText('Looking…');
     await expect(ollamaRow).not.toContainText('Not running');
     await expect(ollamaRow.getByRole('button')).toHaveCount(0);
+    // Nor Claude Code and Codex (#881).
+    for (const name of ['Claude Code', 'Codex']) {
+      const row = panel.getByRole('listitem').filter({ has: shell.getByText(name, { exact: true }) });
+      await expect(row).toContainText('Looking…');
+      await expect(row).not.toContainText('Not installed');
+      await expect(row.getByRole('button')).toHaveCount(0);
+    }
     // Under the intro, what can be used is said once.
     await expect(panel.getByText(/using your own Claude Code or Codex app/i)).toHaveCount(1);
     await expect(panel.getByText('Pick one; you can switch any time.', { exact: true })).toBeVisible();

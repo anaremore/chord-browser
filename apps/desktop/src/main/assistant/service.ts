@@ -83,7 +83,7 @@ import { CONTROL_REFUSALS, ACT_REFUSALS,
   assistantFlatFind,
   type LateWords,
 } from '@chord/core';
-import type { AssistantAction, AssistantView, Toast } from '@chord/ipc';
+import type { AssistantProviderInfo, AssistantAction, AssistantView, Toast } from '@chord/ipc';
 import { durations, easing } from '@chord/tokens';
 import { app, clipboard, ClipboardItem, nativeImage, net, type WebContents } from 'electron';
 import { pathToFileURL } from 'node:url';
@@ -320,6 +320,8 @@ export class AssistantService {
   /** Installs found inside WSL at the last look, used while Windows itself has none. */
   private inWsl: Partial<Record<AssistantProvider, Detected>> = {};
   private wslLookup: Promise<void> | null = null;
+  /** Providers not found here that WSL is about to be asked for, or is being asked for. */
+  private beforeWsl: AssistantCli[] = [];
   /** Providers Setup is still looking for inside WSL. */
   private lookingInWsl: AssistantProvider[] = [];
   private readonly threads = new Map<string, ThreadState>();
@@ -1069,7 +1071,7 @@ export class AssistantService {
       enabled: settings.enabled && !privateWindow,
       open: this.panel(windowId).open,
       provider: settings.provider,
-      providers: ASSISTANT_PROVIDERS.map((p) => this.statuses[p] ?? notInstalled(p)),
+      providers: ASSISTANT_PROVIDERS.map((p) => this.shownProvider(p)),
       chordOff: chordId ? settings.offChords.includes(chordId) : false,
       readsNothing: settings.readsNothing,
       codexImages: this.codexMakesImages(),
@@ -2813,13 +2815,30 @@ export class AssistantService {
   async refreshProviders(wsl: 'never' | 'if-needed' | 'always' = 'always'): Promise<ProviderStatus[]> {
     const native = await Promise.all(ASSISTANT_CLIS.map((p) => detect(p)));
     for (const found of native) this.setDetected(found.status.installed ? found : (this.inWsl[found.status.provider] ?? found));
+    // Those WSL is about to be asked for aren't missing yet.
+    const missing = ASSISTANT_CLIS.filter((p, i) => !native[i]!.status.installed && mayBeInWsl(p));
+    const asks = missing.length > 0 && this.wantsWsl(wsl);
+    if (asks) this.beforeWsl = missing;
     // Ollama is asked what it has only while models on this computer are on, or while Setup or Settings → Assistant shows
     // what's here (`always`): for anyone else Chord never contacts it, running or not.
     if (this.localOn() || wsl === 'always' || this.setupShows()) this.statuses.ollama = await detectOllama();
     this.schedulePush();
-    const missing = ASSISTANT_CLIS.filter((p, i) => !native[i]!.status.installed && mayBeInWsl(p));
-    if (missing.length && this.wantsWsl(wsl)) await this.lookInWsl(missing);
+    if (asks) {
+      await this.lookInWsl(missing).finally(() => {
+        this.beforeWsl = [];
+        this.schedulePush();
+      });
+    }
     return this.providerStatuses;
+  }
+
+  /** A provider as the panel shows it: one that hasn't been looked for, here or in the WSL about to be asked, says so. */
+  private shownProvider(provider: AssistantProvider): AssistantProviderInfo {
+    const status = this.statuses[provider];
+    // Ollama says so by having no word of its models.
+    if (!status) return provider === 'ollama' ? notInstalled(provider) : { ...notInstalled(provider), looking: true };
+    const waiting = !status.installed && this.beforeWsl.some((p) => p === provider) && !this.lookingInWsl.includes(provider);
+    return waiting ? { ...status, looking: true } : status;
   }
 
   /** Models on this computer are on: Settings → Assistant's Ollama, with the assistant itself on. */
