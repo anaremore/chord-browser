@@ -1,14 +1,14 @@
 # Passkeys: checking by hand
 
-E2E covers Chord's part with Chromium's virtual authenticator (`test/e2e/passkeys.spec.ts`):
+E2E covers Chord's part with Chromium's virtual authenticator (`apps/desktop/test/e2e/passkeys.spec.ts`):
 - making a passkey and signing in with it;
 - the card that chooses between several;
 - Cancel;
-- passkey autofill switched off (`web.spec.ts`).
+- passkey autofill switched off.
 
 What it can't reach is each OS's own authenticators. Check those by hand before a release, and when Electron changes its WebAuthn support (ARCHITECTURE.md §9, Passkeys).
 
-Use [webauthn.io](https://webauthn.io) (register, then authenticate, with "Discoverable credential: required") and one real account per OS: Google, GitHub or Microsoft, in a chord of its own.
+Use a WebAuthn test page (register, then authenticate, with "Discoverable credential: required") and one real account per OS, from a provider that supports passkeys, in a chord of its own.
 
 ## Windows
 
