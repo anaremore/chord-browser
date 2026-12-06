@@ -29,6 +29,20 @@ Ship B: the standard Chromium user agent, the same format other Chromium browser
 
 The maintainer's hand sign-in failed with the same message. In Chord, `window.chrome` is an empty object, while every Chromium browser fills it (`app`, `csi`, `loadTimes`). Another project on Electron 45 isolated each difference at Google's first sign-in step ([opencx-labs/catamorphic#260](https://github.com/opencx-labs/catamorphic/pull/260)). Only `chrome.app` turned a refusal into admission, 5 of 5; client hints on page loads, a Firefox user agent, `chrome.csi` and `chrome.loadTimes` didn't. Chord now gives pages Chromium's `chrome.app` (ARCHITECTURE.md §9, Page compatibility), and the maintainer's hand sign-in on Windows then worked (2026-10-24). Google's check changes over time, which is why the hand sign-in above passed two days earlier. Measured in Chord on Linux: page loads carry no `Sec-CH-UA` headers (subresources do), a known Electron gap, which on the evidence above isn't what Google checks.
 
+## Update, 2026-12-05: refused again, with `chrome.app`; sign-in pages name Chord
+
+Packaged 0.19.0 on Windows was refused again ("This browser or app may not be secure") for a consumer account, while a Workspace account still signed in. Another Electron 45 browser A/B-tested the user agent alone on the same build and profile ([freedom-browser#1326](https://github.com/solardev-xyz/freedom-browser/issues/1326)): a plain `Chrome/156.0.0.0` user agent was refused, and Electron's default, which names the app and Electron, signed in. Their reading, not proven: a plain Chrome user agent is held to being Google Chrome, and its client hints say only `Chromium`.
+
+**Decision:** Google's sign-in pages (`accounts.google.com`) get Electron's own user agent (`… Chord/<version> Chrome/<full version> Electron/<version> Safari/537.36`), the one Freedom measured passing. Every other page keeps B. This is D15's per-host override. Client hints, brands and `chrome.app` are unchanged, and nothing claims to be Google Chrome.
+
+**How** (`src/main/google-sign-in-agent.ts`): per page, with `webContents.setUserAgent`, so the request header and `navigator.userAgent` come from one value. Not a session's `webRequest`, which would turn extensions' own off (`requests.ts`).
+- The agent is switched as a main-frame navigation starts. That is the one moment Chromium takes a new one without reloading the page.
+- A navigation's first request is built before that. So a start into a sign-in page is started again, once, with the agent, and a redirect into one is called off and started the same way.
+- Leaving, the next start goes back to B. That start's first request still carries the sign-in agent.
+- A redirect out (the sign-in's own hops, then the address it continues to) keeps the sign-in agent until the page's next start, so those hops are never restarted.
+
+**Status:** untested by hand. A Windows test build waits for the maintainer's check: a fresh consumer sign-in in a private window, and a fresh Workspace sign-in.
+
 ## Still to check (by hand, once M1.1 adds an address bar)
 
 - Google on macOS and Linux.

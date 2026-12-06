@@ -433,6 +433,9 @@ function moves(source: string): Move[] {
 const LOADS: Record<string, [string, string, string][]> = {
   'main/browser.ts': [['loadURL', 'contents', "an image search's upload into a tab: started by the gate (tabs.queueLoad, the `upload` it's given)"]],
   'main/context-menu.ts': [['reload', 'deps', "a page's menu's Reload: `deps.reload`, which a page's menu must have (WebMenuDeps): tabs.reload"]],
+  'main/google-sign-in-agent.ts': [
+    ['loadURL', 'page', "Google's sign-in page started again, once, with the agent that names Chord: only after a load of it already started in that page, so its session's wait is over"],
+  ],
   'main/index.ts': [
     ['reload', 'browser.tabs', "the page's Reload key: tabs.reload, the gate (Browser's own tab manager, by another name here)"],
     ['loadURL', 'contents', "the E2E perf hook's timed reloads of a page already loaded (CHORD_E2E only)"],
