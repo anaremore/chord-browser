@@ -49,6 +49,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
+import { AppLinkHead, AppLinkOpenLabel, appLinkAsks } from '../shared/AppLinkHead';
 import { AgentCardBody } from '../shared/AgentCard';
 import { Favicon } from '../shared/Favicon';
 import { EMPTY_PASSPHRASE, PassphraseStep, passphraseReady, type PassphraseValue } from '../shared/PassphraseStep';
@@ -159,86 +160,45 @@ function PermissionCard({ prompt }: { prompt: PermissionPrompt }) {
   );
 }
 
-/** What the card asks, in one line: its name, and what's announced. */
-const appLinkAsks = ({ program, site }: AppLinkPrompt): string =>
-  program === null ? 'No app opens this link' : site === null ? `Open ${program}?` : `Open ${program}? ${site} wants to open this app.`;
-
-/** A link that opens another program (#712): whose it is and what would open, or that nothing does. */
+/** A link that opens another program (#712): whose it is and what would open, or that nothing does. Its head is shared with a mini window's card (#904). */
 function AppLinkCard({ prompt }: { prompt: AppLinkPrompt }) {
-  const { program, site, kind, always } = prompt;
+  const { program, always } = prompt;
   // Off at first (S22): *Always* is the person's own choice, made here.
   const [keep, setKeep] = useState(false);
   const respond = (open: boolean) => void api.appLink.respond(prompt.id, open, open && keep && always !== null && always !== 'waiting');
-  if (program === null)
-    return (
-      <div className={styles.card} role="alertdialog" aria-label={appLinkAsks(prompt)}>
-        <div className={styles.appLinkText}>
-          <h2 className={styles.appLinkTitle}>No app opens this link</h2>
-          <p className={styles.appLinkWho}>
-            {site === null ? (
-              <>No app on this computer handles “{kind}” links.</>
-            ) : (
-              <>
-                <span className={styles.host}>{site}</span> tried to open a “{kind}” link, and no app on this computer handles those.
-              </>
-            )}
-          </p>
-        </div>
-        <div className={styles.actions}>
+  return (
+    <div className={styles.card} role="alertdialog" aria-label={appLinkAsks(prompt)}>
+      <AppLinkHead prompt={prompt} className={styles.appLinkPad} />
+      {program !== null &&
+        (always === 'waiting' ? (
+          // The box may still come: its room is kept, so the buttons don't move under a click (#899).
+          <div className={`${styles.shareAudio} ${styles.appLinkAlwaysRoom}`} aria-hidden>
+            <input type="checkbox" disabled tabIndex={-1} />
+            Always
+          </div>
+        ) : (
+          always !== null && (
+            <label className={styles.shareAudio}>
+              <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+              <bdi>{always}</bdi>
+            </label>
+          )
+        ))}
+      <div className={styles.actions}>
+        {program === null ? (
           <button type="button" className={styles.primary} data-cancel onClick={() => respond(false)}>
             OK
           </button>
-        </div>
-      </div>
-    );
-  return (
-    <div className={styles.card} role="alertdialog" aria-label={appLinkAsks(prompt)}>
-      <div className={styles.appLinkHead}>
-        {prompt.icon ? (
-          <img className={styles.appLinkIcon} src={prompt.icon} alt="" />
         ) : (
-          <span className={`${styles.appLinkIcon} ${styles.appLinkLetter}`} aria-hidden>
-            {[...program][0]!.toLocaleUpperCase()}
-          </span>
+          <>
+            <button type="button" className={styles.secondary} data-cancel onClick={() => respond(false)}>
+              Not now
+            </button>
+            <button type="button" className={styles.primary} onClick={() => respond(true)}>
+              <AppLinkOpenLabel program={program} />
+            </button>
+          </>
         )}
-        <div>
-          <h2 className={styles.appLinkTitle}>
-            Open <bdi>{program}</bdi>?
-          </h2>
-          <p className={styles.appLinkWho}>
-            {site === null ? (
-              'You entered this address.'
-            ) : (
-              <>
-                <span className={styles.host}>{site}</span> wants to open this app.
-              </>
-            )}
-          </p>
-        </div>
-      </div>
-      {always === 'waiting' ? (
-        // The box may still come: its room is kept, so the buttons don't move under a click (#899).
-        <div className={`${styles.shareAudio} ${styles.appLinkAlwaysRoom}`} aria-hidden>
-          <input type="checkbox" disabled tabIndex={-1} />
-          Always
-        </div>
-      ) : (
-        always !== null && (
-          <label className={styles.shareAudio}>
-            <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
-            <bdi>{always}</bdi>
-          </label>
-        )
-      )}
-      <div className={styles.actions}>
-        <button type="button" className={styles.secondary} data-cancel onClick={() => respond(false)}>
-          Not now
-        </button>
-        <button type="button" className={styles.primary} onClick={() => respond(true)}>
-          <span className={styles.appLinkName}>
-            Open <bdi>{program}</bdi>
-          </span>
-        </button>
       </div>
     </div>
   );

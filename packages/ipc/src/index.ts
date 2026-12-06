@@ -1043,6 +1043,8 @@ export interface PageDialogState {
   reducedMotion: boolean;
   /** Null once it's answered: the view goes. */
   dialog: PageDialog | null;
+  /** A link that opens an app, asked about in a mini window (#904): the same card as the popover's, in this view. */
+  appLink?: AppLinkPrompt | null;
   /** Its time on screen, by its number: OK waits its moment from each. 0 while it's off (its tab is behind). */
   shown: number;
 }
@@ -2293,6 +2295,8 @@ export const invokeChannels = {
   'dialog:state': { roles: ['dialog'], request: z.void(), response: z.custom<PageDialogState>() },
   /** This question is drawn: main shows the card, which takes the keyboard if the page had it. */
   'dialog:drawn': { roles: ['dialog'], request: z.strictObject({ id: z.number().int().min(1) }), response: z.void() },
+  /** A mini window's app-link card's answer (#904): to its own page's card, as the popover's is. */
+  'dialog:appLink': { roles: ['dialog'], request: z.strictObject({ id: z.number().int().min(1), open: z.boolean() }), response: z.void() },
   /** OK or Leave (`ok`, with what was typed for a `prompt`), or Cancel or Stay; `stop`: no more from this page until it loads again. */
   'dialog:answer': {
     roles: ['dialog'],
@@ -2826,6 +2830,8 @@ export interface PageDialogApi {
     onState(listener: (state: PageDialogState) => void): () => void;
     drawn(id: number): Promise<void>;
     answer(id: number, answer: { ok: boolean; text: string; stop: boolean }): Promise<void>;
+    /** A mini window's app-link card's answer (#904). */
+    appLink(id: number, open: boolean): Promise<void>;
   };
 }
 

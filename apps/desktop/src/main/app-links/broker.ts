@@ -17,7 +17,7 @@ import { Asking, type Pending, type Yes } from './asking';
 import { kindName, programName } from './program';
 
 export interface AppLinksDeps {
-  /** The tab whose page this is, as it is now, or Peek's page while it's open (#904): never a mini window's or a popup's (they've no card yet). */
+  /** The tab whose page this is, as it is now, or Peek's page while it's open, or a mini window's (#904): never a popup's (it has no card). */
   nodeFor(contents: WebContents): NodeId | undefined;
   /** An outside agent's tab: it opens nothing. */
   agentTab(nodeId: NodeId): boolean;
