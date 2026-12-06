@@ -164,22 +164,23 @@ function table(): string {
 function startSite(): Promise<{ server: Server; origin: string }> {
   const server = createServer((req, res) => {
     const n = /^\/perf\/(\d+)$/.exec(req.url ?? '')?.[1];
+    // An ad's 40 KB script.
+    if (req.url === '/inner.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript' });
+      return void res.end(Array.from({ length: 1100 }, (_, i) => `var ad${i} = { n: ${i}, s: 'an ad' };`).join('\n'));
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    // A news front page (S17 §5's): 30 stories, each with an ad frame from a site of its own running a 40 KB script,
-    // and each ad with a 1×1 frame from another site of its own. 61 frames, each in a process of its own; each says
+    // A news front page (S17 §5's): 30 stories, each with an ad's frame from a site of its own running a 40 KB script,
+    // and each with a 1×1 frame from another site of its own (neutral names: Chord's ad blocking took one called ad1). 61 frames, each in a process of its own; each says
     // when its first script ran, for the frame preloads' cost (#922).
     const port = (server.address() as AddressInfo).port;
     if (req.url === '/frames/61') {
-      const stories = Array.from({ length: 30 }, (_, i) => `<article><h2>Story ${i}</h2><p>${'Words of a story. '.repeat(30)}</p><iframe src="http://ad${i}.test:${port}/frame-ad?${i}" style="width:300px;height:60px"></iframe></article>`);
+      const stories = Array.from({ length: 30 }, (_, i) => `<article><h2>Story ${i}</h2><p>${'Words of a story. '.repeat(30)}</p><iframe src="http://s${i}.test:${port}/inner?${i}" style="width:300px;height:60px"></iframe></article>`);
       return void res.end(`<title>Frames</title><script>window.firsts=[];addEventListener('message',(e)=>firsts.push(e.data))</script><h1>News</h1>${stories.join('')}`);
     }
-    const ad = /^\/frame-ad\?(\d+)$/.exec(req.url ?? '')?.[1];
-    if (ad !== undefined) return void res.end(`<script>top.postMessage(performance.now(),'*')</script><script src="/ad.js"></script><p>${'An ad. '.repeat(20)}</p><iframe src="http://px${ad}.test:${port}/frame-px" width="1" height="1"></iframe>`);
-    if (req.url === '/frame-px') return void res.end(`<script>top.postMessage(performance.now(),'*')</script>`);
-    if (req.url === '/ad.js') {
-      res.writeHead(200, { 'content-type': 'text/javascript' });
-      return void res.end(Array.from({ length: 2000 }, (_, i) => `var ad${i} = { n: ${i}, s: 'an ad' };`).join('\n'));
-    }
+    const ad = /^\/inner\?(\d+)$/.exec(req.url ?? '')?.[1];
+    if (ad !== undefined) return void res.end(`<script>top.postMessage(performance.now(),'*')</script><script src="/inner.js"></script><p>${'An ad. '.repeat(20)}</p><iframe src="http://t${ad}.test:${port}/pixel" width="1" height="1"></iframe>`);
+    if (req.url === '/pixel') return void res.end(`<script>top.postMessage(performance.now(),'*')</script>`);
     res.end(n ? `<title>Page ${n}</title><h1>Page ${n}</h1><p>${'Words on a page. '.repeat(40)}</p>` : '<title>Home</title><p>Home</p>');
   });
   return new Promise((done) => server.listen(0, '127.0.0.1', () => done({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` })));
@@ -495,8 +496,8 @@ test('frame preloads: a page with 61 other sites’ frames, with the preloads in
         await win.loadURL(url);
         const read = () => win.webContents.executeJavaScript('({ firsts: window.firsts.slice(), load: (() => { const n = performance.getEntriesByType("navigation")[0]; return n ? n.loadEventEnd - n.startTime : NaN; })() })') as Promise<{ firsts: number[]; load: number }>;
         let page = await read();
-        for (let i = 0; i < 150 && page.firsts.length < 60; i++) page = await new Promise((done) => setTimeout(() => done(read()), 100));
-        return { ...page, frames: win.webContents.mainFrame.framesInSubtree.length };
+        for (let i = 0; i < 150 && (page.firsts.length < 60 || win.webContents.mainFrame.framesInSubtree.length < 61); i++) page = await new Promise((done) => setTimeout(() => done(read()), 100));
+        return { ...page, frames: win.webContents.mainFrame.framesInSubtree.length, urls: win.webContents.mainFrame.framesInSubtree.map((f) => `${f.url} ${f.origin} ${f.osProcessId}`) };
       }, [`${site.origin}/frames/61`, inSubframes] as const);
       await new Promise((done) => setTimeout(done, 1500));
       const memoryMb = await app.evaluate(({ app: electronApp }) => {
@@ -507,7 +508,7 @@ test('frame preloads: a page with 61 other sites’ frames, with the preloads in
       await app.evaluate(() => (globalThis as unknown as { framesWindow: Electron.BrowserWindow }).framesWindow.destroy());
       const status = (pid: number, key: string) => Number(new RegExp(`^${key}:\\s+(\\d+) kB`, 'm').exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ?? NaN);
       const mb = memoryMb.reduce((sum, { pid, kb }) => sum + (process.platform === 'linux' ? status(pid, 'RssAnon') + status(pid, 'VmSwap') : kb) / 1024, 0);
-      expect(r.frames).toBe(61);
+      expect([r.frames, r.firsts.length], r.urls.join('\n')).toEqual([61, 60]);
       expect(r.firsts).toHaveLength(60);
       return { loadMs: r.load, firstScriptMs: median(r.firsts), memoryMb: mb, processes: memoryMb.length, cpuS: memoryMb.reduce((sum, { cpuS }) => sum + cpuS, 0) };
     };
