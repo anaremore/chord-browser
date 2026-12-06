@@ -77,6 +77,77 @@ function isToggleKey(input: Pick<Electron.Input, 'type' | 'key' | 'code' | 'cont
   return input.type === 'keyDown' && mod && input.shift && !input.alt && (input.code === 'KeyD' || input.key.toLowerCase() === 'd');
 }
 
+/** DevTools' own partition: Chord's persistent one, or one in memory for a private window or a chord with its own proxy. A profile's is `p-…` (profilePartition): never this. */
+export const devtoolsPartition = (profileId: string | null): string => (profileId ? `chord-devtools-${profileId}` : 'persist:chord-devtools');
+
+/** What a DevTools page is made with: Chord's DevTools session, never a profile's (an extension's `devtools_page` loads in the session its DevTools are in). */
+export const devtoolsPreferences = (session: Session) => ({ session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false }) as const;
+
+/** DevTools never leave DevTools or open windows. */
+function keepToDevtools(contents: WebContents): void {
+  contents.on('will-navigate', (event) => {
+    if (!event.url.startsWith('devtools://')) event.preventDefault();
+  });
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
+/** Each page's DevTools window, while it's open (Electron's isDevToolsOpened doesn't count DevTools in a view of Chord's). */
+const windows = new WeakMap<WebContents, { window: BaseWindow; contents: WebContents }>();
+
+/**
+ * A page's DevTools in a plain window (DESIGN.md §7.16): Peek's page, a mini window's, a popup's or an extension's
+ * window's, opened or closed (F12, Inspect). They load in `session`, Chord's DevTools session, as a tab's do: never
+ * the page's own. `inspect`: the element at a point, with them open.
+ */
+
+export function toggleDevtoolsWindow(page: WebContents, session: Session, inspect?: { x: number; y: number }): void {
+  if (page.isDestroyed()) return;
+  const open = windows.get(page);
+  if (open && !open.window.isDestroyed()) {
+    if (!inspect) return open.window.close();
+    page.inspectElement(inspect.x, inspect.y);
+    open.contents.focus();
+    return;
+  }
+  // Electron's own (opened before Chord's could be): DevTools can only show in one place.
+  if (page.isDevToolsOpened()) page.closeDevTools();
+  const window = ownWindow({ ...WINDOW_SIZE, minWidth: 480, minHeight: 320, title: 'Developer Tools', backgroundColor: backgroundHex() });
+  const view = new WebContentsView({ webPreferences: devtoolsPreferences(session) });
+  view.setBackgroundColor(backgroundHex());
+  window.contentView.addChildView(view);
+  const fit = () => {
+    if (window.isDestroyed()) return;
+    const { width, height } = window.getContentBounds();
+    view.setBounds({ x: 0, y: 0, width, height });
+  };
+  fit();
+  window.on('resize', fit);
+  const contents = view.webContents;
+  windows.set(page, { window, contents });
+  keepToDevtools(contents);
+  contents.on('page-title-updated', (_event, title) => window.isDestroyed() || window.setTitle(title));
+  // Before they've navigated anywhere (Electron's rule): the page loads DevTools into this view.
+  page.setDevToolsWebContents(contents);
+  page.openDevTools({ mode: 'detach', activate: true });
+  const gone = () => {
+    if (!window.isDestroyed()) window.close();
+  };
+  page.once('destroyed', gone);
+  page.once('devtools-closed', gone);
+  contents.once('destroyed', gone);
+  window.once('closed', () => {
+    windows.delete(page);
+    if (!page.isDestroyed()) {
+      page.off('destroyed', gone);
+      page.off('devtools-closed', gone);
+      page.closeDevTools();
+    }
+    if (!contents.isDestroyed()) contents.close();
+  });
+  if (inspect) page.inspectElement(inspect.x, inspect.y);
+  contents.focus();
+}
+
 /**
  * A tab's DevTools in a window of their own: a 36 px bar (the tab's site,
  * and Dock in the window) above them. The OS's caption controls close it,
@@ -241,20 +312,16 @@ export class DevTools {
     if (place === 'window' && this.deps.quitting?.()) return false;
     const page = this.deps.page(nodeId);
     if (!page || page.isDestroyed()) return false;
-    // Electron's own DevTools (opened while the page was Peek's): DevTools can only show in one place.
+    // Its DevTools window (opened while the page was Peek's or a mini window's): DevTools can only show in one place.
+    windows.get(page)?.window.close();
     if (page.isDevToolsOpened()) page.closeDevTools();
-    const view = new WebContentsView({
-      webPreferences: { session: this.deps.sessionFor(nodeId), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false },
-    });
+    const view = new WebContentsView({ webPreferences: devtoolsPreferences(this.deps.sessionFor(nodeId)) });
     // Chord's own background while DevTools load, rather than white.
     view.setBackgroundColor(backgroundHex());
     view.setBorderRadius(frameRadius[platform]);
     const contents = view.webContents;
-    // DevTools never leave DevTools or open windows; links they open come through the page (devtools-open-url).
-    contents.on('will-navigate', (event) => {
-      if (!event.url.startsWith('devtools://')) event.preventDefault();
-    });
-    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // Links they open come through the page (devtools-open-url).
+    keepToDevtools(contents);
     // Before they've navigated anywhere (Electron's rule): the page loads DevTools into this view.
     page.setDevToolsWebContents(contents);
     page.openDevTools({ mode: 'detach', activate: false });

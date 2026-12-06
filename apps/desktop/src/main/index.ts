@@ -83,6 +83,7 @@ import { Persistence, removeUnusedPartitions } from './persistence';
 import { foldersInUse, launchProfiles, migratePartitions, partitionFsFailingFor } from './partitions';
 import { ProxyAlerts, proxyStatus, type ProxyChord } from './proxy-alerts';
 import { platform, systemInfo, uiScale } from './platform';
+import { devtoolsPartition } from './devtools';
 import { handleChordProtocol, serveAssistantImages, serveReaderImages } from './protocol';
 import { registerSchemes } from './schemes';
 import { appBadgeShown, watchAppBadge } from './app-badge';
@@ -1162,7 +1163,7 @@ if (!app.requestSingleInstanceLock()) {
      */
     const devtoolsSessions = new Map<string, Session>();
     const devtoolsSession = (profileId: string | null) => {
-      const partition = profileId ? `chord-devtools-${profileId}` : 'persist:chord-devtools';
+      const partition = devtoolsPartition(profileId);
       let ses = devtoolsSessions.get(partition);
       if (!ses) {
         ses = proxies.make(profileId, () => session.fromPartition(partition));
@@ -1175,9 +1176,9 @@ if (!app.requestSingleInstanceLock()) {
     const releaseProfile = (profileId: string) => {
       const ses = profiles.get(profileId);
       if (!isPrivateProfile(profileId)) return;
-      const tools = devtoolsSessions.get(`chord-devtools-${profileId}`);
+      const tools = devtoolsSessions.get(devtoolsPartition(profileId));
       if (tools) {
-        devtoolsSessions.delete(`chord-devtools-${profileId}`);
+        devtoolsSessions.delete(devtoolsPartition(profileId));
         proxies.forget(tools);
         void tools
           .clearStorageData()
@@ -1314,6 +1315,7 @@ if (!app.requestSingleInstanceLock()) {
       initial,
       uiSession: ui,
       profileSession,
+      profileOf: (ses) => [...profiles].find(([, made]) => made === ses)?.[0],
       permissions,
       programs: {
         own: app.getName(),

@@ -13,7 +13,7 @@ function ownPage(url: string): { id: string; path: string } | undefined {
   return m ? { id: m[1]!.toLowerCase(), path: m[2] ?? '/' } : undefined;
 }
 
-/** A sandbox page's pattern as Chromium reads it: a path from the extension's root, `*` for anything. */
+/** A sandbox page's pattern as Chromium reads it: a path from the extension's root, `*` for anything, matched to the address's path as it is. */
 const matches = (pattern: string, path: string): boolean => {
   const glob = `/${pattern.replace(/^\/+/, '')}`;
   const re = new RegExp(`^${glob.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
@@ -30,7 +30,8 @@ export function isSandboxPage(url: string, session: Pick<Session, 'extensions'>)
   } catch {
     return false;
   }
-  return Array.isArray(pages) && pages.some((p) => typeof p === 'string' && matches(p, decodeURIComponent(page.path)));
+  // The address's own path, as Chromium matches it: escaped, never decoded.
+  return Array.isArray(pages) && pages.some((p) => typeof p === 'string' && matches(p, page.path));
 }
 
 interface FrameNavigation {
@@ -49,7 +50,11 @@ export function fenceBackgroundPage(contents: Pick<WebContents, 'getType' | 'ses
   }
   if (type !== 'backgroundPage') return;
   const refuse = (details: FrameNavigation) => {
-    if (details.isMainFrame || !isExtensionAddress(details.url) || isSandboxPage(details.url, contents.session)) return;
+    try {
+      if (details.isMainFrame || !isExtensionAddress(details.url) || isSandboxPage(details.url, contents.session)) return;
+    } catch {
+      // One that can't be told is refused.
+    }
     details.preventDefault();
   };
   contents.on('will-frame-navigate', refuse);

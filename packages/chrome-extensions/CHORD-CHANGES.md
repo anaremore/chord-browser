@@ -174,6 +174,7 @@ window, whether it's active, loading or playing) is every extension's.
 - **`src/preload.ts`, `src/frame-gate.ts`** (new, #922): Chord's tabs load the session's frame preloads in every frame, so
   an extension's own frames (in its popup, or in a page) get its APIs and the checks above, as its pages do. Content
   scripts' worlds get the APIs where they did before: a tab's top frame, and every frame of an agent's tab
-  (`contentScriptsHere`). Whether a frame's page is an agent's tab's is asked of Chord's main once per frame, by
-  `sendSync` on `AGENT_TAB_ASK` (a process can hold frames of more than one page); Chord's own preloads ask the same. The
+  (`contentScriptsHere`). Whether a frame's page is an agent's tab's is asked of Chord's main once per document, by
+  `sendSync` on `AGENT_TAB_ASK` (a process can hold frames of more than one page), by whichever preload asks first; the
+  answer is kept on the preloads' world's global for the others, Chord's own among them. The
   package exports `./frame-gate` for them.

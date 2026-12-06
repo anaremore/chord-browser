@@ -13,6 +13,10 @@ it.each<[string, unknown, boolean]>([
   [`${EXT}/sandboxed.html`, ['sandboxed.html'], true],
   [`${EXT}/sandboxed.html?x#y`, ['/sandboxed.html'], true],
   [`${EXT}/s/a%20b.html`, ['s/*.html'], true],
+  // Its path as Chromium matches it, escaped: a pattern with a space is never this page, which Chromium doesn't sandbox.
+  [`${EXT}/x%20y.html`, ['x y.html'], false],
+  [`${EXT}/%zz.html`, ['sandboxed.html'], false],
+  [`${EXT}/%zz.html`, ['*'], true],
   [`${EXT}/page.html`, ['sandboxed.html'], false],
   [`${EXT}/sandboxed.html.evil`, ['sandboxed.html'], false],
   [`${EXT}/sandboxed.html`, undefined, false],
@@ -25,10 +29,10 @@ it.each<[string, unknown, boolean]>([
 });
 
 /** A page as Electron makes it, of a type; whether each navigation of a frame in it was refused. */
-function page(type: string) {
-  const contents = Object.assign(new EventEmitter(), { getType: () => type, session: session(['sandboxed.html']) });
+function page(type: string, pages: unknown = ['sandboxed.html']) {
+  const contents = Object.assign(new EventEmitter(), { getType: () => type, session: session(pages) });
   fenceBackgroundPage(contents as never);
-  return (event: 'will-frame-navigate' | 'will-redirect', url: string, isMainFrame = false) => {
+  return (event: 'will-frame-navigate' | 'will-redirect', url: unknown, isMainFrame = false) => {
     const preventDefault = vi.fn();
     contents.emit(event, { url, isMainFrame, preventDefault });
     return preventDefault.mock.calls.length > 0;
@@ -41,6 +45,16 @@ it.each(['will-frame-navigate', 'will-redirect'] as const)('a background page, %
     [`${EXT}/page.html`, `blob:${EXT}/0f8c`, `filesystem:${EXT}/t/a.html`, `chrome-extension://${OTHER}/page.html`, `${EXT}/sandboxed.html`, 'https://example.com/', 'about:blank'].map((url) => refused(event, url)),
   ).toEqual([true, true, true, true, false, false, false]);
   expect(refused(event, `${EXT}/_generated_background_page.html`, true)).toBe(false);
+});
+
+it.each(['will-frame-navigate', 'will-redirect'] as const)('a background page, %s: a page named with a space, or a malformed escape, refused; one that can’t be told, refused; nothing thrown', (event) => {
+  const refused = page('backgroundPage', ['x y.html']);
+  const unreadable = {
+    toString() {
+      throw new Error('unreadable');
+    },
+  };
+  expect([`${EXT}/x%20y.html`, `${EXT}/%zz.html`, unreadable].map((url) => refused(event, url))).toEqual([true, true, true]);
 });
 
 it.each(['window', 'browserView', 'webview', 'remote'])('a %s page: as ever', (type) => {

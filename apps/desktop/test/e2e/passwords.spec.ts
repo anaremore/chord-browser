@@ -213,12 +213,15 @@ test('with the sentinel on, a sign-in in another site’s frame: Chord does noth
     // Everything a frame below the top sends main, and each call it makes of the detector (chordTestHooks' passwordFrameAsks).
     await app.evaluate(({ webContents }) => {
       const heard: string[] = [];
-      (globalThis as unknown as { framesHeard: string[] }).framesHeard = heard;
+      const asked: string[] = [];
+      Object.assign(globalThis, { framesHeard: heard, framesAsked: asked });
       for (const c of webContents.getAllWebContents())
         for (const kind of ['ipc-message', 'ipc-message-sync'] as const)
           c.on(kind as 'ipc-message', (event, channel) => {
+            if (!event.senderFrame?.parent) return;
             // Its own question, whether its page is an agent's tab's (frame-gate.ts), is all a frame of yours may ask.
-            if (event.senderFrame?.parent && channel !== 'chord:agent-tab') heard.push(`${kind} ${channel} ${event.senderFrame.url}`);
+            if (channel === 'chord:agent-tab') asked.push(event.senderFrame.url);
+            else heard.push(`${kind} ${channel} ${event.senderFrame.url}`);
           });
     });
     const page = await pageWhere(app, (u) => u.startsWith(`${site.origin}/`));
@@ -226,6 +229,9 @@ test('with the sentinel on, a sign-in in another site’s frame: Chord does noth
     await expect.poll(() => inAgentWorld(app, `${site.origin}/cross-site`, 'typeof chordPasswords')).toBe('object');
     const frame = page.frameLocator('#frame');
     await expect(frame.locator('#u')).toBeVisible();
+    // Asked once for its document, though three preloads load there (the extensions', the page's, the sentinel's).
+    const asked = await app.evaluate(() => (globalThis as unknown as { framesAsked: string[] }).framesAsked);
+    expect(asked.filter((u) => u.endsWith('/plain')), 'asks from the frame’s document').toHaveLength(1);
     // Your own field: the sentinel is on here, and says so.
     await clear(app);
     await page.locator('#own').click();

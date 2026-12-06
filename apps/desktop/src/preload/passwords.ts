@@ -133,8 +133,8 @@ const loaded = new WeakMap<object, unknown>();
 const vouched = (f: PageFrame) => !everSandboxed.has(f) && !f.hasAttribute('sandbox') && loaded.get(f) === f.contentDocument;
 /**
  * The same-origin frames the agent may use (phase 3C, as frames.ts has them): never sandboxed, an http(s) address of the
- * top's origin, 3 levels and 20 such frames at most, 100 looked at. The preload runs in the top frame only, so it looks
- * into them itself.
+ * top's origin, 3 levels and 20 such frames at most, 100 looked at. The preload loads in every frame but acts in the top
+ * frame only (and in an agent's tab's frames, each for its own), so it looks into them itself.
  */
 const frameDocuments = () => {
   const out: PageDocument[] = [];

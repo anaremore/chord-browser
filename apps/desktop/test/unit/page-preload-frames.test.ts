@@ -29,6 +29,8 @@ const globals = globalThis as unknown as Record<string, unknown>;
 const KEYS = ['location', 'document', 'top', 'addEventListener', 'origin', 'Event'];
 
 afterEach(() => {
+  // Main's answer, kept for the document's other preloads (frame-gate.ts): each row is a document of its own.
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for('chord.agentTabPage')];
   for (const k of KEYS) delete globals[k];
   seen.agentTab = false;
   seen.calls = [];

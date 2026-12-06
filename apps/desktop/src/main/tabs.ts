@@ -475,7 +475,7 @@ const MOVED = {
  * Whether a message came from the page's top frame, as it is now (#923 r1, N1): never one whose frame is gone (no
  * sender), nor a frame below it, whose preload runs now too but says nothing.
  */
-const fromTop = (event: { senderFrame: WebFrameMain | null }, contents: WebContents): boolean => {
+export const fromTop = (event: { senderFrame: WebFrameMain | null }, contents: WebContents): boolean => {
   const frame = event.senderFrame;
   return !!frame && !frame.parent && frame === contents.mainFrame;
 };

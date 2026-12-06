@@ -173,6 +173,17 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
       c.sendInputEvent({ type: 'mouseUp', x: at.x, y: at.y, button: 'left', clickCount: 1 });
     }, `${site.origin}/notes`);
     tries['frame-peek'] = await frameIn(await pageWhere(app, (url) => url === `${other}/notes`));
+    // Peek's DevTools load in Chord's DevTools session, as a tab's do: never the page's, where its extensions are (#923).
+    await runAction(shell, 'app.devtools');
+    const peekTools = (u: string) =>
+      app.evaluate(({ webContents }, at) => {
+        const c = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === at);
+        const tools = c?.devToolsWebContents;
+        return tools && !tools.isDestroyed() ? { pages: tools.session === c!.session, extensions: tools.session.extensions.getAllExtensions().length } : null;
+      }, u);
+    await expect.poll(() => peekTools(`${other}/notes`), { message: 'Peek’s DevTools' }).toEqual({ pages: false, extensions: 0 });
+    await runAction(shell, 'app.devtools');
+    await expect.poll(() => peekTools(`${other}/notes`), { message: 'closed again' }).toBeNull();
     await notes.evaluate(() => void window.open(`${location.origin}/notes?linked`));
     tries['frame-linked'] = await frameIn(await pageWhere(app, (url) => url === `${site.origin}/notes?linked`));
     // A window its own page opened, blank, with a frame of its page put in it (#923 r1): as missing too.
@@ -238,7 +249,7 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
   const v2 = join(profile, 'v2');
   const other = join(profile, 'other');
   for (const [dir, file] of [
-    [v2, { manifest_version: 2, name: 'Chord Test Two', version: '1.0', permissions: ['tabs', 'http://127.0.0.1/*'], background: { scripts: ['bg.js'] }, sandbox: { pages: ['sandboxed.html'] } }],
+    [v2, { manifest_version: 2, name: 'Chord Test Two', version: '1.0', permissions: ['tabs', 'http://127.0.0.1/*'], background: { scripts: ['bg.js'] }, sandbox: { pages: ['sandboxed.html', 'x y.html'] } }],
     [other, { manifest_version: 3, name: 'Chord Test Other', version: '1.0' }],
   ] as const) {
     mkdirSync(dir);
@@ -247,6 +258,7 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
   }
   for (const dir of [v2, v3]) writeFileSync(join(dir, 'page.html'), '<!doctype html><title>Page</title>');
   writeFileSync(join(v2, 'sandboxed.html'), '<!doctype html><title>Sandboxed</title>');
+  writeFileSync(join(v2, 'x y.html'), '<!doctype html><title>Named with a space</title>');
   writeFileSync(join(v3, 'other.html'), '<!doctype html><title>Other</title>');
   // Scripts as extensions write them (Fable's r3 S2): the WebExtension polyfill, and the usual ways to find `chrome`.
   cpSync(resolve(appDir, 'test/fixtures/webextension-polyfill/browser-polyfill.min.js'), join(v3, 'polyfill.js'));
@@ -519,15 +531,15 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
     const fromBackground = await background(theirs);
     expect(asNone(fromBackground), 'from a V2 background page').toEqual(await background(NONE));
     expect(await agentPage(), 'from a V2 background page').toEqual({ ran: null, zoom: 1 });
-    // A frame in it of the extension's own documents: none shows; its sandbox page does (#923).
+    // A frame in it of the extension's own documents: none shows, a page named with a space among them; its sandbox page does (#923).
     const backgroundFrames = await app.evaluate(async ({ webContents }, u) => {
       const bg = webContents.getAllWebContents().find((c) => c.getURL() === u)!;
       await bg.executeJavaScript(
-        `Promise.all(['page.html?in-background', URL.createObjectURL(new Blob(['<p>made</p>'], { type: 'text/html' })), 'sandboxed.html'].map((src) => new Promise((done) => { const f = document.createElement('iframe'); f.src = src; f.onload = done; setTimeout(done, 3000); document.body.append(f); })))`,
+        `Promise.all(['page.html?in-background', URL.createObjectURL(new Blob(['<p>made</p>'], { type: 'text/html' })), 'x%20y.html', 'sandboxed.html'].map((src) => new Promise((done) => { const f = document.createElement('iframe'); f.src = src; f.onload = done; setTimeout(done, 3000); document.body.append(f); })))`,
       );
       return bg.mainFrame.frames.map((f) => f.url);
     }, `chrome-extension://${ids['Chord Test Two']}/_generated_background_page.html`);
-    expect(backgroundFrames.filter((f) => /page\.html\?in-background|^blob:/.test(f)), 'its own page and a blob: one').toEqual([]);
+    expect(backgroundFrames.filter((f) => /page\.html\?in-background|^blob:|x%20y\.html/.test(f)), 'its own page, a blob: one, and one named with a space').toEqual([]);
     expect(backgroundFrames, 'its sandbox page').toContain(`chrome-extension://${ids['Chord Test Two']}/sandboxed.html`);
     // An extension's page in a tab of yours: a window it opens with no address, sized (a popup), and a blank frame of it,
     // have its origin but none of its APIs (r2, S2).

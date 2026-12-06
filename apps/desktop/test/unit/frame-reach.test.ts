@@ -29,10 +29,11 @@ describe('a page preload acts', () => {
       if (answer instanceof Error) throw answer;
       return answer;
     };
-    expect(pageFrame(win, ask)).toBe(acts);
+    // Each row a document of its own: its own world, where main's answer is kept.
+    expect(pageFrame(win, ask, {})).toBe(acts);
   });
 
   it('an agent’s tab’s page: main’s yes, and nothing else', () => {
-    expect([true, 'true', 1, null, undefined].map((a) => agentTabPage(() => a))).toEqual([true, false, false, false, false]);
+    expect([true, 'true', 1, null, undefined].map((a) => agentTabPage(() => a, {}))).toEqual([true, false, false, false, false]);
   });
 });

@@ -22,6 +22,8 @@ const EXT = `chrome-extension://${ID}`
 const globals = globalThis as unknown as Record<string, unknown>
 
 afterEach(() => {
+  // Main's answer, kept for the document's other preloads (frame-gate.ts): each row is a document of its own.
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for('chord.agentTabPage')]
   delete globals['location']
   delete globals['origin']
   delete globals['top']

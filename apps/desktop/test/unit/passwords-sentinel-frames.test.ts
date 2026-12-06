@@ -72,6 +72,8 @@ async function sentinel(where: 'top' | 'frame', document = doc()) {
 }
 
 afterEach(() => {
+  // Main's answer, kept for the document's other preloads (frame-gate.ts): each row is a document of its own.
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for('chord.agentTabPage')];
   for (const k of ['location', 'document', 'MutationObserver', 'addEventListener', 'removeEventListener', 'top']) delete globals[k];
   main.agentTab = false;
   main.asked = [];

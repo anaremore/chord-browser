@@ -40,6 +40,8 @@ export interface MiniDeps {
   cardOver(page: WebContents): WebContentsView | null;
   /** Whether its page may close now; if not, it's asked first, and `again` closes the window (#144). */
   mayClose(page: WebContents, again: () => void): boolean;
+  /** A page's developer tools in a window of their own, in Chord's DevTools session (devtools.ts toggleDevtoolsWindow). */
+  toggleDevtools(page: WebContents): void;
   /** Keys and right-click for the bar, as Chord's other views have. */
   wire(bar: WebContents): void;
 }
@@ -403,9 +405,8 @@ export class MiniWindows {
         page.print();
         return true;
       case 'app.devtools':
-        // The page's own developer tools, popped out in a window of Electron's own (DESIGN.md §7.16).
-        if (page.isDevToolsOpened()) page.closeDevTools();
-        else page.openDevTools({ mode: 'detach' });
+        // The page's developer tools, in a window of their own (DESIGN.md §7.16).
+        this.deps.toggleDevtools(page);
         return true;
       default:
         return false;

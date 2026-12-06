@@ -41,11 +41,34 @@ describe('content scripts’ worlds get the APIs', () => {
     ['not when main can’t be asked', frame(), new Error('IPC gone'), false, ['chord:agent-tab']],
   ])('%s', (_what, win, answer, acts, asked) => {
     const m = main(answer)
-    expect([contentScriptsHere(win, m.ask), m.asked]).toEqual([acts, asked])
+    expect([contentScriptsHere(win, m.ask, {}), m.asked]).toEqual([acts, asked])
   })
 
   it('the channel is one constant', () => {
     expect(AGENT_TAB_ASK).toBe('chord:agent-tab')
-    expect(agentTabPage(main(true).ask)).toBe(true)
+    expect(agentTabPage(main(true).ask, {})).toBe(true)
+  })
+})
+
+describe('main is asked once per document, by whichever preload asks first', () => {
+  it.each([true, false])('answered %s: kept for the others, which never ask', (answer) => {
+    const world = {}
+    const m = main(answer)
+    expect([agentTabPage(m.ask, world), contentScriptsHere(frame(), m.ask, world), agentTabPage(m.ask, world)]).toEqual([answer, answer, answer])
+    expect(m.asked).toEqual(['chord:agent-tab'])
+  })
+
+  it('not answered (can’t be asked): nothing kept, the next one asks again', () => {
+    const world = {}
+    expect(agentTabPage(main(new Error('IPC gone')).ask, world)).toBe(false)
+    const m = main(true)
+    expect([agentTabPage(m.ask, world), m.asked]).toEqual([true, ['chord:agent-tab']])
+  })
+
+  it('kept where it can’t be changed', () => {
+    const world = {}
+    agentTabPage(main(false).ask, world)
+    expect(() => Object.assign(world, { [Symbol.for('chord.agentTabPage')]: true })).toThrow()
+    expect(agentTabPage(main(true).ask, world)).toBe(false)
   })
 })
