@@ -45,7 +45,7 @@
     }
   },
   "linux-x64-x11": {
-    "from": "CI run 40246180234",
+    "from": "CI run 40246180234; frame preloads: CI run 47554581869 (2026-12-05, #922)",
     "date": "2026-10-26",
     "launch": 3.91,
     "memoryMb": {
@@ -57,6 +57,11 @@
       "page": 20.8,
       "GPU": 34.1,
       "chord-data": 20.3
+    },
+    "framePreloads": {
+      "pageLoadMs": 25.5,
+      "firstScriptMs": 40.1,
+      "memoryMb": 8.3
     }
   },
   "linux-x64-x11, container, 4 CPUs": {
@@ -90,7 +95,7 @@
     }
   },
   "win32-x64": {
-    "from": "CI run 40246180234; popover and chord-data: the medians of 39 CI runs on main, 2026-11-25 to 2026-11-26 (#288)",
+    "from": "CI run 40246180234; popover and chord-data: the medians of 39 CI runs on main, 2026-11-25 to 2026-11-26 (#288); frame preloads: CI run 47554578435 (2026-12-05, #922)",
     "date": "2026-11-26",
     "launch": 3.64,
     "memoryMb": {
@@ -102,6 +107,11 @@
       "page": 25.9,
       "GPU": 20.5,
       "chord-data": 28.9
+    },
+    "framePreloads": {
+      "pageLoadMs": 33.7,
+      "firstScriptMs": 39.4,
+      "memoryMb": 11.8
     }
   }
 }
