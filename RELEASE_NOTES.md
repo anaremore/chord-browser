@@ -2,6 +2,28 @@
 
 Newest first. Entries are only ever added, never rewritten. Each release's GitHub page links here.
 
+## 0.19.1 · preview · 2026-12-06
+
+- **Agents' tabs:** installed extensions' pages, background workers and frames can't run scripts in an agent's tab or change its zoom. Before, an agent's tab stayed out of extensions' lists, and an extension could still reach it by number or through a frame. Developer Tools opened on Peek, a mini window, a popup or an extension's window also open without extensions.
+- **Extensions:**
+  - **Adding an extension asks first,** listing what it can read and do.
+  - **An update that asks for more** waits until you agree, and the version you have keeps working meanwhile.
+  - **What an extension's popup or window asks** shows as Chord's own card, and its own windows close when you remove the extension.
+  - **An extension that's stuck** opens from its button anyway, after a few seconds. Before, pressing its button did nothing until you quit Chord.
+  - **A slow popup** no longer takes the keyboard if you've already clicked back into the page or opened something else.
+- **Leaving a page with unsaved changes asks first, in Chord's own card,** over that page alone, when you close a tab or window or quit.
+- **Links that open an app:**
+  - **Always open:** tick *Always open … from …* on the card, and links of that kind from that site open the app without asking next time. *Stop always* on the toast, or *Remove* in Settings → Site permissions, makes it ask again.
+  - **Peek and mini windows** now show the card and open app links too.
+- **Updates stay in view until you answer.** Where Chord updates itself (the Windows installer and the AppImage), *Restart to update* no longer goes away after six seconds, and an update button stays at the bottom of the sidebar until Chord restarts.
+- **The assistant and dictation:**
+  - **A model on your computer reads a long page to its end.** Before, it could stop partway and say the page didn't have what you asked about.
+  - **With the speech model's card closed,** a ring around the microphone shows how far its download is, and a line above the box says if the download stopped or ran out of room. The card also says up front that your disk needs 1.6 GB free.
+  - **When nothing is heard,** Chord names the microphone it listened to, and Settings → Assistant → Dictation lists **All 25 languages**.
+- **Fixes:**
+  - **Pages' questions:** while a page asks something, its card stays above find, menus and Chord's own cards so who is asking isn't covered, and fits in the smallest window alongside the assistant's message box. Questions that ask for text now work inside frames too, blank ones included.
+  - **Quitting and other windows:** once quitting starts it finishes cleanly, updates reopen your links without passing another app's words as switches, and keys or clicks in Settings or another Chord window never act on the tab behind.
+
 ## 0.19.0 · preview · 2026-12-05
 
 - **Talk instead of typing to the assistant.** Click the microphone beside Send, or hold Ctrl+Shift+D (⌃⇧D on a Mac), and what you say goes into the message box. Nothing is sent until you send it.
