@@ -22,6 +22,11 @@ declare class RoutingDelegate {
     private constructor();
     addObserver(observer: RoutingDelegateObserver): void;
     private onRouterMessage;
+    /**
+     * Chord (#921 r1): `tabs.scriptable`, asked by a frame that waits for it (renderer/index.ts' `scriptableNow`). Its answer
+     * is true or false, and false for anything refused or failed.
+     */
+    private onScriptable;
     private onAddListener;
     private onRemoveListener;
 }

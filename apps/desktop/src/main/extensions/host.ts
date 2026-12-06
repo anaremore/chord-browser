@@ -30,6 +30,8 @@ export interface HostCallbacks {
   reloadTab(contents: WebContents, bypassCache: boolean): void;
   goTab(contents: WebContents, way: 'back' | 'forward'): void;
   tabFacts(contents: WebContents): TabFacts | undefined;
+  /** An agent's tab (#647): no tab to extensions, and no script of theirs runs in it by its ID (#920). */
+  agentTab(contents: WebContents): boolean;
   createWindow(details: { url?: string | string[]; type?: string; width?: number; height?: number; focused?: boolean }): Promise<BaseWindow>;
   closeWindow(window: BaseWindow): void;
   openPopup(details: { extensionId: string; tab: WebContents; window: BaseWindow; url: string }): void;
@@ -247,6 +249,7 @@ export class ExtensionHost {
         details.pinned = facts.pinned;
         details.index = facts.index;
       },
+      hiddenTab: (contents) => callbacks.agentTab(contents),
       createWindow: (details) => callbacks.createWindow(details),
       removeWindow: (window) => {
         if (!window.isDestroyed()) callbacks.closeWindow(window);

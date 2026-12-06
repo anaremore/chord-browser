@@ -1,4 +1,4 @@
-// Modified by Chord contributors, 2026-10-22: no debug logging into web pages' consoles, and no printIsolatedWorlds debug global. 2026-12-03: only an extension's own pages and service worker, and content scripts' worlds, get the APIs. See CHORD-CHANGES.md in this package.
+// Modified by Chord contributors, 2026-10-22: no debug logging into web pages' consoles, and no printIsolatedWorlds debug global. 2026-12-03: only an extension's own pages and service worker, and content scripts' worlds, get the APIs. 2026-12-05: its blob: and filesystem: documents too. See CHORD-CHANGES.md in this package.
 import { contextBridge, webFrame } from 'electron'
 import { injectIntoContentScripts, injectIntoExtension } from './renderer'
 
@@ -11,10 +11,12 @@ if (process.type === 'service-worker') {
   const origin: unknown = (contextBridge as any).executeInMainWorld({ func: () => globalThis.location.origin })
   const extensionId = extensionIdOf(origin)
   if (extensionId) injectIntoExtension(extensionId)
-} else if (location.protocol === 'chrome-extension:') {
-  // The document's own origin, not its address's: a sandboxed page's is opaque, and it gets nothing.
-  const extensionId = extensionIdOf(globalThis.origin)
-  if (extensionId) injectIntoExtension(extensionId)
+} else if (/^(chrome-extension|blob|filesystem):$/.test(location.protocol) && extensionIdOf(globalThis.origin)) {
+  // By the document's own origin: its page, and one at a blob: or filesystem: address it made, which Electron gives the
+  // extension's APIs too (#921 r4). A sandboxed page's origin is opaque, and it gets nothing here: it goes on to the
+  // content scripts' branch below, which gives only isolated worlds anything (#921 r5). A blank document of its (about:)
+  // has its origin and none of its APIs, from Electron or from here.
+  injectIntoExtension(extensionIdOf(globalThis.origin)!)
 } else if (webFrame && 'getIsolatedWorlds' in webFrame) {
   // Scan for extensions isolated worlds and inject into them
   // Requires Electron 41+ (TBD)

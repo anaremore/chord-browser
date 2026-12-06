@@ -96,6 +96,14 @@ describe('an agent’s pages are never tabs extensions see (#646)', () => {
   });
 });
 
+describe('what the library asks of a page (#920)', () => {
+  it('an agent’s is no tab to it; yours is', () => {
+    const extensions = setup([]);
+    const callbacks = (extensions as unknown as { callbacks(profileId: string): { agentTab(contents: WebContents): boolean } }).callbacks('default');
+    expect([callbacks.agentTab(agents), callbacks.agentTab(yours)]).toEqual([true, false]);
+  });
+});
+
 describe('a page that becomes a tab (#745)', () => {
   it.each([
     ['in front (its window showed it before extensions knew it, as one kept from Peek): told as the one shown', 'n1', ['yours']],

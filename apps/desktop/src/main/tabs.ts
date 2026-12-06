@@ -4,6 +4,7 @@
  * sleep: its page closes, and its back/forward history (scroll position
  * included) comes back when it's shown again.
  */
+import { isExtensionAddress } from './extensions/opened-by';
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
@@ -1588,6 +1589,14 @@ export class TabManager {
     // A link to another program (#712), with a size or not: no window and no tab, whatever comes of it.
     // By the page that asks: a floating page's and a popup's are refused, with a size too (Electron would show an empty window).
     if (from && handedOver(url, from.session)) return from === opener ? this.programLink(opener, url) : { action: 'deny' };
+    // An extension's own page, at its blob: addresses too, never in a page that keeps its opener (#921 r3, r4), from its
+    // popup, its other pages or anything else; nor sent there after (wirePopup, opened-by.ts). It opens as
+    // \`chrome.tabs.create\` would: a tab of its own, with no opener, in the opener's window and chord (#921 r6, Opus's N3).
+    // A blob: or filesystem: one of its is a document of the page that made it, and isn't opened.
+    if (isExtensionAddress(url)) {
+      if (/^chrome-extension:/i.test(url)) this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
+      return { action: 'deny' };
+    }
     if (!intent && disposition === 'new-window' && features) {
       return {
         action: 'allow',
@@ -1724,6 +1733,15 @@ export class TabManager {
       overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
       createWindow: (options) => this.openAdopted(openerNodeId, windowId, url, (options as { webContents: WebContents }).webContents, disposition === 'background-tab'),
     };
+  }
+
+  /** `url` in a tab of its own beside `openerNodeId`'s, as a fresh page with no opener; nothing where there's no such window or chord. */
+  private openOnItsOwn(openerNodeId: NodeId, url: string, background: boolean): void {
+    const windowId = this.deps.windowFor(openerNodeId);
+    const state = this.deps.state();
+    const opener = nodeOf(state, openerNodeId);
+    if (!windowId || opener?.kind !== 'tab' || !chordsFor(state, windowId).some((c) => c.id === opener.chordId)) return;
+    this.deps.dispatch({ t: 'tab.open', windowId, url, background, id: uuidv7(), chordId: opener.chordId });
   }
 
   /**
@@ -2011,6 +2029,12 @@ export class TabManager {
     if (scriptsOff.has(opener)) scriptsOff.add(contents);
     // Its navigations too: a caught tab moving a popup window it opened (#605 r1, Fable's limit).
     guardRelatedNavigations(contents);
+    // Never to an extension's own page, its blob: ones too, whoever sends it there (#921 r4): as openFrom never opens one.
+    const extensionTop = (details: { isMainFrame: boolean; url: string; preventDefault(): void }) => {
+      if (details.isMainFrame && isExtensionAddress(details.url)) details.preventDefault();
+    };
+    contents.on('will-frame-navigate', extensionTop);
+    contents.on('will-redirect', extensionTop);
     // Popups follow the same rules as their opener, so a sign-in window can't spawn unchecked windows.
     hearSandboxReports(contents);
     watchGestures(contents);
