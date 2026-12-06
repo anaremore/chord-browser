@@ -45,9 +45,9 @@ export async function quitInOrder({ parts, close, quit, limitMs = QUIT_LIMIT_MS 
 }
 
 /** Once everything is saved, Chord's windows have this long to go, pages' own last work included; then it ends without waiting for them. */
-export const GO_LIMIT_MS = 5000;
+const GO_LIMIT_MS = 5000;
 /** Ending without them takes every window down, and waits till none is there. One that comes as fast as that (an extension's) isn't waited for. */
-export const KILL_LIMIT_MS = 2000;
+const KILL_LIMIT_MS = 2000;
 
 export interface QuittingDeps {
   /** Whether it may quit now. If not, someone is being asked: nothing has ended, and Chord goes on as it was. */

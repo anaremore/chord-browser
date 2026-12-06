@@ -14,7 +14,7 @@ function daysBetween(earlier: number, later: number): number {
   return Math.round((startOfDay(later) - startOfDay(earlier)) / DAY_MS);
 }
 
-export function dayLabel(at: number, now: number, locale?: string): string {
+function dayLabel(at: number, now: number, locale?: string): string {
   const ago = daysBetween(at, now);
   if (ago <= 0) return 'Today';
   if (ago === 1) return 'Yesterday';

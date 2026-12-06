@@ -17,7 +17,7 @@ export const MEMORY = [2, 1, 128] as const;
 export const SPEECH = 0.15;
 
 /** The longest the detector is waited for, in ms. A 10 s piece took at most 0.3 s. */
-export const DETECT_MS = 10_000;
+const DETECT_MS = 10_000;
 
 /** The detector on one frame, with the last one's memory: how likely speech is, and what it remembers now. */
 export type Detect = (frame: Float32Array, memory: Float32Array) => Promise<{ likely: number; memory: Float32Array }>;

@@ -68,7 +68,7 @@ export const PICKED_SCRIPT = String.raw`(() => {${DESCRIBE}
 export const FORGET_SCRIPT = `globalThis[Symbol.for('__chordShot')] = null;`;
 
 /** An element whose content is taller than its box, as the scroller choice sees it (#656). */
-export interface ScrollerFacts {
+interface ScrollerFacts {
   /** Its area on screen (cut to the viewport), in CSS pixels². */
   area: number;
   /** Its computed `overflow-y`. */
@@ -81,14 +81,14 @@ export interface ScrollerFacts {
 }
 
 /** The least share of the screen a scroller covers to be the page's (#657 r1, S2): a small box of long text never is. */
-export const MIN_SCROLLER_SHARE = 0.3;
+const MIN_SCROLLER_SHARE = 0.3;
 
 /**
  * The page's main scroller, when the document itself doesn't scroll (#656): of the visible elements that scroll
  * vertically (`overflow-y` auto or scroll, content taller than the box) and cover at least MIN_SCROLLER_SHARE of the
  * screen, the one with the most of it. Its index, or -1. Two side by side: the larger; nested: the outer, as a rule.
  */
-export function mainScroller(candidates: readonly ScrollerFacts[], screenArea: number, minShare: number): number {
+function mainScroller(candidates: readonly ScrollerFacts[], screenArea: number, minShare: number): number {
   let best = -1;
   for (const [i, c] of candidates.entries()) {
     if (!c.visible || (c.overflowY !== 'auto' && c.overflowY !== 'scroll') || c.scrollHeight <= c.clientHeight + 1) continue;
@@ -100,7 +100,7 @@ export function mainScroller(candidates: readonly ScrollerFacts[], screenArea: n
 
 
 /** A page element as markScroller and restorePage touch it (main has no DOM types; units run them on fakes, #657 r1). */
-export interface ShotElement {
+interface ShotElement {
   scrollTop: number;
   scrollLeft: number;
   readonly scrollHeight: number;
@@ -113,7 +113,7 @@ export interface ShotElement {
 }
 
 /** The page's window, as far as markScroller and restorePage go. */
-export interface ShotWindow {
+interface ShotWindow {
   readonly document: { querySelectorAll(selectors: string): Iterable<ShotElement> };
   readonly innerWidth: number;
   readonly innerHeight: number;
@@ -128,7 +128,7 @@ export interface ShotWindow {
  * refused by a strict `style-src`, and its restore with it). Each scrolled element's offsets are kept to put back
  * (B2: a side nav stretched by its row loses its own). The scroller's height to draw, at most `cap`; null: none.
  */
-export function markScroller(win: ShotWindow, attr: string, cap: number, choose: (facts: ScrollerFacts[], screenArea: number) => number): { height: number } | null {
+function markScroller(win: ShotWindow, attr: string, cap: number, choose: (facts: ScrollerFacts[], screenArea: number) => number): { height: number } | null {
   const doc = win.document;
   const all = [...doc.querySelectorAll('body, body *')];
   const els = all.filter((el) => el.scrollHeight > el.clientHeight + 1);
@@ -159,7 +159,7 @@ export function markScroller(win: ShotWindow, attr: string, cap: number, choose:
  * as it is now, while transitions are still off (#657 r2, S-2: else, with nothing scrolled to force it, the scroller
  * animates shut once they're back on); then the marks off.
  */
-export function restorePage(win: ShotWindow): boolean {
+function restorePage(win: ShotWindow): boolean {
   const store = win as unknown as Record<symbol, { attr: string; marked: ShotElement[]; scrolled: (readonly [ShotElement, number, number])[] } | null>;
   const key = Symbol.for('__chordShotKept');
   const kept = store[key];

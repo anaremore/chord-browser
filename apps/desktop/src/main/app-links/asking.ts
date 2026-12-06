@@ -20,13 +20,13 @@ import type { AppLink } from './address';
 import type { Asker } from './asker';
 
 /** A click or key counts this long: Chromium's own activation. */
-export const GESTURE_MS = 5000;
+const GESTURE_MS = 5000;
 /** A card's buttons do nothing this long after it shows. Counted from here, not from when it's drawn. */
-export const DEAD_MS = 500;
+const DEAD_MS = 500;
 /** A card waits this long for its tab to be on screen. */
-export const WAIT_MS = 5 * 60_000;
+const WAIT_MS = 5 * 60_000;
 /** Kinds looked up for a document between two clicks, each once: a page can make up kinds without end. */
-export const KINDS_KEPT = 16;
+const KINDS_KEPT = 16;
 
 /** A card, as it's drawn. Its address stays here: the one who answers says only its `id`. */
 export interface Card {

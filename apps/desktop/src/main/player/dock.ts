@@ -48,7 +48,7 @@ export interface Placement {
  * (`rect`), the focused one first; with none, it hides in the window it was
  * in (it stays owned there). Null: nowhere to be, not even hidden.
  */
-export function dockPlacement(windows: readonly DockWindow[], previous: string | null): Placement | null {
+function dockPlacement(windows: readonly DockWindow[], previous: string | null): Placement | null {
   const showing = windows.filter((w) => w.rect && w.visible);
   const w = showing.find((x) => x.focused) ?? showing.find((x) => x.id === previous) ?? showing[0];
   if (w) return { windowId: w.id, owner: w.handle, bounds: w.covered ? null : w.rect, still: w.covered, radius: w.radius };
@@ -56,7 +56,7 @@ export function dockPlacement(windows: readonly DockWindow[], previous: string |
   return stay ? { windowId: stay.id, owner: stay.handle, bounds: null, still: false, radius: stay.radius } : null;
 }
 
-export const samePlacement = (a: Placement | null, b: Placement | null): boolean =>
+const samePlacement = (a: Placement | null, b: Placement | null): boolean =>
   a === b ||
   Boolean(
     a &&

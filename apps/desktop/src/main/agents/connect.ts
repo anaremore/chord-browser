@@ -26,7 +26,7 @@ import { sameProgram, type ProcessInfo } from './parent';
  * path the lookup couldn't read right (U+FFFD; on Windows also `?`, which no Windows path holds: a profile folder like
  * José's read in another code page, #264), which could be anyone's.
  */
-export function keepable(path: string | null | undefined, platform: NodeJS.Platform = process.platform): path is string {
+function keepable(path: string | null | undefined, platform: NodeJS.Platform = process.platform): path is string {
   if (!path || path.includes('\uFFFD') || (platform === 'win32' && path.includes('?'))) return false;
   return !sameProgram(path, process.execPath);
 }
@@ -112,7 +112,7 @@ function inAntigravity(helper: string, root: string, platform: NodeJS.Platform):
  * agent's Always allow. The layouts are what VS Code forks ship, not yet checked against a real Antigravity; the
  * parent stays a hint, never an identity (S18 §3).
  */
-export function startedByOf(chain: readonly ProcessInfo[], platform: NodeJS.Platform = process.platform): ProcessInfo | null {
+function startedByOf(chain: readonly ProcessInfo[], platform: NodeJS.Platform = process.platform): ProcessInfo | null {
   const [first, next, third] = chain;
   if (!first) return null;
   if (!/^language_server/i.test(first.name ?? '') || !first.path || !next?.path) return first;
@@ -139,7 +139,7 @@ export const plain = (text: string): string => text.replace(UNSAFE_ALL, '');
  * The folder line's folder: an absolute path (`/…`, `C:\…`, `\\server\…`) with nothing hidden in it, its middle
  * dropped past FOLDER_MAX; null for anything else (the card then says "an unknown folder").
  */
-export function cardFolder(folder: string): string | null {
+function cardFolder(folder: string): string | null {
   if (!folder || UNSAFE.test(folder)) return null;
   if (!/^(\/|[A-Za-z]:[\\/]|\\\\[^\\])/.test(folder)) return null;
   const chars = [...folder];
@@ -149,7 +149,7 @@ export function cardFolder(folder: string): string | null {
 }
 
 /** A program's path with its version folders as `*` (…/versions/2.1.3/claude, …/versions/2.1.3): an update is the same program. */
-export function unversioned(path: string): string {
+function unversioned(path: string): string {
   return path
     .split(/([\\/])/)
     .map((part) => (/^v?\d+(\.\d+)+([-+.][0-9A-Za-z.-]+)?$/.test(part) ? '*' : part))
@@ -157,7 +157,7 @@ export function unversioned(path: string): string {
 }
 
 /** Sign-ins that still exist: one of your chords (not a private window's, not an agent's) uses them. */
-export function signInsExist(state: State, profileId: ProfileId): boolean {
+function signInsExist(state: State, profileId: ProfileId): boolean {
   return sortedChords(state).some((c) => c.profileId === profileId);
 }
 

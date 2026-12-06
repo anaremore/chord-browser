@@ -33,10 +33,10 @@ export interface ScoredFile {
   readonly missing: readonly { index: number; label: string }[];
 }
 
-export type FileType = 'login' | 'signup' | 'change' | 'payment' | 'other';
+type FileType = 'login' | 'signup' | 'change' | 'payment' | 'other';
 
 /** The kind of page a corpus file is, from its name (the corpus names them so). */
-export function fileType(html: string): FileType {
+function fileType(html: string): FileType {
   if (/change-password|password-reset|_password\b|new-password|reset/.test(html)) return 'change';
   if (/login|signin|sign-in/.test(html)) return 'login';
   if (/signup|register|sign-up|join/.test(html)) return 'signup';
@@ -49,7 +49,7 @@ const isPassword = (role: PasswordFieldRole | null) => PASSWORD_ROLES.has(role);
 const isNew = (role: PasswordFieldRole | null) => role === 'new-password' || role === 'confirmation-password';
 
 /** Whether a labelled field's role is right. `credential`: its file has a password or username field labelled. */
-export function fieldRight(label: string, role: PasswordFieldRole | null, type: FileType, credential = true): boolean {
+function fieldRight(label: string, role: PasswordFieldRole | null, type: FileType, credential = true): boolean {
   switch (label) {
     case 'username':
       return role === 'username';

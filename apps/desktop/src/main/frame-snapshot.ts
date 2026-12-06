@@ -30,7 +30,7 @@ import type { Event, Input, WebContents, WebContentsView } from 'electron';
 import { pageOf } from './view-page';
 
 /** From asking for the pictures to the shell showing them. Any longer and the frame changes at once. */
-export const PREPARE_TIMEOUT_MS = 200;
+const PREPARE_TIMEOUT_MS = 200;
 /** If the shell never says the pictures arrived, the pages come back anyway. */
 const MOVE_TIMEOUT_MS = springCurve(springs.smooth).durationMs + 300;
 
@@ -77,7 +77,7 @@ export function offscreen(rect: Rect, window: { width: number; height: number })
 }
 
 /** Keys that type into the page (not a modifier on its own, not a held key repeating). */
-export function isTyping(input: Pick<Input, 'type' | 'key' | 'isAutoRepeat'>): boolean {
+function isTyping(input: Pick<Input, 'type' | 'key' | 'isAutoRepeat'>): boolean {
   if (input.type !== 'keyDown' && input.type !== 'rawKeyDown' && input.type !== 'char') return false;
   return !input.isAutoRepeat && !['Control', 'Shift', 'Alt', 'Meta'].includes(input.key);
 }

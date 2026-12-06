@@ -129,21 +129,21 @@ interface Page {
 }
 
 /** More than anyone reads in a card; Chromium stops at 10,240. */
-export const MESSAGE_MAX = 2000;
+const MESSAGE_MAX = 2000;
 /** A `prompt`'s suggested answer: as long as Chromium lets a message be, which it doesn't hold a suggestion to. What you type has room beyond it. */
-export const SUGGESTED_MAX = 10_240;
+const SUGGESTED_MAX = 10_240;
 /** How often Chord looks whether a frame that asks is still there. */
-export const LOOK_MS = 400;
+const LOOK_MS = 400;
 /** A card's view waits this long for the page's next question before it goes. */
-export const CARD_KEPT_MS = 30_000;
+const CARD_KEPT_MS = 30_000;
 /** A page that couldn't run Chord's own `alert` is asked again after this. */
 const RELEASE_AGAIN_MS = 1000;
 /** Answers nobody sees: this many at once, then one each QUIET_MS. */
-export const QUIET_BURST = 50;
-export const QUIET_MS = 100;
+const QUIET_BURST = 50;
+const QUIET_MS = 100;
 
 /** How long after your click or key in a page a load is yours by it (tabs.ts' YOURS_MS). */
-export const YOURS_MS = 1000;
+const YOURS_MS = 1000;
 
 /**
  * Whether the load starting in a tab is yours, so its page's questions count from none again:
@@ -158,12 +158,12 @@ export function startsAfresh(load: { byPage: boolean; called: boolean; lastInput
 }
 
 /** The site a page's count and stop are kept for: a web page's, an extension's own, or one for every page that has none. */
-export const askingSite = (url: string): string => siteOf(hostOf(url.replace(/^blob:/, '')) ?? /^chrome-extension:\/\/([a-p]+)/.exec(url)?.[1] ?? '');
+const askingSite = (url: string): string => siteOf(hostOf(url.replace(/^blob:/, '')) ?? /^chrome-extension:\/\/([a-p]+)/.exec(url)?.[1] ?? '');
 
 const KINDS = new Set(['alert', 'confirm', 'prompt']);
 
 /** The page's words as plain text: no control characters but its line breaks and tabs, and only as much as can be read. */
-export function readable(message: string, max = MESSAGE_MAX): string {
+function readable(message: string, max = MESSAGE_MAX): string {
   // eslint-disable-next-line no-control-regex
   const plain = message.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
   return plain.length > max ? `${cut(plain, max).trimEnd()}…` : plain;
@@ -178,7 +178,7 @@ function cut(text: string, max: number): string {
 const EXTENSION_NAME_MAX = 75;
 
 /** Who asks, from the frame's origin as Chromium has it. */
-export function askerOf(frame: Pick<AskingFrame, 'origin' | 'parent'>, extensionName: (id: string) => string | null): PageDialog['who'] {
+function askerOf(frame: Pick<AskingFrame, 'origin' | 'parent'>, extensionName: (id: string) => string | null): PageDialog['who'] {
   const other = frame.parent ? 'part' : 'page';
   try {
     const { protocol, host } = new URL(frame.origin);
@@ -203,7 +203,7 @@ export function extensionAmong(pages: readonly Pick<WebContents, 'session'>[], i
 }
 
 /** Places a card names before it counts the rest. */
-export const NAMED_MAX = 2;
+const NAMED_MAX = 2;
 
 /** Which pages would be left, by their top frames. */
 export function leavingPages(frames: readonly Pick<AskingFrame, 'origin'>[], extensionName: (id: string) => string | null): LeavingPages {

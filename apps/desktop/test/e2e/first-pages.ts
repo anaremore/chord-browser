@@ -27,7 +27,7 @@ type How = 'ok' | 'timeout' | 'no gate' | 'ended' | 'late';
 const timelineOf = (app: Launched) => app.evaluate(() => (globalThis as { chordLaunchTimeline?: () => string }).chordLaunchTimeline?.() ?? '').catch(() => '');
 
 /** A GitHub Actions notice, its lines kept (workflow commands take %0A for a line break). */
-export const notice = (title: string, text: string): string => `::notice title=${title}::${text.replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`;
+const notice = (title: string, text: string): string => `::notice title=${title}::${text.replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`;
 
 export async function firstPagesCanLoad(app: Launched, { guardMs = GUARD_MS, log = (line: string) => console.log(line) } = {}): Promise<How> {
   let timer: ReturnType<typeof setTimeout> | undefined;

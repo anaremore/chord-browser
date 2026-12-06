@@ -60,7 +60,7 @@ export interface AdBlockingConfig {
  * The longest a page's first load waits for its chord's ad-blocking rules to be on (#189): past launch's 3 s cap
  * (loaded), so a fresh profile on a slow disk still gets them, but never a page held for good on a stuck Chromium.
  */
-export const RULES_WAIT_MS = 15_000;
+const RULES_WAIT_MS = 15_000;
 
 /** How a session's wait for its rules ended: they're on, blocking is off, adding them failed, or the cap came first. */
 type RulesStatus = 'in' | 'off' | 'failed' | 'timeout';

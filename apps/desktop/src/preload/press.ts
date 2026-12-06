@@ -8,9 +8,9 @@
  * real one), Chromium's own word is taken, that someone was active here within its five seconds when no press we saw was: once in as long.
  */
 /** How long a press counts. */
-export const PRESS_MS = 1000;
+const PRESS_MS = 1000;
 /** Chromium's own, for `navigator.userActivation`, and a little. */
-export const ACTIVE_MS = 5200;
+const ACTIVE_MS = 5200;
 
 export interface PressEvent {
   type: string;

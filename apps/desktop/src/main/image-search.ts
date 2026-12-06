@@ -32,7 +32,7 @@ export interface SearchImage {
 }
 
 /** A multipart/form-data body, as a browser's form upload makes one. */
-export function multipart(fields: (readonly [name: string, value: string] | readonly [name: string, file: { bytes: Uint8Array; filename: string; type: string }])[]): {
+function multipart(fields: (readonly [name: string, value: string] | readonly [name: string, file: { bytes: Uint8Array; filename: string; type: string }])[]): {
   body: Buffer;
   contentType: string;
 } {

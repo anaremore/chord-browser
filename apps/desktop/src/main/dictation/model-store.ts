@@ -25,10 +25,10 @@ import type { ModelAnswer, ModelJob } from './model-job';
 const RETIRED: readonly string[] = [];
 
 /** How long it waits before each new try. */
-export const AGAIN_MS = [2000, 10_000, 30_000];
+const AGAIN_MS = [2000, 10_000, 30_000];
 
 /** As much as this in one go, and the tries before don't count. */
-export const GETS_ON = 5_000_000;
+const GETS_ON = 5_000_000;
 
 export interface ModelStoreDeps {
   /** `speech-models`, in the profile folder. */

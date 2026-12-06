@@ -28,7 +28,7 @@ const HEADERS = headersWith(["default-src 'none'", "script-src 'self'", "base-ur
 let waiting: WebContents | null = null;
 
 /** Sound alone, once, by the view made for it, at its own address. */
-export function mayUseMicrophone({ contents, permission, mainFrame, url, types }: Asked): boolean {
+function mayUseMicrophone({ contents, permission, mainFrame, url, types }: Asked): boolean {
   if (!contents || contents !== waiting) return false;
   waiting = null;
   return permission === 'media' && mainFrame && url === `${ORIGIN}/` && types.length === 1 && types[0] === 'audio';
@@ -49,7 +49,7 @@ const LOOSE_END = /[\s\u200c\u200d]+$/u;
  * What you'd know it by: `Default - Yeti Nano (046d:0ab7)` is *Yeti Nano*. Empty where it says only that it's the default one (Linux). A device
  * says its name itself, so it's one line, no longer than a name, with no marks above or below the text around it, and no letter cut from its mark.
  */
-export function microphoneName(label: string): string {
+function microphoneName(label: string): string {
   const name = label
     // (Not the joiners: some letters and emoji are made with them. One at a time is all they take.)
     .replace(/(?:(?![\u200c\u200d])[\p{C}\p{Z}])+/gu, ' ')
@@ -78,7 +78,7 @@ export function microphoneName(label: string): string {
 const named = (data: unknown): data is { named: string } => typeof data === 'object' && data !== null && 'named' in data && typeof data.named === 'string';
 
 /** Whether the system lets Chord use the microphone; macOS asks you the first time. Linux has no such setting. */
-export async function systemAllows(platform = process.platform): Promise<boolean> {
+async function systemAllows(platform = process.platform): Promise<boolean> {
   if (platform !== 'darwin' && platform !== 'win32') return true;
   const status = systemPreferences.getMediaAccessStatus('microphone');
   if (status === 'denied' || status === 'restricted') return false;

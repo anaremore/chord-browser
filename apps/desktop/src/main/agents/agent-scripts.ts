@@ -193,7 +193,7 @@ export const PAGE_LACKS = String.raw`(() => {
 const isToken = (token: string): boolean => /^[0-9a-f]{16,64}$/.test(token);
 /** The isolated world each frame of a tab of yours holds its prints in (the lease adds it by CDP, never the page). */
 export const PRINT_HOLD_WORLD = 'chord-print-hold';
-export const printEvent = (token: string): string => `chord-print-${token}`;
+const printEvent = (token: string): string => `chord-print-${token}`;
 export const printBinding = (token: string): string => `chordPrintHeld_${token}`;
 
 /**
