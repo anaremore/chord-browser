@@ -421,6 +421,8 @@ export interface SettingsSnapshot {
   extensions: ExtensionInfo[];
   /** What you allowed or blocked, by site (Settings → Site permissions). */
   sitePermissions: SitePermissions;
+  /** Links a site opens in an app with no card, by site (#899): never a private window's. */
+  appLinksAlways: { origin: string; kind: string; program: string }[];
   /** Spelling dictionaries Chord can use (Windows and Linux); empty on macOS, where the system's own checks spelling. */
   spellcheckLanguages: string[];
   /** Settings → General → Link routes, by site. */
@@ -654,6 +656,11 @@ export interface AppLinkPrompt {
   site: string | null;
   /** The program's icon, as a data: address, once there is one. */
   icon: string | null;
+  /**
+   * The *Always* box's words (*Always open Zoom from zoom.us*), or `waiting` while the app's path may still allow it (the card keeps
+   * its room, so the buttons don't move: #899, S3), or null for none.
+   */
+  always: string | null;
 }
 
 /**
@@ -1368,6 +1375,8 @@ export type ToastAction =
    * (its id) or the one for every chord (null), whatever chord is active when it's clicked (Neon's N-SF4 on #331).
    */
   | { label: string; proxySettings: string | null }
+  /** A link's *Stop always*, or its Undo (#899): main knows what, by its token, once. */
+  | { label: string; appLink: string }
   /** A held update's *Review* (#591): opens its card. */
   | { label: string; extensionUpdate: { profileId: string; id: string } };
 
@@ -2230,6 +2239,7 @@ export const invokeChannels = {
   /** Settings → Assistant: one entry put on the *Never read* list, or taken off it. Never the whole list, which may have changed. */
   'settings:neverSite': { roles: ['internal'], request: z.strictObject({ site: z.string().min(1).max(NEVER_ENTRY_MAX), on: z.boolean() }), response: z.void() },
   'settings:forgetSite': { roles: ['internal'], request: z.strictObject({ origin: siteOrigin }), response: z.void() },
+  'settings:forgetAppLink': { roles: ['internal'], request: z.strictObject({ origin: siteOrigin, kind: z.string().max(40) }), response: z.void() },
   /** Settings → General → Link routes: send a site's links to a chord, or (null) stop. */
   'settings:linkRoute': { roles: ['internal'], request: z.strictObject({ host: z.string().min(1).max(1000), chordId: id.nullable() }), response: z.void() },
   // Developer tools in the window (DESIGN.md §7.16): their header in the shell, and the bar of ones in a window of their own.
@@ -2297,7 +2307,8 @@ export const invokeChannels = {
   /** The answer to a held update's card: *Update*, or *Keep the old version*. */
   'extensionUpdate:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), update: z.boolean() }), response: z.void() },
   /** A link to another program: open it, or not now (or just OK, with no program for it). Main has its address. */
-  'appLink:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), open: z.boolean() }), response: z.void() },
+  'appLink:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), open: z.boolean(), always: z.boolean().optional() }), response: z.void() },
+  'appLink:toast': { roles: ['shell'], request: z.strictObject({ token: z.string().max(40) }), response: z.void() },
   /**
    * A sign-in box's answer: what was typed, a saved sign-in by its place in the box's `accounts` (main sends its
    * password), or null to cancel (the site then shows its own "unauthorized" page). `remember`: save what was typed
@@ -2557,6 +2568,7 @@ export interface ShellApi {
   tab: { reload(nodeId: string): Promise<void> };
   /** The key beside the address: a closed save card, back; and *Password updated*'s Undo. */
   passwords: { reopen(nodeId: string): Promise<void>; revert(id: string): Promise<void> };
+  appLink: { toast(token: string): Promise<void> };
   /** A tab that plays in Chord Player: back to the player, or show its page here instead; and what its frame shows. */
   player: { act(nodeId: string, action: 'show' | 'release'): Promise<void>; view(): Promise<PlayerFrame | null>; onState(listener: (frame: PlayerFrame | null) => void): () => void };
   /** The Now playing card: the window's media as main pushes it, and the card's own buttons. */
@@ -2642,6 +2654,8 @@ export interface SettingsApi {
     sitePermission(origin: string, permission: SitePermission, decision: 'allow' | 'block' | null): Promise<void>;
     neverSite(site: string, on: boolean): Promise<void>;
     forgetSite(origin: string): Promise<void>;
+    /** A site's *Always* for a kind of link, taken back, with Undo in the window you used last (#899). */
+    forgetAppLink(origin: string, kind: string): Promise<void>;
     /** Send a site's links to a chord, or (null) stop. */
     linkRoute(host: string, chordId: string | null): Promise<void>;
     defaultBrowser(): Promise<DefaultBrowserStatus>;
@@ -2882,7 +2896,7 @@ export interface PopoverApi {
     close(): Promise<void>;
   };
   permission: { respond(id: number, decision: 'allow' | 'block' | 'dismiss'): Promise<void> };
-  appLink: { respond(id: number, open: boolean): Promise<void> };
+  appLink: { respond(id: number, open: boolean, always?: boolean): Promise<void> };
   extensionAdd: { respond(id: number, answer: 'add' | 'cancel' | 'store'): Promise<void> };
   extensionUpdate: { respond(id: number, update: boolean): Promise<void> };
   /** The screen-share picker: a source to share (or SYSTEM_SHARE_SOURCE, the system's picker), or null to cancel. */

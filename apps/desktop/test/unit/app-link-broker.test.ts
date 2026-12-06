@@ -32,6 +32,10 @@ const deps = {
   failed: vi.fn<AppLinksDeps['failed']>(),
   tellAgent: vi.fn<AppLinksDeps['tellAgent']>(),
   changed: vi.fn(),
+  pathOf: vi.fn<AppLinksDeps['pathOf']>(),
+  save: vi.fn<AppLinksDeps['save']>(),
+  toast: vi.fn<AppLinksDeps['toast']>(),
+  refusedActing: vi.fn<AppLinksDeps['refusedActing']>(),
 };
 const pages = new Map<unknown, string>();
 beforeEach(() => {
@@ -39,11 +43,12 @@ beforeEach(() => {
   deps.nameOf.mockImplementation(({ kind }) => (kind === 'zoommtg' ? 'Zoom' : ''));
   deps.iconOf.mockResolvedValue(null);
   deps.open.mockResolvedValue();
+  deps.pathOf.mockResolvedValue(null);
   now = 1_000_000;
   agent = false;
   alive = new Set([T]);
   pages.clear();
-  links = new AppLinks({ ...deps, own: 'Chord', nodeFor: (contents) => pages.get(contents) as NodeId | undefined, agentTab: () => agent, exists: (id) => alive.has(id), platform: 'linux' }, () => now);
+  links = new AppLinks({ ...deps, own: 'Chord', home: '/home/a', privateScope: () => null, saved: () => ({}), acting: () => false, nodeFor: (contents) => pages.get(contents) as NodeId | undefined, agentTab: () => agent, exists: (id) => alive.has(id), platform: 'linux' }, () => now);
   page = new Page();
   pages.set(page, T);
   links.attach(page as never, T);
@@ -200,7 +205,7 @@ describe('the card', () => {
     let icon: (image: string) => void = () => undefined;
     deps.iconOf.mockReturnValue(new Promise((resolve) => (icon = resolve)));
     const card = asks('zoommtg:secret');
-    expect(card).toEqual({ id: 1, program: 'Zoom Workplace', kind: 'zoommtg', site: 'a.example', icon: null });
+    expect(card).toEqual({ id: 1, program: 'Zoom Workplace', kind: 'zoommtg', site: 'a.example', icon: null, always: 'waiting' });
     deps.changed.mockClear();
     icon('data:image/png;base64,AA');
     await Promise.resolve();
@@ -219,7 +224,7 @@ describe('the card', () => {
   });
 
   it('says when nothing opens it, and then opens nothing', () => {
-    expect(asks('nothing:x')).toEqual({ id: 1, program: null, kind: 'nothing', site: 'a.example', icon: null });
+    expect(asks('nothing:x')).toEqual({ id: 1, program: null, kind: 'nothing', site: 'a.example', icon: null, always: null });
     yes();
     expect(deps.open).not.toHaveBeenCalled();
     expect(deps.iconOf).not.toHaveBeenCalled();
@@ -469,7 +474,7 @@ it('an agent’s tab asks nobody, and the agent is told the kind, not the addres
 
 it('an address the person entered: asked about with no site, and never one that’s refused', () => {
   expect(links.typed(T, 'ZoomMTG:x')).toBe(true);
-  expect(links.promptFor(T)).toEqual({ id: 1, program: 'Zoom', kind: 'zoommtg', site: null, icon: null });
+  expect(links.promptFor(T)).toEqual({ id: 1, program: 'Zoom', kind: 'zoommtg', site: null, icon: null, always: null });
   links.left(T);
   expect(links.typed(T, 'ssh://example.com')).toBe(false);
   expect(links.promptFor(T)).toBeNull();
