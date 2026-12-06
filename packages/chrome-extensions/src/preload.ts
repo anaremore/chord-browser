@@ -28,6 +28,25 @@ function hideFreshFrameLoads() {
   )
 }
 
+/** In the page's own world: `chrome` an empty object, kept so; or, if Electron's can't be replaced, without the calls that reach a tab. */
+function noApisHere() {
+  const empty = Object.freeze({})
+  try {
+    Object.defineProperty(globalThis, 'chrome', { get: () => empty, set: () => undefined, enumerable: true, configurable: false })
+    return
+  } catch {
+    // Electron's own can't be replaced: what of it reaches a tab goes.
+  }
+  const native = (globalThis as any).chrome
+  for (const name of ['scripting', 'tabs', 'userScripts']) {
+    try {
+      Object.defineProperty(native, name, { get: () => undefined, enumerable: false, configurable: false })
+    } catch {
+      // As it is.
+    }
+  }
+}
+
 /** An extension's ID, from an origin that is its own. A sandboxed page of its has an opaque one. */
 const extensionIdOf = (origin: unknown) =>
   typeof origin === 'string' ? /^chrome-extension:\/\/([a-p]{32})$/.exec(origin)?.[1] : undefined
@@ -45,6 +64,11 @@ if (process.type === 'service-worker') {
   // window, so this runs for that too (Chord's extensions/fresh-frames.ts).
   hideFreshFrameLoads()
   injectIntoExtension(extensionIdOf(globalThis.origin)!)
+} else if (/^(?:blob:|filesystem:)?chrome-extension:\/\/[a-p]{32}\//.test(location.href)) {
+  // Chord (#941): a document at one of an extension's addresses whose origin is opaque (a frame sandboxed by its attribute,
+  // a window such a frame opened, or a sandbox page of its manifest) has no extension APIs, as in Chrome: whatever Electron
+  // put there, its `chrome` is an empty object that stays so.
+  ;(contextBridge as any).executeInMainWorld({ func: noApisHere })
 } else if (webFrame && 'getIsolatedWorlds' in webFrame && contentScriptsHere(globalThis as any, (channel) => ipcRenderer.sendSync(channel))) {
   // Scan for extensions isolated worlds and inject into them
   // Requires Electron 41+ (TBD)

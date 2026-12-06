@@ -2,34 +2,24 @@
  * An extension's own document in a frame of its own document always starts in a window of its own, so the session's frame
  * preloads run for it. A frame of the same origin that has shown nothing yet would otherwise keep its blank first window
  * (and whatever its parent did to it) for the document that comes next. So such a navigation is held: the frame first shows
- * a blank page of its own (replacing its entry), then goes on to the same address (replacing that one too). Its parent
- * hears one load, its own document's, as for any other frame.
+ * a blank page of its own (replacing its entry), then goes on to the same address (replacing that one too), or to where it
+ * was sent meanwhile. Its parent hears one load, its own document's, as for any other frame.
  */
 import { webFrameMain, type WebContents, type WebFrameMain } from 'electron';
 import { isSandboxPage } from './background-frames';
 import { isExtensionAddress } from './opened-by';
 
-/** The extension's origin an address of its document is of, or undefined. */
 /**
  * The blank page such a frame shows first. Its parent hears no load of it: the extensions' preload stops that one load,
  * before the page's own listeners (packages/chrome-extensions/src/preload.ts has the same address).
  */
 export const FRESH_FRAME = 'about:blank?chord-fresh-frame';
 
+/** The extension's origin an address of its document is of, or undefined. */
 const extensionOrigin = (url: string): string | undefined => /^(?:blob:|filesystem:)?(chrome-extension:\/\/[a-p]{32})(?=[/?#]|$)/i.exec(url)?.[1]?.toLowerCase();
 
-/**
- * In the blank page: on to `to`, unless its page has sent it elsewhere since it was sent to `as` (its frame element, of its
- * parent's realm, names another address now).
- */
-const onward = ({ to, as }: Owed): string =>
-  `(() => { if (location.href !== ${JSON.stringify(FRESH_FRAME)}) return; const e = frameElement; if (e && /^i?frame$/i.test(e.localName) && e.src !== ${JSON.stringify(as)}) return; location.replace(${JSON.stringify(to)}); })()`;
-
-/** Where a held frame goes on to, and the address its page sent it to (another, if it came there by a redirect). */
-interface Owed {
-  to: string;
-  as: string;
-}
+/** In the blank page, still there: on to `to`. */
+const onward = (to: string): string => `(() => { if (location.href === ${JSON.stringify(FRESH_FRAME)}) location.replace(${JSON.stringify(to)}); })()`;
 
 interface FrameNavigation {
   isMainFrame: boolean;
@@ -39,12 +29,23 @@ interface FrameNavigation {
   preventDefault(): void;
 }
 
+/** A frame's origin now, lowercase; undefined if it can't be read. */
+const originOf = (frame: WebFrameMain): string | undefined => {
+  try {
+    return frame.origin.toLowerCase();
+  } catch {
+    return undefined;
+  }
+};
+
 /** From the moment it's made (web-contents-created). */
 export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session'>): void {
-  // Frames (by their tree node, whose IDs are never reused) that have shown a document of their own: what they show next gets a window of its own.
+  // Frames of an extension's origin (by their tree node, whose IDs are never reused) that have shown a document: what they
+  // show next gets a window of its own. Other frames are never held, so they aren't kept here.
   const shown = new Set<number>();
-  // Frames on their way through their blank page; and where each frame's navigation under way began.
-  const owed = new Map<number, Owed>();
+  // Frames on their way through their blank page: the address they go on to.
+  const owed = new Map<number, string>();
+  // Where an unshown frame of an extension's origin was sent, until that commits or fails: a redirect goes on from there.
   const began = new Map<number, string>();
   const frameOf = (processId: number, routingId: number): WebFrameMain | undefined => {
     try {
@@ -54,58 +55,86 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     }
   };
   contents.on('did-frame-navigate', (_event, _url, _code, _status, isMainFrame, processId, routingId) => {
-    if (!isMainFrame) {
-      const frame = frameOf(processId, routingId);
-      if (frame) shown.add(frame.frameTreeNodeId);
-    }
+    if (isMainFrame) return;
+    const frame = frameOf(processId, routingId);
+    if (!frame) return;
+    began.delete(frame.frameTreeNodeId);
+    if (originOf(frame)?.startsWith('chrome-extension://')) shown.add(frame.frameTreeNodeId);
   });
-  // Once the blank page has loaded (its page has heard so, and done what it does then): on to the address, unless it was sent elsewhere.
+  contents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame, processId, routingId) => {
+    if (isMainFrame) return;
+    const frame = frameOf(processId, routingId);
+    if (frame) began.delete(frame.frameTreeNodeId);
+  });
+  // Once the blank page has loaded: on to the address, unless it was sent elsewhere meanwhile.
   contents.on('did-frame-finish-load', (_event, isMainFrame, processId, routingId) => {
     if (isMainFrame || !owed.size) return;
     const frame = frameOf(processId, routingId);
     const to = frame && owed.get(frame.frameTreeNodeId);
-    if (!frame || !to) return;
+    if (!frame || to === undefined) return;
     owed.delete(frame.frameTreeNodeId);
-    // Still blank, and its frame element not given another address meanwhile (its page's own navigation, which main may hear only after this).
     void frame.executeJavaScript(onward(to)).catch(() => undefined);
   });
-  // Sent elsewhere meanwhile (its page, after the blank one came, or as it came): that's where it goes, and nothing is owed.
+  // Sent elsewhere as it's held (by its page, or another frame): that's where it goes on to, whichever of its blank page and
+  // that navigation wins. One sent there after it's shown a document goes there as any other.
   contents.on('did-start-navigation', (details: FrameNavigation) => {
-    if (details.isMainFrame || details.isSameDocument || details.url === FRESH_FRAME) return;
+    if (details.isMainFrame || details.isSameDocument || details.url === FRESH_FRAME || !details.frame) return;
     try {
-      if (!details.frame) return;
-      owed.delete(details.frame.frameTreeNodeId);
-      began.set(details.frame.frameTreeNodeId, details.url);
+      const id = details.frame.frameTreeNodeId;
+      if (owed.has(id)) owed.set(id, details.url);
+      if (!shown.has(id) && originOf(details.frame)?.startsWith('chrome-extension://')) began.set(id, details.url);
     } catch {
       // Gone meanwhile.
     }
   });
-  const hold = (details: FrameNavigation) => {
-    // A sandbox page has an origin of its own (no window is kept for it).
-    if (details.isMainFrame || details.isSameDocument || !isExtensionAddress(details.url) || isSandboxPage(details.url, contents.session)) return;
-    const frame = details.frame;
-    if (!frame) return;
+  /** Whether `frame`, to show `url`, would keep its first window: it has shown nothing, and that window is of the same extension. */
+  const keeps = (frame: WebFrameMain, url: string): boolean | 'unknown' => {
     let id: number;
     try {
       id = frame.frameTreeNodeId;
     } catch {
-      // Gone as it's asked: refused.
-      return details.preventDefault();
+      return 'unknown';
     }
-    if (shown.has(id)) return;
-    // A blank frame takes its parent's origin: only then would its window be kept. One that can't be read is held.
-    let parentOrigin: string | undefined;
-    try {
-      parentOrigin = frame.parent?.origin;
-    } catch {
-      parentOrigin = undefined;
-    }
-    if (parentOrigin !== undefined && parentOrigin.toLowerCase() !== extensionOrigin(details.url)) return;
+    if (shown.has(id)) return false;
+    const origin = originOf(frame);
+    // A first window takes the origin of whoever made it: a sandboxed or another origin's one is never kept.
+    return origin === undefined ? 'unknown' : origin === extensionOrigin(url);
+  };
+  const hold = (frame: WebFrameMain, to: string, details: FrameNavigation): void => {
     details.preventDefault();
-    owed.set(id, { to: details.url, as: began.get(id) ?? details.url });
+    let id: number;
+    try {
+      id = frame.frameTreeNodeId;
+    } catch {
+      return; // Gone as it's asked: refused.
+    }
+    owed.set(id, to);
     void frame.executeJavaScript(`location.replace(${JSON.stringify(FRESH_FRAME)})`).catch(() => owed.delete(id));
   };
-  contents.on('will-frame-navigate', hold);
-  // One that comes there by a redirect (an extension's own, by webRequest) too.
-  contents.on('will-redirect', hold);
+  contents.on('will-frame-navigate', (details: FrameNavigation) => {
+    // A sandbox page of its manifest isn't held: Chromium gives it no extension APIs.
+    if (details.isMainFrame || details.isSameDocument || !isExtensionAddress(details.url) || isSandboxPage(details.url, contents.session)) return;
+    // Its frame can't be told: refused.
+    if (!details.frame) return details.preventDefault();
+    const keep = keeps(details.frame, details.url);
+    if (keep) hold(details.frame, details.url, details);
+  });
+  // One that comes there by a redirect: held as well, and sent again to the address it was first sent to, so the redirect,
+  // and Chromium's own checks of it (an address the extension doesn't make reachable stays refused), come again from a
+  // frame that has shown a document.
+  contents.on('will-redirect', (details: FrameNavigation) => {
+    if (details.isMainFrame || !isExtensionAddress(details.url) || isSandboxPage(details.url, contents.session)) return;
+    if (!details.frame) return details.preventDefault();
+    const keep = keeps(details.frame, details.url);
+    if (!keep) return;
+    let first: string | undefined;
+    try {
+      first = began.get(details.frame.frameTreeNodeId);
+    } catch {
+      first = undefined;
+    }
+    // Where it began isn't known: refused, and left blank.
+    if (first === undefined) return details.preventDefault();
+    hold(details.frame, first, details);
+  });
 }

@@ -32,6 +32,7 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
       // Its content script on localhost too: the other site a pinned tab's link opens in Peek.
       content_scripts: [{ matches: ['http://127.0.0.1/*', 'http://localhost/*'], js: ['content.js'], run_at: 'document_start' }],
       web_accessible_resources: [{ resources: ['frame.html', 'frame.js'], matches: ['http://127.0.0.1/*', 'http://localhost/*'] }],
+      sandbox: { pages: ['sbx-m.html'] },
     }),
   );
   // A frame of its own page (#922): it asks as its first script runs, and keeps what came of it.
@@ -42,6 +43,14 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
   );
   // A page of its own that puts a frame of its page in itself, and reads that frame's window before it has loaded.
   writeFileSync(join(folder, 'plain.html'), '<!doctype html><title>plain</title><p>plain</p>');
+  // A page of its own with a frame of its page in it (for Back to it).
+  writeFileSync(join(folder, 'hist.html'), '<!doctype html><html><head><script src="hist.js"></script></head><body>hist</body></html>');
+  writeFileSync(join(folder, 'hist.js'), `const f = document.createElement('iframe'); f.id = 'inner'; f.src = 'plain.html'; document.documentElement.append(f);`);
+  // A page that says to its parent what extension APIs it has: in a frame sandboxed by its attribute, and as a sandbox page.
+  const says = `const c = globalThis.chrome; parent.postMessage({ sbx: location.search.slice(1), scripting: typeof c?.scripting, tabs: typeof c?.tabs, userScripts: typeof c?.userScripts, runtime: typeof c?.runtime }, '*');`;
+  writeFileSync(join(folder, 'sbx.html'), '<!doctype html><html><head><script src="sbx.js"></script></head><body>sbx</body></html>');
+  writeFileSync(join(folder, 'sbx-m.html'), '<!doctype html><html><head><script src="sbx.js"></script></head><body>sbx</body></html>');
+  writeFileSync(join(folder, 'sbx.js'), says);
   // A page of its own that keeps what's posted to it.
   writeFileSync(join(folder, 'echo.html'), '<!doctype html><html><head><script src="echo.js"></script></head><body>echo</body></html>');
   writeFileSync(join(folder, 'echo.js'), `addEventListener('message', (e) => void chrome.storage.local.set({ ['echo-' + e.data]: location.pathname }));`);
@@ -169,8 +178,7 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
         }
         touch(f);
         const to = new URL(src, location.href).href;
-        for (let i = 0; i < 50 && !(f.contentWindow?.location.href === to && f.contentWindow.document.body); i++) await new Promise((r) => setTimeout(r, 100));
-        await new Promise((r) => setTimeout(r, 300));
+        for (let i = 0; i < 50 && !(f.contentWindow?.location.href === to && f.contentWindow.document.readyState === 'complete'); i++) await new Promise((r) => setTimeout(r, 100));
         return f.contentWindow as unknown as { chrome?: Calls; frames: Window[] };
       };
       const calls = async (w: { chrome?: Calls }) => ({ script: await said(w.chrome?.scripting?.executeScript({ target: { tabId: tab }, func: () => location.pathname })), zoom: await said(w.chrome?.tabs?.getZoom(tab)) });
@@ -193,8 +201,8 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
       redirected.src = `${siteOrigin}/to-the-extension`;
       document.body.append(redirected);
       void redirected.contentWindow!.length;
-      for (let i = 0; i < 50 && !redirected.contentWindow?.document?.body; i++) await new Promise((r) => setTimeout(r, 100));
-      await new Promise((r) => setTimeout(r, 300));
+      const redirectedTo = `${location.origin}/frame.html?as=early-redirect&tab=${tab}`;
+      for (let i = 0; i < 50 && !(redirected.contentWindow?.location.href === redirectedTo && redirected.contentWindow.document.readyState === 'complete'); i++) await new Promise((r) => setTimeout(r, 100));
       out.redirect = await calls(redirected.contentWindow as unknown as { chrome?: Calls });
       await dnr.updateDynamicRules({ removeRuleIds: [920] });
       return { out, noZoom };
@@ -228,11 +236,125 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
       let blankLoads = 0;
       blank.onload = () => void blankLoads++;
       document.body.append(blank);
-      await new Promise((r) => setTimeout(r, 1500));
+      // Its document has heard the message: any load before it has come by then.
+      const echoed = () => (globalThis as unknown as { chrome: { storage: { local: { get(k: string[]): Promise<Record<string, unknown>> } } } }).chrome.storage.local.get(['echo-on-load']);
+      for (let i = 0; i < 50 && !(blankLoads && Object.keys(await echoed()).length); i++) await new Promise((r) => setTimeout(r, 100));
       return { postedLoads, readLoads, seen, blankLoads };
     });
     const echoed = await popup.evaluate(() => (globalThis as unknown as { chrome: { storage: { local: { get(k: string[]): Promise<Record<string, unknown>> } } } }).chrome.storage.local.get(['echo-on-load']));
     expect({ ...usual, echoed }, 'a frame of its own page, used as extensions do').toEqual({ postedLoads: 1, readLoads: 1, seen: { path: '/echo.html', body: 'echo', id: 'string' }, blankLoads: 1, echoed: { 'echo-on-load': '/echo.html' } });
+    // However its page sends a frame on (#941): it ends where it was sent last, a load its page set off on the frame's own
+    // document's, and a frame that can run nothing of its own isn't left reachable.
+    const routes = await popup.evaluate(async (siteOrigin) => {
+      const wait = async (done: () => boolean) => {
+        for (let i = 0; i < 60; i++) {
+          try {
+            if (done()) return;
+          } catch {
+            // Not there yet.
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      };
+      const at = (f: HTMLIFrameElement) => {
+        try {
+          return f.contentWindow!.location.href.replace(location.origin, '');
+        } catch {
+          return 'another origin';
+        }
+      };
+      const settled = async (f: HTMLIFrameElement, want: string) => {
+        await wait(() => at(f) === want && (want === 'another origin' || f.contentWindow!.document.readyState === 'complete'));
+        return at(f);
+      };
+      /** A frame: what's done before it's put in the page, then after. */
+      const add = (before: (f: HTMLIFrameElement) => void, after: (f: HTMLIFrameElement) => void = () => undefined) => {
+        const f = document.createElement('iframe');
+        before(f);
+        document.body.append(f);
+        after(f);
+        return f;
+      };
+      const said: Record<string, unknown> = {};
+      addEventListener('message', (e) => {
+        const d = e.data as { sbx?: string } | null;
+        if (d && typeof d.sbx === 'string') said[d.sbx] = d;
+      });
+      const out: Record<string, unknown> = {};
+      out.thenLocation = await settled(add((f) => (f.src = 'plain.html?a'), (f) => (f.contentWindow!.location.href = 'echo.html?b')), '/echo.html?b');
+      out.thenSite = await settled(add((f) => (f.src = 'plain.html?a'), (f) => (f.src = `${siteOrigin}/notes`)), 'another origin');
+      out.blankHash = await settled(add((f) => (f.src = 'about:blank#x'), (f) => (f.contentWindow!.location.href = 'echo.html?c')), '/echo.html?c');
+      out.srcdoc = await settled(add((f) => (f.srcdoc = '<p>x</p>'), (f) => (f.contentWindow!.location.href = 'echo.html?d')), '/echo.html?d');
+      out.namedTarget = await settled(
+        add(
+          (f) => ((f.name = 'named'), (f.src = `${siteOrigin}/notes`)),
+          () => {
+            const a = document.createElement('a');
+            a.href = 'echo.html?e';
+            a.target = 'named';
+            document.body.append(a);
+            a.click();
+          },
+        ),
+        '/echo.html?e',
+      );
+      out.replaceAsSiteLoads = await settled(add((f) => (f.src = `${siteOrigin}/notes`), (f) => f.contentWindow!.location.replace('echo.html?f')), '/echo.html?f');
+      out.replaceOnFirstLoad = await settled(
+        add((f) => {
+          f.src = 'plain.html?g';
+          f.addEventListener('load', () => f.contentWindow!.location.replace('echo.html?g'), { once: true });
+        }),
+        '/echo.html?g',
+      );
+      const blob = URL.createObjectURL(new Blob(['<p>made</p>'], { type: 'text/html' }));
+      const revoked = add((f) => {
+        f.src = blob;
+        f.addEventListener('load', () => URL.revokeObjectURL(blob), { once: true });
+      });
+      out.revokedOnLoad = [await settled(revoked, blob.replace(location.origin, '')), revoked.contentWindow?.document.body?.textContent];
+      const afterError = add((f) => (f.src = 'http://127.0.0.1:9/'));
+      await new Promise((r) => afterError.addEventListener('load', r, { once: true }));
+      afterError.src = 'echo.html?h';
+      out.afterError = await settled(afterError, '/echo.html?h');
+      // Back to a page whose frame (made by its script) had moved on: where Chromium puts it, its element's address.
+      const outer = add((f) => (f.src = 'hist.html'));
+      const inner = () => outer.contentWindow!.document.getElementById('inner') as HTMLIFrameElement;
+      await wait(() => at(outer) === '/hist.html' && at(inner()) === '/plain.html');
+      inner().contentWindow!.location.href = 'echo.html?moved';
+      await wait(() => at(inner()) === '/echo.html?moved');
+      outer.contentWindow!.location.href = 'plain.html?away';
+      await wait(() => at(outer) === '/plain.html?away');
+      history.back();
+      await wait(() => at(outer) === '/hist.html' && at(inner()) === '/plain.html' && inner().contentWindow!.document.readyState === 'complete');
+      out.back = at(inner());
+      // Sandboxed by its attribute: what it can run says it has no extension APIs; one that can run nothing loads; one of
+      // the same origin that can run nothing stays blank. A sandbox page of its manifest says so to its parent too.
+      add((f) => ((f.sandbox.value = 'allow-scripts'), (f.src = 'sbx.html?attr-before')));
+      add((f) => (f.sandbox.value = 'allow-scripts'), (f) => (f.src = 'sbx.html?attr-after'));
+      add((f) => (f.src = 'sbx-m.html?manifest'));
+      add((f) => ((f.sandbox.value = ''), (f.src = 'echo.html?sandboxed')));
+      add((f) => ((f.sandbox.value = 'allow-same-origin'), (f.src = 'echo.html?same-origin-no-scripts')));
+      await wait(() => ['attr-before', 'attr-after', 'manifest'].every((k) => k in said));
+      out.said = said;
+      return out;
+    }, site.origin);
+    const popupFrames = await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().endsWith('/popup.html'))!.mainFrame.framesInSubtree.map((f) => f.url.replace(/^chrome-extension:\/\/[a-p]+/, '')));
+    const none = { scripting: 'undefined', tabs: 'undefined', userScripts: 'undefined', runtime: 'undefined' };
+    expect(routes, 'a frame sent on, however').toEqual({
+      thenLocation: '/echo.html?b',
+      thenSite: 'another origin',
+      blankHash: '/echo.html?c',
+      srcdoc: '/echo.html?d',
+      namedTarget: '/echo.html?e',
+      replaceAsSiteLoads: '/echo.html?f',
+      replaceOnFirstLoad: '/echo.html?g',
+      revokedOnLoad: [expect.stringMatching(/^blob:/), 'made'],
+      afterError: '/echo.html?h',
+      back: '/plain.html',
+      said: { 'attr-before': { sbx: 'attr-before', ...none }, 'attr-after': { sbx: 'attr-after', ...none }, manifest: { sbx: 'manifest', ...none } },
+    });
+    expect(popupFrames, 'a sandboxed frame that can run nothing loads').toContain('/echo.html?sandboxed');
+    expect(popupFrames, 'one of the same origin that can run nothing isn’t reachable').not.toContain('/echo.html?same-origin-no-scripts');
     const earlyKeys = ['window', 'length', 'frames', 'again', 'nested', 'redirect'].map((k) => `frame-early-${k}`);
     const framed = () => popup.evaluate(() => (globalThis as unknown as { chrome: { storage: { local: { get(k: string[]): Promise<Record<string, unknown>> } } } }).chrome.storage.local.get(['frame-popup', 'frame-page']));
     await expect.poll(async () => Object.keys(await framed()).length, { message: 'both frames answered' }).toBe(2);
@@ -318,6 +440,12 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
     expect(tries['tabs'], 'chrome.tabs by its ID').toEqual(tries['tabsNone']);
     // The page itself was never reached: still there, where it was.
     expect(await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)?.id ?? null, `${site.origin}/act`)).toBe(theirs);
+    // A sandbox page of its manifest in a tab of its own, as its page opens one: no extension APIs there either.
+    // The popup has closed by now: its page in a tab (above) opens it.
+    expect(await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript("chrome.tabs.create({ url: 'sbx-m.html?top' }).then(() => 'opened', (e) => e.message)"), inTab)).toBe('opened');
+    await expect.poll(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().some((c) => c.getURL().endsWith('/sbx-m.html?top') && !c.isLoading()))).toBe(true);
+    const topSays = await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().endsWith('/sbx-m.html?top'))!.executeJavaScript('({ scripting: typeof globalThis.chrome?.scripting, tabs: typeof globalThis.chrome?.tabs, userScripts: typeof globalThis.chrome?.userScripts, runtime: typeof globalThis.chrome?.runtime })'));
+    expect(topSays, 'a sandbox page at the top of a tab').toEqual({ scripting: 'undefined', tabs: 'undefined', userScripts: 'undefined', runtime: 'undefined' });
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {

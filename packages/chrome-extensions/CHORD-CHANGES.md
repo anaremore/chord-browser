@@ -182,3 +182,7 @@ window, whether it's active, loading or playing) is every extension's.
   extension's documents (`about:blank?chord-fresh-frame`, which Chord's main sends it to first, so that document
   gets a window of its own) is a load the page doesn't hear: a capture listener on the document, added before the
   page's first script, stops that one. The page hears its frame's own document's load.
+- **`src/preload.ts`** (#941): a document at one of an extension's addresses whose origin is opaque (sandboxed by its
+  frame's attribute, opened by such a frame, or a sandbox page of its manifest) gets no extension APIs, as in Chrome: in
+  the page's world, `chrome` is a frozen empty object that can't be replaced (or, if Electron's can't be, its
+  `scripting`, `tabs` and `userScripts` read as undefined).
