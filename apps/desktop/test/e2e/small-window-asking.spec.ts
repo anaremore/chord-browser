@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
-import { closeSettings, dispatch, fakeClaude, fixtureExtension, isOverlay, isPopover, isSettings, isShell, launch, pageWhere, runAction, startSite, turnOnSidebarPeek, where, type Site } from './a11y-kit';
+import { closeSettings, dispatch, fakeClaude, fixtureExtension, isOverlay, isPopover, isSettings, isShell, launch, pageWhere, runAction, startSite, turnOnSidebarPeek, where, windowsHaveKeys, type Site } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 import { systemPointer, systemPointerAvailable } from './system-pointer';
 
@@ -157,6 +157,7 @@ test('what you open goes over a page’s card and the card waits: the command ba
   test.setTimeout(180_000);
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/`, CHORD_LOAD_EXTENSION: fixtureExtension, CHORD_E2E_HOOKS: '1' });
   await pageWhere(app, isShell);
+  await windowsHaveKeys(app);
   const pointer = systemPointerAvailable ? await systemPointer(app) : null;
   const click = async (at: { x: number; y: number }) => {
     if (!pointer) return;
@@ -167,6 +168,7 @@ test('what you open goes over a page’s card and the card waits: the command ba
   try {
     await leaveDialogs(app);
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     const overlay = await pageWhere(app, isOverlay);
     const page = await pageWhere(app, (u) => u === `${site.origin}/`);
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Notes');
@@ -250,6 +252,7 @@ test('while a page asks, at 150% in the smallest window, what of Chord’s was t
   try {
     await leaveDialogs(app);
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     const popover = await pageWhere(app, isPopover);
     const first = await pageWhere(app, (u) => u === `${site.origin}/`);
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Notes');
@@ -384,6 +387,7 @@ for (const direction of ['row', 'column'] as const) test(`at 150% in the smalles
   try {
     await leaveDialogs(app);
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     const first = await pageWhere(app, (u) => u === `${site.origin}/`);
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Notes');
     await smallest(app, shell, 1.5);
@@ -450,6 +454,8 @@ test('a page’s question never takes the keyboard from a sign-in box you’re t
   const app = await launch({ CHORD_HOME_URL: `${locked.origin}/`, CHORD_E2E_NO_KEYRING: '1' });
   try {
     await leaveDialogs(app);
+    await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     const popover = await pageWhere(app, isPopover);
     const box = popover.getByRole('alertdialog', { name: `Sign in to ${locked.origin}` });
     await expect(box).toBeVisible({ timeout: 15_000 });
@@ -475,6 +481,7 @@ test('at 150% in a narrow pane, a permission prompt that a page’s card covers 
   try {
     await leaveDialogs(app);
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     const popover = await pageWhere(app, isPopover);
     const first = await pageWhere(app, (u) => u === `${site.origin}/`);
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Notes');
@@ -531,6 +538,7 @@ test('at 150% in a short pane, a very long address takes a few lines and scrolls
   try {
     await leaveDialogs(app);
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     const first = await pageWhere(app, (u) => u.includes('the-end.test'));
     await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Notes');
     await smallest(app, shell, 1.5);

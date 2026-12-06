@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
+import { windowsHaveKeys } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -65,6 +66,7 @@ async function world(extensions: Record<string, { manifest: object; files?: File
   try {
     const home = `${origin}/`;
     await expect.poll(() => app.windows().some((p) => p.url() === home), { timeout: 30_000 }).toBe(true);
+    await windowsHaveKeys(app);
     const loaded = () => app.evaluate(({ webContents }, url) => Object.fromEntries(webContents.getAllWebContents().find((c) => c.getURL() === url)!.session.extensions.getAllExtensions().map((e) => [e.name, e.id])), home);
     let ids: Record<string, string> = {};
     const there = async () => {

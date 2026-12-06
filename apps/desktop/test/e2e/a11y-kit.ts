@@ -156,11 +156,49 @@ export async function turnOnSidebarPeek(app: ElectronApplication, shell: Page): 
 
 /**
  * Headless Weston (CI's Wayland) never says that a window has the keyboard (#340), though the page in it does. For what looks at both: once the
- * shell is there, its windows say so. (Earlier there may be no window yet.)
+ * shell is there, its windows say so, and showing or focusing one puts it in front.
  */
 export async function windowsHaveKeys(app: ElectronApplication): Promise<void> {
   if (process.env['XDG_SESSION_TYPE'] !== 'wayland') return;
-  await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().forEach((w) => void (w.isFocused = () => true)));
+  await app.evaluate(({ BaseWindow, BrowserWindow }) => {
+    const alive = () => BaseWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible());
+    let front: Electron.BaseWindow | null = alive()[0] ?? BaseWindow.getAllWindows().find((w) => !w.isDestroyed()) ?? null;
+    const moveTo = (next: Electron.BaseWindow | null) => {
+      const prev = front && !front.isDestroyed() ? front : null;
+      if (prev === next) return;
+      front = next;
+      if (prev) prev.emit('blur');
+      if (next && !next.isDestroyed()) next.emit('focus');
+    };
+    const current = () => {
+      if (!front || front.isDestroyed() || !front.isVisible()) {
+        front = alive()[0] ?? null;
+        if (front) front.emit('focus');
+      }
+      return front;
+    };
+    const origFocus = BaseWindow.prototype.focus;
+    BaseWindow.prototype.focus = function () {
+      if (!this.isDestroyed()) {
+        origFocus.call(this);
+        moveTo(this);
+      }
+    };
+    const origShow = BaseWindow.prototype.show;
+    BaseWindow.prototype.show = function () {
+      origShow.call(this);
+      if (!this.isDestroyed()) moveTo(this);
+    };
+    BaseWindow.prototype.isFocused = function () {
+      return !this.isDestroyed() && current() === this;
+    };
+    BaseWindow.getFocusedWindow = () => current();
+    BrowserWindow.getFocusedWindow = () => {
+      const w = current();
+      return w instanceof BrowserWindow ? w : null;
+    };
+    front?.emit('focus');
+  });
 }
 
 /** Close the Settings window, so the browser window is the only one again. */
