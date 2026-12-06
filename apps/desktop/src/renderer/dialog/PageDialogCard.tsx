@@ -151,9 +151,16 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
       <p className="sr-only" role="status" aria-live="polite">
         {announced && question}
       </p>
-      <p id={`${ids}-who`} className={leave ? styles.question : styles.who}>
-        {question}
-      </p>
+      {leave ? (
+        <p id={`${ids}-who`} className={styles.question}>
+          {question}
+        </p>
+      ) : (
+        <p id={`${ids}-who`} className={styles.who}>
+          {/* One box of its own: in a short page it scrolls, shown from its end (PageDialogCard.module.css). */}
+          <span>{question}</span>
+        </p>
+      )}
       {/* One that scrolls can be scrolled from the keyboard. Its words have the id: a screen reader would have the label for them. */}
       <p ref={message} className={styles.message} dir="auto" {...(scrolls ? { tabIndex: 0, role: 'group', 'aria-label': 'Message' } : {})}>
         <span id={`${ids}-message`}>

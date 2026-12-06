@@ -48,7 +48,8 @@ export function ExtensionUpdateCard({ card }: { card: Card }) {
         <button type="button" className={styles.secondary} onClick={() => respond(true)}>
           Update
         </button>
-        <button ref={keep} type="button" className={styles.primary} onClick={() => respond(false)}>
+        {/* It changes nothing, as Esc doesn't: it works at once, as Cancel does (data-cancel, #797). */}
+        <button ref={keep} type="button" className={styles.primary} data-cancel onClick={() => respond(false)}>
           Keep the old version
         </button>
       </div>

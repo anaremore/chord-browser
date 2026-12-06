@@ -211,7 +211,7 @@ All Chord UI views use one in-memory session, `chord-ui`. The `chord://` and `ch
 
 ## 5. Window composition
 
-Each window is a `BaseWindow` whose `contentView` holds views in this z-order, bottom to top:
+Each window is a `BaseWindow` whose `contentView` holds views in this z-order, bottom to top. The whole order, with the views not drawn here (hover preview, the menu under a field, an extension's popup, a page's own card), is one function of what the window shows (`main/window-stack.ts`); only what's out of place is moved:
 
 ```
 ┌─ BaseWindow (material: vibrancy / Mica / solid) ───────────────────────────┐

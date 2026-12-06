@@ -94,7 +94,7 @@ import { Extensions } from './extensions';
 import type { WebStore } from './extensions/webstore';
 import { FindInPage } from './find';
 import { send } from './ipc';
-import { PageDialogCards, placePopupCard } from './page-dialog-card';
+import { PageDialogCards, placePopupCard, windowCardDeps } from './page-dialog-card';
 import { UpdatePrompt } from './update-prompt';
 import { closedBy, type UsedPage } from './closed-by';
 import { LeaveGuard } from './leave-guard';
@@ -302,10 +302,10 @@ export class Browser {
   readonly passwordAssist: PasswordAssist;
   /** Each tab's page, to its tab: the menu and the save cards are a tab's. */
   private readonly tabOfPage = new WeakMap<WebContents, NodeId>();
+  /** The boxes asking for the keyboard that you've left, in any window (window-boxes.ts). */
+  private readonly leftBoxes = new Set<string>();
   /** Pages that were ever an outside agent's (S18), until they're gone (#921 r1). */
   private readonly agentPages = new AgentPages();
-  /** The sign-in box each window last gave the keyboard to, so a box takes it once. */
-  private readonly authFocused = new Map<WindowId, string>();
   /** The browser window used most recently: menus, Settings and links from Settings act on it. */
   private lastWindowId: WindowId | null = null;
   private settingsWindow: SettingsWindow | null = null;
@@ -540,8 +540,7 @@ export class Browser {
     this.dialogCards = new PageDialogCards({
       uiSession: options.uiSession,
       place: (contents) => this.placeDialogCard(contents),
-      // The page has it, or (in a Chord window in front) nobody you see does.
-      mayTakeKeys: (contents) => contents.isFocused() || Boolean(this.windowFor(contents)?.givesKeysTo(contents)),
+      ...windowCardDeps((contents) => this.windowFor(contents)),
       stateFor: (contents) => this.dialogStateFor(contents),
       wire: (card) => {
         attachShortcuts(card, this.keyboard);
@@ -682,7 +681,9 @@ export class Browser {
         });
         contents.on('input-event', (_event, input) => {
           // A click Chord sends for an agent (control/input.ts) doesn't move your focus to its pane.
-          if (input.type === 'mouseDown' && !isAgentInput(contents)) this.paneFocused(nodeId);
+          if (input.type === 'mouseDown' && !isAgentInput(contents)) {
+            this.paneFocused(nodeId);
+          }
           // Scrolling, typing or a click changes what the saved history should bring back (scroll, form fields).
           if (input.type === 'mouseWheel' || input.type === 'keyDown' || input.type === 'mouseUp') this.histories.touch(nodeId);
         });
@@ -1407,9 +1408,11 @@ export class Browser {
       presenting: () => this.store.state.presenting !== null,
       devtools: this.store.state.settings.devtools,
       deferViews,
+      leftBoxes: this.leftBoxes,
     });
     this.windows.set(windowId, w);
     w.cardOver = (page) => this.dialogCards.over(page);
+    w.lookAtCard = (page) => this.dialogCards.look(page);
     // Chord Player docked in a tab follows the window and whatever covers its pages (player/dock.ts).
     w.onPlacement = () => {
       this.player?.placementChanged();
@@ -1428,7 +1431,7 @@ export class Browser {
     w.popover.webContents.on('did-finish-load', () => {
       if (this.windows.get(windowId) !== w) return;
       this.popoverSent.delete(windowId);
-      this.authFocused.delete(windowId);
+      w.popoverLoaded();
       this.syncPopover(w);
     });
     // The menu under a field has a view of its own, made the first time it's wanted: a press on it, before its page
@@ -1509,7 +1512,6 @@ export class Browser {
       this.popoverSent.delete(windowId);
       this.menuSent.delete(windowId);
       this.mediaSent.delete(windowId);
-      this.authFocused.delete(windowId);
       this.extensions.forget(windowId);
       this.peeks.forget(windowId);
       this.quietWindows.delete(windowId);
@@ -1967,6 +1969,7 @@ export class Browser {
     const shown = this.peeks.contents(w) ?? w.activeTabContents;
     return {
       moves: w.popoverMoves,
+      covered: w.popoverCover(),
       theme: model ? (state.chords[model.activeChordId]?.theme ?? null) : null,
       interface: state.settings.interface,
       find: find && find.target === shown ? find.state : null,
@@ -2306,9 +2309,11 @@ export class Browser {
       }
     }
     const popover = this.popoverState(w);
+    // A box that takes a secret or a yes of yours goes over a page's card, and the card waits (#797).
+    w.setPopoverOver(Boolean(popover.auth || popover.passkey || popover.passwordsUnlock || popover.passwordSave));
     // Centered only while the connect card is all it shows: find and the page's prompts keep their corner.
     // The password menu counts as something else it shows (it hangs from its field, not the page's top).
-    const { agentCard, moves: _moves, theme: _theme, interface: _interface, ...others } = popover;
+    const { agentCard, moves: _moves, covered: _covered, theme: _theme, interface: _interface, ...others } = popover;
     w.setPopoverCentered(Boolean(agentCard) && Object.values(others).every((v) => !v));
     // Whether it has a card at all, from here, not from the size the popover reports late (#245, Neon's B1). The
     // password menu is the menu's own view, not a card.
@@ -2318,20 +2323,9 @@ export class Browser {
     if (this.popoverSent.get(w.id) === json) return;
     this.popoverSent.set(w.id, json);
     send(w.popover.webContents, 'popover:state', popover);
-    // A new sign-in box takes the keyboard, ready to type the username.
-    // A new sign-in box or passkey choice takes the keyboard, ready to answer.
-    const asking = popover.auth
-      ? `auth:${popover.auth.id}`
-      : popover.passkey
-        ? `passkey:${popover.passkey.id}`
-        : popover.passwordsUnlock
-          ? `passwords:${popover.passwordsUnlock.id}`
-          : '';
-    const asked = this.authFocused.get(w.id);
-    if (asking && asked !== asking) w.focusPopover('ask');
-    // It's answered: the cards left don't own the keyboard it was given (#200).
-    else if (!asking && asked) w.popoverDoneAsking();
-    this.authFocused.set(w.id, asking);
+    // A sign-in box, passkey choice or passwords unlock takes the keyboard, ready to answer, unless you've left it (#797).
+    // Once none asks, the cards left don't own the keyboard it was given (#200).
+    w.setBoxes([popover.auth && `auth:${popover.auth.id}`, popover.passkey && `passkey:${popover.passkey.id}`, popover.passwordsUnlock && `passwords:${popover.passwordsUnlock.id}`].filter((box): box is string => Boolean(box)));
   }
 
   /** What the card over a page shows (#240): that page's question, in its chord's colors. */
@@ -2346,6 +2340,8 @@ export class Browser {
 
   /** Your answer, in that page's own card: it reaches no other page's question. */
   answerPageDialog(card: WebContents, id: number, answer: { ok: boolean; text: string; stop: boolean }): void {
+    // With something over the card, it can't be answered: the card is yours to answer again (#797).
+    if (!this.dialogCards.mayAnswer(card)) throw new Error('dialog:answer: the card waits under something');
     const contents = this.dialogCards.pageOf(card);
     if (contents) this.pageDialogs.respond(contents, id, answer);
   }
@@ -2808,6 +2804,7 @@ export class Browser {
     const model = state.windows[w.id];
     return {
       moves: 0,
+      covered: w.menuCover(),
       theme: model ? (state.chords[model.activeChordId]?.theme ?? null) : null,
       interface: state.settings.interface,
       find: null,
@@ -3077,7 +3074,10 @@ export class Browser {
     const w = this.windowFor(contents);
     if (!w) return;
     if (w.peekOverlaySeq === seq) this.closePeek(w);
-    else w.closeOverlay(seq, dismissed);
+    else {
+      if (!dismissed) w.picked(seq);
+      w.closeOverlay(seq, dismissed);
+    }
     // Capture mode closed without taking anything (a no-op otherwise); picking for Effects says what it hid.
     this.options.screenshots.cancel(w);
     this.effects.pickDone(w.id);

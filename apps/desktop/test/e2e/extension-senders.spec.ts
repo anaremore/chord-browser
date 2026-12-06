@@ -411,8 +411,24 @@ test('an extension’s own window opens websites, its own pages, and what anothe
       /** The action's popup, opened from its button; and the small window `windows.create` makes. */
       const openers = {
         popup: async () => {
-          if (!app.windows().some((p) => p.url() === `${own}/pop.html`)) await shell.locator('[data-placement="sidebar"]').getByRole('button', { name: 'Opener' }).click();
-          await expect.poll(() => app.windows().some((p) => p.url() === `${own}/pop.html`)).toBe(true);
+          const shown = () => app.windows().some((p) => p.url() === `${own}/pop.html`);
+          // Twice at most: a popup that fails with its window in front isn't hidden by retries.
+          for (let tries = 0; tries < 2 && !shown(); tries++) {
+            // Its button pressed with Chord's window in front, as a hand's click puts it: Playwright's doesn't, and a popup asked
+            // for while another window is in front (the extension's own) closes as it comes (#413).
+            await expect
+              .poll(() =>
+                app.evaluate(({ BaseWindow }, url) => {
+                  const at = BaseWindow.getAllWindows().find((w) => w.contentView.children.some((v) => (v as { webContents?: { getURL(): string } }).webContents?.getURL() === url));
+                  if (at && !at.isFocused()) at.focus();
+                  return at?.isFocused() ?? false;
+                }, shell.url()),
+              )
+              .toBe(true);
+            await shell.locator('[data-placement="sidebar"]').getByRole('button', { name: 'Opener' }).click({ timeout: 5_000 });
+            await expect.poll(shown, { timeout: 3_000 }).toBe(true).catch(() => undefined);
+          }
+          expect(shown(), 'the popup, after two presses with the window in front').toBe(true);
           return app.windows().find((p) => p.url() === `${own}/pop.html`)!;
         },
         window: async (url = `${own}/page.html`) => {

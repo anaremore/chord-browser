@@ -626,7 +626,7 @@ async function focusedPage(): Promise<Focus> {
  * The page to give the focus back to after an agent's action, or null: only to the page that had it, only if the
  * agent's page has it now or no page does, and only while the same Chord window is in front as before (focusing a
  * page brings its window forward, on macOS too: Claude's reviews 7 and 8 of #110). When it isn't in front, coming
- * back to it gives the focus to the page you see (window.ts' keepFocusOffParked), never the agent's.
+ * back to it gives the focus to the page you see (window.ts' settleKeys), never the agent's.
  */
 export function focusToGiveBack<P>(before: { page: P | null; window: object | null }, now: { page: P | null; window: object | null }, agent: P, shown: { stillShown: boolean; page: P | null } = { stillShown: true, page: null }): P | null {
   if (!before.page || before.page === agent || !before.window || now.window !== before.window) return null;
