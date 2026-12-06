@@ -96,8 +96,13 @@ pnpm deadcode                  # Knip, on demand only
     No UI code before the mock is approved.
 11. **The renderer is a web page.** Nothing in `apps/desktop/src/renderer` imports `electron`, `node:*`, or main's
     or preload's code; it talks to main through `packages/ipc` only (Oxlint's `no-restricted-imports` holds it).
-12. **Tests come with the change.** Logic gets unit tests (tables where there are many cases), user flows get E2E
-    tests. Every feature works on Windows, macOS and Linux (X11 and Wayland).
+12. **High-signal tests come with the change.** Guard invariants, security boundaries, regressions and real user flows
+    on Windows, macOS and Linux (X11 and Wayland). Fold cases into existing specs or `it.each` tables before adding a
+    file; never test CSS/token constants, TypeScript types, mock-to-mock wiring, report-only loops or fixed sleeps.
+13. **Lean, present-tense docs.** Docs state how Chord works *today* and why—never PR-by-PR diaries, review-round logs,
+    superseded plans or tables that copy code (`packages/ipc`, `packages/tokens`, `packages/data/src/migrations.ts`).
+    Rewrite sections in place, delete release drafts and spikes once shipped, and keep every named repo path alive
+    (`scripts/test/docs-hygiene.test.ts`).
 
 ## Where to read (a section, not the file)
 
