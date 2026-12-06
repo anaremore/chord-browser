@@ -31,6 +31,7 @@ import {
   type Settings,
   type SidebarNode,
   type SitePermission,
+  type AppLinksAlways,
   type SitePermissions,
   type State,
   type WindowModel,
@@ -39,6 +40,7 @@ import {
   isPrivateProfile,
 } from './model';
 import { cleanOffSites } from './ad-blocking';
+import { isWholeAlways } from './app-link-kinds';
 import { cleanOverrides } from './bindings';
 import { DICTATION_KINDS } from './dictation';
 import { cleanDevtoolsSettings } from './devtools';
@@ -70,6 +72,8 @@ export interface PersistedState {
   favorites?: Favorite[];
   /** Page zoom by host. */
   siteZoom?: Record<string, number>;
+  /** Links a site opens in an app with no card (#899). */
+  appLinksAlways?: AppLinksAlways;
   /** Link routes: a site's links open in a chord. */
   linkRoutes?: LinkRoute[];
 }
@@ -167,6 +171,18 @@ function restoreRulesets(r: Partial<NonNullable<InstalledExtension['rulesets']>>
 }
 
 const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read'];
+
+/** What's whole of a site's *Always* (#899): `isWholeAlways`, and nothing else. */
+function restoreAlways(saved: AppLinksAlways | undefined): AppLinksAlways {
+  const out: AppLinksAlways = {};
+  for (const [origin, kinds] of Object.entries(saved ?? {})) {
+    if (!kinds || typeof kinds !== 'object') continue;
+    for (const [kind, always] of Object.entries(kinds)) {
+      if (isWholeAlways(origin, kind, always)) (out[origin] ??= {})[kind] = { program: always.program, path: always.path, at: always.at };
+    }
+  }
+  return out;
+}
 
 function restorePermissions(saved: SitePermissions | undefined): SitePermissions {
   const out: SitePermissions = {};
@@ -396,6 +412,7 @@ export function restoreState(saved: PersistedState | null, seed: SeedOptions, re
       fresh.favorites = restoreFavorites(saved.favorites);
       fresh.extensions = restoreExtensions(saved.extensions);
       fresh.siteZoom = restoreZoom(saved.siteZoom);
+      fresh.appLinksAlways = restoreAlways(saved.appLinksAlways);
     }
     // No chords yet: first run, unless onboarding already finished once (or --no-first-run).
     if (seed.firstRun && saved?.settings['onboarded'] !== true) fresh.settings.onboarded = false;
@@ -409,6 +426,7 @@ export function restoreState(saved: PersistedState | null, seed: SeedOptions, re
   state.favorites = restoreFavorites(saved.favorites);
   state.extensions = restoreExtensions(saved.extensions);
   state.siteZoom = restoreZoom(saved.siteZoom);
+  state.appLinksAlways = restoreAlways(saved.appLinksAlways);
   // A private window's chord is never saved; if one ever were, it doesn't come back.
   for (const chord of saved.chords) if (!chord.private) state.chords[chord.id] = restoreChord(chord);
   // A deleted chord can't come back after a relaunch (Undo isn't kept): its id leaves the per-chord lists (#39).

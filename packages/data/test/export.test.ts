@@ -83,6 +83,8 @@ function seeded(): { db: ChordDatabase; state: State } {
   state.linkRoutes['github.com'] = { host: 'github.com', chordId: 'work', createdAt: 1700 };
   state.siteZoom['docs.test'] = 1.25;
   state.sitePermissions['https://meet.test'] = { camera: 'allow', notifications: 'block' };
+  // #899: this computer's apps, never in the file.
+  state.appLinksAlways['https://meet.test'] = { zoommtg: { program: 'Zoom', path: '/Applications/zoom.us.app', at: 1 } };
   state.settings.searchEngine = 'kagi';
   state.settings.uiScale = 1.25;
   state.settings.themes = [{ id: 'theme-1', name: 'Late Night', stops: [{ l: 0.5, c: 0.2, h: 280 }], grain: 0.3 }];
@@ -222,6 +224,9 @@ describe('an export', () => {
       'lastActiveAt',
       'bounds',
       'sidebarWidth',
+      // #899: a site's Always is this computer's.
+      'zoommtg',
+      'zoom.us.app',
     ]) {
       expect(text).not.toContain(never);
     }

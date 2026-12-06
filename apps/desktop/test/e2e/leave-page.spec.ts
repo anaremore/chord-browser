@@ -611,6 +611,7 @@ test('the same for a split, a folder, a chord, a move to other sign-ins, its own
         expect((await at(url))?.chordId, 'nothing was done').toBe(home);
         expect((await model()).chords).toEqual(before.chords);
         const pages = await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().filter((c) => !c.isDestroyed() && c.mainFrame.url === u).map((c) => c.id), url);
+        expect(pages.length, 'the page you typed in').toBeGreaterThan(0);
         await go(id);
         await leave(await leaveCard(app));
         await noCard(app);
