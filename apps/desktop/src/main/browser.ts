@@ -673,8 +673,10 @@ export class Browser {
         });
         // Your key or click in a tab of yours: the assistant stops acting there for this message (S18 M2e-2a, F1). Never
         // input Chord sends, and never a key Chord takes for itself (Stop's: #549).
+        // The page that made it, a tab's or a floating one's (Peek's, a mini window's), shares its click with it (#904, Neon's B1);
+        // Peek from a pinned tab's link has no maker but that tab.
         const maker = madeBy(contents);
-        this.appLinks.attach(contents, nodeId, maker && (this.tabs.nodeFor(maker) ?? null));
+        this.appLinks.attach(contents, nodeId, maker ? (this.tabs.nodeFor(maker) ?? this.tabs.floatingNodeFor(maker) ?? null) : this.tabs.floatingBy(nodeId));
         watchYourHands(contents, (why, asks) => {
           if (asks) this.appLinks.pressed(nodeId);
           this.userInput?.(nodeId, why);
@@ -973,12 +975,19 @@ export class Browser {
     });
     this.appLinks = new AppLinks({
       ...options.programs,
-      nodeFor: (contents) => this.tabs.nodeFor(contents),
+      // A tab's page, or Peek's while it's open (#904): its card is over Peek. A mini window's isn't asked about yet.
+      nodeFor: (contents) => {
+        const tab = this.tabs.nodeFor(contents);
+        if (tab) return tab;
+        const floating = this.tabs.floatingNodeFor(contents);
+        return floating && this.peeks.windowOf(floating) ? floating : undefined;
+      },
       agentTab: (nodeId) => this.isAgentNode(nodeId),
       tellAgent: (nodeId, kind) => this.agentHeld?.(nodeId, 'program', `the page tried to open another program (a ${kind} link); it wasn’t opened`),
       // A floating page is one that may become a tab.
       exists: (nodeId) => nodeOf(this.store.state, nodeId) !== undefined || this.tabs.floatingAddress(nodeId) !== undefined,
-      failed: (nodeId, program) => this.windowOfId(this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: `Chord couldn’t open ${program}.` }),
+      // Peek's page's window too (#904, Neon's S2).
+      failed: (nodeId, program) => this.windowOfId(this.peeks.windowOf(nodeId) ?? this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: `Chord couldn’t open ${program}.` }),
       changed: () => this.syncPopovers(),
       privateScope: (nodeId) => {
         const node = nodeOf(this.store.state, nodeId);
@@ -999,7 +1008,7 @@ export class Browser {
         if (contents) noteUserTab(contents, 'external', address.slice(0, 4096));
       },
       toast: (nodeId, message, button) =>
-        this.windowOfId(this.windowShowing(nodeId))?.toast({ id: `app-link:${button.token}`, message, action: { label: button.label, appLink: button.token } }),
+        this.windowOfId(this.peeks.windowOf(nodeId) ?? this.windowShowing(nodeId))?.toast({ id: `app-link:${button.token}`, message, action: { label: button.label, appLink: button.token } }),
     });
     this.extensions = new Extensions({
       state: () => this.store.state,
@@ -1423,7 +1432,7 @@ export class Browser {
     w.onPopoverMoved = () =>
       queueMicrotask(() => {
         if (this.windows.get(windowId) !== w || w.window.isDestroyed()) return;
-        this.appLinks.refocused(activeTabId(this.store.state, w.id));
+        this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
         this.syncPopover(w);
       });
     this.finders.set(windowId, new FindInPage(() => this.syncPopover(w)));
@@ -1468,7 +1477,7 @@ export class Browser {
     this.lastWindowId ??= windowId;
     w.window.on('focus', () => {
       // A click that brings the window to the front isn't its card's (#712).
-      this.appLinks.refocused(activeTabId(this.store.state, w.id));
+      this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
       this.lastWindowId = windowId;
       if (!w.isPrivate) this.agentWindowFocused?.(windowId);
       // An update that asks for more, which nobody was there to be told of.
@@ -1974,7 +1983,8 @@ export class Browser {
       interface: state.settings.interface,
       find: find && find.target === shown ? find.state : null,
       permission: this.options.permissions.promptFor(activeTabId(state, w.id)),
-      appLink: this.appLinks.promptFor(activeTabId(state, w.id)),
+      // Peek's page is in front while it's open: its card, and the tab's waits under it (#904).
+      appLink: this.appLinks.promptFor(this.peeks.nodeOf(w) ?? activeTabId(state, w.id)),
       // Only in a window that isn't private: extensions don't run there.
       extensionAdd: w.isPrivate ? null : this.extensions.adding.cardFor(w.id),
       extensionUpdate: w.isPrivate ? null : this.extensions.held.cardFor(w.id),
@@ -2218,7 +2228,8 @@ export class Browser {
     for (const w of this.windows.values()) {
       // Its pages go a moment after it.
       if (w.window.isDestroyed()) continue;
-      const nodeId = activeTabId(this.store.state, w.id);
+      // Peek's page while it's open, and not the tab under it (#904).
+      const nodeId = this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id);
       if (nodeId && !w.inPageFullScreen && !w.window.isMinimized()) shown.add(nodeId);
     }
     this.appLinks.onScreen(shown);
@@ -2239,7 +2250,8 @@ export class Browser {
   /** The answer to a link's card: for the tab its window shows, from that window's own cards. */
   answerAppLink(sender: WebContents, id: number, open: boolean, always = false): void {
     const windowId = this.popoverWindow(sender, 'cards');
-    if (windowId) this.appLinks.respond(activeTabId(this.store.state, windowId), id, open, always);
+    const w = windowId ? this.windows.get(windowId) : undefined;
+    if (w) this.appLinks.respond(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id), id, open, always);
   }
 
   /** Settings' *Remove* of a site's *Always* (#899), with Undo in the window you used last. */
@@ -3260,6 +3272,11 @@ export class Browser {
     contents.on('focus', () => this.paneFocused(nodeId));
     contents.on('input-event', (_event, input) => {
       if (input.type === 'mouseDown') this.paneFocused(nodeId);
+    });
+    // Your click or key in its reader view is the tab's, for a link's one ask too: Peek from a link followed there shares it (#904,
+    // Neon's N2). The view has no scripts of its own, so only you follow its links.
+    watchYourHands(contents, (_why, asks) => {
+      if (asks) this.appLinks.pressed(nodeId);
     });
     // Ctrl + wheel (and pinching) changes the text size, as the zoom keys do.
     contents.on('zoom-changed', (_event, direction) => this.stepReaderSize(direction === 'in' ? 1 : -1));
