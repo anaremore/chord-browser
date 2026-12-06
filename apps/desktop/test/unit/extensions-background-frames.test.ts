@@ -46,6 +46,11 @@ it.each<[string, unknown, boolean]>([
   // Letter case as written (N1: Chromium's may be looser; this fails closed).
   [`${EXT}/Sandboxed.html`, ['sandboxed.html'], false],
   [`chrome-extension://${ID.toUpperCase()}/sandboxed.html`, ['sandboxed.html'], true],
+  // The ID whole: not read as the root's path (r4, N5).
+  [`${EXT}./sandboxed.html`, ['sandboxed.html'], false],
+  [`${EXT}./`, ['*'], false],
+  [`${EXT}x/sandboxed.html`, ['sandboxed.html'], false],
+  [`${EXT}b/sandboxed.html`, ['sandboxed.html'], false],
 ])('%s with sandbox pages %j: a sandbox page, %s', (url, pages, is) => {
   expect(isSandboxPage(url, session(pages))).toBe(is);
 });

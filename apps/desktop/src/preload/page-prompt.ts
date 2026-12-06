@@ -14,9 +14,10 @@
  *
  * A blank frame of the page's own is mended from the page's world, as it's made: its `load` there comes as it's put in
  * the page, before the next line of the page's script, with Electron's already in it. Then so are blank frames in it.
- * These keep Electron's, which throws: a blank frame of a document the page has written anew (`document.open()`, which
- * takes the listener away); one in a shadow root (its `load` stays there); and one at `about:blank#…`, which gets no
- * `load` at all.
+ * So is an `<object>`'s: but asked in the same task it's put in, it's a cancel (`null`), its window not yet among the
+ * page's frames. These keep Electron's, which throws: a blank frame of a document the page has written anew
+ * (`document.open()`, which takes the listener away); one in a shadow root (its `load` stays there); one at
+ * `about:blank#…`, which gets no `load` at all; and an `<embed>`'s, whose window can't be had from it.
  *
  * What a page can see of it: `String(prompt)` is `function () { [native code] }`, without the name Chromium's has (a
  * Proxy's is, as page.ts' others are). Its name, length and property are Chromium's; so are its errors, but for a
@@ -65,24 +66,36 @@ export function mendPrompt(refusal: string, chromiums: (message: string, text: s
     TypeError: new (message: string) => Error;
     EventTarget: { prototype: { addEventListener: Fn } };
     HTMLIFrameElement: { prototype: object };
+    HTMLObjectElement: { prototype: object };
     Element: { prototype: object };
     WeakSet: WeakSetConstructor;
     [index: number]: unknown;
   }
   const page = globalThis as unknown as Win;
   const { apply, defineProperty, getOwnPropertyDescriptor } = Reflect;
+  /** The documents whose prompt is mended. */
   const ours = new page.WeakSet<object>();
   const { add, has } = page.WeakSet.prototype;
   // As Chromium's: missing or undefined is '', anything else its string (a Symbol throws).
   const text = (value: unknown): string => (value === undefined ? '' : `${value as string}`);
   const refuses = (error: unknown) => typeof error === 'object' && error !== null && getOwnPropertyDescriptor(error, 'message')?.value === refusal;
 
-  /** `win`'s prompt over Electron's; `way` finds `win` from this frame, or says it's gone. */
+  /**
+   * `win`'s prompt over Electron's, for the document it has now; `way` finds `win` from this frame, or says it's gone.
+   * Kept after `win` has moved on to another document, it asks nothing: that's a cancel, as it would be in a frame that's
+   * gone, and Electron's isn't touched (asked from another site's window, it takes the caller's renderer down).
+   */
   const mended = (win: Win, electrons: Fn, way: () => string | undefined) => {
     const { Proxy: WinProxy, TypeError: WinTypeError } = win;
+    const held = win.document;
     let refused = false;
     const fn = new WinProxy(electrons, {
       apply(target, self, args: unknown[]) {
+        try {
+          if (win.document !== held) return null;
+        } catch {
+          return null;
+        }
         if (!refused) {
           try {
             return apply(target, self, args);
@@ -99,7 +112,7 @@ export function mendPrompt(refusal: string, chromiums: (message: string, text: s
         return there === undefined ? null : chromiums(message, words, there);
       },
     });
-    apply(add, ours, [fn]);
+    apply(add, ours, [held]);
     return fn;
   };
   const own = (win: Win, value: unknown) => defineProperty(win, 'prompt', { value, writable: true, enumerable: true, configurable: true });
@@ -107,17 +120,19 @@ export function mendPrompt(refusal: string, chromiums: (message: string, text: s
   /** Blank frames of `win`'s document, as each is put in it: theirs mended, and blank frames in them in turn. */
   const watch = (win: Win, way: () => string | undefined) => {
     try {
-      const windowOf = getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow')?.get as Fn;
+      const frameWindow = getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow')?.get as Fn;
+      const objectWindow = getOwnPropertyDescriptor(win.HTMLObjectElement.prototype, 'contentWindow')?.get as Fn;
       const nameOf = getOwnPropertyDescriptor(win.Element.prototype, 'localName')?.get as Fn;
       const onLoad = (event: { target: unknown }) => {
         let child: Win;
         try {
-          // Most of what loads is an image or a script: only a frame is looked into.
-          if (apply(nameOf, event.target, []) !== 'iframe') return;
-          child = apply(windowOf, event.target, []) as Win;
-          if (!child || !/^about:blank(?:$|[?#])/.test(child.location.href)) return;
+          // Most of what loads is an image or a script: only a frame, or an object's, is looked into.
+          const name = apply(nameOf, event.target, []);
+          if (name !== 'iframe' && name !== 'object') return;
+          child = apply(name === 'iframe' ? frameWindow : objectWindow, event.target, []) as Win;
+          if (!child || !/^about:blank(?:$|[?#])/.test(child.location.href) || apply(has, ours, [child.document])) return;
           const electrons = child.prompt;
-          if (typeof electrons !== 'function' || apply(has, ours, [electrons])) return;
+          if (typeof electrons !== 'function') return;
           const childWay = () => {
             const up = way();
             if (up === undefined) return undefined;
@@ -130,7 +145,7 @@ export function mendPrompt(refusal: string, chromiums: (message: string, text: s
           own(child, mended(child, electrons as Fn, childWay));
           watch(child, childWay);
         } catch {
-          // Not an iframe, or another site's (it has its own preload), or gone.
+          // Another site's (it has its own preload), or gone.
         }
       };
       apply(win.EventTarget.prototype.addEventListener, win.document, ['load', onLoad, true]);

@@ -385,6 +385,78 @@ test('a blank frame’s prompt(): with no address, about:blank, made by a script
   }
 });
 
+test('a blank object’s prompt(), asked once its frame is the page’s', async () => {
+  const { app, page } = await open('/blank');
+  try {
+    const heard = page
+      .evaluate(async () => {
+        const n = window.length;
+        const o = document.createElement('object');
+        o.type = 'text/html';
+        o.data = 'about:blank';
+        document.body.append(o);
+        while (window.length === n) await new Promise((done) => setTimeout(done, 10));
+        return (o.contentWindow as Window).prompt('From an object', 'before');
+      })
+      .catch((error: Error) => `gone: ${error.message.split('\n')[0]}`);
+    const card = await cardSaying(app, 'From an object');
+    await card.getByRole('textbox').fill('typed in an object');
+    await card.getByRole('button', { name: 'OK' }).click();
+    expect(await heard).toBe('typed in an object');
+  } finally {
+    await app.close();
+  }
+});
+
+test('a prompt kept after its frame, or its window, went to another site: a cancel, and the page goes on', async () => {
+  const { app, page } = await open('/framed');
+  try {
+    const far = `http://localhost:${new URL(site.origin).port}/inner`;
+    const kept = await page.evaluate(async (far) => {
+      const away = (f: HTMLIFrameElement) => new Promise((done) => {
+        f.addEventListener('load', done, { once: true });
+        f.src = far;
+      });
+      const answers: unknown[] = [];
+      const same = document.getElementById('same') as HTMLIFrameElement;
+      const blank = document.createElement('iframe');
+      document.body.append(blank);
+      for (const f of [same, blank]) {
+        const prompt = (f.contentWindow as Window).prompt;
+        await away(f);
+        answers.push(prompt('Still there?', 'x'));
+      }
+      return answers;
+    }, far);
+    expect(kept).toEqual([null, null]);
+    const fromWindow = await page.evaluate(async (far) => {
+      const w = window.open('/second?kept') as Window;
+      while (w.document.readyState !== 'complete' || w.location.pathname !== '/second') await new Promise((done) => setTimeout(done, 20));
+      const prompt = w.prompt;
+      w.location.href = far;
+      for (;;) {
+        try {
+          void w.document;
+        } catch {
+          break;
+        }
+        await new Promise((done) => setTimeout(done, 20));
+      }
+      const answer = prompt('Still there?', 'x');
+      w.close();
+      return answer;
+    }, far).catch((error: Error) => `gone: ${error.message.split('\n')[0]}`);
+    expect(fromWindow).toBeNull();
+    // Its renderer is still there: its own prompt asks.
+    const question = ask(page, 'prompt', 'After the kept ones', 'x');
+    const card = await cardSaying(app, 'After the kept ones');
+    await card.getByRole('button', { name: 'OK' }).click();
+    expect(await question.heard).toBe('x');
+  } finally {
+    await app.close();
+  }
+});
+
 test('an extension’s page in a tab: named as an extension, never as a site its name looks like; its prompt works too', async () => {
   const url = 'chrome-extension://ofclpclncfjjgjdhlgdfpcfolkjfpiag/popup.html';
   const { app, shell } = await open('/', { CHORD_LOAD_EXTENSION: fixtureExtension });

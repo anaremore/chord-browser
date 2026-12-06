@@ -121,6 +121,15 @@ describe('who main answers whether a page is an agent’s tab’s (#923)', () =>
     }
   });
 
+  it.each([1, 'true', {}, [true]])('main answers %j, not true: answered false (r4, S3)', async (said) => {
+    const { answerAgentTabAsks } = await import('../../src/main/agents/agent-tab-ask');
+    const p = page({});
+    answerAgentTabAsks(p as never, () => true, () => said as never);
+    const event = { sender: p, returnValue: undefined as unknown };
+    p.on.get('chord:agent-tab')!(event);
+    expect(event.returnValue).toBe(false);
+  });
+
   it('main can’t tell (isAgentPage throws): answered false, nothing thrown (r3, N4)', async () => {
     const { answerAgentTabAsks } = await import('../../src/main/agents/agent-tab-ask');
     const p = page({});

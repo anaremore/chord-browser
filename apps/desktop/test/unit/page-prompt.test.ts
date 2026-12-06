@@ -10,9 +10,11 @@ type Prompt = (...args: unknown[]) => unknown;
 /** The page's world: at the top Electron's prompt is there before mendPrompt runs; in a frame it's assigned after. */
 function page(electrons: unknown, where: 'top' | 'frame' = 'top', chromiumsOwn: unknown = function prompt() {}) {
   const asked: [string, string][] = [];
-  const globals = globalThis as unknown as { prompt?: unknown; top?: unknown };
+  const globals = globalThis as unknown as { prompt?: unknown; top?: unknown; document?: unknown };
   const before = Object.getOwnPropertyDescriptor(globalThis, 'prompt');
   globals.top = where === 'top' ? globalThis : {};
+  // The page's document, kept: a prompt kept after it's gone asks nothing.
+  globals.document ??= {};
   globals.prompt = where === 'top' ? electrons : chromiumsOwn;
   mendPrompt(ELECTRON_REFUSES, (message, text, way) => {
     expect(way).toBe('');
@@ -171,5 +173,221 @@ describe('chromiumsPrompt', () => {
     expect(chromiumsPrompt(frame(() => 'late', false), 'Name?', '')).toBeNull();
     const failing = { executeJavaScriptInIsolatedWorld: () => Promise.reject(new Error('gone')) };
     expect(chromiumsPrompt(failing, 'Name?', '')).toBeNull();
+  });
+});
+
+/**
+ * Blank frames, as each is put in the page (#923 r4, S3): the page and its frames are stood in for, each with what
+ * mendPrompt holds of a window's own (its getters, its addEventListener), and a frame's `load` is fired as Chromium does.
+ */
+describe('a blank frame’s prompt()', () => {
+  type Listener = (event: { target: unknown }) => void;
+  interface Doc {
+    loads: Listener[];
+  }
+  /** What every stand-in window has of its own; the getters read the stand-in element's fields. */
+  const shared = {
+    EventTarget: {
+      prototype: {
+        addEventListener(this: Doc, type: string, listener: Listener, capture: boolean) {
+          expect([type, capture]).toEqual(['load', true]);
+          this.loads.push(listener);
+        },
+      },
+    },
+    Element: { prototype: Object.defineProperty({}, 'localName', { get: function (this: { tag: string }) { return this.tag; } }) },
+    HTMLIFrameElement: { prototype: Object.defineProperty({}, 'contentWindow', { get: function (this: { win: unknown }) { return this.win; } }) },
+    HTMLObjectElement: { prototype: Object.defineProperty({}, 'contentWindow', { get: function (this: { win: unknown }) { return this.win; } }) },
+  };
+  type Win = Record<string | number, unknown> & { document: Doc; location: { href: string }; prompt: unknown };
+  const win = (calls: unknown[][], href = 'about:blank'): Win => ({ ...shared, Proxy, TypeError, WeakSet, top: {}, document: { loads: [] }, location: { href }, prompt: refuses(calls) });
+  /** A frame put in `parent`: its `load`, as it comes. */
+  const put = (parent: { document: Doc }, child: unknown, tag = 'iframe') => {
+    for (const load of parent.document.loads) load({ target: { tag, win: child } });
+  };
+
+  /** The page, with `frames` as its window's; `body` runs with it mended, and everything is put back after. */
+  function withPage(frames: unknown[], body: (top: Win, asked: unknown[][], electrons: unknown[][]) => void) {
+    const g = globalThis as unknown as Record<string | number, unknown>;
+    const keys = [...Object.keys(shared), 'document', 'location', 'top', 'prompt', ...frames.map((_f, i) => i), frames.length];
+    const before = keys.map((key) => [key, Object.getOwnPropertyDescriptor(g, key)] as const);
+    const asked: unknown[][] = [];
+    const electrons: unknown[][] = [];
+    try {
+      Object.assign(g, shared, { document: { loads: [] }, location: { href: 'https://example.com/' }, top: g, prompt: refuses(electrons) });
+      frames.forEach((frame, i) => (g[i] = frame));
+      mendPrompt(ELECTRON_REFUSES, (message, text, way) => {
+        asked.push([message, text, way]);
+        return `answer to ${message}`;
+      });
+      body(g as unknown as Win, asked, electrons);
+    } finally {
+      for (const [key, descriptor] of before) {
+        if (descriptor) Object.defineProperty(g, key, descriptor);
+        else delete g[key];
+      }
+    }
+  }
+  const call = (w: Win, ...args: unknown[]) => (w.prompt as Prompt)(...args);
+
+  it('the page’s second frame: asked for frame 1; Electron’s asked once', () => {
+    const calls: unknown[][] = [];
+    const other = win([]);
+    const child = win(calls);
+    withPage([other, child], (top, asked) => {
+      put(top, child);
+      expect([call(child, 'a', 'b'), call(child, 'c')]).toEqual(['answer to a', 'answer to c']);
+      expect(asked).toEqual([
+        ['a', 'b', '1'],
+        ['c', '', '1'],
+      ]);
+      expect(calls).toHaveLength(1);
+      // One never put in this way keeps Electron's.
+      expect(() => call(other)).toThrow(ELECTRON_REFUSES);
+    });
+  });
+
+  it('a blank frame in a blank frame: asked for frame 0 of frame 1', () => {
+    const child = win([]);
+    const grandchild = win([]);
+    child[0] = grandchild;
+    withPage([win([]), child], (top, asked) => {
+      put(top, child);
+      put(child, grandchild);
+      expect(call(grandchild, 'deep')).toBe('answer to deep');
+      expect(asked).toEqual([['deep', '', '1.0']]);
+    });
+  });
+
+  it('an object’s: mended too', () => {
+    const child = win([]);
+    withPage([child], (top, asked) => {
+      put(top, child, 'object');
+      expect(call(child, 'o')).toBe('answer to o');
+      expect(asked).toEqual([['o', '', '0']]);
+    });
+  });
+
+  it('its way found after its words are read: a frame moved by them is asked where it is then', () => {
+    const child = win([]);
+    const other = win([]);
+    withPage([child, other], (top, asked) => {
+      put(top, child);
+      const g = globalThis as unknown as Win;
+      const moving = {
+        toString() {
+          g[0] = other;
+          g[1] = child;
+          return 'moved';
+        },
+      };
+      expect(call(child, moving)).toBe('answer to moved');
+      expect(asked).toEqual([['moved', '', '1']]);
+    });
+  });
+
+  it('a frame no longer among the page’s: a cancel, and nothing asked', () => {
+    const child = win([]);
+    withPage([child], (top, asked) => {
+      put(top, child);
+      delete (globalThis as unknown as Win)[0];
+      expect(call(child, 'gone')).toBeNull();
+      expect(asked).toEqual([]);
+    });
+  });
+
+  it('a frame whose parent is gone: a cancel, and nothing asked', () => {
+    const child = win([]);
+    const grandchild = win([]);
+    child[0] = grandchild;
+    withPage([child], (top, asked) => {
+      put(top, child);
+      put(child, grandchild);
+      delete (globalThis as unknown as Win)[0];
+      expect(call(grandchild, 'gone')).toBeNull();
+      expect(asked).toEqual([]);
+    });
+  });
+
+  it.each([
+    ['about:blank?x', true],
+    ['about:blank#x', true],
+    ['about:blankx', false],
+    ['https://example.com/', false],
+    ['about:srcdoc', false],
+  ])('a frame at %s: mended, %s', (href, is) => {
+    const calls: unknown[][] = [];
+    const child = win(calls, href);
+    const electrons = child.prompt;
+    withPage([child], (top) => {
+      put(top, child);
+      expect(child.prompt === electrons).toBe(!is);
+    });
+  });
+
+  it.each(['img', 'script', 'embed', 'frame'])('a %s’s load: nothing looked into', (tag) => {
+    const child = win([]);
+    const electrons = child.prompt;
+    withPage([child], (top) => {
+      put(top, child, tag);
+      expect(child.prompt).toBe(electrons);
+    });
+  });
+
+  it('a frame’s load again, for the same document: not mended again', () => {
+    const calls: unknown[][] = [];
+    const child = win(calls);
+    withPage([child], (top, asked) => {
+      put(top, child);
+      const mended = child.prompt;
+      put(top, child);
+      expect(child.prompt).toBe(mended);
+      expect(top.document.loads).toHaveLength(1);
+      expect(child.document.loads).toHaveLength(1);
+      call(child, 'once');
+      expect([calls.length, asked]).toEqual([1, [['once', '', '0']]]);
+    });
+  });
+
+  it('a frame’s load for a new document: mended for that one', () => {
+    const child = win([]);
+    withPage([child], (top, asked) => {
+      put(top, child);
+      const old = child.prompt;
+      child.document = { loads: [] };
+      child.prompt = refuses([]);
+      put(top, child);
+      expect(child.prompt).not.toBe(old);
+      expect(call(child, 'new')).toBe('answer to new');
+      expect(asked).toEqual([['new', '', '0']]);
+    });
+  });
+
+  it('kept after its frame moved on to another document, or another site’s: a cancel, and neither Electron’s nor Chromium’s asked', () => {
+    const calls: unknown[][] = [];
+    const child = win(calls);
+    withPage([child], (top, asked) => {
+      put(top, child);
+      const kept = child.prompt as Prompt;
+      child.document = { loads: [] };
+      expect(kept('there?')).toBeNull();
+      Object.defineProperty(child, 'document', {
+        get: () => {
+          throw new Error('Blocked a frame from accessing a cross-origin frame.');
+        },
+      });
+      expect(kept('there?')).toBeNull();
+      expect([calls, asked]).toEqual([[], []]);
+    });
+  });
+
+  it('the page’s own, kept after it moved on: a cancel, Electron’s not asked', () => {
+    withPage([], (top, asked, electrons) => {
+      const kept = top.prompt as Prompt;
+      expect(kept('here')).toBe('answer to here');
+      top.document = { loads: [] };
+      expect(kept('there?')).toBeNull();
+      expect([electrons.length, asked]).toEqual([1, [['here', '', '']]]);
+    });
   });
 });

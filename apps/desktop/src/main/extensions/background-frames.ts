@@ -7,9 +7,9 @@
 import type { Session, WebContents } from 'electron';
 import { isExtensionAddress } from './opened-by';
 
-/** The extension's ID and path in an address of its own page; undefined for a blob: or filesystem: one, or any other. */
+/** The extension's ID and path in an address of its own page, its ID whole (`<id>.` isn't it); undefined for a blob: or filesystem: one, or any other. */
 function ownPage(url: string): { id: string; path: string } | undefined {
-  const m = /^chrome-extension:\/\/([a-p]{32})(\/[^?#]*)?/i.exec(url);
+  const m = /^chrome-extension:\/\/([a-p]{32})(?=[/?#]|$)(\/[^?#]*)?/i.exec(url);
   return m ? { id: m[1]!.toLowerCase(), path: m[2] ?? '/' } : undefined;
 }
 

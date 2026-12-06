@@ -15,12 +15,15 @@ vi.mock('electron', () => {
     webContents: EventEmitter;
     constructor(options: { webPreferences: { session: unknown } }) {
       made.views.push(options);
+      let gone = false;
       this.webContents = Object.assign(new EventEmitter(), {
-        isDestroyed: () => false,
+        // As Electron's: destroyed later, when it says so.
+        isDestroyed: () => gone,
         setWindowOpenHandler: () => undefined,
         focus: () => undefined,
         close: () => undefined,
       });
+      this.webContents.once('destroyed', () => (gone = true));
       made.contents.push(this.webContents);
     }
     setBackgroundColor() {}
@@ -76,6 +79,12 @@ function page() {
   return page;
 }
 
+/** The `i`th DevTools page made, gone at last; and what waited for it, run. */
+async function destroyed(i: number) {
+  (made.contents[i] as EventEmitter).emit('destroyed');
+  await new Promise((done) => setImmediate(done));
+}
+
 describe('a page that isn’t a tab’s (toggleDevtoolsWindow)', () => {
   it('opens them in the session it’s given, into Chord’s view, never the page’s own; again, closes them', () => {
     made.views = [];
@@ -89,22 +98,69 @@ describe('a page that isn’t a tab’s (toggleDevtoolsWindow)', () => {
     expect(made.calls).toEqual(['set', 'open', 'close']);
   });
 
-  it('closed at once (closeDevtoolsWindow): its DevTools closed now, and its window’s closing later closes nothing else (r3, S1)', () => {
+  it('closed at once (closeDevtoolsWindow): its DevTools closed now, and its window’s closing later closes nothing else (r3, S1)', async () => {
     made.views = [];
+    made.contents = [];
     made.calls = [];
     const p = page();
     toggleDevtoolsWindow(p as never, {} as never);
     expect(devtoolsOpen(p as never)).toBe(true);
     // The window's own close, which Electron does later, is held back here: as a slow one would be.
-    closeDevtoolsWindow(p as never);
+    expect(closeDevtoolsWindow(p as never)).toBe(made.contents[0]);
     expect(made.calls).toEqual(['set', 'open', 'close']);
     expect(devtoolsOpen(p as never)).toBe(false);
-    // DevTools opened next on the page; then the old window's \`closed\` comes: nothing of theirs is closed.
+    // DevTools opened next on the page, once the old ones are gone; then the old window's \`closed\` comes: nothing of theirs is closed.
     made.calls = [];
     toggleDevtoolsWindow(p as never, {} as never);
+    await destroyed(0);
     for (const late of made.later.splice(0)) late();
     expect(made.calls).toEqual(['set', 'open']);
     expect(devtoolsOpen(p as never)).toBe(true);
+  });
+
+  it('F12 to close, then F12 at once (r4, N2): opened once the old ones are gone; F12 and Inspect meanwhile open nothing more, the element shown then', async () => {
+    made.views = [];
+    made.contents = [];
+    made.calls = [];
+    const p = page();
+    toggleDevtoolsWindow(p as never, {} as never);
+    toggleDevtoolsWindow(p as never, {} as never);
+    made.calls = [];
+    toggleDevtoolsWindow(p as never, {} as never);
+    toggleDevtoolsWindow(p as never, {} as never);
+    toggleDevtoolsWindow(p as never, {} as never, { x: 1, y: 2 });
+    expect([made.views.length, made.calls, devtoolsOpen(p as never)]).toEqual([1, [], true]);
+    await destroyed(0);
+    expect([made.views.length, made.calls]).toEqual([2, ['set', 'open', 'inspect 1,2']]);
+  });
+
+  it('Inspect while they’re on their way, then F12: the element still shown, once', async () => {
+    made.views = [];
+    made.contents = [];
+    made.calls = [];
+    const p = page();
+    toggleDevtoolsWindow(p as never, {} as never);
+    toggleDevtoolsWindow(p as never, {} as never);
+    made.calls = [];
+    toggleDevtoolsWindow(p as never, {} as never, { x: 3, y: 4 });
+    toggleDevtoolsWindow(p as never, {} as never);
+    await destroyed(0);
+    expect([made.views.length, made.calls]).toEqual([2, ['set', 'open', 'inspect 3,4']]);
+  });
+
+  it('on their way, then closed (closeDevtoolsWindow): never opened', async () => {
+    made.views = [];
+    made.contents = [];
+    made.calls = [];
+    const p = page();
+    toggleDevtoolsWindow(p as never, {} as never);
+    toggleDevtoolsWindow(p as never, {} as never);
+    toggleDevtoolsWindow(p as never, {} as never);
+    made.calls = [];
+    closeDevtoolsWindow(p as never);
+    expect(devtoolsOpen(p as never)).toBe(false);
+    await destroyed(0);
+    expect([made.views.length, made.calls]).toEqual([1, []]);
   });
 
   it('Inspect: opened there, and the element shown; open already, only shown', () => {
@@ -134,6 +190,18 @@ it('no page’s DevTools open anywhere but a view Chord made, but Chord’s UI�
   expect(menu.indexOf('if (web) return;')).toBeLessThan(menu.indexOf('contents.openDevTools('));
 });
 
+it('what asks whether a page’s DevTools are open counts those in a window of Chord’s; a popup closing closes its DevTools window (r4, S3)', () => {
+  const read = (file: string) => readFileSync(join(__dirname, '../../src/main', file), 'utf8');
+  const popup = read('extensions/popup.ts');
+  const index = read('extensions/index.ts');
+  // A popup's and an extension's window's loads, and a popup's closing as you look away.
+  expect(popup).toContain('onlyOwnLoads(contents, { on: () => !devtoolsOpen(contents) });');
+  expect(popup).toContain("if (this.host.window.isFocused() && !devtoolsOpen(contents)) this.close('blur');");
+  expect(index).toContain('onlyOwnLoads(win.webContents, { on: () => !devtoolsOpen(win.webContents) });');
+  expect(popup).toMatch(/if \(contents\) \{\n\s+closeDevtoolsWindow\(contents\);/);
+  for (const file of ['extensions/popup.ts', 'extensions/index.ts']) expect(read(file).match(/devtoolsOpen\(/g)?.length, file).toBe(file.endsWith('popup.ts') ? 2 : 1);
+});
+
 describe('a tab’s DevTools while its DevTools window’s are going (DevTools.show, #923 r4)', () => {
   const tabsDevtools = (p: ReturnType<typeof page>) =>
     new DevTools({
@@ -151,8 +219,7 @@ describe('a tab’s DevTools while its DevTools window’s are going (DevTools.s
   /** The page's DevTools window's view, gone at last. */
   const gone = async () => {
     for (const late of made.later.splice(0)) late();
-    (made.contents[0] as EventEmitter).emit('destroyed');
-    await new Promise((done) => setImmediate(done));
+    await destroyed(0);
   };
 
   it('they open once those are gone; F12 again meanwhile opens nothing more', async () => {
@@ -184,5 +251,34 @@ describe('a tab’s DevTools while its DevTools window’s are going (DevTools.s
     expect(made.calls).toEqual(['close']);
     await gone();
     expect(made.calls).toEqual(['close', 'set', 'open', 'inspect 7,8']);
+  });
+
+  it('Inspect meanwhile, then F12: the element still shown, and opened once', async () => {
+    made.contents = [];
+    made.views = [];
+    made.calls = [];
+    const p = page();
+    toggleDevtoolsWindow(p as never, {} as never);
+    const tools = tabsDevtools(p);
+    made.calls = [];
+    tools.inspect('n1', 7, 8);
+    tools.toggle('n1');
+    await gone();
+    expect([made.views.length, made.calls]).toEqual([2, ['close', 'set', 'open', 'inspect 7,8']]);
+  });
+
+  it('its DevTools window closed already (F12 there), its DevTools not yet gone: they open once those are', async () => {
+    made.contents = [];
+    made.views = [];
+    made.calls = [];
+    const p = page();
+    toggleDevtoolsWindow(p as never, {} as never);
+    toggleDevtoolsWindow(p as never, {} as never);
+    const tools = tabsDevtools(p);
+    made.calls = [];
+    expect(tools.show('n1')).toBe(true);
+    expect([made.calls, tools.placeOf('n1')]).toEqual([[], null]);
+    await gone();
+    expect([made.calls, tools.placeOf('n1')]).toEqual([['set', 'open'], 'docked']);
   });
 });

@@ -241,8 +241,8 @@ if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
     ipcRenderer.send('page:share', { id: ask.id, value: ask.op === 'stop' ? shares.stop() : shares.count() }),
   );
 }
-// An outside agent's tab: every frame of it, whatever its address (an about:blank, srcdoc or blob: frame takes its
-// parent's origin, and its pickers and dialogs would be the page's), but never an extension's or DevTools' page.
+// An outside agent's tab: each frame of it these preloads load in, whatever its address, but never an extension's or
+// DevTools' page.
 if (agentTab && protocol !== 'chrome-extension:' && protocol !== 'devtools:') {
   const held = (kind: 'dialog' | 'file', detail: string) => ipcRenderer.send('page:agentHeld', { kind, detail: String(detail).slice(0, 500) });
   contextBridge.executeInMainWorld({ func: holdForAgent, args: [held] });
