@@ -18,6 +18,12 @@ export interface ToastStore {
   dismissAll(keep: (toast: Toast) => boolean): void;
 }
 
+/** The newest first, at most MAX_TOASTS of those that don't stay, and every one that does. */
+export function trim(toasts: readonly Toast[]): Toast[] {
+  let room = MAX_TOASTS - toasts.filter((t) => t.stays).length;
+  return toasts.filter((t) => t.stays || room-- > 0);
+}
+
 export function createToastStore(onShow: (listener: (toast: Toast) => void) => () => void): ToastStore {
   const listeners = new Set<() => void>();
   let toasts: Toast[] = [];
@@ -25,8 +31,9 @@ export function createToastStore(onShow: (listener: (toast: Toast) => void) => (
     toasts = next;
     for (const listener of listeners) listener();
   };
-  // The same toast again (deleting twice) replaces the old one rather than stacking.
-  onShow((toast) => set([toast, ...toasts.filter((t) => t.id !== toast.id)].slice(0, MAX_TOASTS)));
+  // The same toast again (deleting twice) replaces the old one rather than stacking. One that stays (#893) is never what gives way:
+  // it goes only when it's answered or closed, and main still counts it as shown (#907, Neon's B1).
+  onShow((toast) => set(trim([toast, ...toasts.filter((t) => t.id !== toast.id)])));
   return {
     get: () => toasts,
     subscribe: (listener) => {

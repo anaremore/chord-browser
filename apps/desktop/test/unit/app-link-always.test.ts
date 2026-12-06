@@ -1,9 +1,13 @@
 /** A site's *Always* for a kind of link (#899; S22's always.md): when it's offered, when it's used, and where it's kept. */
 import { EventEmitter } from 'node:events';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
 import type { AppLinkAlways, AppLinksAlways, NodeId } from '@chord/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fits, inApplications, mayOffer } from '../../src/main/app-links/always';
 import { AppLinks, type AppLinksDeps } from '../../src/main/app-links/broker';
+import { linuxProgram } from '../../src/main/app-links/linux-program';
 
 const A = 'https://a.example';
 const B = 'https://b.example';
@@ -467,5 +471,27 @@ describe('Stop always, and its Undo', () => {
     links.toastAct(undo.token);
     expect(saved[A]?.['zoommtg']).toEqual(ROW);
     expect(links.forgetSaved(B, 'zoommtg')).toBeNull();
+  });
+});
+
+// From linux-program.test.ts, which #927 removed: where a Linux program was found is what *Always* is kept for.
+describe.skipIf(process.platform === 'win32')('a Linux program’s path (#899)', () => {
+  it('is its desktop file’s, the person’s own first', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chord-always-path-'));
+    try {
+      const put = (path: string, data: string) => {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), data);
+      };
+      put('bin/xdg-mime', '#!/bin/sh\necho Zoom.desktop\n');
+      chmodSync(join(dir, 'bin/xdg-mime'), 0o755);
+      const env = { PATH: `${join(dir, 'bin')}${delimiter}/usr/bin${delimiter}/bin`, XDG_DATA_HOME: join(dir, 'own'), XDG_DATA_DIRS: join(dir, 'a') };
+      put('a/applications/Zoom.desktop', '[Desktop Entry]\nName=Zoom\n');
+      expect(await linuxProgram('zoommtg', env)).toMatchObject({ name: 'Zoom', path: join(dir, 'a/applications/Zoom.desktop') });
+      put('own/applications/Zoom.desktop', '[Desktop Entry]\nName=Zoom of mine\n');
+      expect(await linuxProgram('zoommtg', env)).toMatchObject({ name: 'Zoom of mine', path: join(dir, 'own/applications/Zoom.desktop') });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

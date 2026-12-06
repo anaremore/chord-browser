@@ -46,6 +46,7 @@ import { PresentingCard, PresentingChip } from './Presenting';
 import { SafeBrowsingWarning } from './SafeBrowsingWarning';
 import { SplitPanes, useElementSize } from './Split';
 import { FavoritesRow, SidebarDnd, SidebarTabs } from './Tabs';
+import { UpdateReady } from './UpdateReady';
 import { Toasts } from './Toasts';
 import { Announcer, announce } from './announce';
 import { cycleRegion, trackRegions } from './regions';
@@ -793,6 +794,7 @@ export function App({ info: infoSource, mirror, toasts }: { info: Live<SystemInf
                   <>
                     {!isPrivate && archiveButton}
                     {downloadsButton}
+                    <UpdateReady />
                   </>
                 }
                 onCreate={isPrivate ? null : () => void createChord()}

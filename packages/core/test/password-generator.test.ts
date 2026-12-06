@@ -44,11 +44,9 @@ const describeClass = (c: CharacterClass) => (c instanceof NamedCharacterClass ?
 const describeRules = (input: string) => parsePasswordRules(input).map((r) => ({ name: r.name, value: Array.isArray(r.value) ? r.value.map(describeClass) : r.value }));
 
 describe("Apple's parser, against Apple's test cases", () => {
-  it.each(apple.cases)('$name', ({ input, expected }) => {
-    expect(describeRules(input)).toEqual(expected);
-  });
-  it.each(apple.malformed)('malformed %j degrades to allowed: ascii-printable', (input) => {
-    expect(describeRules(input)).toEqual([{ name: 'allowed', value: ['ascii-printable'] }]);
+  it('matches Apple’s own test cases and malformed fallbacks', () => {
+    for (const { name, input, expected } of apple.cases) expect(describeRules(input), name).toEqual(expected);
+    for (const input of apple.malformed) expect(describeRules(input), input).toEqual([{ name: 'allowed', value: ['ascii-printable'] }]);
   });
   it('says whether rules say anything', () => {
     expect(passwordRulesSaySomething('')).toBe(false);

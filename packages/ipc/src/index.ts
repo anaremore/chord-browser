@@ -1391,6 +1391,14 @@ export interface Toast {
   also?: { message: string; action: { label: string; command: RendererCommand } };
   /** Shown even in presenting mode, which hides Chord's other toasts: it's about the share itself, or answers what you just did (a screenshot). */
   whilePresenting?: boolean;
+  /** No clock: it stays until it's answered or closed, with a ✕ of its own (#893: a downloaded update's *Restart to update*). */
+  stays?: boolean;
+}
+
+/** A downloaded update, ready to restart into (#893): what the sidebar's button says. */
+export interface UpdateReady {
+  /** *Chord 0.19.1*. */
+  name: string;
 }
 
 /** Taking a screenshot (DESIGN.md §7.12): where the page is, in UI units (the overlay's CSS pixels). */
@@ -2219,6 +2227,9 @@ export const invokeChannels = {
   'settings:checkForUpdates': { roles: ['internal'], request: z.void(), response: z.custom<UpdateStatus>() },
   // "Restart to update", from Settings → About or the update's toast.
   'update:restart': { roles: ['internal', 'shell'], request: z.void(), response: z.void() },
+  'update:ready': { roles: ['shell'], request: z.void(), response: z.custom<UpdateReady | null>() },
+  /** Its toast was closed with its ✕: it isn't brought back in another window. The sidebar's button stays. */
+  'update:dismiss': { roles: ['shell'], request: z.void(), response: z.void() },
   // Settings → Site permissions: change one decision (null asks again next time), or forget a site.
   'settings:sitePermission': {
     roles: ['internal'],
@@ -2377,6 +2388,7 @@ interface EventPayloads {
   'extensions:state': ExtensionsBarState;
   /** The chords whose proxy isn't working now (#331), whenever that changes. */
   'proxy:failing': ProxyFailingChord[];
+  'update:ready': UpdateReady | null;
   /** The archive gained or lost entries: the archive page lists them again. */
   'archive:changed': null;
   'archive:snapshot': ArchiveSnapshot;
@@ -2523,8 +2535,8 @@ export interface ShellApi {
     failing(): Promise<ProxyFailingChord[]>;
     onFailing(listener: (failing: ProxyFailingChord[]) => void): () => void;
   };
-  /** "Restart to update" from a toast. */
-  updates: { restart(): Promise<void> };
+  /** "Restart to update" from a toast or the sidebar; a downloaded update, for the sidebar's button (#893). */
+  updates: { restart(): Promise<void>; ready(): Promise<UpdateReady | null>; onReady(listener: (ready: UpdateReady | null) => void): () => void; dismiss(): Promise<void> };
   /** A screenshot toast's Save and Ask about it. */
   screenshots: { act(id: string, action: 'save' | 'assistant'): Promise<void> };
   extensions: {

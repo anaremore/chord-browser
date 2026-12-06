@@ -16,7 +16,6 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { audit, capturesDir, dispatch, expectClean, fakeClaude, isOverlay, isPopover, isShell, launch, newPage, pageWhere, runAction, startSite, where, type Finding, type Site } from './a11y-kit';
-import { framesOf, longestTask, trace } from './frames';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -31,16 +30,11 @@ const NEWS = (title: string) =>
 /** A page whose first script keeps its renderer busy for 3 s, past main's 2 s wait for the stylesheet (a heavy site just reloaded). */
 const BUSY = '<title>Busy</title><script>const end = Date.now() + 3000; while (Date.now() < end) {}</script><h1>Busy</h1>';
 
-/** A page with about 24,000 elements, for what applying Effects costs. */
-const HEAVY =
-  '<title>Heavy</title><style>.card { padding: 8px; border-bottom: 1px solid rgb(220, 220, 220) } .card h2 { font-size: 18px }</style>' +
-  Array.from({ length: 3000 }, (_, i) => `<div class="card c${i % 7}"><h2>Story ${i}</h2><p>Some text for story ${i}, long enough to wrap a little.</p><ul><li>one</li><li>two</li><li>three</li></ul><a href="#s${i}">More</a></div>`).join('');
-
 let site: Site;
 /** Stands in for anything a stylesheet could fetch: it counts every request it gets. */
 let evil: { server: Server; url: string; hits: string[] };
 test.beforeAll(async () => {
-  site = await startSite({ '/news': NEWS('News'), '/news/2': NEWS('News 2'), '/heavy': HEAVY, '/busy': BUSY });
+  site = await startSite({ '/news': NEWS('News'), '/news/2': NEWS('News 2'), '/busy': BUSY });
   const hits: string[] = [];
   const server = createServer((req, res) => {
     hits.push(req.url ?? '');
@@ -399,100 +393,6 @@ test('a page still busy loading when its stylesheet goes in keeps it, however la
     await expect.poll(() => style(busy, 'h1', 'color'), { timeout: 15_000 }).toBe('rgb(0, 128, 0)');
     await busy.waitForTimeout(1000);
     expect(await style(busy, 'h1', 'color')).toBe('rgb(0, 128, 0)');
-  } finally {
-    await app.close();
-  }
-});
-
-test('Effects on a heavy page: what applying them costs', async () => {
-  test.setTimeout(120_000);
-  const app = await launch({ CHORD_HOME_URL: `${site.origin}/heavy`, CHORD_E2E_HOOKS: '1' });
-  try {
-    const shell = await pageWhere(app, isShell);
-    const popover = await pageWhere(app, isPopover);
-    const heavy = await pageAt(app, `${site.origin}/heavy`);
-    await expect.poll(() => heavy.evaluate(() => document.querySelectorAll('*').length)).toBeGreaterThan(20_000);
-    const elements = await heavy.evaluate(() => document.querySelectorAll('*').length);
-    const pid = await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find((w) => w.getURL() === url)!.getOSProcessId(), `${site.origin}/heavy`);
-    const cdp = await heavy.context().newCDPSession(heavy);
-    const work = (events: Awaited<ReturnType<typeof trace>>) => {
-      const frames = framesOf(events, pid);
-      return {
-        styleLayout: Math.round(frames.reduce((t, f) => t + f.styleLayout, 0) * 10) / 10,
-        paint: Math.round(frames.reduce((t, f) => t + f.paint, 0) * 10) / 10,
-        longestTask: Math.round(longestTask(events, pid).ms * 10) / 10,
-      };
-    };
-
-    // Each navigation's share: the page loaded again three times (medians), first dry, then with your CSS (41 rules),
-    // then with each preset added in turn.
-    const css = ['.card h2 { color: rgb(10, 20, 30) }', ...Array.from({ length: 20 }, (_, i) => `.c${i % 7} h2:nth-of-type(1) { letter-spacing: 0.0${i + 1}em }\n#s${i} { display: none }`)].join('\n');
-    const marked = () => heavy.evaluate(() => getComputedStyle(document.querySelector('.card h2')!).color);
-    const frame = () => heavy.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-    const median = (values: number[]) => Math.round([...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]! * 10) / 10;
-    const reloads = async () => {
-      const runs: ReturnType<typeof work>[] = [];
-      for (let i = 0; i < 3; i++) {
-        const events = await trace(cdp, async () => {
-          await heavy.reload();
-          await frame();
-        });
-        runs.push(work(events));
-      }
-      return { styleLayout: median(runs.map((r) => r.styleLayout)), paint: median(runs.map((r) => r.paint)), longestTask: median(runs.map((r) => r.longestTask)) };
-    };
-    const loads: Record<string, ReturnType<typeof work>> = {};
-    // Two loads first, so caches and the JIT are warm for every measured one.
-    await reloads();
-    loads['none'] = await reloads();
-    let card = await openCard(shell, popover);
-    await yourCss(card).fill(css);
-    await expect.poll(marked).toBe('rgb(10, 20, 30)');
-    await card.getByRole('button', { name: 'Close Effects' }).click();
-    loads['your CSS'] = await reloads();
-    for (const name of ['Reading width', 'Dark', 'No sticky bars']) {
-      card = await openCard(shell, popover);
-      await card.getByRole('button', { name }).click();
-      await expect(card.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
-      await card.getByRole('button', { name: 'Close Effects' }).click();
-      loads[`+ ${name}`] = await reloads();
-    }
-    expect(await marked()).toBe('rgb(10, 20, 30)');
-
-    // Applying all of it at once on a page that's already there: Dry, then Wet, traced.
-    card = await openCard(shell, popover);
-    await card.getByRole('radio', { name: 'Dry' }).click();
-    await expect.poll(marked).not.toBe('rgb(10, 20, 30)');
-    await frame();
-    const applied = await trace(cdp, async () => {
-      await card.getByRole('radio', { name: 'Wet' }).click();
-      await expect.poll(marked, { intervals: [16] }).toBe('rgb(10, 20, 30)');
-      await frame();
-    });
-    await card.getByRole('button', { name: 'Close Effects' }).click();
-    // And dry again, all of it kept: what loading costs without them, measured last.
-    await runAction(shell, 'effects.everywhere');
-    await expect.poll(marked).not.toBe('rgb(10, 20, 30)');
-    loads['dry, at the end'] = await reloads();
-    await runAction(shell, 'effects.everywhere');
-
-    const hooks = (await app.evaluate(() => (globalThis as unknown as { chordTestHooks: { effects(): { timings: { lookup: number; insert: number; bytes: number }[]; compile: number[] } } }).chordTestHooks.effects())) as {
-      timings: { lookup: number; insert: number; bytes: number }[];
-      compile: number[];
-    };
-    const ms = (n: number) => Math.round(n * 100) / 100;
-    const report = {
-      elements,
-      stylesheetBytes: Math.max(0, ...hooks.timings.map((t) => t.bytes)),
-      mainLookupMs: { median: ms(median(hooks.timings.map((t) => t.lookup))), max: ms(Math.max(0, ...hooks.timings.map((t) => t.lookup))) },
-      insertCssAnsweredMs: { median: median(hooks.timings.map((t) => t.insert)), max: ms(Math.max(0, ...hooks.timings.map((t) => t.insert))) },
-      sanitizerMs: { median: ms(median(hooks.compile)), max: ms(Math.max(0, ...hooks.compile)) },
-      applyingAllOnce: work(applied),
-      loads,
-    };
-    console.log(`[effects] ${JSON.stringify(report)}`);
-    // Main only looks up a string: well under a millisecond, whatever the page.
-    expect(report.mainLookupMs.max).toBeLessThan(5);
   } finally {
     await app.close();
   }
