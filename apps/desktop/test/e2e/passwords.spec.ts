@@ -31,7 +31,7 @@ const signIn = (action: string) =>
   '<label for="u">Email</label><input id="u" name="email" type="email">' +
   '<label for="p">Password</label><input id="p" name="password" type="password">' +
   '<button id="go">Sign in</button></form>';
-const PAGES = {
+const PAGES: Record<string, string> = {
   '/nothing': '<title>Nothing</title><form><input type="search" id="q" placeholder="Search"></form><p>No sign-in here.</p>',
   '/plain': signIn('/welcome'),
   // #499: a sign-in page with an element named after the agent's own once-per-document flag.
@@ -72,6 +72,8 @@ const inAgentWorld = (app: ElectronApplication, url: string, code: string) =>
 let site: Site;
 test.beforeAll(async () => {
   site = await startSite(PAGES);
+  // #922: your own sign-in, and one in another site's frame (localhost: another site than 127.0.0.1).
+  PAGES['/cross-site'] = `<title>Sign in</title><form><input id="own" type="password" aria-label="Password"></form><iframe id="frame" src="${site.origin.replace('127.0.0.1', 'localhost')}/plain" width="600" height="400"></iframe>`;
 });
 test.afterAll(() => site.server.close());
 
@@ -199,6 +201,50 @@ test('passwords: the agent wakes only on sign-in pages, adds nothing, and tells 
     await page.reload();
     await page.waitForTimeout(300);
     expect(await inAgentWorld(app, `${site.origin}/plain`, 'typeof chordPasswords')).toBe('undefined');
+  } finally {
+    await app.close();
+  }
+});
+
+test('with the sentinel on, a sign-in in another site’s frame: Chord does nothing there, and hears nothing from it (#922)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/nothing`, CHORD_E2E_HOOKS: '1' });
+  try {
+    await enable(app, true);
+    // Everything a frame below the top sends main.
+    await app.evaluate(({ webContents }) => {
+      const heard: string[] = [];
+      (globalThis as unknown as { framesHeard: string[] }).framesHeard = heard;
+      for (const c of webContents.getAllWebContents())
+        c.on('ipc-message', (event, channel) => {
+          if (event.senderFrame?.parent) heard.push(`${channel} ${event.senderFrame.url}`);
+        });
+    });
+    const page = await pageWhere(app, (u) => u.startsWith(`${site.origin}/`));
+    await page.goto(`${site.origin}/cross-site`);
+    await expect.poll(() => inAgentWorld(app, `${site.origin}/cross-site`, 'typeof chordPasswords')).toBe('object');
+    const frame = page.frameLocator('#frame');
+    await expect(frame.locator('#u')).toBeVisible();
+    // Your own field: the sentinel is on here, and says so.
+    await clear(app);
+    await page.locator('#own').click();
+    await expect.poll(() => types(app)).toContain('focus');
+    // The frame's: nothing.
+    await clear(app);
+    await frame.locator('#u').click();
+    await frame.locator('#u').fill(USER);
+    await frame.locator('#p').fill(SECRET);
+    await frame.locator('#p').press('Enter');
+    await expect(frame.locator('p')).toHaveText('Signed in.');
+    await page.waitForTimeout(1000);
+    // Only your own field's blur, as the frame took the focus.
+    expect(await types(app)).toEqual(['blur']);
+    expect(await app.evaluate(() => (globalThis as unknown as { framesHeard: string[] }).framesHeard)).toEqual([]);
+    // And the frame's page has nothing of Chord's in its own world.
+    const world = await app.evaluate(({ webContents }, from) => {
+      const c = webContents.getAllWebContents().find((w) => w.getURL().startsWith(from))!;
+      return c.mainFrame.frames[0]!.executeJavaScript('({ chromeApp: typeof window.chrome?.app, require: typeof require, process: typeof process })');
+    }, `${site.origin}/cross-site`);
+    expect(world).toEqual({ chromeApp: 'undefined', require: 'undefined', process: 'undefined' });
   } finally {
     await app.close();
   }
