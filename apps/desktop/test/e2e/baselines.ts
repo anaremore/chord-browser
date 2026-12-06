@@ -22,7 +22,7 @@ interface Baseline {
 }
 
 /** The frame preloads' cost: the page's load and a frame's first script, ms; the memory of the page's processes, MB. */
-export interface FramePreloads {
+interface FramePreloads {
   pageLoadMs: number;
   firstScriptMs: number;
   memoryMb: number;

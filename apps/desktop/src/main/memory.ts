@@ -17,7 +17,7 @@ export interface MemoryInfo {
 }
 
 /** What the OS could hand out without swapping, in kilobytes. */
-export function availableKb(info: MemoryInfo, os: NodeJS.Platform): number {
+function availableKb(info: MemoryInfo, os: NodeJS.Platform): number {
   if (os === 'linux' && info.available !== undefined) return info.available;
   // macOS's free leaves out caches it would drop at once; Windows' is already available physical memory.
   if (os === 'darwin') return info.free + (info.fileBacked ?? 0) + (info.purgeable ?? 0);

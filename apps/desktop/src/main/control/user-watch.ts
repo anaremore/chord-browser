@@ -45,13 +45,13 @@ import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, 
 import { WorkerHold } from './workers';
 
 /** How long after the assistant's last action in the tab what the page sends is still asked about. */
-export const TAIL_MS = 1500;
+const TAIL_MS = 1500;
 /** How long after its last action what its click set off is caught: Chromium's 5 s activation, and a margin (Neon's S3). */
-export const AFTER_MS = 6000;
+const AFTER_MS = 6000;
 /** How long a lease waits on a card about what's held before it ends anyway (what's held then fails). */
 const CARD_WAIT_MS = 45_000;
 /** Each command's limit: a page that stops answering never holds the debugger queue. */
-export const COMMAND_MS = 3000;
+const COMMAND_MS = 3000;
 /** Requests only, never responses: a tab of yours keeps its pages' own headers (agents' tabs get AGENT_POLICY). */
 const PATTERNS = [{ urlPattern: '*', requestStage: 'Request' }];
 /** Auto-attach to frames in other processes (and theirs), held at their start until their requests are held too. */
@@ -282,20 +282,20 @@ export function userTabCatching(contents: object): boolean {
  * lease touched asks with the same name in any later lease, and a page can't know it (Opus's S2, Neon's SF2).
  */
 const printTokens = new WeakMap<WebContents, string>();
-export function printTokenOf(contents: WebContents): string {
+function printTokenOf(contents: WebContents): string {
   let token = printTokens.get(contents);
   if (!token) printTokens.set(contents, (token = randomBytes(16).toString('hex')));
   return token;
 }
 /** #624: a tab's close-hold token, random and its own for its life, as the print token is (Fable's review: never shared). */
 const closeTokens = new WeakMap<WebContents, string>();
-export function closeTokenOf(contents: WebContents): string {
+function closeTokenOf(contents: WebContents): string {
   let token = closeTokens.get(contents);
   if (!token) closeTokens.set(contents, (token = randomBytes(16).toString('hex')));
   return token;
 }
 /** #338: how long a hold lasts unless renewed: a lease lost with no word (its debugger taken) holds prints no longer. */
-export const PRINT_HOLD_MS = 10 * 60_000;
+const PRINT_HOLD_MS = 10 * 60_000;
 
 /** #338: a print the page tried, held: said in the chat in fixed words (none from the page), once an action. */
 function notePrint(lease: Lease): void {

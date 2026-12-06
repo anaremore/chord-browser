@@ -2,7 +2,7 @@
 // messages and multi-byte text. See CHORD-CHANGES.md in this package.
 
 /** Chrome caps a single message from a native host at 1 MB. */
-export const MAX_HOST_MESSAGE_BYTES = 1024 * 1024
+const MAX_HOST_MESSAGE_BYTES = 1024 * 1024
 
 /** One message for a native host: a 32-bit length in bytes (native byte order is little-endian on every platform Chrome supports), then UTF-8 JSON. */
 export function encodeNativeMessage(json: unknown): Buffer {

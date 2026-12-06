@@ -7,7 +7,7 @@
  * never something else first.
  */
 
-export type Align = 'start' | 'center' | 'end';
+type Align = 'start' | 'center' | 'end';
 export type Block =
   | { is: 'text' | 'heading' | 'code'; text: string }
   | { is: 'list'; items: Point[] }
@@ -16,7 +16,7 @@ export type Block =
   | { is: 'table'; align: Align[]; head: string[]; rows: string[][] }
   | { is: 'divider' };
 /** `mark`: a numbered one's, as it's written (`3.`, `07.`, `2)`); null for a bullet. A list has one kind. */
-export interface Point {
+interface Point {
   mark: string | null;
   blocks: Block[];
 }
@@ -61,9 +61,6 @@ const BREAK = /<br ?\/?>/gi;
 /** A cell of the line under a table's head. */
 const ALIGNS = /^:?-+:?$/;
 const LINE_END = /\r\n?/g;
-
-/** Every expression here, for the test that times them. */
-export const EXPRESSIONS = { INLINE, FENCE, HEADING, LIST, QUOTE, DIVIDER, UNDECIDED, UNDER_HEAD, CELL_PART, BREAK, ALIGNS, LINE_END };
 
 /** A table row's cells. */
 function cellsOf(line: string): string[] {

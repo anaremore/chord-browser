@@ -23,7 +23,7 @@ import { CHORD_SCHEME } from '../urls';
 import type { EngineRun } from './engine';
 import { answer, headersWith, WALLED_PREFERENCES, WalledSession, wallIn, type Answers } from './walls';
 
-export const ENGINE_ORIGIN = `${CHORD_SCHEME}://dictation-engine`;
+const ENGINE_ORIGIN = `${CHORD_SCHEME}://dictation-engine`;
 
 const PAGE = '<!doctype html><title>Chord Dictation</title><script src="/start.js"></script>';
 

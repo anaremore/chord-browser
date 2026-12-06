@@ -16,7 +16,7 @@ import { afterPage, afterTabs, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_REA
 import type { AssistantSession, ProviderError, SessionEvents, SessionImage, ToolOutput } from './adapter';
 
 /** Where Ollama listens unless it's told otherwise. */
-export const OLLAMA_URL = 'http://127.0.0.1:11434';
+const OLLAMA_URL = 'http://127.0.0.1:11434';
 
 /**
  * Where the user's Ollama listens: its own OLLAMA_HOST, read as Ollama reads it (an address, a port, or both), when
@@ -33,7 +33,7 @@ export function ollamaUrl(host: string | undefined): string {
 }
 
 /** The context a chat asks for: room for the instructions, a long page and a reply. */
-export const LOCAL_CONTEXT = 32_768;
+const LOCAL_CONTEXT = 32_768;
 /** The longest reply, in tokens, what it thinks first included. */
 const REPLY_TOKENS = 3072;
 /** How often what fits of a request is looked for. Then it's the longest that did, or the least there can be. */
@@ -97,7 +97,7 @@ export class OllamaError extends Error {
   }
 }
 
-export function ollamaErrorCopy(error: OllamaError, model: string): ProviderError {
+function ollamaErrorCopy(error: OllamaError, model: string): ProviderError {
   const message = {
     'not-running': "Ollama isn't running on this computer. Start it, then try again.",
     'model-missing': `Ollama doesn't have ${model} any more. Pick another model, or get it again with \`ollama pull ${model}\`.`,
@@ -257,7 +257,7 @@ async function knowsLocal(base: string, signal?: AbortSignal): Promise<boolean> 
  * What to call a model in a request, once it's sure that it runs on this computer; anything else is refused. Asked
  * before every message, since a name can be given to another model at any time.
  */
-export async function here(base: string, model: string, signal?: AbortSignal): Promise<string> {
+async function here(base: string, model: string, signal?: AbortSignal): Promise<string> {
   // By name alone Ollama would ask its cloud, for one it has never seen too: so not even asked about.
   if (namesCloud(model)) throw new OllamaError('cloud');
   const found = (await listed(base, signal)).find((m) => m['name'] === model);

@@ -11,7 +11,7 @@ export interface Size {
 
 /** At 100%: as it opens, and the smallest it goes. */
 export const SETTINGS_SIZE: Size = { width: 860, height: 620 };
-export const SETTINGS_MIN: Size = { width: 640, height: 440 };
+const SETTINGS_MIN: Size = { width: 640, height: 440 };
 
 /** How far from the size Chord gave it a window can read and still count as untouched (the OS rounds). */
 const ROUNDING = 3;

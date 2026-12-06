@@ -9,7 +9,7 @@ import type { WebContents } from 'electron';
 import { isAgentInput } from '../control/input';
 
 /** How long after a press a start counts. */
-export const PRESS_MS = 1000;
+const PRESS_MS = 1000;
 
 export class Presses {
   private readonly last = new WeakMap<WebContents, number>();

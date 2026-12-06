@@ -9,12 +9,12 @@ import type { WebContents } from 'electron';
 import { isAgentInput } from './control/input';
 
 /** How soon after your click or key a popup still counts as yours (as a link's gesture, tabs.ts' LINK_GESTURE_MS). */
-export const POPUP_GESTURE_MS = 1500;
+const POPUP_GESTURE_MS = 1500;
 /** Popups one gesture of yours may open (#632 r1, the planner's call): Chrome allows one; a sign-in or payment flow, two. */
-export const POPUPS_PER_GESTURE = 2;
+const POPUPS_PER_GESTURE = 2;
 /** Popups a page (with what it opened) may open on its own (no click of yours just before) in POPUP_WINDOW_MS. */
-export const POPUP_CAP = 3;
-export const POPUP_WINDOW_MS = 10_000;
+const POPUP_CAP = 3;
+const POPUP_WINDOW_MS = 10_000;
 
 const gestures = new WeakMap<WebContents, { at: number; used: number }>();
 const counts = new WeakMap<object, number[]>();

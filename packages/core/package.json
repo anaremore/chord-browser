@@ -13,7 +13,8 @@
     "./speech-model": "./src/speech-model.ts",
     "./spoken": "./src/spoken.ts",
     "./speech-models": "./src/speech-models.ts",
-    "./extension-access": "./src/extension-access.ts"
+    "./extension-access": "./src/extension-access.ts",
+    "./extension-given-key": "./src/extension-given-key.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

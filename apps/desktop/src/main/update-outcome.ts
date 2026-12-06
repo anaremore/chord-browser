@@ -7,7 +7,7 @@
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const UPDATE_FAILED_FILE = 'Update Failed';
+const UPDATE_FAILED_FILE = 'Update Failed';
 
 /** What to tell the user, once (the file goes as it's read); null when the last update didn't fail. */
 export function takeUpdateFailure(userData: string): string | null {

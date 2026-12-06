@@ -102,7 +102,7 @@ async function chromiumProfiles(browser: 'chrome' | 'edge' | 'brave', place: Pla
 }
 
 /** profiles.ini's sections, each a map of its keys. */
-export function parseIni(text: string): Map<string, Map<string, string>> {
+function parseIni(text: string): Map<string, Map<string, string>> {
   const sections = new Map<string, Map<string, string>>();
   let current: Map<string, string> | null = null;
   for (const raw of text.split(/\r?\n/)) {

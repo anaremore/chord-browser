@@ -3,7 +3,7 @@
  * own origin), never another origin's frame's (an ad's alert would read as a notice in the agent's notes): only that a
  * frame from that origin tried (Claude's review 5 of #110). `topOrigin` is null for the top frame itself.
  */
-export function heldDetail(kind: 'dialog' | 'file' | 'print', detail: string, frameOrigin: string | null, topOrigin: string | null): string {
+function heldDetail(kind: 'dialog' | 'file' | 'print', detail: string, frameOrigin: string | null, topOrigin: string | null): string {
   // Two opaque origins ('null': sandboxed, data:) are never the same site, whatever they say.
   const own = topOrigin === null || (frameOrigin === topOrigin && frameOrigin !== 'null');
   // A print (#115 PR 2): the way it asked is Chord's own words (never the page's), refused and said so.

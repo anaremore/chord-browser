@@ -74,13 +74,13 @@ const PATTERNS = [{ requestStage: 'Request' }, { resourceType: 'Document', reque
  * own: a page's header that doesn't parse would make Chromium drop the whole policy, ours too (Neon's final pass), so
  * an agent's tab is the stricter for it.
  */
-export const AGENT_POLICY = {
+const AGENT_POLICY = {
   name: 'Permissions-Policy',
   value: 'deferred-fetch=(), deferred-fetch-minimal=(), publickey-credentials-get=(), publickey-credentials-create=(), payment=(), identity-credentials-get=()',
 };
 
 /** A send card's answer: Don't (or none), Allow, or *Allow until done* (those sites, this tab, until the agent's done). */
-export type SendAnswer = 'deny' | 'once' | 'until';
+type SendAnswer = 'deny' | 'once' | 'until';
 
 /** What a tab's hold needs from its agent's chord (agents/chords.ts), once its page is wired. */
 export interface SendHoldDeps {

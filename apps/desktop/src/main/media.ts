@@ -26,11 +26,11 @@ import { pageCall } from './page-call';
 /** Chord's isolated world for this: same DOM as the page, none of its scripts. */
 const WORLD = 1008;
 /** While a tab plays, how often its page is read again. */
-export const POLL_MS = 5000;
+const POLL_MS = 5000;
 /** The same on battery: Electron's own reports still bring most changes at once. */
-export const BATTERY_POLL_MS = 15_000;
+const BATTERY_POLL_MS = 15_000;
 /** A paused tab stays on the card this long. */
-export const LINGER_MS = 60_000;
+const LINGER_MS = 60_000;
 /** Electron's reports come in bursts (a pause, the sound stopping, a new title): one read once they settle. */
 const SETTLE_MS = 150;
 /** After a page's players stop, Electron goes on saying it makes sound for a moment; sound that lasts longer comes from elsewhere. */

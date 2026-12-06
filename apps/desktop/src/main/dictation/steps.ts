@@ -14,9 +14,9 @@ const FRAME = DICTATION_RATE / 100;
 export const STEP = LIVE_SHIFT * FRAME;
 /** What the first takes: its last frame looks 12.5 ms ahead. */
 const FIRST = (LIVE_FRAMES - 1) * FRAME + DICTATION_RATE / 80;
-export const LEAD = DICTATION_RATE / 2;
+const LEAD = DICTATION_RATE / 2;
 /** Silence after the last sound, at least. */
-export const TAIL = DICTATION_RATE / 2;
+const TAIL = DICTATION_RATE / 2;
 /** How many steps the model remembers: 70 places of 80 ms. */
 const REMEMBERS = 5;
 

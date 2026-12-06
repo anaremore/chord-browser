@@ -48,8 +48,8 @@ const REDIRECTS = 5;
 /** Nothing for this long: it broke. */
 export const SILENT_MS = 30_000;
 /** Less than this much in this long, as well: someone with a really slow line goes on with *Continue*. */
-export const SLOW_MS = 120_000;
-export const SLOW_BYTES = 10 * 1024 * (SLOW_MS / 1000);
+const SLOW_MS = 120_000;
+const SLOW_BYTES = 10 * 1024 * (SLOW_MS / 1000);
 
 /** Only Hugging Face's own names, with https, and nobody's name or port in it. */
 export function ofHuggingFace(url: string): boolean {

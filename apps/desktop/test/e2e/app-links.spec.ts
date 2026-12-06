@@ -10,6 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { clickLink, isOverlay, runAction } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 import { systemPointer, systemPointerAvailable, type SystemPointer } from './system-pointer';
 import { installTestProgram, KIND as OPENS, type TestProgram } from './test-program';
@@ -34,6 +35,12 @@ test.beforeAll(async () => {
       '/links': `<title>Links</title><a id="link" href='${OPENS}:a b"c&d=$(e)'>open</a><a id="away" href="${other}/to?u=${OPENS}:sent">away</a><a id="none" href="${KIND}:x">none</a><a id="refused" href="ssh://example.com">ssh</a><a id="blank" target="_blank" rel="noreferrer" href="${OPENS}:blank">blank</a><button id="sized" onclick="window.open('${OPENS}:sized', 'n', 'width=200,height=200')">sized</button><a id="mail" href="mailto:a@example.com?subject=Hi,attachment=/etc/passwd&attach=/etc/passwd">mail</a><button id="where" onclick="navigator.geolocation.getCurrentPosition(() => {}, () => {})">where</button><button id="full" onclick="document.documentElement.requestFullscreen()">full</button>`,
       '/opens': `<title>Opens</title><button id="open" onclick="window.open('/join'); setTimeout(() => { location.href = '${OPENS}:opener'; }, 1500)">open</button>`,
       '/frames': `<title>Frames</title><iframe src="${other}/frame"></iframe>`,
+      // The pinned tab tries the same click's ask a moment after its link opened Peek (#904, Neon's B1): it's Peek's page's.
+      '/pin': `<title>Pin</title><a id="away" href="${other}/peek" style="display:block;padding:40px" onclick="setTimeout(() => { location.href = '${OPENS}:pin'; document.title = 'Asked'; }, 1000)">away</a>`,
+      // Peek's page's links that want a new tab or a window (#904, Neon's verify S1): asked about over Peek, as a tab's are.
+      '/pin-new': `<title>Pin new</title><a id="away" href="${other}/peek-new" style="display:block;padding:40px">away</a>`,
+      '/peek-new': `<title>Peek new</title><p id="ready" style="padding:20px" onmousedown="document.title = 'Ready'">ready</p><a id="blank" target="_blank" rel="noreferrer" href="${OPENS}:peek-blank" style="display:block;padding:20px">blank</a><button id="win" style="padding:20px" onclick="window.open('${OPENS}:peek-window')">window</button>`,
+      '/peek': `<title>Peek</title><button id="again">Join</button><script>const go = () => { location.href = '${OPENS}:peek'; }; go(); again.onclick = go;</script>`,
       '/frame': `<a id="own" href="${OPENS}:frame">own</a><br><a id="top" target="_top" href="${OPENS}:top">top</a><br><a id="blank" target="_blank" href="${OPENS}:blank">blank</a>`,
     };
     // A navigation that never commits, and one that never ends.
@@ -541,15 +548,62 @@ test('no app for a link; a card that goes with its page and waits for its tab; a
     await expect(card).toHaveCount(0);
 
     // Typed for a new tab: asked over this one, and no tab is left with it.
-    const tabs = () => app.windows().length;
-    const had = tabs();
+    // Electron's own pages: Playwright's list (app.windows()) can take in one it had missed meanwhile (measured on Windows CI).
+    const tabs = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((c) => !c.isDestroyed()).length);
+    /** Each of Chord's pages: its address, and the view that shows it, in which window, whether visible (for a failure). */
+    const pages = () =>
+      app.evaluate(({ BaseWindow, webContents }) => {
+        const views = BaseWindow.getAllWindows().flatMap((w) => (w.contentView.children as Electron.WebContentsView[]).map((v) => ({ w: w.id, v })));
+        return webContents
+          .getAllWebContents()
+          .map((c) => {
+            const at = views.find(({ v }) => v.webContents === c);
+            return `${c.id} ${c.getType()} ${c.getURL() || '(blank)'} ${at ? `in window ${at.w}, ${at.v.getVisible() ? 'visible' : 'hidden'} at ${JSON.stringify(at.v.getBounds())}` : 'in no window'}${c.isDestroyed() ? ', destroyed' : ''}`;
+          })
+          .join('\n');
+      });
+    const pagesBefore = await pages();
+    const had = await tabs();
     await open(`${OPENS}:typed`);
     await expect(card).toContainText('You entered this address.');
     expect((await ids()).active).toBe(first);
-    expect(tabs()).toBe(had);
+    const now = await tabs();
+    if (now !== had) expect(now, `Chord's pages before:\n${pagesBefore}\nand now:\n${await pages()}`).toBe(had);
     await card.page().waitForTimeout(MEANT_MS);
     await card.getByRole('button', { name: `Open ${program.name}` }).click();
     await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:typed`]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Peek (#904): its page asks over Peek, sharing the click that opened it; a yes opens the app, and the tab under it has no card', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/pin');
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    const pinned = await pageWhere(app, (url) => url === `${origin}/pin`);
+    await runAction(shell, 'tab.pin');
+    await expect(shell.getByRole('tree', { name: 'Pinned', exact: true })).toContainText('Pin');
+    // Your click: a pinned tab's link to another site opens in Peek, and that click is Peek's page's one ask.
+    await clickLink(app, `${origin}/pin`, '#away');
+    const peek = overlay.getByRole('dialog', { name: /^Peek/ });
+    await expect(peek).toBeVisible();
+    const card = await cardsIn(app);
+    await expect(card).toContainText(`Open ${program.name}?`);
+    await expect(card).toContainText(`${new URL(other).host} wants to open this app.`);
+    await card.page().waitForTimeout(MEANT_MS);
+    const before = program.got().length;
+    await card.getByRole('button', { name: `Open ${program.name}` }).click();
+    await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([`${OPENS}:peek`]);
+    // The pinned tab asked with the same click: that click was Peek's page's one ask, so it has no card, under Peek or after.
+    await expect(pinned).toHaveTitle('Asked');
+    // Peek closed: nothing waits over the tab, and Peek's page asks nothing more by itself.
+    await overlay.keyboard.press('Escape');
+    await expect(peek).toBeHidden();
+    await card.page().waitForTimeout(NONE_MS);
+    await expect(card).toHaveCount(0);
+    expect(program.got().length).toBe(before + 1);
   } finally {
     await app.close();
   }
@@ -600,6 +654,41 @@ test('Always (#899): ticked on the card, a later click opens the app with no car
     await tab.locator('#more').click();
     await expect(card).toBeVisible();
     expect(program.got().length - before).toBe(3);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Peek (#904): its page’s links that want a new tab or a window ask over Peek too, one for each click', async () => {
+  const app = await launch(mkdtempSync(join(tmpdir(), 'chord-e2e-')), '/pin-new');
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    await pageWhere(app, (url) => url === `${origin}/pin-new`);
+    await runAction(shell, 'tab.pin');
+    await expect(shell.getByRole('tree', { name: 'Pinned', exact: true })).toContainText('Pin new');
+    await clickLink(app, `${origin}/pin-new`, '#away');
+    await expect(overlay.getByRole('dialog', { name: /^Peek/ })).toBeVisible();
+    const page = await pageWhere(app, (url) => url === `${other}/peek-new`);
+    // Peek's page goes into its card once the card has grown open (window.ts' openPeek: 200 ms; it isn't on screen before, so nobody
+    // can click it): a click sent to it before then reaches no window. Clicked somewhere harmless until one lands.
+    await expect
+      .poll(async () => {
+        await clickLink(app, `${other}/peek-new`, '#ready');
+        return page.title();
+      })
+      .toBe('Ready');
+    for (const [selector, address] of [['#blank', `${OPENS}:peek-blank`], ['#win', `${OPENS}:peek-window`]] as const) {
+      await clickLink(app, `${other}/peek-new`, selector);
+      const card = await cardsIn(app);
+      await expect(card).toContainText(`Open ${program.name}?`);
+      await expect(card).toContainText(`${new URL(other).host} wants to open this app.`);
+      await card.page().waitForTimeout(MEANT_MS);
+      const before = program.got().length;
+      await card.getByRole('button', { name: `Open ${program.name}` }).click();
+      await expect.poll(() => program.got().slice(before), { timeout: 15_000 }).toEqual([address]);
+      await expect(card).toHaveCount(0);
+    }
   } finally {
     await app.close();
   }

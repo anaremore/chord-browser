@@ -47,7 +47,7 @@ export function imageInfo(bytes: Uint8Array): { mime: AssistantImage['mime']; wi
  * it with the chat touches nothing else: an absolute path to a picture file
  * in a `generated_images` folder.
  */
-export function isCodexCopy(path: string, platform: NodeJS.Platform = process.platform): boolean {
+function isCodexCopy(path: string, platform: NodeJS.Platform = process.platform): boolean {
   // On Windows, a path of this computer's (a drive), not one inside WSL ("/home/…").
   const here = platform === 'win32' ? /^[a-zA-Z]:[\\/]/.test(path) : isAbsolute(path);
   return here && /[\\/]generated_images[\\/]/.test(path) && /\.(png|jpe?g|webp)$/i.test(path) && !/[\\/]\.\.(?:[\\/]|$)/.test(path);
