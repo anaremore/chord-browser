@@ -338,6 +338,13 @@ function cleanTopFor(opener: WebContents, url: string, marked: boolean, response
   };
 }
 
+/**
+ * A web page's preferences: a tab's, and every page Chromium makes for one (a popup, Peek's or a mini window's, an
+ * adopted one). The session's frame preloads load in every frame of it, each acting only where it's meant (#922): an
+ * extension's own frames get its APIs and their checks, a web page's frames nothing, and an agent's tab's its holds and
+ * typing guard. Electron doesn't carry this from the opener, so a page made without it has none in its frames.
+ */
+const PAGE_PREFERENCES = { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true } as const;
 /** Pages made with JavaScript off (#617 r1): a remade no-scripts page, and what each opens. Electron can't be asked. */
 const scriptsOff = new WeakSet<WebContents>();
 /**
@@ -349,7 +356,7 @@ const scriptsOff = new WeakSet<WebContents>();
 function guestView(guest: WebContents): WebContentsView {
   return new WebContentsView({
     webContents: guest,
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, ...(scriptsOff.has(guest) ? { javascript: false } : {}) },
+    webPreferences: { ...PAGE_PREFERENCES, ...(scriptsOff.has(guest) ? { javascript: false } : {}) },
   });
 }
 /** #598's look at an adopted popup's page: #68's probe (frames.ts), in a world of its own. */
@@ -434,7 +441,7 @@ export interface TabManagerDeps {
   onPopupRefused?(windowId: WindowId | undefined, url: string, why?: PopupRefusal): void;
   /**
    * An outside agent's tab (S18): its page gets no dialogs (Electron's `disableDialogs`, so none is ever a native
-   * modal and no read hangs on one), its preload knows it (AGENT_TAB_ARG: it holds them, and file pickers), and it
+   * modal and no read hangs on one), its preloads know it (they ask main, AGENT_TAB_ASK: they hold them, and file pickers), and it
    * opens no popups or tabs.
    */
   agentTab?(nodeId: NodeId): boolean;
@@ -463,8 +470,15 @@ const MOVED = {
   blank: 'something other than the page itself put a blank page in this tab (an extension of the user’s, most likely), and there was no page to go back to. If one was loading, it didn’t: open it again',
 };
 
-/** What an agent's tab's preload looks for in its arguments (preload/page.ts has the same). */
-const AGENT_TAB_ARG = '--chord-agent-tab';
+
+/**
+ * Whether a message came from the page's top frame, as it is now (#923 r1, N1): never one whose frame is gone (no
+ * sender), nor a frame below it, whose preload runs now too but says nothing.
+ */
+const fromTop = (event: { senderFrame: WebFrameMain | null }, contents: WebContents): boolean => {
+  const frame = event.senderFrame;
+  return !!frame && !frame.parent && frame === contents.mainFrame;
+};
 
 /** A page that isn't a tab yet: a Peek's or a mini window's (DESIGN.md §7.9). */
 interface FloatingPage {
@@ -889,15 +903,8 @@ export class TabManager {
       : new WebContentsView({
           webPreferences: {
             session: this.deps.sessionFor(node),
-            sandbox: true,
-            contextIsolation: true,
-            nodeIntegration: false,
-            webviewTag: false,
-            // The session's frame preloads load in every frame (sandboxed, as the page is), and each acts only where it's
-            // meant (#922): an extension's own frames get its APIs and their checks, and a web page's frames nothing, but
-            // in an agent's tab, whose holds and typing guard are in its frames as well (Neon's review of #110).
-            nodeIntegrationInSubFrames: true,
-            ...(this.deps.agentTab?.(nodeId) ? { disableDialogs: true, additionalArguments: [AGENT_TAB_ARG] } : {}),
+            ...PAGE_PREFERENCES,
+            ...(this.deps.agentTab?.(nodeId) ? { disableDialogs: true } : {}),
           },
         });
     // And its file pickers held for its whole life, at a layer no page reaches (agents/pickers.ts), armed before its
@@ -1054,8 +1061,7 @@ export class TabManager {
     const view = guest
       ? guestView(guest)
       : new WebContentsView({
-          // As a tab's: the frame preloads in every frame, each acting only where it's meant (#922).
-          webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true },
+          webPreferences: { session, ...PAGE_PREFERENCES },
         });
     // A popup its opener can still reach: about:blank till its first page commits, as an adopted tab (#605).
     this.floating.set(nodeId, { view, private: isPrivate, url: guest?.opener ? 'about:blank' : url });
@@ -1389,12 +1395,12 @@ export class TabManager {
     });
     // A tab of yours copied (its page preload): the assistant's lease there puts it back if its click set it off (S18 M2e-2b).
     contents.ipc.on('page:copied', (event) => {
-      if (!agentPage && !event.senderFrame?.parent) userTabCopied(contents);
+      if (!agentPage && fromTop(event, contents)) userTabCopied(contents);
     });
     // The page rewrote itself (#560 round 1, B1): its copy report can be stopped by the page from here on, so the
     // assistant's lease takes any change of the clipboard as the page's, until the top frame has another document.
     contents.ipc.on('page:copyUnheard', (event) => {
-      if (!agentPage && !event.senderFrame?.parent) userTabCopyUnheard(contents);
+      if (!agentPage && fromTop(event, contents)) userTabCopyUnheard(contents);
     });
     // A frame of an agent's tab, as its preload starts: is an action's guard up? (agent-guard.ts' installFrameGuard)
     contents.ipc.on('page:agentGuardState', (event) => {
@@ -1403,7 +1409,7 @@ export class TabManager {
     // The count the page gives itself (counts on tabs, ARCHITECTURE.md §9), from Chord's page preload: its top frame's only.
     contents.ipc.on('page:badge', (event, raw: unknown) => {
       const badge = pageBadge(raw);
-      if (badge === undefined || event.senderFrame?.parent || !current()) return;
+      if (badge === undefined || !fromTop(event, contents) || !current()) return;
       if (badge === null) this.badges.delete(nodeId);
       else this.badges.set(nodeId, badge);
       live({ badge: this.shownBadge(nodeId, contents.getURL()) });
@@ -1538,7 +1544,7 @@ export class TabManager {
     return {
       action: 'allow',
       outlivesOpener: true,
-      overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, disableDialogs: true } },
+      overrideBrowserWindowOptions: { webPreferences: { ...PAGE_PREFERENCES, disableDialogs: true } },
       createWindow: (options) => {
         const guest = (options as { webContents: WebContents }).webContents;
         this.linkPages.add(opener);
@@ -1608,7 +1614,7 @@ export class TabManager {
           // The size a page asks for is its own area, as in Chrome, not the window's frame.
           useContentSize: true,
           autoHideMenuBar: true,
-          webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
+          webPreferences: { ...PAGE_PREFERENCES },
         },
       };
     }
@@ -1633,7 +1639,7 @@ export class TabManager {
         return {
           action: 'allow',
           outlivesOpener: true,
-          overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+          overrideBrowserWindowOptions: { webPreferences: { ...PAGE_PREFERENCES } },
           createWindow: (options) => {
             const guest = (options as { webContents: WebContents }).webContents;
             if (page.isDestroyed() || guest.session !== page.session) return closeLater(guest);
@@ -1666,7 +1672,7 @@ export class TabManager {
       return {
         action: 'allow',
         outlivesOpener: true,
-        overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+        overrideBrowserWindowOptions: { webPreferences: { ...PAGE_PREFERENCES } },
         createWindow: (options) => {
           const guest = (options as { webContents: WebContents }).webContents;
           // Checked again, now there's a page (fail closed, #606, SF9): its sign-ins are the floating page's and the chord's.
@@ -1694,7 +1700,7 @@ export class TabManager {
       return {
         action: 'allow',
         outlivesOpener: true,
-        overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+        overrideBrowserWindowOptions: { webPreferences: { ...PAGE_PREFERENCES } },
         createWindow: (options) => {
           const guest = (options as { webContents: WebContents }).webContents;
           const node = nodeOf(this.deps.state(), openerNodeId);
@@ -1733,7 +1739,7 @@ export class TabManager {
       outlivesOpener: true,
       // Its page's preferences, set here, never left to Electron's copy of the opener's and the page's own `features`
       // (`noopener,nodeIntegration=yes` comes this way: #605 r1, N1).
-      overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } },
+      overrideBrowserWindowOptions: { webPreferences: { ...PAGE_PREFERENCES } },
       createWindow: (options) => this.openAdopted(openerNodeId, windowId, url, (options as { webContents: WebContents }).webContents, disposition === 'background-tab'),
     };
   }

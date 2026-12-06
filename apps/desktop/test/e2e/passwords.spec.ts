@@ -210,14 +210,16 @@ test('with the sentinel on, a sign-in in another site’s frame: Chord does noth
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/nothing`, CHORD_E2E_HOOKS: '1' });
   try {
     await enable(app, true);
-    // Everything a frame below the top sends main.
+    // Everything a frame below the top sends main, and each call it makes of the detector (chordTestHooks' passwordFrameAsks).
     await app.evaluate(({ webContents }) => {
       const heard: string[] = [];
       (globalThis as unknown as { framesHeard: string[] }).framesHeard = heard;
       for (const c of webContents.getAllWebContents())
-        c.on('ipc-message', (event, channel) => {
-          if (event.senderFrame?.parent) heard.push(`${channel} ${event.senderFrame.url}`);
-        });
+        for (const kind of ['ipc-message', 'ipc-message-sync'] as const)
+          c.on(kind as 'ipc-message', (event, channel) => {
+            // Its own question, whether its page is an agent's tab's (frame-gate.ts), is all a frame of yours may ask.
+            if (event.senderFrame?.parent && channel !== 'chord:agent-tab') heard.push(`${kind} ${channel} ${event.senderFrame.url}`);
+          });
     });
     const page = await pageWhere(app, (u) => u.startsWith(`${site.origin}/`));
     await page.goto(`${site.origin}/cross-site`);
@@ -239,6 +241,7 @@ test('with the sentinel on, a sign-in in another site’s frame: Chord does noth
     // Only your own field's blur, as the frame took the focus.
     expect(await types(app)).toEqual(['blur']);
     expect(await app.evaluate(() => (globalThis as unknown as { framesHeard: string[] }).framesHeard)).toEqual([]);
+    expect(await app.evaluate(() => (globalThis as unknown as { chordTestHooks: { passwordFrameAsks(): string[] } }).chordTestHooks.passwordFrameAsks())).toEqual([]);
     // And the frame's page has nothing of Chord's in its own world.
     const world = await app.evaluate(({ webContents }, from) => {
       const c = webContents.getAllWebContents().find((w) => w.getURL().startsWith(from))!;

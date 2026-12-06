@@ -473,12 +473,13 @@ test("memory: Chord's own processes, idle with one window and one page", async (
 
 /**
  * The session's frame preloads (Chord's page preload, the extensions' and the passwords sentinel) load in every frame
- * of a tab, and each acts only where it's meant (#922). A page with 20 other sites' frames, loaded in a fresh hidden
- * window on the tabs' session with them in subframes and without, ten of each, alternated: the page's load time, the
- * median frame's time to its first script (a preload runs before it), and the memory of the processes the page's
- * frames are in, once idle. Each on − off is held to the same runner's baseline (perf-baseline.json, framePreloadsLimit).
+ * of a tab, and each acts only where it's meant (#922). A news page with 60 frames, each on a site of its own and so in
+ * a process of its own (S17 §5's), loaded in a fresh hidden window on the tabs' session with them in subframes and
+ * without, ten of each, alternated: the page's load time, the median frame's time to its first script (a preload runs
+ * before it), the memory of the processes the page's frames are in, once idle, and their CPU time. Each on − off is held
+ * to the same runner's baseline (perf-baseline.json, framePreloadsLimit).
  */
-test('frame preloads: a page with 61 other sites’ frames, with the preloads in subframes against without', async () => {
+test('frame preloads: a page with 60 other sites’ frames, with the preloads in subframes against without', async () => {
   test.setTimeout(900_000);
   // Each ad's site, and each of its frames', is this machine.
   const app = await launch({}, undefined, ['--host-resolver-rules=MAP *.test 127.0.0.1']);
@@ -526,7 +527,7 @@ test('frame preloads: a page with 61 other sites’ frames, with the preloads in
     record({
       group: 'preloads',
       name: 'Frame preloads in subframes',
-      scenario: 'a page, 61 other sites’ frames',
+      scenario: 'a page, 60 other sites’ frames',
       motion: null,
       locked: null,
       checks: [

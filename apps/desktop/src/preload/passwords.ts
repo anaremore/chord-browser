@@ -192,7 +192,7 @@ function stopListening(): void {
 // Web pages only: not an extension's pages, which share the session, nor a blank frame's. And a tab's top frame, or an
 // agent's tab's frames, as before its frames had the preload (frame-reach.ts, #922).
 const { protocol } = page.location;
-if ((protocol === 'https:' || protocol === 'http:') && pageFrame(globalThis as unknown as { top: unknown }, process.argv)) {
+if ((protocol === 'https:' || protocol === 'http:') && pageFrame(globalThis as unknown as { top: unknown }, (channel) => ipcRenderer.sendSync(channel))) {
   watcher.observe(page.document, { attributes: true, attributeFilter: ['sandbox'], subtree: true });
   page.addEventListener('focusin', onField, { capture: true, passive: true });
   page.addEventListener('input', onField, { capture: true, passive: true });

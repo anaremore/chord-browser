@@ -545,7 +545,7 @@ describe('a JavaScript-off page stays so (#617 r2, Fable’s B1)', () => {
 
   it('every view around such a page is made with its preferences whole, JavaScript off: the remade page’s, and its popup’s tab', async () => {
     const t = await remadeOff();
-    expect(prefs(t.manager.get(KEPT))).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, javascript: false });
+    expect(prefs(t.manager.get(KEPT))).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true, javascript: false });
     const { child } = ask(t.guest);
     const childTab = t.made.find((n) => n.url === 'https://child.example/')!;
     expect((t.manager.get(childTab.id) as unknown as FakeView).page).toBe(child);
@@ -557,7 +557,7 @@ describe('a JavaScript-off page stays so (#617 r2, Fable’s B1)', () => {
     await settle();
     ask(scripted.guest);
     const tab = on.made.find((n) => n.url === 'https://child.example/')!;
-    expect(prefs(on.manager.get(tab.id))).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false });
+    expect(prefs(on.manager.get(tab.id))).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true });
   });
 
   it('a popup window it opens (window features) is JavaScript off too, and what that opens (wirePopup)', async () => {

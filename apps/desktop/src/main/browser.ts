@@ -1007,11 +1007,7 @@ export class Browser {
       windowById: (windowId) => this.windows.get(windowId),
       // An outside agent's tab: never in extensions' chrome.tabs (the owner, 2026-11-23).
       // Once an agent's, until it's gone (#921 r1, Fable's S1).
-      agentPage: (contents) =>
-        this.agentPages.has(contents, () => {
-          const nodeId = this.tabOfPage.get(contents);
-          return Boolean(nodeId && this.isAgentNode(nodeId));
-        }),
+      agentPage: (contents) => this.isAgentPage(contents),
       // Extensions never open tabs in a private window (they don't run there).
       lastWindow: () => this.lastNormalWindow(),
       quitting: () => this.quitting,
@@ -1294,6 +1290,17 @@ export class Browser {
   }
 
   /** An outside agent's tab (S18). */
+  /**
+   * Whether a page is an outside agent's tab's: once an agent's, until it's gone (#921 r1, Fable's S1). Extensions'
+   * chrome.tabs never list it, and each frame's preloads ask it (frame-gate.ts' AGENT_TAB_ASK, main/index.ts).
+   */
+  isAgentPage(contents: WebContents): boolean {
+    return this.agentPages.has(contents, () => {
+      const nodeId = this.tabOfPage.get(contents);
+      return Boolean(nodeId && this.isAgentNode(nodeId));
+    });
+  }
+
   private isAgentNode(nodeId: NodeId): boolean {
     const node = nodeOf(this.store.state, nodeId);
     return node ? isAgentChord(this.store.state, node.chordId) : false;

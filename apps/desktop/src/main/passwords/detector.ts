@@ -118,6 +118,8 @@ export interface PasswordDetectorEvents {
   lateJudged: [Outcome<'lateJudged'>];
   /** That navigation reached its cap unjudged: what was held for the sign-in goes (review round 3 of #62). */
   lateUnjudged: [Outcome<'lateUnjudged'>];
+  /** A message or call from a frame below the page's top: never answered (pageOrigin). For the end-to-end tests (#922). */
+  fromFrame: [{ readonly contents: WebContents; readonly url: string }];
 }
 
 export interface PasswordDetectorOptions {
@@ -244,7 +246,13 @@ export function createPasswordDetector(options: PasswordDetectorOptions): Passwo
     const allowed = (event: IpcMainEvent | IpcMainInvokeEvent): string | null => {
       const entry = entryOf();
       if (!entry || !isEnabled(entry.profileId) || contents.isDestroyed()) return null;
-      return pageOrigin(event.senderFrame, contents.mainFrame);
+      const frame = event.senderFrame;
+      try {
+        if (frame?.parent) events.emit('fromFrame', { contents, url: frame.url });
+      } catch {
+        // A frame gone as it's read: refused below all the same.
+      }
+      return pageOrigin(frame, contents.mainFrame);
     };
     // Its cap's outcome comes from a timer, not a call: emitted as the calls' are.
     const tracker = new SubmissionTracker(now, undefined, (outcomes) => {

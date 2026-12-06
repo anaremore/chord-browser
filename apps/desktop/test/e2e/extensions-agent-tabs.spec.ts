@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { failOnMainErrors } from './main-errors';
-import { isShell, pageWhere } from './a11y-kit';
+import { isShell, pageWhere, runAction } from './a11y-kit';
 import { CODEX, agents, answer, appDir, launch, relay, startAgentSite } from './agents-shared';
 
 failOnMainErrors();
@@ -25,7 +25,14 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
   const manifest = JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')) as { permissions: string[] };
   writeFileSync(
     join(folder, 'manifest.json'),
-    JSON.stringify({ ...manifest, permissions: [...manifest.permissions, 'scripting'], host_permissions: ['http://127.0.0.1/*'], web_accessible_resources: [{ resources: ['frame.html', 'frame.js'], matches: ['http://127.0.0.1/*'] }] }),
+    JSON.stringify({
+      ...manifest,
+      permissions: [...manifest.permissions, 'scripting'],
+      host_permissions: ['http://127.0.0.1/*'],
+      // Its content script on localhost too: the other site a pinned tab's link opens in Peek.
+      content_scripts: [{ matches: ['http://127.0.0.1/*', 'http://localhost/*'], js: ['content.js'], run_at: 'document_start' }],
+      web_accessible_resources: [{ resources: ['frame.html', 'frame.js'], matches: ['http://127.0.0.1/*', 'http://localhost/*'] }],
+    }),
   );
   // A frame of its own page (#922): it asks as its first script runs, and keeps what came of it.
   writeFileSync(join(folder, 'frame.html'), '<!doctype html><html><head><script src="frame.js"></script></head><body>frame</body></html>');
@@ -139,13 +146,63 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
     const framed = () => popup.evaluate(() => (globalThis as unknown as { chrome: { storage: { local: { get(k: string[]): Promise<Record<string, unknown>> } } } }).chrome.storage.local.get(['frame-popup', 'frame-page']));
     await expect.poll(async () => Object.keys(await framed()).length, { message: 'both frames answered' }).toBe(2);
     Object.assign(tries, await framed());
+    // Its frame in pages Chromium makes for a tab (#922, #923 r1): Peek's, from a pinned tab's link to another site, and a
+    // tab the page opened. The popup closes once a tab opens, so a page of the extension's own, out of sight, reads.
+    const readerUrl = new URL('popup.html?reader', popup.url()).href;
+    await app.evaluate(async ({ BrowserWindow, webContents }, [from, u]) => {
+      const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+      await new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true } }).loadURL(u);
+    }, [site.origin, readerUrl] as const);
+    const reader = await pageWhere(app, (u) => u === readerUrl);
+    type Local = { chrome: { storage: { local: { get(k: string[]): Promise<Record<string, unknown>>; remove(k: string): Promise<void> } } } };
+    const frameIn = async (page: Page) => {
+      await reader.evaluate(() => (globalThis as unknown as Local).chrome.storage.local.remove('frame-page'));
+      await page.evaluate((tab) => dispatchEvent(new CustomEvent('chord-test-frame', { detail: tab })), theirs);
+      const got = () => reader.evaluate(() => (globalThis as unknown as Local).chrome.storage.local.get(['frame-page']));
+      await expect.poll(async () => Object.keys(await got()).length, { message: 'the frame answered' }).toBe(1);
+      return (await got())['frame-page'];
+    };
+    const other = site.origin.replace('127.0.0.1', 'localhost');
+    await runAction(shell, 'tab.pin');
+    await expect(shell.getByRole('tree', { name: 'Pinned', exact: true })).toContainText('Release notes');
+    await notes.evaluate((to) => document.body.insertAdjacentHTML('beforeend', `<a id="peek" href="${to}/notes">Elsewhere</a>`), other);
+    await app.evaluate(async ({ webContents }, u) => {
+      const c = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)!;
+      const at = (await c.executeJavaScript('(() => { const r = document.getElementById("peek").getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()')) as { x: number; y: number };
+      c.sendInputEvent({ type: 'mouseDown', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+      c.sendInputEvent({ type: 'mouseUp', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+    }, `${site.origin}/notes`);
+    tries['frame-peek'] = await frameIn(await pageWhere(app, (url) => url === `${other}/notes`));
+    await notes.evaluate(() => void window.open(`${location.origin}/notes?linked`));
+    tries['frame-linked'] = await frameIn(await pageWhere(app, (url) => url === `${site.origin}/notes?linked`));
+    // A window its own page opened, blank, with a frame of its page put in it (#923 r1): as missing too.
+    const inTab = new URL('popup.html?in-tab', popup.url()).href;
+    await reader.evaluate((u) => (globalThis as unknown as { chrome: { tabs: { create(o: object): Promise<unknown> } } }).chrome.tabs.create({ url: u }), inTab);
+    const extensionTab = await pageWhere(app, (u) => u === inTab);
+    await reader.evaluate(() => (globalThis as unknown as Local).chrome.storage.local.remove('frame-window'));
+    await extensionTab.evaluate((tab) => {
+      const b = document.createElement('button');
+      b.id = 'open-window';
+      b.textContent = 'Open';
+      b.onclick = () => {
+        const w = window.open('', '', 'width=400')!;
+        const f = w.document.createElement('iframe');
+        f.src = `${location.origin}/frame.html?as=window&tab=${tab}`;
+        w.document.body.append(f);
+      };
+      document.body.append(b);
+    }, theirs);
+    await extensionTab.locator('#open-window').click();
+    const inWindow = () => reader.evaluate(() => (globalThis as unknown as Local).chrome.storage.local.get(['frame-window']));
+    await expect.poll(async () => Object.keys(await inWindow()).length, { message: 'the window’s frame answered' }).toBe(1);
+    tries['frame-window'] = (await inWindow())['frame-window'];
     console.log(`[#920] ${JSON.stringify(tries, null, 1)}`);
     // Your own tab: the call works, so each no below is this one's.
     expect(tries['yours']).toEqual({ ran: '/notes' });
     const noTab = (tries['none'] as { refused: string }).refused;
     expect(noTab, 'a tab that doesn’t exist').toBeTruthy();
     const asMissing = { refused: noTab.replace(String(2 ** 30), String(theirs)) };
-    for (const way of ['popup', 'insertCSS', 'worker', 'workerTouched', 'patched', 'deleted', 'frame-popup', 'frame-page']) expect(tries[way], way).toEqual(asMissing);
+    for (const way of ['popup', 'insertCSS', 'worker', 'workerTouched', 'patched', 'deleted', 'frame-popup', 'frame-page', 'frame-peek', 'frame-linked', 'frame-window']) expect(tries[way], way).toEqual(asMissing);
     expect(tries['switching'], 'a target that changes as it’s read').not.toHaveProperty('ran', '/act');
     expect(tries['tookTheFunction'], 'what its script took on the way').not.toHaveProperty('ran', '/act');
     for (const way of ['blank', 'srcdoc']) expect(tries[way], way).not.toHaveProperty('ran', '/act');
@@ -181,7 +238,7 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
   const v2 = join(profile, 'v2');
   const other = join(profile, 'other');
   for (const [dir, file] of [
-    [v2, { manifest_version: 2, name: 'Chord Test Two', version: '1.0', permissions: ['tabs', 'http://127.0.0.1/*'], background: { scripts: ['bg.js'] } }],
+    [v2, { manifest_version: 2, name: 'Chord Test Two', version: '1.0', permissions: ['tabs', 'http://127.0.0.1/*'], background: { scripts: ['bg.js'] }, sandbox: { pages: ['sandboxed.html'] } }],
     [other, { manifest_version: 3, name: 'Chord Test Other', version: '1.0' }],
   ] as const) {
     mkdirSync(dir);
@@ -189,6 +246,7 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
     writeFileSync(join(dir, 'bg.js'), '');
   }
   for (const dir of [v2, v3]) writeFileSync(join(dir, 'page.html'), '<!doctype html><title>Page</title>');
+  writeFileSync(join(v2, 'sandboxed.html'), '<!doctype html><title>Sandboxed</title>');
   writeFileSync(join(v3, 'other.html'), '<!doctype html><title>Other</title>');
   // Scripts as extensions write them (Fable's r3 S2): the WebExtension polyfill, and the usual ways to find `chrome`.
   cpSync(resolve(appDir, 'test/fixtures/webextension-polyfill/browser-polyfill.min.js'), join(v3, 'polyfill.js'));
@@ -461,6 +519,16 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
     const fromBackground = await background(theirs);
     expect(asNone(fromBackground), 'from a V2 background page').toEqual(await background(NONE));
     expect(await agentPage(), 'from a V2 background page').toEqual({ ran: null, zoom: 1 });
+    // A frame in it of the extension's own documents: none shows; its sandbox page does (#923).
+    const backgroundFrames = await app.evaluate(async ({ webContents }, u) => {
+      const bg = webContents.getAllWebContents().find((c) => c.getURL() === u)!;
+      await bg.executeJavaScript(
+        `Promise.all(['page.html?in-background', URL.createObjectURL(new Blob(['<p>made</p>'], { type: 'text/html' })), 'sandboxed.html'].map((src) => new Promise((done) => { const f = document.createElement('iframe'); f.src = src; f.onload = done; setTimeout(done, 3000); document.body.append(f); })))`,
+      );
+      return bg.mainFrame.frames.map((f) => f.url);
+    }, `chrome-extension://${ids['Chord Test Two']}/_generated_background_page.html`);
+    expect(backgroundFrames.filter((f) => /page\.html\?in-background|^blob:/.test(f)), 'its own page and a blob: one').toEqual([]);
+    expect(backgroundFrames, 'its sandbox page').toContain(`chrome-extension://${ids['Chord Test Two']}/sandboxed.html`);
     // An extension's page in a tab of yours: a window it opens with no address, sized (a popup), and a blank frame of it,
     // have its origin but none of its APIs (r2, S2).
     // An address of its own: page.html is open in a window of the test's too.
@@ -633,3 +701,42 @@ test('Electron’s own calls that find a page by its ID: an agent’s tab is as 
   }
 });
 
+
+test('a frame in a tab of yours, of the site an agent’s tab is on, is yours; a frame in the agent’s tab is the agent’s (#923)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const other = site.origin.replace('127.0.0.1', 'localhost');
+  const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_HOME_URL: `${other}/notes` });
+  try {
+    const yours = await pageWhere(app, (url) => url === `${other}/notes`);
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const opening = mcp.call('open_tab', { url: `${site.origin}/act` });
+    await answer(app, 'Codex', 'Allow once');
+    expect((await opening).text, 'open_tab opened its tab').toMatch(/^\{/);
+    // What each frame below a page's top asks as its page preload starts: only an agent's tab's frames ask for its guard.
+    await app.evaluate(({ webContents }, urls) => {
+      const asked: string[] = [];
+      (globalThis as unknown as { framesAsked: string[] }).framesAsked = asked;
+      for (const u of urls)
+        webContents
+          .getAllWebContents()
+          .find((w) => w.getURL() === u)!
+          .on('ipc-message-sync', (event, channel) => {
+            if (channel === 'page:agentGuardState' && event.senderFrame?.parent) asked.push(event.senderFrame.url);
+          });
+    }, [`${other}/notes`, `${site.origin}/act`]);
+    const frame = (src: string) => `new Promise((done) => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(src)}; f.onload = done; document.body.append(f); })`;
+    // The agent's tab's site, in yours: its page and the agent's own.
+    for (const path of ['/notes?yours', '/act?yours']) await yours.evaluate((code) => (0, eval)(code), frame(`${site.origin}${path}`));
+    // And one in the agent's tab.
+    await app.evaluate(({ webContents }, [u, code]) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(code), [`${site.origin}/act`, frame(`${other}/notes?theirs`)] as const);
+    await expect.poll(() => app.evaluate(() => (globalThis as unknown as { framesAsked: string[] }).framesAsked)).toEqual([`${other}/notes?theirs`]);
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});

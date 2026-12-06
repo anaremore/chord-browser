@@ -1,0 +1,58 @@
+/** #923: a Manifest V2 background page never shows an extension's own document in a frame; its sandbox pages still load. */
+import { EventEmitter } from 'node:events';
+import { expect, it, vi } from 'vitest';
+import { fenceBackgroundPage, isSandboxPage } from '../../src/main/extensions/background-frames';
+
+const ID = 'a'.repeat(32);
+const OTHER = 'b'.repeat(32);
+const EXT = `chrome-extension://${ID}`;
+const session = (pages?: unknown) =>
+  ({ extensions: { getExtension: (id: string) => (id === ID ? { manifest: pages === undefined ? {} : { sandbox: { pages } } } : null) } }) as never;
+
+it.each<[string, unknown, boolean]>([
+  [`${EXT}/sandboxed.html`, ['sandboxed.html'], true],
+  [`${EXT}/sandboxed.html?x#y`, ['/sandboxed.html'], true],
+  [`${EXT}/s/a%20b.html`, ['s/*.html'], true],
+  [`${EXT}/page.html`, ['sandboxed.html'], false],
+  [`${EXT}/sandboxed.html.evil`, ['sandboxed.html'], false],
+  [`${EXT}/sandboxed.html`, undefined, false],
+  [`${EXT}/sandboxed.html`, 'sandboxed.html', false],
+  [`chrome-extension://${OTHER}/sandboxed.html`, ['sandboxed.html'], false],
+  [`blob:${EXT}/0f8c`, ['*'], false],
+  ['https://example.com/sandboxed.html', ['sandboxed.html'], false],
+])('%s with sandbox pages %j: a sandbox page, %s', (url, pages, is) => {
+  expect(isSandboxPage(url, session(pages))).toBe(is);
+});
+
+/** A page as Electron makes it, of a type; whether each navigation of a frame in it was refused. */
+function page(type: string) {
+  const contents = Object.assign(new EventEmitter(), { getType: () => type, session: session(['sandboxed.html']) });
+  fenceBackgroundPage(contents as never);
+  return (event: 'will-frame-navigate' | 'will-redirect', url: string, isMainFrame = false) => {
+    const preventDefault = vi.fn();
+    contents.emit(event, { url, isMainFrame, preventDefault });
+    return preventDefault.mock.calls.length > 0;
+  };
+}
+
+it.each(['will-frame-navigate', 'will-redirect'] as const)('a background page, %s: a frame of an extension’s own document refused; its sandbox page, a website and its own top, not', (event) => {
+  const refused = page('backgroundPage');
+  expect(
+    [`${EXT}/page.html`, `blob:${EXT}/0f8c`, `filesystem:${EXT}/t/a.html`, `chrome-extension://${OTHER}/page.html`, `${EXT}/sandboxed.html`, 'https://example.com/', 'about:blank'].map((url) => refused(event, url)),
+  ).toEqual([true, true, true, true, false, false, false]);
+  expect(refused(event, `${EXT}/_generated_background_page.html`, true)).toBe(false);
+});
+
+it.each(['window', 'browserView', 'webview', 'remote'])('a %s page: as ever', (type) => {
+  expect(page(type)('will-frame-navigate', `${EXT}/page.html`)).toBe(false);
+});
+
+it('one whose type can’t be read: as ever (nothing to hold)', () => {
+  const contents = Object.assign(new EventEmitter(), {
+    getType: () => {
+      throw new Error('Object has been destroyed');
+    },
+  });
+  fenceBackgroundPage(contents as never);
+  expect(contents.listenerCount('will-frame-navigate')).toBe(0);
+});

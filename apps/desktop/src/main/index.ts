@@ -1,6 +1,8 @@
 // First, so launch timing starts before any other module runs (ARCHITECTURE.md §1).
 import { launchTimings, markLaunch } from './perf';
 import { fenceIfOpenedByExtension } from './extensions/opened-by';
+import { fenceBackgroundPage } from './extensions/background-frames';
+import { AGENT_TAB_ASK } from '@chord/chrome-extensions/frame-gate';
 import {
   ARCHIVE_AFTER_MS,
   blockingOffSites,
@@ -35,7 +37,7 @@ import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
 import { failHeldForTests } from './control/sends';
 import { userLeaseLost } from './control/user-watch';
 import { frameSessionsOf } from './agents/pickers';
-import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
+import { app, BaseWindow, clipboard, ipcMain, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
 import type { ImportEnv } from '../import/detect';
 import { AdBlocking } from './ad-blocking/service';
 import { FILTER_LISTS } from './ad-blocking/lists';
@@ -972,6 +974,13 @@ if (!app.requestSingleInstanceLock()) {
   app.on('web-contents-created', (_event, contents) => httpAuth.attachPage(contents));
   // A page an extension's document opened never shows an extension's own document (#921 r5).
   app.on('web-contents-created', (_event, contents) => fenceIfOpenedByExtension(contents));
+  // A Manifest V2 background page never shows an extension's own document in a frame (#923).
+  app.on('web-contents-created', (_event, contents) => fenceBackgroundPage(contents));
+  // Each frame's preloads ask, as they start, whether their page is an agent's tab's (frame-gate.ts): main knows each
+  // page, where a process can hold frames of more than one (#923 r1). No page is an agent's before there's a browser.
+  ipcMain.on(AGENT_TAB_ASK, (event) => {
+    event.returnValue = browser?.isAgentPage(event.sender) ?? false;
+  });
   // A site or proxy asking for a username and password: Chord's own box over the tab, or cancelled.
   app.on('login', (event, contents, details, info, callback) => {
     if (httpAuth.login(contents, details, info, callback)) event.preventDefault();
@@ -1720,11 +1729,15 @@ if (!app.requestSingleInstanceLock()) {
           passwordEvents.push({ type, at: Date.now(), contentsId: contents.id, ...rest, ...(type === 'signedIn' ? { hasValues: Boolean(values) } : {}) });
         });
       }
+      // What frames below a page's top asked the detector (#922): the sentinel is in a tab's top frame only.
+      const passwordFrameAsks: string[] = [];
+      passwordDetector.events.on('fromFrame', ({ url }) => void passwordFrameAsks.push(url));
       const guardsForTests = new WeakMap<WebContents, GuardOps>();
       (globalThis as Record<string, unknown>)['chordTestHooks'] = {
         /** Passwords (S17): turn detection on or off, as the vault's switch will; and what it has reported. */
         passwordsEnabled: (on: boolean, profileIds?: string[]) => passwordDetector.setEnabled(on, profileIds),
         passwordEvents: () => passwordEvents.slice(),
+        passwordFrameAsks: () => passwordFrameAsks.slice(),
         /** A trackpad's gesture phase to each window's shell, as macOS sends with a two-finger swipe (#198). */
         gesturePhase: (phase: 'begin' | 'end' | 'fling') => browser!.gesturePhaseForTests(phase),
         /** A chord deleted from elsewhere (another window, the store), as the shell may not (#250: a swipe's neighbor). */

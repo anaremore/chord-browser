@@ -26,7 +26,7 @@
  */
 import { contextBridge, ipcRenderer } from 'electron';
 import { installAgentGuard, installFrameGuard } from './agent-guard';
-import { AGENT_TAB_ARG } from './frame-reach';
+import { agentTabPage } from './frame-reach';
 import { installCopyReport } from './copy-report';
 import { holdForAgent } from './agent-hold';
 import { keepListening } from './keep-listening';
@@ -127,11 +127,8 @@ function compatibility(report: (badge: Badge) => void): void {
   }
 }
 
-/**
- * Sandboxed preloads get Electron's `additionalArguments` in `process.argv`: `process` is the preload's own
- * (a variable of its scope, not a property of globalThis).
- */
-const agentTab = typeof process !== 'undefined' && Array.isArray(process.argv) && process.argv.includes(AGENT_TAB_ARG);
+/** Whether this frame's page is an agent's tab's: asked of main, once, as it starts (frame-gate.ts; #923 r1). */
+const agentTab = agentTabPage((channel) => ipcRenderer.sendSync(channel));
 
 // Is this the tab's top frame (in an agent's tab, the preload runs in its frames too)?
 const isTop = (() => {
@@ -208,7 +205,7 @@ if (!agentTab && isTop && protocol !== 'devtools:' && protocol !== 'chrome:') {
   contextBridge.executeInMainWorld({ func: mendPrompt, args: [ELECTRON_REFUSES] });
 }
 // A tab of yours: the same typing guard as an agent's tab's, dormant until the assistant types or presses a key here
-// (S18 M2e-2a, F4), in the top frame only (your tabs' frames get no preload: focus that ends in one is refused).
+// (S18 M2e-2a, F4), in the top frame only (in your tabs' frames below it this preload does nothing: focus that ends in one is refused).
 if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
   installAgentGuard(globalThis as unknown as Parameters<typeof installAgentGuard>[0]);
   // The page copying: reported, so the assistant's lease puts back only what the page copied (copy-report.ts). Put back

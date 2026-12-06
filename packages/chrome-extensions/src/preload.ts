@@ -1,5 +1,5 @@
 // Modified by Chord contributors, 2026-10-22: no debug logging into web pages' consoles, and no printIsolatedWorlds debug global. 2026-12-03: only an extension's own pages and service worker, and content scripts' worlds, get the APIs. 2026-12-05: its blob: and filesystem: documents too, and content scripts' worlds only in the frames they were before (#922). See CHORD-CHANGES.md in this package.
-import { contextBridge, webFrame } from 'electron'
+import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import { contentScriptsHere } from './frame-gate'
 import { injectIntoContentScripts, injectIntoExtension } from './renderer'
 
@@ -18,7 +18,7 @@ if (process.type === 'service-worker') {
   // content scripts' branch below, which gives only isolated worlds anything (#921 r5). A blank document of its (about:)
   // has its origin and none of its APIs, from Electron or from here.
   injectIntoExtension(extensionIdOf(globalThis.origin)!)
-} else if (webFrame && 'getIsolatedWorlds' in webFrame && contentScriptsHere(globalThis as any, process.argv)) {
+} else if (webFrame && 'getIsolatedWorlds' in webFrame && contentScriptsHere(globalThis as any, (channel) => ipcRenderer.sendSync(channel))) {
   // Scan for extensions isolated worlds and inject into them
   // Requires Electron 41+ (TBD)
   const injectIntoExtensionIsolatedWorld = (worldId: number) => {

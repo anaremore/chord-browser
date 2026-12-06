@@ -1,5 +1,5 @@
 /**
- * An outside agent's tab (S18; main/tabs.ts gives its pages AGENT_TAB_ARG): page dialogs and file pickers are
+ * An outside agent's tab (S18; its preload asks main, frame-gate.ts): page dialogs and file pickers are
  * held, in the page's own world, so the agent's reads never wait on one and nothing opens a native window.
  * alert answers at once, confirm "Cancel", prompt nothing; a file picker opens nothing. What was held goes to
  * main for the agent's next result. Electron's `disableDialogs` backs it up in frames this doesn't reach.
