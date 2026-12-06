@@ -18,9 +18,11 @@ What was measured is in [evidence.md](evidence.md). What could go wrong is in [t
 
 - **Chromium enforces it, not Chord.** Electron has no way in to what Chromium checks (scripts in pages, `fetch` with your
   cookies, registered scripts). Doing it in Chord's own code didn't work (evidence, *Way 2*), and would be a second set of rules.
-- **The record decides, never the file.** What you allowed is kept in chord-data. The extension's own manifest is kept beside its
-  folder before Chord first changes the one inside. Whenever that kept one exists, Chord writes the manifest again from it and the
-  record before every load. So a crash halfway leaves the extension with less, never with more.
+- **The record decides, never the file.** What you allowed is kept in chord-data. Chord marks in the manifest itself what it added
+  (`chord_given`), so the extension's own is always known from the file. Before every load the file is made to say what the record does.
+  So a crash halfway leaves the extension with less, never with more. *(The plan had the extension's own manifest kept beside its folder. That
+  was one more thing to lose, copy and clean up. A package can't bring the key: the unpacker takes it out. In a folder from before that, a forged
+  one only makes the extension have less.)*
 - **What's given is what was read.** Chord reads each pattern into parts and writes it out again. The card, the check and the manifest
   get that one text. A table of patterns is loaded by the real Electron in CI, so its reading and Chord's can't drift apart.
 - **One queue for each extension.** Every load, unload and manifest write of one extension in one profile waits its turn: an
@@ -90,8 +92,10 @@ One function, in core, from a manifest's lists to lines. Chromium's own rules ar
 - **Where the list of names comes from:** a copy in the repo, made by a script from Electron's and Chromium's `_permission_features.json` at
   the version's tags (Electron's package doesn't have them). A unit test fails when the copy's Electron isn't `package.json`'s, or has a name
   the table doesn't.
-- **A permission that does nothing in Chord yet** (`downloads`, `debugger`) isn't listed, and isn't agreed to. Chord writes it **out of** the
-  manifest, so it can't start to work by itself. If a later Chord makes it work, that's *more*, and Chord asks then.
+- **A permission that does nothing in Chord yet** (`downloads`, `debugger`) isn't listed, and isn't agreed to. It can start to work only with
+  another Electron, and a unit test fails at each new one until the table has been looked at. **The Chord that makes one work writes it out of
+  the manifests that have it, and asks.** Not before: an extension whose worker uses `chrome.proxy` as it starts would break without it (the
+  API is there, and refuses).
 - **Each line is true both ways.** For each line there's a test that an extension without it can't do that.
 
 **What's a lot:** every site or a whole ending, every site you open DevTools on, your sign-ins, apps on this computer, and what isn't
@@ -128,9 +132,9 @@ the shortcut.
 
 All of it in the extension's queue, in this order. Nothing is taken out until everything that can fail on the way is done:
 
-1. Its own manifest is kept beside its folder, if it isn't yet, and is on the disk.
+1. Its own manifest lists all of it as optional, and Chord can give it.
 2. The session's proxy is waited for.
-3. The manifest to be is written to a file **beside** the folder, and is on the disk. A full disk stops here: the extension was never
+3. The manifest to be is written to a file beside the one that's there, and is on the disk. A full disk stops here: the extension was never
    out, and the answer is *no*.
 4. The extension is taken out, that file takes the manifest's place, and the extension is loaded.
 5. What you allowed is written to the record, and the record is on the disk.
@@ -193,7 +197,10 @@ runs by itself on a site it was just given works at once (measured).
 - ***Update*:** downloaded and checked again. If the store has a newer one by then, the card is for that one.
 - ***Keep the old version*** keeps it for good, until an update asks for something else. A newer version with the same list stays held
   without a word. Settings still offers it, and says that it gets no updates, with security fixes among them, and since when.
-- **What you allowed while using it** stays if the new version still lists it, as optional or required. Otherwise it's dropped.
+- **What you allowed while using it** stays if the new version still lists it, as optional or required. Otherwise it's dropped. If the new version
+  requires that very thing, nobody's asked. What's only covered by a wide one you allowed is new: the wide one can be taken back, and what came in
+  under it as required couldn't. Once you've allowed all that a held update asks for, its card and its row in Settings go, and the next check
+  puts it in.
 - **Extensions from before this** count as agreed to with what they require the day Chord first runs this. Nobody is asked about
   what they've had for months.
 - **After #690:** the manifest is written once the new version is unpacked and let through, before its stand-in is made. The
@@ -202,20 +209,16 @@ runs by itself on a site it was just given works at once (measured).
 ## What's kept
 
 - **`extension.access`,** one JSON column in chord-data (migration 29): what you agreed to, and the held version with its list and its day,
-  and what you've been told of. With the manifest's slice, what you allowed since and the folder that was written for. An extension from before
+  and what you've been told of. And `given`, what you allowed since. An extension from before
   this is marked so by the migration, and agreed to what it requires the first time Chord starts with it. **Without that mark, what isn't
   written wasn't agreed to:** a row an older Chord makes, a key that's forgotten, and what can't be read of a record (one site, say, and
   not the rest). The extension runs on as it is, and its next update is held. Nobody is asked until then. Its card then has words of its
   own, *Note Clipper's update needs your OK*, and lists what it has already apart from what would be new.
 - **Only keys are added to that column,** and none changes its meaning, so a Chord a version back reads what a later one wrote.
-- **The extension's own manifest,** beside its version folder. It's never deleted while that folder is there. `removeOrphanFolders` and
-  `splitShared` know it: it goes with its folder, and is copied with it.
-- **The kept manifest is missing or junk, and something was allowed:** Chord doesn't know what's the extension's own, so it isn't
-  loaded until that version is downloaded again. If the store has only a newer one, it's handled as an update. Settings says it
-  didn't load.
+- **What Chord put in a manifest,** in that manifest, under `chord_given`. It goes with its folder, and is copied with it. An extension that has
+  less than its record says, because a disk was full, runs as it is until its next load. One that has more isn't loaded.
 - **An older Chord** never reads the column. After going back, it loads the folder as it is, with what you'd allowed, and may update the
-  extension, which makes a new folder. Back on this one, the record names another folder than the extension's, so it isn't used as it stands:
-  what you allowed and the new version still lists is kept, and what it requires beyond what you'd agreed to is asked about, as a held update
+  extension, which makes a new folder. Back on this one, what you allowed is put in that folder's manifest, as far as it still lists it, and what it requires beyond what you'd agreed to is asked about, as a held update
   is, with the version that's there left running.
 
 It belongs to one extension in one profile on this computer. Extensions aren't exported or synced (S15), and neither is this.
@@ -230,7 +233,7 @@ Drafts from `main`, in this order. One is open at a time.
 | 2 | **Patterns and words** (core). Reading, writing and comparing patterns; what's new between two lists; the lines; what's a lot; the copy of the names. Tables of cases, and the pattern table loaded by Electron | 700 |
 | 3 | **Held updates,** with their card, toast and Settings row. It closes the gap in #591, where an update that asks for more installs unseen. It needs only 1 and 2, and the migration, since a held version and its day are remembered | 800 |
 | 4 | **#591's card as you add one** | 500 |
-| 5 | **The manifest from the record:** the kept one, what you allowed written in, what does nothing written out, and what an update does with it all. The simulation gets a yes, a *Remove* and a crash at each step: after each, what's loaded is what the record says, or less. No card, and no way to reach it but a test's | 700 |
+| 5 | **The manifest from the record:** what you allowed written in, taken out again, and what an update does with it. The simulation gets a yes, a *Remove* and a crash at each step: after each, what's loaded is what the record says, or less. No card, and no way to reach it but a test's | 700 |
 | 6 | **Pages brought back,** with E2E on Linux, macOS and Windows: a made-up extension that asks from its popup, its options page and its worker, for a site and for an API | 600 |
 | 7 | **The asking,** no effects. A module of its own with a simulation: never a yes without a card for exactly that, never two cards, never an answer after its page is gone | 500 |
 | 8 | **#732's card,** and Settings' *You've allowed* | 600 |
