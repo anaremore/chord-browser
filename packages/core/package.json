@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "fractional-indexing": "4.0.0",
-    "immer": "11.2.9",
-    "tldts": "7.4.19"
+    "immer": "11.2.13",
+    "tldts": "7.6.3"
   }
 }
