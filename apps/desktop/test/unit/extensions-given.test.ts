@@ -796,3 +796,21 @@ it('one at a time with everything else: an update that’s asked for as it’s b
   const [given, updated] = await Promise.all([t.extensions.give('default', ID, AB), t.extensions.checkForUpdates()]);
   expect([given, updated, t.record()!.version, t.record()!.access!.given, t.has()]).toEqual([true, 1, '2.0', AB, ['storage', 'tabs', 'https://have.example/*', 'https://a.example/*']]);
 });
+
+describe('several at once, as a page asks again before the first is answered (#732)', () => {
+  const TABS: Given = { sites: [], permissions: ['tabs'] };
+
+  it('given, given more and some taken back, all at once: each in its turn, and it ends with what the last left', async () => {
+    const t = await chord();
+    const done = await Promise.all([t.extensions.give('default', ID, A), t.extensions.give('default', ID, TABS), t.extensions.takeBack('default', ID, A)]);
+    expect([done, t.record()!.access!.given, t.has()]).toEqual([[true, true, true], TABS, ['storage', 'tabs', 'https://have.example/*']]);
+    expect(t.file()['host_permissions']).toEqual(OWN.host_permissions);
+  });
+
+  it('one won’t load with what it’s given, and another is given meanwhile: the no is in neither its record nor what it runs with', async () => {
+    const t = await chord();
+    t.wontLoad = (manifest) => (manifest['host_permissions'] as string[]).includes('https://a.example/*');
+    const done = await Promise.all([t.extensions.give('default', ID, A), t.extensions.give('default', ID, TABS)]);
+    expect([done, t.record()!.access!.given, t.has()]).toEqual([[false, true], TABS, ['storage', 'tabs', 'https://have.example/*']]);
+  });
+});
