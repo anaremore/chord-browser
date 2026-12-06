@@ -6,11 +6,12 @@
  * Or Chord's own question (#144): whether to leave a page with unsaved changes. *Stay* has the keyboard, and Enter and Esc
  * are both *Stay*, at once: no key loses your work unless you go to *Leave* for it.
  */
-import type { LeavingPages, PageDialog, PageDialogState, SystemInfo } from '@chord/ipc';
+import type { AppLinkPrompt, LeavingPages, PageDialog, PageDialogState, SystemInfo } from '@chord/ipc';
 import { DIALOG_TEXT_MAX } from '@chord/ipc';
 import { durations } from '@chord/tokens';
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { PromptKeys } from '../popover/prompt-keys';
+import { AppLinkHead, AppLinkOpenLabel } from '../shared/AppLinkHead';
 import { useLive, type Live } from '../shared/live';
 import { chordStyle, useRootColorScheme } from '../shared/theme';
 import { api } from './api';
@@ -214,6 +215,61 @@ function Card({ dialog, shown }: { dialog: PageDialog; shown: number }) {
   );
 }
 
+/**
+ * A link that opens an app, asked about in a mini window (#904): the popover's card, its head shared (the app's icon or its letter,
+ * and the same words), here over the page, as a page's question is. Its buttons wait their moment from each showing, as OK does; main checks that too.
+ */
+function AppLinkCard({ prompt, shown }: { prompt: AppLinkPrompt; shown: number }) {
+  const ids = useId();
+  const [armedFor, setArmedFor] = useState(0);
+  const armed = shown > 0 && armedFor === shown;
+  const first = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => void api.dialog.drawn(prompt.id), [prompt.id]);
+  useEffect(() => first.current?.focus(), []);
+  useEffect(() => {
+    if (shown === 0) return;
+    const timer = setTimeout(() => setArmedFor(shown), durations.promptInputDelay);
+    return () => clearTimeout(timer);
+  }, [shown]);
+  const answer = (open: boolean) => {
+    if (open && !armed) return;
+    void api.dialog.appLink(prompt.id, open);
+  };
+  const { program } = prompt;
+  return (
+    <div
+      className={styles.card}
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby={`${ids}-who`}
+      aria-describedby={`${ids}-message`}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        answer(false);
+      }}
+    >
+      <AppLinkHead prompt={prompt} ids={{ title: `${ids}-who`, text: `${ids}-message` }} />
+      <div className={styles.actions}>
+        {program === null ? (
+          <button ref={first} type="button" className={styles.primary} data-cancel onClick={() => answer(false)}>
+            OK
+          </button>
+        ) : (
+          <>
+            <button ref={first} type="button" className={styles.secondary} data-cancel onClick={() => answer(false)}>
+              Not now
+            </button>
+            <button type="button" className={styles.primary} aria-disabled={!armed || undefined} onClick={() => answer(true)}>
+              <AppLinkOpenLabel program={program} />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function PageDialogCard({ info: infoSource, state: stateSource }: { info: Live<SystemInfo>; state: Live<PageDialogState> }) {
   const info = useLive(infoSource);
   const state = useLive(stateSource);
@@ -222,8 +278,9 @@ export function PageDialogCard({ info: infoSource, state: stateSource }: { info:
   useLayoutEffect(() => void document.documentElement.toggleAttribute('data-reduced-motion', state.reducedMotion), [state.reducedMotion]);
   return (
     // A click beside the card is nothing to it, and leaves the keyboard where it is: Esc still answers.
-    <div className={styles.root} style={style} data-scrim={Boolean(state.dialog) || undefined} onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
+    <div className={styles.root} style={style} data-scrim={Boolean(state.dialog ?? state.appLink) || undefined} onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
       {state.dialog && <Card key={state.dialog.id} dialog={state.dialog} shown={state.shown} />}
+      {!state.dialog && state.appLink && <AppLinkCard key={state.appLink.id} prompt={state.appLink} shown={state.shown} />}
     </div>
   );
 }

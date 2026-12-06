@@ -77,18 +77,18 @@ About 250 lines and their tests.
 
 ## The mini window's follow-up (Neon's round 1)
 
-What the mini window's card has to do that a58690bf didn't, all in the follow-up:
+Built in the follow-up PR, on top of #905:
 
-- **On screen** follows the mini window itself: shown (an ask before its first `show()` waits for it), minimized and restored
-  (each resyncs, so the 500 ms starts again), focus (`refocused`, A3), and its page's own full screen (A4, as `inPageFullScreen`).
-- **Its page dialog and the card:** an ask during an alert comes once the alert's answered (`syncMiniAppLinks` from
-  `answerPageDialog` and `placeDialogCard`); a card under a dialog starts its 500 ms again when it's shown (B3); and main's 500 ms
-  starts at `dialog:drawn`, not before (S4).
-- **One card component** for the popover and the mini card, with the app's icon or its letter (S3).
-- Tests for each, and the mini rows of S1.
-
-The icon flip-flop between two cards at once (S3's second half) is #902's: it keeps each card's icon and path by the card's id
-(Neon's S4 there).
+- **On screen** follows the mini window itself (`MiniWindow.showing`): shown, not minimized, its page still its own, and not in its
+  page's full screen (A4). Its `show`, `hide`, `minimize` and `restore`, and the page's full screen, each resync (`shownChanged`), so an
+  ask before the window's first showing waits for it, and the 500 ms starts again as it's back (B2). Its `focus` is `refocused` (A3).
+- **Its page's question and the card:** the page isn't on screen for the card while one of its own questions is up, so the two never
+  show together, and the card's 500 ms starts again once the question's answered. A question coming or going resyncs
+  (`placeDialogCard`), so an ask made during an alert comes when it's answered (B3).
+- **Main's 500 ms** starts when the card's drawn (`dialog:drawn`, for that card's id), not when it was made (S4).
+- **One head for both cards** (`shared/AppLinkHead`): the app's icon, or its letter, and the same words, in the popover's card and the
+  mini window's (S3). The icon flip-flop between two cards at once is #902's: it keeps each card's icon and path by the card's id
+  (Neon's S4 there).
 
 ## Tests
 
@@ -103,7 +103,8 @@ The icon flip-flop between two cards at once (S3's second half) is #902's: it ke
   - a promoted page keeps its card;
   - no *Always* for a mini window.
 - **E2E**, on the three systems, with the test's own app: a link in Peek asks over Peek and opens on a yes; one in a mini window asks
-  in the mini window, and not in the main window.
+  in the mini window, and not in the main window. In a mini window: a page's question first and the card after it's answered, never
+  both; minimized and restored; its page's full screen; moved to a chord with its card up; another site's frame refused.
 
 ## Not in this
 

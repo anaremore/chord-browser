@@ -42,6 +42,10 @@ export interface MiniDeps {
   mayClose(page: WebContents, again: () => void): boolean;
   /** Keys and right-click for the bar, as Chord's other views have. */
   wire(bar: WebContents): void;
+  /** Whether a mini window is `showing` may have changed: shown, hidden, minimized, restored, its page's full screen (#904). */
+  shownChanged(): void;
+  /** A mini window came to the front: a click that brought it there isn't its card's (#904, A3). */
+  focused(nodeId: NodeId): void;
 }
 
 /** How long promoting takes to fade the window out. */
@@ -123,6 +127,10 @@ class MiniWindow {
       onTheme();
       this.layout();
     });
+    // What a card over its page counts from (#904, Neon's B2): the window's first showing (an ask before it waits for it), each
+    // minimizing and restoring, and its coming to the front.
+    for (const event of ['show', 'hide', 'minimize', 'restore'] as const) this.window.on(event as 'show', () => deps.shownChanged());
+    this.window.on('focus', () => deps.focused(nodeId));
     this.window.on('close', (event) => {
       const open = this.promoted ? undefined : pageOf(this.page);
       if (open && !deps.mayClose(open, () => void (this.window.isDestroyed() || this.window.close()))) event.preventDefault();
@@ -171,6 +179,15 @@ class MiniWindow {
     this.fullScreen = on;
     this.bar.setVisible(!on);
     this.layout();
+    this.deps.shownChanged();
+  }
+
+  /**
+   * Whether a card over its page can be seen as Chord's (#904): shown and not minimized, its page still its own, and not in the
+   * page's full screen, where the page could draw one (A4, as a Chord window's `inPageFullScreen`).
+   */
+  get showing(): boolean {
+    return !this.promoted && !this.window.isDestroyed() && this.window.isVisible() && !this.window.isMinimized() && !this.fullScreen;
   }
 
   private layout(): void {
@@ -300,6 +317,11 @@ export class MiniWindows {
 
   has(nodeId: NodeId): boolean {
     return this.open.has(nodeId);
+  }
+
+  /** Each that's open, with its page's id: the app-link cards follow what's shown (#904). */
+  all(): readonly MiniWindow[] {
+    return [...this.open.values()];
   }
 
   /**
