@@ -27,7 +27,7 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
     join(folder, 'manifest.json'),
     JSON.stringify({
       ...manifest,
-      permissions: [...manifest.permissions, 'scripting'],
+      permissions: [...manifest.permissions, 'scripting', 'webNavigation'],
       host_permissions: ['http://127.0.0.1/*'],
       // Its content script on localhost too: the other site a pinned tab's link opens in Peek.
       content_scripts: [{ matches: ['http://127.0.0.1/*', 'http://localhost/*'], js: ['content.js'], run_at: 'document_start' }],
@@ -67,6 +67,11 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
   );
   writeFileSync(join(folder, 'fnp.html'), '<!doctype html><html><head><script src="fnp.js"></script></head><body><iframe id="f" src="fn.html"></iframe></body></html>');
   writeFileSync(join(folder, 'fnp.js'), `addEventListener('load', () => { let r; try { r = document.getElementById('f').contentWindow.hello(); } catch (e) { r = e.name; } parent.postMessage({ fnp: location.search.slice(1), r }, '*'); });`);
+  // …in an object; and through a frame of its own with a frame of its own in it.
+  writeFileSync(join(folder, 'fno.html'), '<!doctype html><html><head><script src="fnp.js"></script></head><body><object id="f" data="fn.html"></object></body></html>');
+  writeFileSync(join(folder, 'mid.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe></body></html>');
+  writeFileSync(join(folder, 'fnn.html'), '<!doctype html><html><head><script src="fnn.js"></script></head><body><iframe id="f" src="mid.html"></iframe></body></html>');
+  writeFileSync(join(folder, 'fnn.js'), `addEventListener('load', () => { let r; try { r = document.getElementById('f').contentWindow.document.getElementById('f').contentWindow.hello(); } catch (e) { r = e.name; } parent.postMessage({ fnp: location.search.slice(1), r }, '*'); });`);
   // A page of its own that keeps what's posted to it.
   writeFileSync(join(folder, 'echo.html'), '<!doctype html><html><head><script src="echo.js"></script></head><body>echo</body></html>');
   writeFileSync(join(folder, 'echo.js'), `addEventListener('message', (e) => void chrome.storage.local.set({ ['echo-' + e.data]: location.pathname }));`);
@@ -378,9 +383,11 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       // A page with a frame in its markup that calls into it on its own load; and one in a tab (below).
       add((f) => (f.src = 'fnp.html?framed'));
       add((f) => (f.src = 'ld.html?framed'));
+      add((f) => (f.src = 'fno.html?object'));
+      add((f) => (f.src = 'fnn.html?nested'));
       add((f) => ((f.sandbox.value = ''), (f.src = 'echo.html?sandboxed')));
       add((f) => ((f.sandbox.value = 'allow-same-origin'), (f.src = 'echo.html?same-origin-no-scripts')));
-      await wait(() => ['attr-before', 'attr-after', 'manifest', 'fnp-framed', 'ld-framed'].every((k) => k in said));
+      await wait(() => ['attr-before', 'attr-after', 'manifest', 'fnp-framed', 'ld-framed', 'fnp-object', 'fnp-nested'].every((k) => k in said));
       out.said = said;
       out.stopped = await settled(stopped, '/echo.html?stopped');
       out.inBlank = [await settled(inBlank, '/echo.html?in-blank'), apis(inBlank)];
@@ -409,7 +416,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       back: '/plain.html',
       stopped: '/echo.html?stopped',
       inBlank: ['/echo.html?in-blank', own],
-      said: { 'attr-before': { sbx: 'attr-before', ...none }, 'attr-after': { sbx: 'attr-after', ...none }, manifest: { sbx: 'manifest', ...none }, 'fnp-framed': 'hi', 'ld-framed': loadHeard },
+      said: { 'attr-before': { sbx: 'attr-before', ...none }, 'attr-after': { sbx: 'attr-after', ...none }, manifest: { sbx: 'manifest', ...none }, 'fnp-framed': 'hi', 'fnp-object': 'hi', 'fnp-nested': 'hi', 'ld-framed': loadHeard },
     });
     expect(popupFrames, 'a sandboxed frame that can run nothing loads').toContain('/echo.html?sandboxed');
     expect(popupFrames, 'one of the same origin that can run nothing isn’t reachable').not.toContain('/echo.html?same-origin-no-scripts');
@@ -504,12 +511,17 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     await expect.poll(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().some((c) => c.getURL().endsWith('/sbx-m.html?top') && !c.isLoading()))).toBe(true);
     const topSays = await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().endsWith('/sbx-m.html?top'))!.executeJavaScript('({ scripting: typeof globalThis.chrome?.scripting, tabs: typeof globalThis.chrome?.tabs, userScripts: typeof globalThis.chrome?.userScripts, runtime: typeof globalThis.chrome?.runtime })'));
     expect(topSays, 'a sandbox page at the top of a tab').toEqual({ scripting: 'undefined', tabs: 'undefined', userScripts: 'undefined', runtime: 'undefined' });
-    // A page with a frame of its own in its markup, in a tab: its load as in a frame.
+    // A page with a frame of its own in its markup, in a tab: its load as in a frame; and the extension's webNavigation
+    // hears its frame start once, and commit once, there (not its blank page).
+    await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript("window.navs = []; chrome.webNavigation.onBeforeNavigate.addListener((d) => navs.push('start ' + d.url)); chrome.webNavigation.onCommitted.addListener((d) => navs.push('commit ' + d.url)); chrome.webNavigation.onErrorOccurred?.addListener((d) => navs.push('error ' + d.url))"), inTab);
     expect(await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript("chrome.tabs.create({ url: 'ld.html?tab' }).then(() => 'opened', (e) => e.message)"), inTab)).toBe('opened');
     const ldTab = await pageWhere(app, (u) => u.endsWith('/ld.html?tab'));
     await expect.poll(() => ldTab.evaluate(() => Boolean((globalThis as unknown as { ld?: object }).ld))).toBe(true);
     const heard = await ldTab.evaluate(() => (globalThis as unknown as { ld: Record<string, unknown> }).ld);
     expect({ ...heard, completeAt: undefined, held: typeof heard.held }, 'a page in a tab with a frame of its own in its markup').toEqual(loadHeard);
+    const navs = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript('navs') as Promise<string[]>, inTab);
+    await expect.poll(async () => (await navs()).some((n) => n.startsWith('commit ') && n.endsWith('/fn.html'))).toBe(true);
+    expect((await navs()).filter((n) => /\/fn\.html$|chord-fresh-frame/.test(n)).map((n) => n.replace(/chrome-extension:\/\/[a-p]+/, '')), 'webNavigation, of its frame').toEqual(['start /fn.html', 'commit /fn.html']);
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 const frames = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('electron', () => ({ webFrameMain: { fromId: (processId: number, routingId: number) => frames.get(`${processId}:${routingId}`) } }));
-const { FRESH_FRAME, freshExtensionFrames } = await import('../../src/main/extensions/fresh-frames');
+const { FRESH_FRAME, STOPPED_START, freshExtensionFrames } = await import('../../src/main/extensions/fresh-frames');
 
 const ID = 'a'.repeat(32);
 const EXT = `chrome-extension://${ID}`;
@@ -34,7 +34,7 @@ function page(origin: Origin = EXT, sandboxPages?: string[], installed?: (sessio
   const go = (event: 'will-frame-navigate' | 'will-redirect' | 'did-start-navigation', url: string, more: { isMainFrame?: boolean; isSameDocument?: boolean; frame?: object | null } = {}) => {
     const details = { url, isMainFrame: false, isSameDocument: false, frame, prevented: false, preventDefault: () => void (details.prevented = true), ...more };
     contents.emit(event, details);
-    return details.prevented;
+    return event === 'did-start-navigation' ? (details as Record<symbol, unknown>)[STOPPED_START] === true : details.prevented;
   };
   const committed = (url: string) => contents.emit('did-frame-navigate', {}, url, 200, 'OK', false, 1, 2);
   const failed = (provisional = false) => contents.emit(provisional ? 'did-fail-provisional-load' : 'did-fail-load', {}, -3, 'ABORTED', '', false, 1, 2);
@@ -67,6 +67,25 @@ describe('a frame sent to an extension’s own document', () => {
     const p = page(...args);
     expect(p.go('will-frame-navigate', url, more)).toBe(stopped);
     expect(p.ran).toEqual(stopped ? [BLANK] : []);
+  });
+
+  it.each<[string, Parameters<typeof page>, string, { isMainFrame?: boolean; isSameDocument?: boolean; frame?: null }, boolean]>([
+    ['held', [], `${EXT}/frame.html`, {}, true],
+    ['its frame can’t be told (refused)', [], `${EXT}/frame.html`, { frame: null }, true],
+    ['a frame of a web page', [SITE], `${EXT}/frame.html`, {}, false],
+    ['an extension the user doesn’t have', [EXT, undefined, () => false], `${EXT}/frame.html`, {}, false],
+    ['a site', [], `${SITE}/`, {}, false],
+    ['the top frame', [], `${EXT}/frame.html`, { isMainFrame: true }, false],
+    ['within its document', [], `${EXT}/frame.html#y`, { isSameDocument: true }, false],
+    ['its blank page', [], FRESH_FRAME, {}, false],
+  ])('a start stopped as it starts is marked so (webNavigation reports none): %s', (_name, args, url, more, stopped) => {
+    expect(page(...args).go('did-start-navigation', url, more)).toBe(stopped);
+  });
+
+  it('one that has shown a document: its start isn’t marked', () => {
+    const p = page();
+    p.committed(`${EXT}/a.html`);
+    expect(p.go('did-start-navigation', `${EXT}/b.html`)).toBe(false);
   });
 
   it('a frame that can’t be told: refused', () => {

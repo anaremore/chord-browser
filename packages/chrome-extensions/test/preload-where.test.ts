@@ -26,8 +26,10 @@ const globals = globalThis as unknown as Record<string, unknown>
 
 globalThis.document = {
   addEventListener: (type: string, listener: (event: object) => void, capture: boolean) => void (type === 'load' && capture && loads.push(listener)),
-  querySelectorAll: () => page.frames,
+  querySelectorAll: (selector: string) => inSelector(page.frames, selector),
 } as never
+/** The ones of `frames` a selector of element names picks. */
+const inSelector = (frames: object[], selector: string) => frames.filter((f) => selector.split(/,\s*/).includes((f as { localName: string }).localName))
 /** The window's capture listeners for its own `load`, what it dispatched again, its frames, and the mutation observers made. */
 const page = vi.hoisted(() => ({ loads: [] as ((event: object) => void)[], dispatched: 0, frames: [] as object[], observers: [] as (() => void)[] }))
 globals['window'] = {
@@ -142,11 +144,17 @@ it.each<[string, 'top' | 'frame', boolean, number]>([
 })
 
 /** A frame element of the page: its address, its document (as the page can read it), what's set on it. */
-function frameEl(src: string, doc: { URL: string; readyState: string } | null | 'cross-origin', more: { srcdoc?: boolean; sandbox?: string[] } = {}) {
+type Doc = { URL: string; readyState: string; querySelectorAll?: (selector: string) => object[] }
+function frameEl(src: string, doc: Doc | null | 'cross-origin', more: { srcdoc?: boolean; sandbox?: string[]; localName?: string } = {}) {
   const heard: (() => void)[] = []
+  const windowHeard: (() => void)[] = []
   const el = {
-    localName: 'iframe',
-    src,
+    localName: more.localName ?? 'iframe',
+    // An object's address is its `data` (it has no `src`).
+    src: more.localName === 'object' ? '' : src,
+    data: src,
+    /** Its document's window's load listeners, and that load (its preload's, dispatched again). */
+    contentWindow: { addEventListener: (type: string, fn: () => void) => void (type === 'load' && windowHeard.push(fn)), load: () => windowHeard.splice(0).forEach((fn) => fn()) },
     isConnected: true,
     doc,
     sandbox: more.sandbox ? { length: more.sandbox.length, contains: (t: string) => more.sandbox!.includes(t) } : { length: 0, contains: () => false },
@@ -157,8 +165,8 @@ function frameEl(src: string, doc: { URL: string; readyState: string } | null | 
     },
     addEventListener: (type: string, fn: () => void) => void (type === 'load' && heard.push(fn)),
     /** Its own document has loaded. */
-    load(url: string) {
-      el.doc = { URL: url, readyState: 'complete' }
+    load(url: string, frames: object[] = []) {
+      el.doc = { URL: url, readyState: 'complete', querySelectorAll: (selector: string) => inSelector(frames, selector) }
       for (const fn of heard) fn()
     },
   }
@@ -239,3 +247,25 @@ it('its load dispatched again (not the browser’s) goes to the page', async () 
   expect(await pageLoads(false)).toBe(false)
 })
 
+
+it('an object of its own on its way is waited for; an embed, whose document can’t be read, isn’t', async () => {
+  const o = frameEl(`${EXT}/f.html`, BLANK, { localName: 'object' })
+  page.frames = [o, frameEl(`${EXT}/g.html`, BLANK, { localName: 'embed' })]
+  expect(await pageLoads()).toBe(true)
+  o.load(`${EXT}/f.html`)
+  expect(page.dispatched).toBe(1)
+})
+
+it('its load waits for its frame’s own frames on their way too (its frame’s load waits for them)', async () => {
+  const f = frameEl(`${EXT}/mid.html`, BLANK)
+  const inner = frameEl(`${EXT}/f.html`, BLANK)
+  page.frames = [f]
+  expect(await pageLoads()).toBe(true)
+  // Its element's load comes with its document's own (stopped there): its frame is still on its way.
+  f.load(`${EXT}/mid.html`, [inner])
+  expect(page.dispatched).toBe(0)
+  inner.load(`${EXT}/f.html`)
+  // Its document's load, dispatched again there.
+  f.contentWindow.load()
+  expect(page.dispatched).toBe(1)
+})

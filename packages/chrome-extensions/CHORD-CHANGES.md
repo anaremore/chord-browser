@@ -183,11 +183,13 @@ window, whether it's active, loading or playing) is every extension's.
   gets a window of its own) is a load the page doesn't hear, in an iframe, frame, object or embed: a capture listener on
   the document, added before the page's first script, stops that one. The page hears its frame's own document's load.
 - **`src/preload.ts`** (#941): in an extension's documents, the document's load waits for frames in it still on their
-  way to one of the extension's documents (an iframe or frame with such a `src` whose document is still blank; not
-  `srcdoc`, nor sandboxed without `allow-scripts`): a capture listener on the window, added before the page's first
-  script, stops the trusted load and fires one untrusted `load` once each has loaded, is gone, or 10 s have passed.
+  way to one of the extension's documents (an iframe, frame or object with such an address whose document is still
+  blank; not `srcdoc`, nor sandboxed without `allow-scripts`): a capture listener on the window, added before the page's
+  first script, stops the trusted load and fires one untrusted `load` at the window once each has loaded (with its own
+  such frames), is gone, or 10 s have passed. Its target is the window, not the document as the browser's is.
 - **`src/browser/api/web-navigation.ts`** (#941): that blank page (`about:blank?chord-fresh-frame`) isn't reported in its
-  navigation events (`getAllFrames` and `getFrame` still show a frame there while it's on it).
+  navigation events, nor is the start of a navigation Chord's main stops as it starts (it marks its details with
+  `Symbol.for('chord.stoppedStart')`) (`getAllFrames` and `getFrame` still show a frame there while it's on it).
 - **`src/preload.ts`** (#941): a document at one of an extension's addresses whose origin is opaque (sandboxed by its
   frame's attribute, or a sandbox page of its manifest) gets no extension APIs, as in Chrome: in
   the page's world, `chrome` is a frozen empty object that can't be replaced (or, if Electron's can't be, its

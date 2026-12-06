@@ -1,4 +1,4 @@
-// Modified by Chord contributors, 2026-12-06: a frame's blank page on its way to an extension's own document (Chord's main, extensions/fresh-frames.ts) is no navigation of its (#941). See CHORD-CHANGES.md in this package.
+// Modified by Chord contributors, 2026-12-06: a frame's blank page on its way to an extension's own document (Chord's main, extensions/fresh-frames.ts) is no navigation of its, nor is a start Chord's main stops as it starts (#941). See CHORD-CHANGES.md in this package.
 import * as electron from 'electron'
 import { ExtensionContext } from '../context'
 import { ExtensionEvent } from '../router'
@@ -10,6 +10,8 @@ type DocumentLifecycle = 'prerender' | 'active' | 'cached' | 'pending_deletion'
 
 /** Chord: the blank page a frame shows on its way to an extension's own document (Chord's main has the same address). */
 const FRESH_FRAME = 'about:blank?chord-fresh-frame'
+// A navigation's start Chord's main stops as it starts (holds or refuses): not reported (fresh-frames.ts has the same key).
+const STOPPED_START = Symbol.for('chord.stoppedStart')
 
 const getFrame = (frameProcessId: number, frameRoutingId: number) =>
   electron.webFrameMain.fromId(frameProcessId, frameRoutingId)
@@ -140,13 +142,10 @@ export class WebNavigationAPI {
 
   private onBeforeNavigate = (
     tab: Electron.WebContents,
-    {
-      url,
-      isSameDocument,
-      frame,
-    }: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
+    start: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
   ) => {
-    if (isSameDocument) return
+    const { url, isSameDocument, frame } = start
+    if (isSameDocument || (start as unknown as Record<symbol, unknown>)[STOPPED_START]) return
     if (!frame) return
 
     const details: chrome.webNavigation.WebNavigationParentedCallbackDetails = {

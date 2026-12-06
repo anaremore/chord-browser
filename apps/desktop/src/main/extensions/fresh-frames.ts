@@ -16,6 +16,13 @@ import { isExtensionAddress } from './opened-by';
  */
 export const FRESH_FRAME = 'about:blank?chord-fresh-frame';
 
+/**
+ * Set on a did-start-navigation's details that main stops (holds or refuses) as it starts, for the extensions' webNavigation
+ * to report no start of it (packages/chrome-extensions/src/browser/api/web-navigation.ts has the same key). Its listeners
+ * hear the same details, after this module's.
+ */
+export const STOPPED_START = Symbol.for('chord.stoppedStart');
+
 /** Past this many frames followed, the ones gone are let go of. */
 const PRUNE_PAST = 64;
 
@@ -109,7 +116,10 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // Sent elsewhere as it's held (by its page, or another frame): that's where it goes on to, whichever of its blank page and
   // that navigation wins. One sent there after it's shown a document goes there as any other.
   contents.on('did-start-navigation', (details: FrameNavigation) => {
-    if (details.isMainFrame || details.isSameDocument || details.url === FRESH_FRAME || !details.frame) return;
+    if (details.isMainFrame || details.isSameDocument || details.url === FRESH_FRAME) return;
+    // One will-frame-navigate stops, below: no start of a navigation to the extension's.
+    if (looksAfter(details.url) && (!details.frame || keeps(details.frame, details.url))) (details as unknown as Record<symbol, boolean>)[STOPPED_START] = true;
+    if (!details.frame) return;
     try {
       const id = details.frame.frameTreeNodeId;
       if (owed.has(id)) owed.set(id, details.url);

@@ -35,27 +35,46 @@ const LOAD_WAITS_MS = 10_000
  * Chord: this document's load waits for its frames on their way to the extension's own documents (held by Chord's main,
  * as above), as it would without that: its load, as it comes, is stopped before the page's listeners hear it, and
  * dispatched again once those frames have loaded (or are gone, or LOAD_WAITS_MS on). Added before the page's first script.
+ * The load dispatched again is the window's own (its target the window; the browser's is the document).
  */
 function loadWaitsForFrames(extensionOrigin: string) {
-  const onTheirWay = (): HTMLIFrameElement[] =>
-    [...document.querySelectorAll('iframe, frame')].filter((el) => {
+  const blank = (d: Document) => /^about:blank(?:[?#]|$)/.test(d.URL)
+  /** Its document, null if it has none; undefined if it can't be read (another origin's: not one of these). */
+  const documentOf = (el: Element): Document | null | undefined => {
+    try {
+      return (el as HTMLIFrameElement | HTMLObjectElement).contentDocument
+    } catch {
+      return undefined
+    }
+  }
+  /** The frames in `d` sent to one of the extension's documents. An embed's document can't be read: it isn't one. */
+  const own = (d: Document): Element[] =>
+    [...d.querySelectorAll('iframe, frame, object')].filter((el) => {
       const f = el as HTMLIFrameElement
       // One that can run nothing isn't sent on (Chord's main can't run its blank page's step there): it stays blank.
       if (f.hasAttribute('srcdoc') || (f.sandbox?.length && !f.sandbox.contains('allow-scripts'))) return false
-      const to = /^(?:blob:|filesystem:)?(chrome-extension:\/\/[a-p]{32})(?=[/?#]|$)/i.exec(f.src)?.[1]?.toLowerCase()
-      if (to !== extensionOrigin) return false
-      try {
-        const d = f.contentDocument
-        return !!d && /^about:blank(?:[?#]|$)/.test(d.URL)
-      } catch {
-        return false
-      }
-    }) as HTMLIFrameElement[]
+      const address = el.localName === 'object' ? (el as HTMLObjectElement).data : f.src
+      return /^(?:blob:|filesystem:)?(chrome-extension:\/\/[a-p]{32})(?=[/?#]|$)/i.exec(address)?.[1]?.toLowerCase() === extensionOrigin
+    })
+  /**
+   * Whether `el` is done: gone, or its own document has loaded and so have its own frames (whose load its document's
+   * waits for too). Nested no deeper than `depth`.
+   */
+  const loaded = (el: Element, depth = 0): boolean => {
+    if (!el.isConnected) return true
+    const d = documentOf(el)
+    if (!d) return true
+    if (blank(d) || d.readyState !== 'complete') return false
+    return depth >= 8 || own(d).every((f) => loaded(f, depth + 1))
+  }
   window.addEventListener(
     'load',
     (event) => {
       if (!event.isTrusted) return
-      const waiting = onTheirWay()
+      const waiting = own(document).filter((f) => {
+        const d = documentOf(f)
+        return !!d && blank(d)
+      })
       if (!waiting.length) return
       event.stopImmediatePropagation()
       let done = false
@@ -66,18 +85,19 @@ function loadWaitsForFrames(extensionOrigin: string) {
         clearTimeout(cap)
         window.dispatchEvent(new Event('load'))
       }
-      const loaded = (f: HTMLIFrameElement) => {
-        if (!f.isConnected) return true
-        try {
-          const d = f.contentDocument
-          return !d || (!/^about:blank(?:[?#]|$)/.test(d.URL) && d.readyState === 'complete')
-        } catch {
-          return true
-        }
-      }
-      // Its own document's load (the blank page's never reaches its element: stopped above).
-      for (const f of waiting) f.addEventListener('load', () => void (waiting.every(loaded) && again()))
-      const gone = new MutationObserver(() => void (waiting.every(loaded) && again()))
+      const check = () => void (waiting.every((f) => loaded(f)) && again())
+      // Its own document's load (the blank page's never reaches its element: stopped above); and, while its own frames
+      // are still on their way, its document's load once they've loaded (its window's, the one it has now).
+      for (const f of waiting)
+        f.addEventListener('load', () => {
+          check()
+          try {
+            ;(f as HTMLIFrameElement).contentWindow?.addEventListener('load', check, { once: true })
+          } catch {
+            // Another origin's by now: its element's load is enough.
+          }
+        })
+      const gone = new MutationObserver(check)
       gone.observe(document, { childList: true, subtree: true })
       const cap = setTimeout(again, LOAD_WAITS_MS)
     },

@@ -116,3 +116,19 @@ describe('a page that becomes a tab (#745)', () => {
     expect(seen.selected).toEqual(selected);
   });
 });
+
+describe('which extensions are the user’s (frames held for them, extensions/fresh-frames.ts)', () => {
+  it.each([
+    ['one Chord loaded from a folder of theirs', { session, loadedFrom: (id: string) => (id === 'a'.repeat(32) ? '/ext/1.0_0' : undefined) }, true],
+    ['one it didn’t load (Chromium’s PDF viewer)', { session, loadedFrom: () => undefined }, false],
+    ['another session’s', { session: { name: 'other' }, loadedFrom: () => '/ext/1.0_0' }, false],
+  ])('%s', (_name, host, expected) => {
+    const extensions = Object.assign(Object.create(Extensions.prototype), { hosts: new Map([['default', host]]) }) as InstanceType<typeof Extensions>;
+    expect(extensions.installed(session, 'a'.repeat(32))).toBe(expected);
+  });
+
+  it('no extensions there yet: none', () => {
+    const extensions = Object.assign(Object.create(Extensions.prototype), { hosts: new Map() }) as InstanceType<typeof Extensions>;
+    expect(extensions.installed(session, 'a'.repeat(32))).toBe(false);
+  });
+});

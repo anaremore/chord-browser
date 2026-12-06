@@ -9,7 +9,7 @@ const { WebNavigationAPI } = await import('../src/browser/api/web-navigation')
 
 const FRESH_FRAME = 'about:blank?chord-fresh-frame'
 
-it('the blank page isn’t heard; the document after it is', () => {
+it('the blank page, and the start stopped as it starts, aren’t heard; the document after it is', () => {
   const heard: string[] = []
   const store = new EventEmitter()
   const router = { apiHandler: () => () => undefined, apiEvents: () => () => undefined, broadcastEvent: (name: string, details: { url: string }) => void heard.push(`${name} ${details.url}`) }
@@ -20,6 +20,8 @@ it('the blank page isn’t heard; the document after it is', () => {
   frames.set('1:2', frame)
   const tab = Object.assign(new EventEmitter(), { id: 3, getURL: () => 'chrome-extension://x/p.html' })
   store.emit('tab-added', tab)
+  // The start Chord's main stops as it starts (it holds the frame): unheard.
+  tab.emit('did-start-navigation', { url: 'chrome-extension://x/f.html', isSameDocument: false, frame, [Symbol.for('chord.stoppedStart')]: true })
   for (const url of [FRESH_FRAME, 'chrome-extension://x/f.html']) {
     frame.url = url
     tab.emit('did-start-navigation', { url, isSameDocument: false, frame })
