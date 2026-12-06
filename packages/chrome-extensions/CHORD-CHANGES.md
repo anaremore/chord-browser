@@ -112,7 +112,37 @@ Extensions are told apart, and given what they ask for, as in Chrome.
 - in a window an extension made or its action's popup (Chord opens those pages' links itself, `apps/desktop/src/main/extensions/links.ts`):
   - a page another extension lists for websites only (`matches`) isn't opened, nor any extension's from a website shown there;
   - a website framed inside the extension's own page can have that extension's own pages opened: which frame asked isn't known;
-- an API behind an optional permission (`contextMenus`, `notifications`, `webNavigation`, `cookies`, native messaging) isn't there.
+- an API behind an optional permission (`contextMenus`, `notifications`, `webNavigation`, `cookies`, native messaging) isn't there until it's given.
+
+### Loaded again as it's given more (#732)
+
+Chord gives an extension more by loading it again, with what it was given among what its manifest requires. The library keeps what it set through that, and
+its open pages go on.
+
+- **`src/browser/router.ts`**: `keepThrough()`, around that load: what its open pages listen for stays. `onGone()` tells the APIs as an extension is gone, and
+  not as it's only loaded again. Whether it's there at the end is what was heard of it: Electron still has one that went by itself for a while. **`browser-action.ts`, `context-menus.ts`, `storage.ts`** ask that, where they asked `extension-unloaded`.
+- **`src/browser/api/permissions.ts`**: `onChanged()`, as what an extension has is read again. **`context-menus.ts`** drops the items of one that lost
+  `contextMenus`, and asks for it as a menu's built and as an item's clicked: without it, a click says nothing and gives no `activeTab`. **`notifications.ts`**
+  shows none whose icon was still being read as the permission went. What else is kept with a permission, each with a row in `test/loaded-again.test.ts`:
+  notifications, native hosts and the tabs `activeTab` was clicked on go at every load. `storage.session` is the extension's own data, out of its reach until it
+  has `storage` again. Who listens is asked at each send.
+- **`src/browser/index.ts`**: `loadAgain()`, and the pages it then brings back (`crx-loaded-again`, answered with `crx-brought-back` by that very
+  frame). Only the document that was there before the load: Electron's frame stays the same object as its page is loaded again (measured), so documents are counted.
+  `permissionsChanged()` sends `permissions.onAdded` and `onRemoved`.
+- **`src/renderer/index.ts`**: `bringBack()`. An extension's page goes on after that load, but its `chrome.*` is dead. The page makes a hidden frame of Chromium's own
+  empty page for the extension, whose APIs live, and its own calls go there. `chrome`, `chrome.tabs` and the events stay the objects they are. What the
+  page listens for on Chromium's events is listened for again, each event once: `storage.local`, `managed` and `sync` are one object here, with one `onChanged`. The library's own
+  events are main's, and go on; the page says them again all the same, as main forgets them if the extension went as ever before this. An API that came is added. One that was
+  taken back goes, with what listened there, and so does what it added to another (`runtime.connectNative`): given again, it's as in a page that's just opened. What
+  the page itself put on `chrome` stays.
+- **`src/renderer/event.ts`**: an event's callbacks are removed by a key. A function that goes over Electron's bridge is a new one each time, so `removeListener`
+  on the library's events did nothing: measured, a page still heard what it had stopped listening to. `hasListener()` and `hasListeners()` answer for them now.
+- **Only in pages at the top of a V3 extension that lists something optional.** In those pages, and in its worker, Chromium's events are wrapped from the start.
+- **What's sent from such a page** is from the frame's address (`…/_generated_background_page.html#` and the page's). In the extension's own pages and worker,
+  `sender.url` is the page's and `sender.frameId` is 0.
+- **Limits:** a content script sees the frame's address. What a call answers with is the frame's: an array is one, but not an `instanceof Array` of the
+  page's. A worker that answers such a page with `tabs.sendMessage(…, { frameId: sender.frameId })` doesn't reach it: without `frameId`, or with `documentId`, it does (measured).
+  A page that writes itself anew (`document.open()`) loses the frame, and is dead again. The extension's frames inside other pages aren't brought back.
 
 ### A tab's address, title and icon (#743)
 

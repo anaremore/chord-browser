@@ -1,5 +1,5 @@
 // Modified by Chord contributors, 2026-10-22: the preloadPath option, and getActionState(), getActionIcon(), activateAction() and getActionMenuItems() for the app. See CHORD-CHANGES.md in this package.
-import { session as electronSession } from 'electron'
+import { session as electronSession, webContents } from 'electron'
 import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import { existsSync } from 'node:fs'
@@ -80,6 +80,9 @@ export interface ChromeExtensionOptions extends ChromeExtensionImpl {
   /** Chord: where the bundled preload is (the app builds it). */
   preloadPath?: string
 }
+
+/** Chord (#732): how long one page may take to have its APIs back. Its own wait is a little shorter. */
+const BRING_BACK_MS = 6_000
 
 const sessionMap = new WeakMap<Electron.Session, ElectronChromeExtensions>()
 
@@ -264,6 +267,86 @@ export class ElectronChromeExtensions extends EventEmitter {
    */
   async dispatchRuntimeInstalled(extensionId: string, details: chrome.runtime.InstalledDetails) {
     return await this.api.runtime.dispatchInstalled(extensionId, details)
+  }
+
+  /**
+   * Chord (#732): `load` takes an extension out and loads it again, as it's given more or has it taken back. What it set is kept through that. The
+   * answer brings its open pages back, once its worker is there to answer them: those that can't be are left as they are, and are what it says.
+   */
+  async loadAgain<T>(extensionId: string, load: () => Promise<T>): Promise<{ loaded: T; bringBack: () => Promise<Electron.WebContents[]> }> {
+    const pages = this.openPages(extensionId)
+    const loaded = await this.ctx.router.keepThrough(extensionId, load)
+    return {
+      loaded,
+      bringBack: async () => {
+        const back = await Promise.all(pages.map((page) => this.bringBack(page)))
+        return pages.flatMap(({ contents }, i) => (back[i] ? [] : [contents]))
+      },
+    }
+  }
+
+  /** Chord (#732): its own pages that are open, at the top of a tab, a popup or a window, each as the document it is now. */
+  private openPages(extensionId: string) {
+    return webContents.getAllWebContents().flatMap((contents) => {
+      try {
+        const frame = contents.mainFrame
+        return contents.session === this.ctx.session && frame.origin === `chrome-extension://${extensionId}` ? [{ contents, frame, origin: frame.origin, document: this.documentOf(contents) }] : []
+      } catch {
+        return [] // It's going.
+      }
+    })
+  }
+
+  private readonly documents = new WeakMap<Electron.WebContents, number>()
+  /** Chord (#732): which document is at the top there, counted from when it was first asked: Electron's frame stays the same one as its page is loaded again. */
+  private documentOf(contents: Electron.WebContents): number {
+    if (!this.documents.has(contents)) {
+      this.documents.set(contents, 1)
+      contents.on('did-navigate', () => void this.documents.set(contents, this.documents.get(contents)! + 1))
+    }
+    return this.documents.get(contents)!
+  }
+
+  private asks = 0
+  /** Chord (#732): true once a page has its APIs back, or is another document by now. */
+  private bringBack({ contents, frame, origin, document }: { contents: Electron.WebContents; frame: Electron.WebFrameMain; origin: string; document: number }): Promise<boolean> {
+    const isThere = () => {
+      try {
+        // One that was loaded again since has living APIs of its own, and would hear everything twice.
+        return !contents.isDestroyed() && this.documentOf(contents) === document && !frame.isDestroyed() && !frame.detached && frame.origin === origin
+      } catch {
+        return false
+      }
+    }
+    if (!isThere()) return Promise.resolve(true)
+    const ask = ++this.asks
+    return new Promise((resolve) => {
+      const done = (back: boolean) => {
+        clearTimeout(late)
+        contents.off('destroyed', gone)
+        contents.off('did-navigate', gone)
+        try {
+          frame.ipc.off('crx-brought-back', answered)
+        } catch {
+          // It's gone, and what was heard there with it.
+        }
+        resolve(back)
+      }
+      const answered = (_event: unknown, to: unknown, back: unknown) => {
+        if (to === ask) done(back === true)
+      }
+      const gone = () => done(true)
+      const late = setTimeout(() => done(false), BRING_BACK_MS)
+      contents.on('destroyed', gone)
+      contents.on('did-navigate', gone)
+      frame.ipc.on('crx-brought-back', answered)
+      frame.send('crx-loaded-again', ask)
+    })
+  }
+
+  /** Chord (#732): tells an extension's pages and worker what it was given, or had taken back. */
+  permissionsChanged(extensionId: string, how: 'onAdded' | 'onRemoved', permissions: { permissions: string[]; origins: string[] }) {
+    this.ctx.router.sendEvent(extensionId, `permissions.${how}`, permissions)
   }
 
   /**

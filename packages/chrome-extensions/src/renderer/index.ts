@@ -1,6 +1,6 @@
 // Modified by Chord contributors, 2026-12-05: no script of an extension's is run in an agent's tab by its ID (#920). 2026-12-03: what an extension's script can call is its own extension's alone, and gone from its world once the APIs are made; only the APIs it was granted; chrome.runtime.lastError. See CHORD-CHANGES.md in this package.
 import { ipcRenderer, contextBridge, webFrame } from 'electron'
-import { addExtensionListener, removeExtensionListener } from './event'
+import { addExtensionListener, removeExtensionListener, tellExtensionListeners } from './event'
 
 type EventWithDispatch<T> = T & {
   dispatch: (...args: any[]) => void
@@ -44,7 +44,21 @@ const bridgeFor = (extensionId: string) => {
     invoke,
 
     addListener: (name: string, callback: any) => addExtensionListener(extensionId, name, callback),
-    removeListener: (name: string, callback: any) => removeExtensionListener(extensionId, name, callback),
+    removeListener: (name: string, key: number) => removeExtensionListener(extensionId, name, key),
+    tellListeners: () => tellExtensionListeners(extensionId),
+
+    /** Chord (#732): main says this page's extension was loaded again under it. It's told how bringing it back went. */
+    onLoadedAgain: (bringBack: () => Promise<void>) => {
+      ipcRenderer.on('crx-loaded-again', (_event, ask: number) => {
+        bringBack().then(
+          () => ipcRenderer.send('crx-brought-back', ask, true),
+          (error) => {
+            console.warn(`This page's extension was changed, and the page needs a reload to use it: ${error?.message ?? error}`)
+            ipcRenderer.send('crx-brought-back', ask, false)
+          },
+        )
+      })
+    },
 
     connectNative: (
       application: string,
@@ -121,13 +135,13 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   // To avoid this, JS bindings for RendererExtensionRegistry would be
   // required.
   // OFFSCREEN_DOCUMENT contexts do not have this function defined.
-  const manifest: chrome.runtime.Manifest =
+  let manifest: chrome.runtime.Manifest =
     (chrome.runtime?.id && chrome.runtime.getManifest?.()) || ({} as any)
 
   /**
    * Chord: whether its manifest has a permission. An API it wasn't granted isn't there, as in Chrome.
-   * Optional ones aren't looked at, as Chord gives none yet (ExtensionHost's `requestPermissions`). Once it asks for them, an
-   * API has to come with the answer, and after a relaunch: main's `permissions.has()` knows what was given, and this doesn't.
+   * What it's given while it's used is among those its manifest requires by then: it's loaded again with it, and this page is
+   * brought back with that manifest (`bringBack`).
    */
   const granted = (permission: string) =>
     ((manifest.permissions as string[] | undefined) ?? []).includes(permission)
@@ -142,6 +156,8 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   const NativePromise = Promise
   // On the way to main's answer too (#921 r4, B1): nothing read from a global as a call is made.
   const isInteger = Number.isInteger
+  /** Chord (#732): this page's extension was loaded again, and its APIs are a hidden frame's now. */
+  let revived: { lastError: () => void } | undefined
 
   /** Chord: calls back with `chrome.runtime.lastError` set, as Chrome does for a call that failed. */
   const failWith = (message: string, callback: () => void) => {
@@ -155,7 +171,8 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       callback()
     } finally {
       try {
-        delete runtime.lastError
+        if (revived) revived.lastError()
+        else delete runtime.lastError
       } catch {
         // It wasn't set here.
       }
@@ -365,14 +382,23 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   }
   const setIconMessage = invokeExtension('browserAction.setIcon')
 
+  /** Chord: what's listened for here of the library's events: each callback, with the key it's removed by (event.ts). */
+  const listening = new Map</* event */ string, Map<Function, number>>()
+
   class ExtensionEvent<T extends Function> implements chrome.events.Event<T> {
     constructor(private name: string) {}
 
     addListener(callback: T) {
-      electron.addListener(this.name, callback)
+      const keys = listening.get(this.name) ?? new Map<Function, number>()
+      listening.set(this.name, keys)
+      if (!keys.has(callback)) keys.set(callback, electron.addListener(this.name, callback))
     }
     removeListener(callback: T) {
-      electron.removeListener(this.name, callback)
+      const keys = listening.get(this.name)
+      const key = keys?.get(callback)
+      if (key === undefined) return
+      keys!.delete(callback)
+      electron.removeListener(this.name, key)
     }
 
     getRules(callback: (rules: chrome.events.Rule[]) => void): void
@@ -381,7 +407,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       throw new Error('Method not implemented.')
     }
     hasListener(callback: T): boolean {
-      throw new Error('Method not implemented.')
+      return listening.get(this.name)?.has(callback) ?? false
     }
     removeRules(ruleIdentifiers?: string[] | undefined, callback?: (() => void) | undefined): void
     removeRules(callback?: (() => void) | undefined): void
@@ -395,7 +421,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       throw new Error('Method not implemented.')
     }
     hasListeners(): boolean {
-      throw new Error('Method not implemented.')
+      return (listening.get(this.name)?.size ?? 0) > 0
     }
   }
 
@@ -541,6 +567,12 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     return api
   }
 
+  /** Chord: for menu items without an ID of their own: none gets one that's there, also once this page was brought back (#732). */
+  let menuCounter = 0
+
+  /** Chord: what hears `storage.session`'s changes for `storage.onChanged`: one, also once this page was brought back and that's another frame's. */
+  let sessionListener: ((changes: Record<string, chrome.storage.StorageChange>) => void) | undefined
+
   /**
    * Factories for each additional chrome.* API.
    */
@@ -570,7 +602,6 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     contextMenus: {
       shouldInject: () => !isContentScript && granted('contextMenus'),
       factory: (base) => {
-        let menuCounter = 0
         const menuCallbacks: {
           [key: string]: chrome.contextMenus.CreateProperties['onclick']
         } = {}
@@ -807,16 +838,16 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
             areaName: 'local' | 'sync' | 'managed' | 'session',
           ) => void
 
-          let sessionListener: StorageCallback | undefined
-
           const originalAddListener = onChanged.addListener.bind(onChanged)
           onChanged.addListener = (callback: StorageCallback) => {
             // Connect to additional onChanged listeners.
             const hasListeners = onChanged.hasListeners()
             if (!hasListeners) {
+              const before = sessionListener
               sessionListener = (changes: StorageChangeRecord) =>
                 onChanged.dispatch(changes, 'session')
               session.onChanged.addListener(sessionListener)
+              if (before) session.onChanged.removeListener(before)
             }
 
             originalAddListener(callback)
@@ -1028,6 +1059,219 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
       writable: !kept,
       configurable: !kept,
     })
+  }
+
+  /* ---------- Chord (#732): an extension loaded again under its open pages ---------- */
+
+  /**
+   * An extension is given more by being loaded again. Its open pages go on, but their `chrome.*` is dead. A frame of the same extension, made
+   * after that, has a living one. So this page makes such a frame, hidden, and its own calls go to it. `chrome.tabs` and the like stay
+   * the objects they are, since scripts keep them, and what the page listens for is listened for again.
+   *
+   * Only in a page at the top, of an extension that can be given something. Everything in the frame is the extension's own, so it has nothing that
+   * the page wouldn't have once it's reloaded. What it sends is from the frame's address, which has the page's in it: whoever of the extension hears
+   * it, its worker too, is given the page's.
+   */
+  const canBeGivenMore =
+    !isContentScript &&
+    manifest.manifest_version === 3 &&
+    [manifest.optional_permissions, (manifest as any).optional_host_permissions].some((list) => Array.isArray(list) && list.length > 0)
+  if (canBeGivenMore) {
+    type Native = { addListener: (...args: any[]) => void; removeListener: (callback: any) => void; hasListener?: (callback: any) => boolean; hasListeners?: () => boolean }
+    const isObject = (value: unknown): value is Record<string, any> => typeof value === 'object' && value !== null
+    /** One of Chromium's own events. The library's (`ExtensionEvent`) go on by themselves: they're main's. */
+    const isNativeEvent = (value: any): value is Native =>
+      isObject(value) && !(value instanceof ExtensionEvent) && !(value instanceof Event) && typeof value.addListener === 'function' && typeof value.removeListener === 'function'
+    const read = (object: any, name: string) => {
+      try {
+        return object[name]
+      } catch {
+        return undefined // A few of Chromium's throw as they're read.
+      }
+    }
+    const define = (object: object, name: string, value: PropertyDescriptor) => {
+      try {
+        Object.defineProperty(object, name, { configurable: true, enumerable: true, ...value })
+      } catch {
+        // One that can't be replaced stays as it was.
+      }
+    }
+
+    const FRAME = `${location.origin}/_generated_background_page.html`
+    /** A sender as the page that sent it, not as its frame. */
+    const asPage = (sender: any) => {
+      const url = read(sender, 'url')
+      return typeof url === 'string' && url.startsWith(`${FRAME}#`) ? { ...sender, url: decodeURIComponent(url.slice(FRAME.length + 1)), frameId: 0 } : sender
+    }
+    /** What's really listened with, for the events that say who sent something. */
+    const hearers: Record<string, (callback: any) => any> = {
+      'runtime.onMessage': (callback) => (message: any, sender: any, answer: any) => callback(message, asPage(sender), answer),
+      'runtime.onConnect': (callback) => (port: any) => {
+        const sender = read(port, 'sender')
+        if (asPage(sender) !== sender) define(port, 'sender', { value: asPage(sender) })
+        callback(port)
+      },
+    }
+
+    /** One of Chromium's events: the living one, and what this page listens for, in order. */
+    type Followed = { its: Native; living: Native; heard: any[][] }
+    /** Each of them here, by its name. One can have several: `storage.managed` and `sync` are `local`, with its event. */
+    const events = new Map<string, Followed>()
+    const followedAs = new WeakMap<object, Followed>()
+    const follow = (name: string, event: Native) => {
+      const already = followedAs.get(event)
+      if (already) return void events.set(name, already)
+      const made = new WeakMap<any, any>()
+      const hearer = (callback: any) => {
+        if (!hearers[name] || typeof callback !== 'function') return callback
+        if (!made.has(callback)) made.set(callback, hearers[name]!(callback))
+        return made.get(callback)
+      }
+      const followed: Followed = { its: event, living: { addListener: event.addListener.bind(event), removeListener: event.removeListener.bind(event) }, heard: [] }
+      if (event.hasListener) followed.living.hasListener = event.hasListener.bind(event)
+      if (event.hasListeners) followed.living.hasListeners = event.hasListeners.bind(event)
+      events.set(name, followed)
+      followedAs.set(event, followed)
+      define(event, 'addListener', {
+        writable: true,
+        value: (callback: any, ...rest: any[]) => {
+          const args = [hearer(callback), ...rest]
+          followed.living.addListener(...args)
+          followed.heard.push(args)
+        },
+      })
+      define(event, 'removeListener', {
+        writable: true,
+        value: (callback: any) => {
+          followed.heard = followed.heard.filter(([heard]) => heard !== hearer(callback))
+          followed.living.removeListener(hearer(callback))
+        },
+      })
+      define(event, 'hasListener', { writable: true, value: (callback: any) => followed.heard.some(([heard]) => heard === hearer(callback)) })
+      define(event, 'hasListeners', { writable: true, value: () => followed.heard.length > 0 })
+    }
+    /** What each object here has of the API, and not of the page's own: that goes once the living one hasn't got it any more. */
+    const had = new WeakMap<object, Set<string>>()
+    const dropGone = (old: object, path: string, names: Set<string>) => {
+      for (const name of had.get(old) ?? []) {
+        if (names.has(name)) continue
+        Reflect.deleteProperty(old, name)
+        // With what was listened for there: given it again, the page has it as if it had just been opened.
+        const its = (event: string) => event === `${path}${name}` || event.startsWith(`${path}${name}.`)
+        for (const event of [...events.keys()].filter(its)) events.delete(event)
+        for (const event of [...listening.keys()].filter(its)) {
+          for (const key of listening.get(event)!.values()) electron.removeListener(event, key)
+          listening.delete(event)
+        }
+      }
+      had.set(old, names)
+    }
+    /** An object's names, and its classes'. */
+    const namesOf = (object: any) => {
+      const names = new Set<string>()
+      for (let o = object; isObject(o) && Object.getPrototypeOf(o) !== null; o = Object.getPrototypeOf(o)) {
+        for (const name of Object.getOwnPropertyNames(o)) if (name !== 'constructor') names.add(name)
+      }
+      return names
+    }
+    const followAll = (object: any, path: string, depth: number) => {
+      had.set(object, new Set(Object.getOwnPropertyNames(object)))
+      for (const name of namesOf(object)) {
+        const value = read(object, name)
+        if (isNativeEvent(value)) {
+          if (!events.has(`${path}${name}`)) follow(`${path}${name}`, value)
+        } else if (isObject(value) && !Array.isArray(value) && depth > 0) followAll(value, `${path}${name}.`, depth - 1)
+      }
+    }
+
+    /** `old`'s members as `living` has them: each called on its own object, each value read from it as it's asked for. `renewed`: the events that listen again already. */
+    const graft = (old: any, living: any, path: string, depth: number, renewed: Set<Followed>) => {
+      const names = namesOf(living)
+      for (const name of names) {
+        const value = read(living, name)
+        const full = `${path}${name}`
+        const followed = events.get(full)
+        if (followed && isNativeEvent(value)) {
+          // A storage area's can't be read any more once its extension went.
+          define(old, name, { writable: true, value: followed.its })
+          if (renewed.has(followed)) continue
+          renewed.add(followed)
+          followed.living = { addListener: value.addListener.bind(value), removeListener: value.removeListener.bind(value) }
+          for (const args of followed.heard) followed.living.addListener(...args)
+        } else if (typeof value === 'function') {
+          define(old, name, { writable: true, value: (...args: any[]) => Reflect.apply(read(living, name), living, args) })
+        } else if (isObject(value) && !Array.isArray(value) && depth > 0) {
+          const mine = read(old, name)
+          const kept = isObject(mine) ? mine : {}
+          if (isNativeEvent(value)) {
+            graft(kept, value, `${full}.`, 0, renewed)
+            if (!events.has(full)) follow(full, kept as Native)
+          } else graft(kept, value, `${full}.`, depth - 1, renewed)
+          define(old, name, { writable: true, value: kept })
+        } else {
+          // Its extension's ID, a limit, or `runtime.lastError`, which is there only while a callback runs.
+          define(old, name, { get: () => read(living, name), set: (own) => define(old, name, { writable: true, value: own }) })
+        }
+      }
+      dropGone(old, path, names)
+    }
+
+    let frame: HTMLIFrameElement | undefined
+    const bringBack = async () => {
+      // It can have been taken out as ever before this: main has forgotten what this page listens for by then.
+      electron.tellListeners()
+      const started = performance.now()
+      const inTime = () => performance.now() - started < 3000
+      // Not before this page has heard that the extension went: a frame made earlier goes with it.
+      while (read(chrome.runtime, 'id') && inTime()) await new Promise((resolve) => setTimeout(resolve, 5))
+      const made = document.createElement('iframe')
+      made.style.setProperty('display', 'none', 'important')
+      made.setAttribute('aria-hidden', 'true')
+      made.tabIndex = -1
+      made.src = `${FRAME}#${encodeURIComponent(location.href)}`
+      try {
+        await new Promise<void>((resolve, reject) => {
+          made.onload = () => resolve()
+          setTimeout(() => reject(new Error('its frame didn’t load')), 2000)
+          document.documentElement.append(made)
+        })
+        const living = (made.contentWindow as any)?.chrome
+        if (!read(read(living, 'runtime'), 'id')) throw new Error('its frame has no living APIs')
+        manifest = living.runtime.getManifest()
+        const there = new Set<string>()
+        const renewed = new Set<Followed>()
+        for (const name of new Set([...Object.getOwnPropertyNames(living), ...Object.keys(apiDefinitions)])) {
+          const base = read(living, name)
+          const definition = (apiDefinitions as any)[name]
+          // With the same rule as when this page was made, and by what the extension has now.
+          const ours = definition && (!definition.shouldInject || definition.shouldInject())
+          if (ours || base !== undefined) there.add(name)
+          if (!ours && !isObject(base)) continue
+          const now = ours ? definition.factory(isObject(base) ? base : undefined) : base
+          const mine = read(chrome, name)
+          const kept = isObject(mine) ? mine : {}
+          graft(kept, now, `${name}.`, 3, renewed)
+          define(chrome, name, { writable: true, value: kept })
+        }
+        // What was taken back isn't there any more.
+        dropGone(chrome, '', there)
+        const lastError = () => define(chrome.runtime, 'lastError', { get: () => read(living.runtime, 'lastError') })
+        lastError()
+        revived = { lastError }
+      } catch (error) {
+        made.remove()
+        throw error
+      }
+      frame?.remove()
+      frame = made
+    }
+    if (typeof document === 'undefined') {
+      // Its worker: another one, once it's loaded again.
+      for (const name of ['onMessage', 'onConnect'] as const) follow(`runtime.${name}`, chrome.runtime[name] as any)
+    } else if (window.top === window) {
+      followAll(chrome, '', 3)
+      electron.onLoadedAgain(bringBack)
+    }
   }
 
   // Mirror `chrome` object to `browser` object
