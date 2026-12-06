@@ -73,8 +73,10 @@ const PING = { 'ping.html': '<!doctype html><title>asking</title><script src="pi
 interface Row { kind: string; id: string; name?: string; skip?: string | null; was?: boolean; readings?: Record<string, unknown>[] }
 
 for (const mode of ['on', 'off'] as const)
-  for (const times of [2, 8])
-    test(`413 ${mode} ${times}x`, async () => {
+  for (const times of [0, 2, 8])
+    // `w`: the 30 others have workers of their own; `nw`: they don't (as #836's own setup, zz-pw).
+    for (const own of ['w', 'nw'] as const)
+    test(`413 ${mode} ${times}x ${own}`, async () => {
       test.setTimeout(35 * 60_000);
       const root = mkdtempSync(join(tmpdir(), 'chord-413-'));
       const server = createServer((req, res) => {
@@ -98,7 +100,7 @@ for (const mode of ['on', 'off'] as const)
       const fixtures = Object.entries(FIXTURES).map(([name, sw], i) => folder(`f${i}`, { 'manifest.json': manifest(name), 'sw.js': sw(origin) + LISTEN, ...PING }));
       // 30 large ones beside them, each with a worker of its own, so looks can come several at once.
       const others = Array.from({ length: 30 }, (_, i) =>
-        folder(`o${i}`, { 'c.js': '', 'sw.js': LISTEN, ...PING, 'manifest.json': manifest(`O ${i}`, { content_scripts: [{ matches: Array.from({ length: 1500 }, (_, k) => `https://site${k}-${i}.example/*`), js: ['c.js'] }] }) }),
+        folder(`o${i}`, { 'c.js': '', 'sw.js': LISTEN, ...PING, 'manifest.json': manifest(`O ${i}`, { ...(own === 'nw' ? { background: undefined } : {}), content_scripts: [{ matches: Array.from({ length: 1500 }, (_, k) => `https://site${k}-${i}.example/*`), js: ['c.js'] }] }) }),
       );
       const probe = join(root, 'probe.cjs');
       writeFileSync(probe, PROBE);
@@ -142,7 +144,7 @@ for (const mode of ['on', 'off'] as const)
             ran: probed ? Object.fromEntries(Object.entries(probed.ran).filter(([id]) => named(id).startsWith('F ')).map(([id, at]) => [named(id), at])) : null,
             silent: probed ? Object.entries(probed.answers).filter(([, a]) => !a.startsWith('said')).map(([id, a]) => `${named(id)}:${a}`) : null,
           };
-          console.log(`[413 ${mode} ${times}x] ${JSON.stringify(summary)}`);
+          console.log(`[413 ${mode} ${times}x ${own}] ${JSON.stringify(summary)}`);
           launches.push(summary);
         }
       } finally {
@@ -165,6 +167,6 @@ for (const mode of ['on', 'off'] as const)
         stuckSilentAtEnd: all.filter((l) => (l.silent ?? []).some((x) => x.startsWith('F stuck:'))).length,
         silentAtEnd: all.flatMap((l) => l.silent ?? []),
       };
-      console.log(`TALLY 413 ${mode} ${times}x ${JSON.stringify(tally)}`);
+      console.log(`TALLY 413 ${mode} ${times}x ${own} ${JSON.stringify(tally)}`);
       expect(tally.launches).toBe(Number(process.env["SPIKE_LAUNCHES"]) || 12);
     });
