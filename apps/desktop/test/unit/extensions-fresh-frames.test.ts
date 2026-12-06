@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 const frames = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('electron', () => ({ webFrameMain: { fromId: (processId: number, routingId: number) => frames.get(`${processId}:${routingId}`) } }));
-const { freshExtensionFrames } = await import('../../src/main/extensions/fresh-frames');
+const { FRESH_FRAME, freshExtensionFrames } = await import('../../src/main/extensions/fresh-frames');
 
 const ID = 'a'.repeat(32);
 const EXT = `chrome-extension://${ID}`;
@@ -60,19 +60,19 @@ describe('a frame sent to an extension’s own document', () => {
   ])('%s: held %#', (_name, args, url, more, held) => {
     const p = page(...args);
     expect(p.go('will-frame-navigate', url, more)).toBe(held);
-    expect(p.ran).toEqual(held ? ["location.replace('about:blank')"] : []);
+    expect(p.ran).toEqual(held ? [`location.replace(${JSON.stringify(FRESH_FRAME)})`] : []);
   });
 
   it('held: blank first, then on to it once the blank page has loaded; the frame isn’t held again', () => {
     const p = page();
     const to = `${EXT}/frame.html?x`;
     p.go('will-frame-navigate', to);
-    p.go('did-start-navigation', 'about:blank');
-    p.committed('about:blank');
+    p.go('did-start-navigation', FRESH_FRAME);
+    p.committed(FRESH_FRAME);
     expect(p.ran).toHaveLength(1);
     p.loaded();
     expect(p.ran).toHaveLength(2);
-    expect(runOnward(p.ran[1]!, 'about:blank', { localName: 'iframe', src: to })).toBe(to);
+    expect(runOnward(p.ran[1]!, FRESH_FRAME, { localName: 'iframe', src: to })).toBe(to);
     // Its own next document, and any after: a window of its own already.
     expect(p.go('will-frame-navigate', to)).toBe(false);
     p.loaded();
@@ -82,7 +82,7 @@ describe('a frame sent to an extension’s own document', () => {
   it('sent elsewhere as it goes: nothing more is done', () => {
     const p = page();
     p.go('will-frame-navigate', `${EXT}/frame.html`);
-    p.committed('about:blank');
+    p.committed(FRESH_FRAME);
     p.go('did-start-navigation', `${EXT}/other.html`);
     p.loaded();
     expect(p.ran).toHaveLength(1);
@@ -93,23 +93,23 @@ describe('a frame sent to an extension’s own document', () => {
     p.go('did-start-navigation', `${SITE}/to-the-extension`);
     expect(p.go('will-frame-navigate', `${SITE}/to-the-extension`)).toBe(false);
     expect(p.go('will-redirect', `${EXT}/frame.html`)).toBe(true);
-    p.committed('about:blank');
+    p.committed(FRESH_FRAME);
     p.loaded();
-    expect(runOnward(p.ran[1]!, 'about:blank', { localName: 'iframe', src: `${SITE}/to-the-extension` })).toBe(`${EXT}/frame.html`);
-    expect(runOnward(p.ran[1]!, 'about:blank', { localName: 'iframe', src: `${EXT}/next.html` })).toBeNull();
+    expect(runOnward(p.ran[1]!, FRESH_FRAME, { localName: 'iframe', src: `${SITE}/to-the-extension` })).toBe(`${EXT}/frame.html`);
+    expect(runOnward(p.ran[1]!, FRESH_FRAME, { localName: 'iframe', src: `${EXT}/next.html` })).toBeNull();
   });
 
   it.each<[string, string, { localName: string; src: string } | null, boolean]>([
-    ['still blank, its element as sent', 'about:blank', { localName: 'iframe', src: `${EXT}/a.html` }, true],
-    ['a <frame>', 'about:blank', { localName: 'frame', src: `${EXT}/a.html` }, true],
-    ['no element it can see', 'about:blank', null, true],
-    ['an <object>', 'about:blank', { localName: 'object', src: '' }, true],
-    ['its element given another address', 'about:blank', { localName: 'iframe', src: `${EXT}/b.html` }, false],
+    ['still blank, its element as sent', FRESH_FRAME, { localName: 'iframe', src: `${EXT}/a.html` }, true],
+    ['a <frame>', FRESH_FRAME, { localName: 'frame', src: `${EXT}/a.html` }, true],
+    ['no element it can see', FRESH_FRAME, null, true],
+    ['an <object>', FRESH_FRAME, { localName: 'object', src: '' }, true],
+    ['its element given another address', FRESH_FRAME, { localName: 'iframe', src: `${EXT}/b.html` }, false],
     ['another document there already', `${EXT}/b.html`, { localName: 'iframe', src: `${EXT}/a.html` }, false],
   ])('the blank page goes on: %s → %s', (_name, href, element, goes) => {
     const p = page();
     p.go('will-frame-navigate', `${EXT}/a.html`);
-    p.committed('about:blank');
+    p.committed(FRESH_FRAME);
     p.loaded();
     expect(runOnward(p.ran[1]!, href, element)).toBe(goes ? `${EXT}/a.html` : null);
   });

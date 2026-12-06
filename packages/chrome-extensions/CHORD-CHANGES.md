@@ -178,3 +178,7 @@ window, whether it's active, loading or playing) is every extension's.
   `sendSync` on `AGENT_TAB_ASK` (a process can hold frames of more than one page), by whichever preload asks first; the
   answer is kept on the preloads' world's global for the others, Chord's own among them. The
   package exports `./frame-gate` for them.
+- **`src/preload.ts`** (#941): in an extension's documents, a frame's blank page on its way to another of the
+  extension's documents (`about:blank?chord-fresh-frame`, which Chord's main sends it to first, so that document
+  gets a window of its own) is a load the page doesn't hear: a capture listener on the document, added before the
+  page's first script, stops that one. The page hears its frame's own document's load.

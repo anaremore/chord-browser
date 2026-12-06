@@ -17,11 +17,15 @@ vi.mock('../src/renderer', () => ({
   injectIntoContentScripts: () => void into.contentScripts++,
 }))
 
+/** The document's capture listeners for `load`, as the preload adds them. */
+const loads = vi.hoisted(() => [] as ((event: object) => void)[])
 const ID = 'a'.repeat(32)
 const EXT = `chrome-extension://${ID}`
 const globals = globalThis as unknown as Record<string, unknown>
 
+globalThis.document = { addEventListener: (type: string, listener: (event: object) => void, capture: boolean) => void (type === 'load' && capture && loads.push(listener)) } as never
 afterEach(() => {
+  loads.length = 0
   // Main's answer, kept for the document's other preloads (frame-gate.ts): each row is a document of its own.
   delete (globalThis as Record<symbol, unknown>)[Symbol.for('chord.agentTabPage')]
   delete globals['location']
@@ -47,7 +51,29 @@ it.each<[string, string, string, string[]]>([
   globals['location'] = { protocol }
   globals['origin'] = origin
   await import('../src/preload')
-  expect(into.extension).toEqual(given)
+  expect([into.extension, loads.length]).toEqual([given, given.length])
+})
+
+// #941: a frame of its document shows a blank page of its own first (Chord's main, fresh-frames.ts); that load alone is
+// stopped before the page's own listeners hear it.
+it.each<[string, string, unknown, boolean]>([
+  ['its frame’s blank page, on its way to the extension’s document', 'iframe', 'about:blank?chord-fresh-frame', true],
+  ['a <frame>’s', 'frame', 'about:blank?chord-fresh-frame', true],
+  ['its frame’s own document', 'iframe', `${EXT}/p.html`, false],
+  ['a blank frame of the page’s own', 'iframe', 'about:blank', false],
+  ['a frame of another origin (its address can’t be read)', 'iframe', new Error('cross-origin'), false],
+  ['an image', 'img', 'about:blank?chord-fresh-frame', false],
+])('a load in its page: %s, stopped %s', async (_what, localName, href, stopped) => {
+  globals['location'] = { protocol: 'chrome-extension:' }
+  globals['origin'] = EXT
+  await import('../src/preload')
+  let stops = 0
+  const contentWindow = { get location() {
+    if (href instanceof Error) throw href
+    return { href }
+  } }
+  loads[0]!({ target: { localName, contentWindow }, stopImmediatePropagation: () => void stops++ })
+  expect(stops).toBe(stopped ? 1 : 0)
 })
 
 // #922: content scripts' worlds get the APIs in a tab's top frame, and in every frame of an agent's tab; in a web page's

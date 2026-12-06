@@ -42,6 +42,9 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
   );
   // A page of its own that puts a frame of its page in itself, and reads that frame's window before it has loaded.
   writeFileSync(join(folder, 'plain.html'), '<!doctype html><title>plain</title><p>plain</p>');
+  // A page of its own that keeps what's posted to it.
+  writeFileSync(join(folder, 'echo.html'), '<!doctype html><html><head><script src="echo.js"></script></head><body>echo</body></html>');
+  writeFileSync(join(folder, 'echo.js'), `addEventListener('message', (e) => void chrome.storage.local.set({ ['echo-' + e.data]: location.pathname }));`);
   writeFileSync(join(folder, 'nest.html'), '<!doctype html><html><head><script src="nest.js"></script></head><body>nest</body></html>');
   writeFileSync(join(folder, 'nest.js'), `const f = document.createElement('iframe'); f.src = 'frame.html' + location.search; document.documentElement.append(f); void f.contentWindow.length;`);
   // …and one it puts in a page of yours, as a password manager does.
@@ -196,6 +199,40 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
       await dnr.updateDynamicRules({ removeRuleIds: [920] });
       return { out, noZoom };
     }, [theirs, site.origin] as const);
+    // As an extension uses a frame of its own page: one load, its own document's, whatever was done for the above.
+    const usual = await popup.evaluate(async () => {
+      const made = (src: string) => {
+        const f = document.createElement('iframe');
+        f.src = src;
+        return f;
+      };
+      // Posted to as it loads.
+      const posted = made('echo.html');
+      let postedLoads = 0;
+      posted.onload = () => {
+        postedLoads++;
+        posted.contentWindow!.postMessage('on-load', '*');
+      };
+      document.body.append(posted);
+      // Read once it has loaded.
+      const read = made('echo.html?read');
+      let readLoads = 0;
+      read.addEventListener('load', () => void readLoads++);
+      const loaded = new Promise((r) => (read.onload = r));
+      document.body.append(read);
+      await loaded;
+      const w = read.contentWindow as unknown as { location: Location; document: Document; chrome?: { runtime?: { id?: string } } };
+      const seen = { path: w.location.pathname, body: w.document.body?.textContent, id: typeof w.chrome?.runtime?.id };
+      // A blank one of the page's own: its load as ever.
+      const blank = made('about:blank');
+      let blankLoads = 0;
+      blank.onload = () => void blankLoads++;
+      document.body.append(blank);
+      await new Promise((r) => setTimeout(r, 1500));
+      return { postedLoads, readLoads, seen, blankLoads };
+    });
+    const echoed = await popup.evaluate(() => (globalThis as unknown as { chrome: { storage: { local: { get(k: string[]): Promise<Record<string, unknown>> } } } }).chrome.storage.local.get(['echo-on-load']));
+    expect({ ...usual, echoed }, 'a frame of its own page, used as extensions do').toEqual({ postedLoads: 1, readLoads: 1, seen: { path: '/echo.html', body: 'echo', id: 'string' }, blankLoads: 1, echoed: { 'echo-on-load': '/echo.html' } });
     const earlyKeys = ['window', 'length', 'frames', 'again', 'nested', 'redirect'].map((k) => `frame-early-${k}`);
     const framed = () => popup.evaluate(() => (globalThis as unknown as { chrome: { storage: { local: { get(k: string[]): Promise<Record<string, unknown>> } } } }).chrome.storage.local.get(['frame-popup', 'frame-page']));
     await expect.poll(async () => Object.keys(await framed()).length, { message: 'both frames answered' }).toBe(2);
