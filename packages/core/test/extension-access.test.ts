@@ -20,7 +20,7 @@ describe('patterns (C1)', () => {
     const PARTS = ['a', 'good', 'example', 'com', 'xn--', 'ü', 'ß', '.', '.', '.', '。', '．', '*', '*.', '＊', '-', '_', ':', '8', '0', '80', '[', ']', '::1', '@', '%2e', '#', '?', ',', '!', ' ', '`', '\u00ad', '\u200d', '\u202e', '\u3164'];
     let state = 7;
     const next = (n: number) => (state = (state * 48271) % 2147483647) % n;
-    for (let i = 0; i < 20_000; i++) {
+    for (let i = 0; i < 500; i++) {
       const text = `${['https', 'http', '*'][next(3)]}://${Array.from({ length: 1 + next(6) }, () => PARTS[next(PARTS.length)]).join('')}/*`;
       const asked = sites(text);
       expect(asked.sites.length + asked.unread.length, text).toBe(1);

@@ -11,6 +11,8 @@ import { promisify } from 'node:util';
 
 export interface LinuxProgram {
   name: string;
+  /** Its desktop file, where it was found: what *Always* is kept for (#899). Two programs can share what they start; not a file. */
+  path: string;
   /** Its icon, as the desktop file has it: a path, or a name in the icon theme. */
   icon: string | null;
 }
@@ -28,7 +30,7 @@ function dataFolders(env: NodeJS.ProcessEnv): string[] {
 }
 
 /** What a desktop file says of its program: the name in the person's language if it has one. */
-export function readDesktopFile(text: string, locale = ''): LinuxProgram | null {
+export function readDesktopFile(text: string, locale = ''): Omit<LinuxProgram, 'path'> | null {
   const entry = new Map<string, string>();
   let inside = false;
   for (const line of text.split(/\r?\n/)) {
@@ -43,10 +45,11 @@ export function readDesktopFile(text: string, locale = ''): LinuxProgram | null 
   return { name: name.replace(/\\([snt\\])/g, (_, c: string) => (c === '\\' ? '\\' : ' ')), icon: entry.get('Icon') || null };
 }
 
-/** A desktop file by its name, where a dash can also be a folder: `a-b-c.desktop` is `a/b/c.desktop` or `a/b-c.desktop` too. */
-async function desktopFile(folder: string, name: string): Promise<string | null> {
-  const text = await readFile(join(folder, name), 'utf8').catch(() => null);
-  if (text !== null) return text;
+/** A desktop file by its name, where a dash can also be a folder: `a-b-c.desktop` is `a/b/c.desktop` or `a/b-c.desktop` too. Its text and where it is. */
+async function desktopFile(folder: string, name: string): Promise<{ text: string; path: string } | null> {
+  const path = join(folder, name);
+  const text = await readFile(path, 'utf8').catch(() => null);
+  if (text !== null) return { text, path };
   for (let at = name.indexOf('-', 1); at > 0; at = name.indexOf('-', at + 1)) {
     const inside = join(folder, name.slice(0, at));
     if (name.startsWith('.') || !(await stat(inside).catch(() => null))?.isDirectory()) continue;
@@ -64,8 +67,10 @@ export async function linuxProgram(kind: string, env: NodeJS.ProcessEnv = proces
   // A desktop file's name, never a path.
   if (!/^[^/]+\.desktop$/.test(file)) return null;
   for (const folder of dataFolders(env)) {
-    const text = await desktopFile(join(folder, 'applications'), file);
-    if (text !== null) return readDesktopFile(text, env['LC_ALL'] || env['LC_MESSAGES'] || env['LANG']);
+    const found = await desktopFile(join(folder, 'applications'), file);
+    if (found === null) continue;
+    const program = readDesktopFile(found.text, env['LC_ALL'] || env['LC_MESSAGES'] || env['LANG']);
+    return program && { ...program, path: found.path };
   }
   return null;
 }

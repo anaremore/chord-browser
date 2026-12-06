@@ -72,7 +72,7 @@ import {
 import type { ArchiveEntry, HistoryEvent, NavState } from '@chord/data';
 import { GesturePhases } from './gesture-phases';
 import type { MenuRefusal } from './menu-open';
-import type { AgentConnectCard, AgentSiteCard, AgentStepCard, ArchiveSnapshot, DevtoolsAction, DrmNotice, GesturePhase, MediaAction, NowPlaying, OtherBrowserId, PageDialogState, PopoverState, PreviewTarget, ReaderLook, Rect, SettingsSnapshot, SyncView, Toast } from '@chord/ipc';
+import type { AgentConnectCard, AgentSiteCard, AgentStepCard, ArchiveSnapshot, DevtoolsAction, DrmNotice, GesturePhase, MediaAction, NowPlaying, OtherBrowserId, PageDialogState, PopoverState, PreviewTarget, ReaderLook, Rect, SettingsSnapshot, SyncView, Toast, UpdateReady } from '@chord/ipc';
 import { THEME_VARS, type KeyReport, type Theme } from '@chord/player-protocol';
 import { createChordTheme, durations, hexToRgb, rgbToOklch, size } from '@chord/tokens';
 import { homedir } from 'node:os';
@@ -95,11 +95,12 @@ import type { WebStore } from './extensions/webstore';
 import { FindInPage } from './find';
 import { send } from './ipc';
 import { PageDialogCards, placePopupCard } from './page-dialog-card';
+import { UpdatePrompt } from './update-prompt';
 import { closedBy, type UsedPage } from './closed-by';
 import { LeaveGuard } from './leave-guard';
 import { extensionAmong, leavingPages, PageDialogs, startsAfresh, type DialogCard } from './page-dialogs';
 import { lastGestureIn, watchGestures } from './popup-cap';
-import { userTabCatching } from './control/user-watch';
+import { noteUserTab, userTabCatching } from './control/user-watch';
 import { yourLoadStarting } from './control/frame-sends';
 import { attachShortcuts, takenByChord, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
@@ -170,7 +171,7 @@ export interface BrowserOptions {
   /** Answers permission requests; connected here once the store exists. */
   permissions: PermissionBroker;
   /** The programs links open (#712): the system's. */
-  programs: Pick<AppLinksDeps, 'own' | 'nameOf' | 'iconOf' | 'open'>;
+  programs: Pick<AppLinksDeps, 'own' | 'nameOf' | 'iconOf' | 'open' | 'pathOf' | 'home'>;
   /** Where visits, page titles and archived tabs go (chord-data). */
   history(event: HistoryEvent): void;
   /** Reads from chord-data's archive: one entry, or the newest archived for some reasons. */
@@ -996,6 +997,26 @@ export class Browser {
       // Peek's page's window too (#904, Neon's S2).
       failed: (nodeId, program) => this.windowOfId(this.peeks.windowOf(nodeId) ?? this.windowShowing(nodeId))?.toast({ id: `program:${Date.now()}`, message: `Chord couldn’t open ${program}.` }),
       changed: () => this.syncPopovers(),
+      privateScope: (nodeId) => {
+        const node = nodeOf(this.store.state, nodeId);
+        const profileId = node ? this.store.state.chords[node.chordId]?.profileId : undefined;
+        // Not a chord's tab (a page that may become one): nothing of it is saved.
+        if (!profileId) return `unknown:${nodeId}`;
+        return isPrivateProfile(profileId) ? profileId : null;
+      },
+      saved: () => this.store.state.appLinksAlways,
+      save: (origin, kind, always) => this.store.dispatch({ t: 'appLink.always', origin, kind, always }),
+      acting: (nodeId) => {
+        const contents = this.tabs.get(nodeId)?.webContents;
+        return Boolean(contents && userTabCatching(contents));
+      },
+      refusedActing: (nodeId, address) => {
+        const contents = this.tabs.get(nodeId)?.webContents;
+        // Whole (to 4096): the note judges it by its site, then cuts it, as permissions.ts' refusal does.
+        if (contents) noteUserTab(contents, 'external', address.slice(0, 4096));
+      },
+      toast: (nodeId, message, button) =>
+        this.windowOfId(this.peeks.windowOf(nodeId) ?? this.windowShowing(nodeId))?.toast({ id: `app-link:${button.token}`, message, action: { label: button.label, appLink: button.token } }),
     });
     this.extensions = new Extensions({
       state: () => this.store.state,
@@ -1234,7 +1255,7 @@ export class Browser {
         for (const w of this.windows.values()) w.setDevtoolsSettings(change.state.settings.devtools);
         this.devtools.settingsChanged();
       }
-      if (this.settingsWindow && change.patches.some((p) => ['settings', 'chords', 'windows', 'extensions', 'sitePermissions', 'linkRoutes'].includes(String(p.path[0])))) {
+      if (this.settingsWindow && change.patches.some((p) => ['settings', 'chords', 'windows', 'extensions', 'sitePermissions', 'appLinksAlways', 'linkRoutes'].includes(String(p.path[0])))) {
         this.settingsWindow.update(this.settingsSnapshot());
       }
       if (change.patches.some((p) => p.path[0] === 'chords')) this.minis.refresh();
@@ -1438,6 +1459,8 @@ export class Browser {
     };
     w.shell.webContents.on('did-finish-load', () => {
       if (this.windows.get(windowId) !== w) return;
+      // A shell that loaded again lost its toasts: a downloaded update's is sent again (#907, Neon's N2).
+      this.updatePrompt.shellLoaded(windowId);
       this.extensions.forget(windowId);
       this.extensions.sync();
       // A shell that loaded again asks for the card's media itself, and hears every change from now on.
@@ -1487,6 +1510,8 @@ export class Browser {
       });
     }
     w.window.on('closed', () => {
+      // A downloaded update's toast that wasn't answered there comes to the window used next, once this one's out of the list (#893).
+      queueMicrotask(() => this.updatePrompt.windowClosed(windowId));
       this.assistant?.forgetWindow(windowId);
       // An agent's connect card there (S18) moves to the window used last, or is a no.
       this.agentWindowClosed?.(windowId);
@@ -1521,6 +1546,8 @@ export class Browser {
     });
     this.showPanes(w);
     if (commandBar) w.openOverlay('new', '');
+    // A downloaded update's toast that had no normal window to be in comes here (#907, Neon's B2).
+    if (!w.isPrivate) this.updatePrompt.windowOpened();
     return w;
   }
 
@@ -1882,6 +1909,8 @@ export class Browser {
     if (presenting === this.presentingOn || presenting !== (this.store.state.presenting !== null)) return;
     this.presentingOn = presenting;
     this.applyAppMenu();
+    // Presenting mode takes Chord's toasts down, a downloaded update's too: it's back as that ends (#907, Neon's S2).
+    this.updatePrompt.presenting(presenting);
     if (presenting) {
       for (const w of this.windows.values()) w.hidePreview();
       if (!this.store.state.settings.presentingHidesSidebar) return;
@@ -2230,10 +2259,16 @@ export class Browser {
   }
 
   /** The answer to a link's card: for the tab its window shows, from that window's own cards. */
-  answerAppLink(sender: WebContents, id: number, open: boolean): void {
+  answerAppLink(sender: WebContents, id: number, open: boolean, always = false): void {
     const windowId = this.popoverWindow(sender, 'cards');
     const w = windowId ? this.windows.get(windowId) : undefined;
-    if (w) this.appLinks.respond(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id), id, open);
+    if (w) this.appLinks.respond(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id), id, open, always);
+  }
+
+  /** Settings' *Remove* of a site's *Always* (#899), with Undo in the window you used last. */
+  forgetAppLink(origin: string, kind: string): void {
+    const undo = this.appLinks.forgetSaved(origin, kind);
+    if (undo) this.lastNormalWindow()?.toast({ id: `app-link:${undo.token}`, message: undo.message, action: { label: 'Undo', appLink: undo.token } });
   }
 
   /** The answer to the card as you add an extension, from that window's own cards. */
@@ -2411,10 +2446,13 @@ export class Browser {
     return this.leaveGuard.free(this.leaveGuard.used().filter(goes), again, w);
   }
 
-  /** Whether Chord may quit now. If not, its pages are asked first, one card for all of them, and `again` is called if you leave. */
-  mayQuit(again: () => void): boolean {
+  /**
+   * Whether Chord may quit now. If not, its pages are asked first, one card for all of them, and `again` is called if you leave;
+   * `stayed` if you stay (or another question took this one's place).
+   */
+  mayQuit(again: () => void, stayed?: () => void): boolean {
     if (this.quitting || Date.now() < this.mayGoUntil) return true;
-    if (!this.leaveGuard.free(this.leaveGuard.used(), again)) return false;
+    if (!this.leaveGuard.free(this.leaveGuard.used(), again, undefined, stayed)) return false;
     // What follows (an update's installer, the last window going) quits a moment later: not asked again.
     this.mayGoUntil = Date.now() + QUITS_WITHIN_MS;
     return true;
@@ -2904,6 +2942,7 @@ export class Browser {
       extensions: this.extensions.infos(),
       chords: sortedChords(state).map((c) => ({ id: c.id, name: c.name, icon: c.icon, profileId: c.profileId, theme: c.theme, ...(c.proxy ? { proxy: c.proxy } : {}) })),
       sitePermissions: state.sitePermissions,
+      appLinksAlways: Object.entries(state.appLinksAlways).flatMap(([origin, kinds]) => Object.entries(kinds).map(([kind, { program }]) => ({ origin, kind, program }))),
       spellcheckLanguages: spellcheckLanguages(),
       linkRoutes: Object.values(state.linkRoutes).sort((a, b) => a.host.localeCompare(b.host)),
       effects: this.effects.sites(),
@@ -3553,11 +3592,35 @@ export class Browser {
     );
   }
 
+  /** A downloaded update (#893): its toast stays until it's answered, and every window's sidebar has its button until Chord restarts. */
+  private readonly updatePrompt = new UpdatePrompt({
+    target: () => {
+      const w = this.lastNormalWindow();
+      return w && !w.window.isDestroyed() ? w : undefined;
+    },
+    quitting: () => this.quitting,
+  });
+
   /** "Chord 0.2.0 is ready": a downloaded update, whose toast restarts into it. */
-  announceUpdateReady(id: string, message: string): void {
-    const w = this.lastNormalWindow();
-    if (!w) return;
-    w.toast({ id, message, action: { label: 'Restart to update', update: 'restart' } });
+  announceUpdateReady(id: string, message: string, name: string): void {
+    for (const w of this.windows.values()) if (!w.window.isDestroyed()) send(w.shell.webContents, 'update:ready', { name });
+    this.updatePrompt.announce(id, message, name);
+  }
+
+  /** What a window's sidebar shows for it (#893), asked as its shell loads. */
+  updateReadyNow(): UpdateReady | null {
+    const name = this.updatePrompt.name;
+    return name === null ? null : { name };
+  }
+
+  /** Its toast was closed with its ✕: not brought back. The sidebar's button stays. */
+  dismissUpdate(): void {
+    this.updatePrompt.dismiss();
+  }
+
+  /** *Restart to update* was pressed, and then a page's question kept Chord open (*Stay*): its toast comes back (#907). */
+  updateRestartStayed(): void {
+    this.updatePrompt.restartStayed();
   }
 
   /** What Safe Browsing's warnings need of Chord (safe-browsing/guard.ts). */

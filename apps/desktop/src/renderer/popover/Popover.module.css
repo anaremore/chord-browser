@@ -214,6 +214,11 @@
   padding: var(--space-4) var(--space-4) 0;
 }
 
+/* Room for the *Always* box while it may still come: a box's own height (#899). */
+.appLinkAlwaysRoom {
+  visibility: hidden;
+}
+
 /* What an extension asks for (#591; S24's mock.html). */
 .accessHead {
   display: flex;

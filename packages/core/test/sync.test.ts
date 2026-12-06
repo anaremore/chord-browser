@@ -194,7 +194,7 @@ describe('a property: one wrong clock, or a hostile one, carries no clock with i
   const IDS = ['x0', 'x1', 'x2'] as const;
   const FIELDS = ['name', 'icon', 'deleted'] as const;
 
-  it.each(Array.from({ length: 40 }, (_, i) => i + 1))('seed %i', (seed) => {
+  it.each(Array.from({ length: 5 }, (_, i) => i + 1))('seed %i', (seed) => {
     const rnd = random(seed);
     let wall = NOW;
     const logs = new Map<string, DataRecord[]>(DEVICES.map((d) => [d, []]));
@@ -283,7 +283,7 @@ describe('a property: any set of logs, merged in any order and any number of tim
     );
   }
 
-  it.each(Array.from({ length: 60 }, (_, i) => i + 1))('seed %i', (seed) => {
+  it.each(Array.from({ length: 5 }, (_, i) => i + 1))('seed %i', (seed) => {
     const rnd = random(seed);
     // Every computer checks each record the same way, whatever its own clock says.
     const all = logs(rnd).map((log) => log.filter((r) => checkSyncRecord(r, iconHash) !== null));

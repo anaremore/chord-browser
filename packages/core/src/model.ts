@@ -430,6 +430,19 @@ export type PermissionDecision = 'allow' | 'block';
 /** Remembered decisions, by site origin. */
 export type SitePermissions = Record<string, Partial<Record<SitePermission, PermissionDecision>>>;
 
+/**
+ * A site's *Always* for one kind of link (#899, S22's always.md): that link opens this app with no card. This computer's own: never
+ * synced, exported or imported, as the apps are this computer's.
+ */
+export interface AppLinkAlways {
+  /** The app's name and its path, as the system gave them when *Always* was chosen. Another app for the kind of link: the card again. */
+  program: string;
+  path: string;
+  at: number;
+}
+/** By site origin, then kind of link (`zoommtg`). One app each. */
+export type AppLinksAlways = Record<string, Record<string, AppLinkAlways>>;
+
 export interface ClosedTab {
   node: TabNode;
   windowId: WindowId;
@@ -843,6 +856,8 @@ export interface State {
   version: number;
   settings: Settings;
   sitePermissions: SitePermissions;
+  /** Links a site opens in an app with no card (#899). Never a private window's: those are main's, in memory. */
+  appLinksAlways: AppLinksAlways;
   downloads: Record<string, Download>;
   /** By `extensionKey(profileId, id)`. */
   extensions: Record<string, InstalledExtension>;
@@ -912,6 +927,7 @@ export const emptyState = (): State => ({
   version: 0,
   settings: defaultSettings(),
   sitePermissions: {},
+  appLinksAlways: {},
   downloads: {},
   extensions: {},
   removedExtensions: [],

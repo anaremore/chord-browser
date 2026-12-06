@@ -105,6 +105,7 @@ import { mark, watchLaunch } from './launch-timeline';
 import { chromiumUserAgent } from './user-agent';
 import { targetFor } from '@chord/player-protocol';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { PlayerInstaller } from './player/installer';
 import { playerRoot } from './player/paths';
 import { UPDATE_PUBLIC_KEY } from './update-key';
@@ -364,7 +365,7 @@ let profileSession: (profileId: string) => Session;
 const updates = new UpdateChecker({
   enabled: () => browser?.store.state.settings.checkForUpdates ?? false,
   onAvailable: (release) => browser?.announce(`update:${release.version}`, `${release.name} is out`, { label: 'What’s new', url: release.url }),
-  onReady: (release) => browser?.announceUpdateReady(`update:${release.version}`, `${release.name} is ready`),
+  onReady: (release) => browser?.announceUpdateReady(`update:${release.version}`, `${release.name} is ready`, release.name),
   installer: new UpdateInstaller(),
 });
 /**
@@ -678,11 +679,14 @@ function registerIpc(): void {
   handle('settings:checkForUpdates', () => updates.checkNow());
   handle('update:restart', () => {
     // Asked before the installer starts, which it does before Chord quits (#144).
+    // Kept open by a page's question (*Stay*): the update's toast, which its button took down, comes back (#907).
     const restart = () => {
-      if (browser!.mayQuit(restart)) updates.restart();
+      if (browser!.mayQuit(restart, () => browser?.updateRestartStayed())) updates.restart();
     };
     restart();
   });
+  handle('update:ready', () => browser?.updateReadyNow() ?? null);
+  handle('update:dismiss', () => browser?.dismissUpdate());
   handle('settings:makeDefaultBrowser', async () => {
     await makeDefaultBrowser();
     return defaultBrowserStatus();
@@ -705,7 +709,8 @@ function registerIpc(): void {
   handle('permission:respond', ({ id, decision }) => permissions.respond(id, decision));
   handle('extensionAdd:respond', ({ id, answer }, sender) => browser!.answerExtensionAdd(sender, id, answer));
   handle('extensionUpdate:respond', ({ id, update }, sender) => browser!.answerExtensionUpdate(sender, id, update));
-  handle('appLink:respond', ({ id, open }, sender) => browser!.answerAppLink(sender, id, open));
+  handle('appLink:respond', ({ id, open, always }, sender) => browser!.answerAppLink(sender, id, open, always));
+  handle('appLink:toast', ({ token }) => browser!.appLinks.toastAct(token));
   handle('assistant:view', (_request, sender) => assistant!.view(senderWindow(sender).id, true));
   handle('assistant:ask', ({ text, image }, sender) => assistant!.askAboutImage(senderWindow(sender).id, text, { mime: 'image/jpeg', ...image }));
   handle('assistant:do', (action, sender) => assistant!.act(senderWindow(sender).id, action));
@@ -878,6 +883,7 @@ function registerIpc(): void {
   );
   handle('settings:neverSite', ({ site, on }) => browser!.store.dispatch({ t: 'assistant.neverSite', site, on }));
   handle('settings:forgetSite', ({ origin }) => browser!.store.dispatch({ t: 'permission.forget', origin }));
+  handle('settings:forgetAppLink', ({ origin, kind }) => browser!.forgetAppLink(origin, kind));
   handle('settings:linkRoute', ({ host, chordId }) => browser!.setLinkRoute(host, chordId));
   // A reader view: only its own tab's article and look; closing it brings the page back.
   handle('reader:page', (_request, sender) => {
@@ -1171,6 +1177,7 @@ if (!app.requestSingleInstanceLock()) {
           .catch(() => {});
       }
       permissions.forgetScope(profileId);
+      browser?.appLinks.forgetScope(profileId);
       adBlocking.detach(profileId);
       if (!ses) return;
       profiles.delete(profileId);
@@ -1310,6 +1317,12 @@ if (!app.requestSingleInstanceLock()) {
           return icon.isEmpty() ? null : icon.toDataURL();
         },
         open: (link) => openLink(link, shell),
+        // Resolved, so a link to the app is the app (#899, S2).
+        pathOf: async ({ kind }) => {
+          const path = process.platform === 'linux' ? ((await linuxProgram(kind))?.path ?? '') : (await app.getApplicationInfoForProtocol(`${kind}:x`)).path;
+          return path ? await realpath(path).catch(() => null) : null;
+        },
+        home: app.getPath('home'),
       },
       screenShare,
       httpAuth,

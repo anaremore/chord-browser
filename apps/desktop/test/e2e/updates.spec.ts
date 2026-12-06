@@ -14,6 +14,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { newPage } from './a11y-kit';
 import { failOnMainErrors, watchForMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -97,8 +98,38 @@ test('a signed update downloads in the background and waits for a restart', asyn
     const toast = shell.getByRole('group').filter({ hasText: 'Chord 99.0.0 is ready' });
     await expect(toast).toBeVisible({ timeout: 20_000 });
     await expect(toast.getByRole('button', { name: 'Restart to update' })).toBeVisible();
+    // It stays (#893): no clock, and a click on it isn't an answer. The sidebar has its button too.
+    const sidebar = shell.getByRole('button', { name: 'Restart to update: Chord 99.0.0 is ready' });
+    await expect(sidebar).toBeVisible();
+    await shell.waitForTimeout(8000);
+    await expect(toast).toBeVisible();
+    await toast.getByText('Chord 99.0.0 is ready').click();
+    await expect(toast).toBeVisible();
 
-    await runAction(shell, 'app.settings');
+    // A new window: no toast of its own, but the button.
+    await runAction(shell, 'window.new');
+    const other = await newPage(app, isShell, [shell]);
+    await expect.poll(() => other.evaluate(() => document.readyState)).toBe('complete');
+    await expect(other.getByRole('button', { name: 'Restart to update: Chord 99.0.0 is ready' })).toBeVisible();
+    await expect(other.getByRole('group').filter({ hasText: 'Chord 99.0.0 is ready' })).toHaveCount(0);
+    // The toast's window closes before it's answered: it comes to the other one.
+    await runAction(shell, 'window.close').catch(() => undefined);
+    const moved = other.getByRole('group').filter({ hasText: 'Chord 99.0.0 is ready' });
+    await expect(moved).toBeVisible({ timeout: 10_000 });
+    // Closed with its ✕: it goes, and isn't brought back; the button stays.
+    await moved.getByRole('button', { name: 'Close' }).click();
+    await expect(moved).toHaveCount(0);
+    await expect(other.getByRole('button', { name: 'Restart to update: Chord 99.0.0 is ready' })).toBeVisible();
+    // Not brought back (#907, Neon's S1): another window opens, and the one it was closed in closes, and it isn't there.
+    await runAction(other, 'window.new');
+    const third = await newPage(app, isShell, [shell, other]);
+    await expect.poll(() => third.evaluate(() => document.readyState)).toBe('complete');
+    await runAction(other, 'window.close').catch(() => undefined);
+    await expect(third.getByRole('button', { name: 'Restart to update: Chord 99.0.0 is ready' })).toBeVisible();
+    await third.waitForTimeout(1000);
+    await expect(third.getByRole('group').filter({ hasText: 'Chord 99.0.0 is ready' })).toHaveCount(0);
+
+    await runAction(third, 'app.settings');
     const settings = await pageWhere(app, isSettings);
     await settings.getByRole('button', { name: 'About' }).click();
     await expect(settings.getByText('Chord 99.0.0 is ready')).toBeVisible();

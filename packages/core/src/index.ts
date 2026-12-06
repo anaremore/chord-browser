@@ -1,4 +1,5 @@
 export * from './ad-blocking';
+export * from './app-link-kinds';
 export * from './idle';
 export * from './assistant';
 export * from './assistant-forms';

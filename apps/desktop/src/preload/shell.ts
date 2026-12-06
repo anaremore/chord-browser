@@ -52,7 +52,7 @@ const api: ShellApi = {
   gestures: { onPhase: (listener) => subscribe('gesture:phase', listener) },
   action: { run: (action) => invoke('action:run', { action }) },
   proxy: { openSettings: (chordId) => invoke('proxy:settings', { chordId }), failing: () => invoke('proxy:failing'), onFailing: (listener) => subscribe('proxy:failing', listener) },
-  updates: { restart: () => invoke('update:restart') },
+  updates: { restart: () => invoke('update:restart'), ready: () => invoke('update:ready'), onReady: (listener) => subscribe('update:ready', listener), dismiss: () => invoke('update:dismiss') },
   screenshots: { act: (id, action) => invoke('screenshots:do', { id, do: action }) },
   extensions: {
     state: () => invoke('extensions:state'),
@@ -66,6 +66,7 @@ const api: ShellApi = {
   share: { stop: (nodeId) => invoke('share:stop', { nodeId }) },
   tab: { reload: (nodeId) => invoke('tab:reload', { nodeId }) },
   passwords: { reopen: (nodeId) => invoke('passwords:reopenCard', { nodeId }), revert: (id) => invoke('passwords:revert', { id }) },
+  appLink: { toast: (token) => invoke('appLink:toast', { token }) },
   player: { act: (nodeId, action) => invoke('player:do', { nodeId, action }), view: () => invoke('player:view'), onState: (listener) => subscribe('player:state', listener) },
   media: {
     view: () => invoke('media:view'),

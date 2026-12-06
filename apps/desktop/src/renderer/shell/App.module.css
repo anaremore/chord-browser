@@ -1161,6 +1161,25 @@ kbd {
   background: var(--color-item-hover);
 }
 
+/* A toast that stays has a ✕ of its own (#893). */
+.toastClose {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--size-hit-min);
+  block-size: var(--size-hit-min);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-fg-muted);
+}
+
+.toastClose:hover {
+  background: var(--color-item-hover);
+  color: var(--color-fg);
+}
+
 /* ---------- Now playing (DESIGN.md §7.10) ---------- */
 
 /*
