@@ -49,9 +49,11 @@ describe('which pages are an agent’s', () => {
     expect(made.slice(0, made.indexOf('else')), 'marked in onContentsCreated, for an agent’s node').toMatch(/if \(this\.isAgentNode\(nodeId\)\) \{\s*this\.agentPages\.mark\(contents\);/);
     expect(source, 'the extensions’ agentPage is AgentPages’ answer').toMatch(/agentPage: \(contents\) => this\.isAgentPage\(contents\),/);
     expect(source).toMatch(/isAgentPage\(contents: WebContents\): boolean \{\s*return this\.agentPages\.has\(contents, /);
-    // And each frame's preloads ask the same (#923 r1): main/index.ts answers with it.
+    // And each frame's preloads ask the same (#923 r1): main/index.ts answers with it, on each page of a profile's session.
     const index = readFileSync(new URL('../../src/main/index.ts', import.meta.url), 'utf8');
-    expect(index).toMatch(/ipcMain\.on\(AGENT_TAB_ASK, \(event\) => \{\s*event\.returnValue = browser\?\.isAgentPage\(event\.sender\) \?\? false;/);
+    expect(index).toMatch(/answerAgentTabAsks\(contents, \(ses\) => \[\.\.\.profiles\.values\(\)\]\.includes\(ses\), \(page\) => browser\?\.isAgentPage\(page\) \?\? false\)/);
+    // Never on every page's channel (dictation-engine.spec.ts: nothing listens to a page outside them).
+    expect(index).not.toMatch(/ipcMain\.on\(/);
   });
 });
 
@@ -93,5 +95,38 @@ describe('the frame preloads in every web page’s frames (#922, #923 r1)', () =
     const prefs = [...source.matchAll(/webPreferences: \{[^}]*\}/g)].map((m) => m[0]);
     expect(prefs.length).toBeGreaterThan(0);
     expect(prefs.filter((p) => !p.includes('nodeIntegrationInSubFrames: true'))).toEqual([]);
+  });
+});
+
+describe('who main answers whether a page is an agent’s tab’s (#923)', () => {
+  /** A page's own channel, as Electron has it. */
+  const page = (session: object) => {
+    const on = new Map<string, (event: { sender: unknown; returnValue?: unknown }) => void>();
+    return { session, ipc: { on: (channel: string, listener: never) => void on.set(channel, listener) }, on };
+  };
+  it.each<[string, boolean, boolean, unknown]>([
+    ['a page in a profile’s session, an agent’s tab’s', true, true, true],
+    ['…anyone else’s there', true, false, false],
+    ['a page in any other session (Chord’s own, the dictation engine): not even listened to', false, true, undefined],
+  ])('%s', async (_what, profile, agent, answer) => {
+    const { answerAgentTabAsks } = await import('../../src/main/agents/agent-tab-ask');
+    const p = page({});
+    answerAgentTabAsks(p as never, () => profile, () => agent);
+    const listener = p.on.get('chord:agent-tab');
+    expect(listener === undefined).toBe(answer === undefined);
+    if (listener) {
+      const event = { sender: p, returnValue: undefined as unknown };
+      listener(event);
+      expect(event.returnValue).toBe(answer);
+    }
+  });
+
+  it('one whose session can’t be read: not listened to', async () => {
+    const { answerAgentTabAsks } = await import('../../src/main/agents/agent-tab-ask');
+    const p = page({});
+    answerAgentTabAsks(p as never, () => {
+      throw new Error('Object has been destroyed');
+    }, () => true);
+    expect(p.on.size).toBe(0);
   });
 });

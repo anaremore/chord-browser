@@ -2,7 +2,6 @@
 import { launchTimings, markLaunch } from './perf';
 import { fenceIfOpenedByExtension } from './extensions/opened-by';
 import { fenceBackgroundPage } from './extensions/background-frames';
-import { AGENT_TAB_ASK } from '@chord/chrome-extensions/frame-gate';
 import {
   ARCHIVE_AFTER_MS,
   blockingOffSites,
@@ -37,7 +36,8 @@ import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
 import { failHeldForTests } from './control/sends';
 import { userLeaseLost } from './control/user-watch';
 import { frameSessionsOf } from './agents/pickers';
-import { app, BaseWindow, clipboard, ipcMain, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
+import { answerAgentTabAsks } from './agents/agent-tab-ask';
+import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
 import type { ImportEnv } from '../import/detect';
 import { AdBlocking } from './ad-blocking/service';
 import { FILTER_LISTS } from './ad-blocking/lists';
@@ -977,11 +977,6 @@ if (!app.requestSingleInstanceLock()) {
   app.on('web-contents-created', (_event, contents) => fenceIfOpenedByExtension(contents));
   // A Manifest V2 background page never shows an extension's own document in a frame (#923).
   app.on('web-contents-created', (_event, contents) => fenceBackgroundPage(contents));
-  // Each frame's preloads ask, as they start, whether their page is an agent's tab's (frame-gate.ts): main knows each
-  // page, where a process can hold frames of more than one (#923 r1). No page is an agent's before there's a browser.
-  ipcMain.on(AGENT_TAB_ASK, (event) => {
-    event.returnValue = browser?.isAgentPage(event.sender) ?? false;
-  });
   // A site or proxy asking for a username and password: Chord's own box over the tab, or cancelled.
   app.on('login', (event, contents, details, info, callback) => {
     if (httpAuth.login(contents, details, info, callback)) event.preventDefault();
@@ -1111,6 +1106,11 @@ if (!app.requestSingleInstanceLock()) {
     hardenAllWebContents();
 
     const profiles = new Map<string, Session>();
+    // Whether a page is an agent's tab's, asked by its frames' preloads: only a page in a profile's session (agent-tab-ask.ts).
+    // Before any profile's session is made. No page is an agent's before there's a browser.
+    app.on('web-contents-created', (_event, contents) =>
+      answerAgentTabAsks(contents, (ses) => [...profiles.values()].includes(ses), (page) => browser?.isAgentPage(page) ?? false),
+    );
     /** The spelling settings now, for a session whose spelling waited for its proxy. */
     const spellingSettings = () => {
       const settings = browser?.store.state.settings ?? DEFAULT_SETTINGS;
