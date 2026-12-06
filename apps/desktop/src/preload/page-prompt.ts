@@ -12,10 +12,11 @@
  * has one function (`chromiumsPrompt`, through the bridge), which takes two strings and the way to a frame of the page's
  * own, and gives back the answer: what the page could already have from `prompt()`.
  *
- * A blank frame of the page's own is mended from the page's world, as it's made: its `load` there comes as it's put in
- * the page, before the next line of the page's script, with Electron's already in it. Then so are blank frames in it.
- * So is a blank `<object>`'s. These keep Electron's, which throws: a blank frame of a document the page has written
- * anew (`document.open()`, which takes the listener away); one in a shadow root (its `load` stays there); one at
+ * A blank frame of the top page's own is mended from the page's world, as it's made: its `load` there comes as it's put
+ * in the page, before the next line of the page's script, with Electron's already in it. Then so are blank frames in it.
+ * So is a blank `<object>`'s. These keep Electron's, which throws: a blank frame in a frame with preloads of its own (a
+ * site's frame: watching every frame for them costs each frame's process memory); a blank frame of a document the page
+ * has written anew (`document.open()`, which takes the listener away); one in a shadow root (its `load` stays there); one at
  * `about:blank#…`, which gets no `load` at all; an `<embed>`'s, whose window can't be had from it; and a frameset's
  * `<frame>`, which isn't looked into.
  *
@@ -162,10 +163,12 @@ export function mendPrompt(refusal: string, chromiums: (message: string, text: s
   const there = page.prompt;
   if (typeof there !== 'function') return;
   const here = () => '';
-  watch(page, here);
   // At the top, Electron's is there before this runs. In a frame below, it's put there after, by assigning it, and before
-  // the page's first script: so it's mended as it comes, and from then on it's as at the top.
+  // the page's first script: so it's mended as it comes, and from then on it's as at the top. Only the top page watches
+  // for blank frames: taking what the watch holds costs each frame's process memory (about 0.15 MB, measured), and a
+  // page of many sites' frames has a process for each.
   if (page.top === globalThis) {
+    watch(page, here);
     own(page, mended(page, there as Fn, here));
     return;
   }

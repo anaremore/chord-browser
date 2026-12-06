@@ -426,6 +426,17 @@ describe('a blank frame’s prompt()', () => {
     });
   });
 
+  it('a frame below the top, with preloads of its own: its prompt mended, but its blank frames not watched for (perf, #923)', () => {
+    const g = globalThis as unknown as Record<string, unknown>;
+    withPage([], (top) => {
+      top.document.loads.length = 0;
+      g['top'] = {};
+      mendPrompt(ELECTRON_REFUSES, () => 'answer');
+      expect(top.document.loads).toEqual([]);
+      g['top'] = g;
+    });
+  });
+
   it('the page’s own, kept after it moved on: a cancel, Electron’s not asked', () => {
     withPage([], (top, asked, electrons) => {
       const kept = top.prompt as Prompt;
