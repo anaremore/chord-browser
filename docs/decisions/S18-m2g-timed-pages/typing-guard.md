@@ -45,7 +45,7 @@ The guard keeps an agent's text and keys on the element Chord checked (`apps/des
 - A field that could take text at `remember` still counts if its value changed after the page locked it or the walk stopped reaching it (#417, #420). Unreadable counts (fail closed).
 - `press_key` has no values check; its blocks decide.
 
-**7. A tab of yours.** No per-document install there. The preload's top guard gains the live check in `arm` (N1). Your tabs' frames have no guard: focus that ends in one is refused.
+**7. A tab of yours.** No per-document install there. The preload's top guard gains the live check in `arm` (N1). Your tabs' frames have no guard (the page preload acts in the top frame only): focus that ends in one is refused.
 
 **8. The preload's frame blocks stay as a second layer.** They're put up on each arming, count as *moved*, and are never waited for. **The preload's top guard isn't armed in an agent's tab:** both guards listen for the same mark, and the first to hear it stops it. Armed together, one would never be marked and would stop every input.
 

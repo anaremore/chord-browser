@@ -39,7 +39,7 @@
 
 - **Electron 45.0.0 has the pieces, unbound.** The functions are registered and the manager exists. `ElectronExtensionSystem` has no delegated availability check, and nothing sets the switch. Registered scripts persist since #55155.
 - **Chord's own build** would use a preload per registered script, which runs in Electron's isolated world 999 (where IPC lives), with `webFrame.executeJavaScriptInIsolatedWorld` for each world. Three limits:
-  - Electron runs preloads in the main frame only, unless `nodeIntegrationInSubFrames` is set. Chord's tabs don't set it, so scripts would miss every iframe.
+  - Electron runs preloads in the main frame only, unless `nodeIntegrationInSubFrames` is set. Chord's tabs set it (#922), so a preload would run in every iframe; it decides where it acts.
   - Preload URL filters (Electron #54903, backported to 45.x in #55181) let main match each frame in C++, but they're not in 45.0.0.
   - Electron reads each matching preload from disk, hashes it and sends it with every frame commit, on main's UI thread. Apps get no shared memory, so one copy per process isn't possible.
 - **Prior art:** electron-browser-shell PR #187 adds `chrome.userScripts` to the library Chord vendors. It injects through `tabs.executeScript`, doesn't guarantee `document_start`, delivers messages on `onMessage`, and keeps registrations in memory.- **Private windows** load no extensions. **Peek and mini windows** get session preloads but their messages lack `sender.tab` until adopted.
@@ -70,7 +70,7 @@ With Tampermonkey's default mode (about 95 KB at `document_start` in every frame
 | Matching | in the renderer, per frame | in main, per frame commit |
 | Code delivery | one read-only shared copy per renderer process | read from disk, hashed and copied into every matching frame |
 | Work on main per navigation | none | ⚠ 0.1–0.3 ms per frame: 2–6 ms over a 20-frame page |
-| Iframes | Chromium's own | needs `nodeIntegrationInSubFrames`, so Chord's preload runs in every iframe ⚠ |
+| Iframes | Chromium's own | needs `nodeIntegrationInSubFrames`, which Chord's tabs set (#922); its cost is measured (S17 M0 §5) |
 
 **Measure either** with a 10-iframe perf case (no extensions, switch off, a 95 KB all-frames script, and 50 scripts for (b)): main's busiest task, time to `DOMContentLoaded`, and renderer memory.
 

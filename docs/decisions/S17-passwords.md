@@ -147,7 +147,7 @@ Then Chord adds what Chromium gets from a server and Firefox gets locally:
 
 **Waking.** The preload fetches the agent's script from main once and runs it in world 4440, which page scripts and the assistant's world 4400 can't see. That keeps the assistant's promise by construction.
 
-**Frames.** Tabs don't set `nodeIntegrationInSubFrames`, so the preload runs in the top frame only. The top frame's agent reaches into the same-origin frames it may use (phase 3C). Another site's frame is out of reach.
+**Frames.** Tabs set `nodeIntegrationInSubFrames` (#922), and the preload acts in the top frame only (and in an agent's tab's frames). The top frame's agent reaches into the same-origin frames it may use (phase 3C). Another site's frame is out of reach.
 
 **IPC.** Page channels carry form ids, field roles, rectangles and submit signals, never values, except the candidate's values to main. Popover and Settings channels carry usernames, hosts and ids. A password crosses to a window only for a fill, for *Show* or *Copy* after the passphrase check, or for the save card's eye (`passwords:saveCardReveal`, to that card's window alone). Every handler checks its sender and validates with zod schemas and size limits (a username at most 500 characters, a password 1,000). Page channels are refused from Chord's own pages, extension pages and frames outside a tab.
 
@@ -157,7 +157,7 @@ Then Chord adds what Chromium gets from a server and Firefox gets locally:
 
 **Schema.** Migration 24 in `packages/data/src/migrations.ts` creates `login` (`site_tag`, `sealed` and timestamps), `login_use` (per chord, never synced) and `login_never` (site tag and sealed name). It writes the vault's meta under `passwords.*`. Migrations after 24 are in that file, which is the source of truth. Export, import and sync name their record types and leave `login` out, except Chord's encrypted file (§10).
 
-**Stated gaps.** Closed shadow roots can't be reached by any script in the page or in world 4440. Other sites' frames aren't supported: `nodeIntegrationInSubFrames` costs too much to turn on for them (M0 §5). Windows and Linux have no OS prompt Chord can use for *Show*.
+**Stated gaps.** Closed shadow roots can't be reached by any script in the page or in world 4440. Other sites' frames aren't supported: the sentinel doesn't act in them (M0 §5). Windows and Linux have no OS prompt Chord can use for *Show*.
 
 ## 9. The interface
 
@@ -283,7 +283,7 @@ Playwright's key presses never reach `before-input-event`. So E2E presses the me
 2. **Frames.** From the top frame, `contentDocument` is reachable for same-origin and `srcdoc` frames. It's `null` for another site's frame and for a sandboxed frame without `allow-same-origin`. The preload doesn't run in frames, so the sentinel looks into same-origin frames itself, and the agent does for frames added later.
 3. **The card and keys.** The card stayed under its field to the pixel at 80%, 100% and 150% zoom, after scroll, resize and split view. With the card open, ↓ ↓ ↑ Enter went to `before-input-event`, and the page's `keydown` saw none of them. **A click on the card takes focus from the page.** Main hears the press in `before-mouse-event`, lets the row get the click, and focuses the page again on mouse up. The field still sees one `focusout` and one `focusin`, which a validate-on-blur site reacts to.
 4. **The bake-off.** On DuckDuckGo's 563 forms, files wholly right (of the 457 with credential fields): the bare port 297 (65.0%), with the additions 369 (80.7%), DuckDuckGo's own 380 (83.2%). Username detection matches DuckDuckGo's. The current-or-new variant lags, mostly on sign-up forms. Option B is confirmed, and C's matching code isn't needed. The labels are DuckDuckGo's own, so treat the numbers with caution.
-5. **`nodeIntegrationInSubFrames`.** With 61 frames: first load +17% (+257 ms), renderer memory +6% (+71 MB), renderer CPU +25%. **Not affordable as a switch on every tab.** It's fixed per `webContents` when created. Phase 4 waits for a cheaper route.
+5. **`nodeIntegrationInSubFrames`.** With 61 frames and preloads acting in every frame: first load +17% (+257 ms), renderer memory +6% (+71 MB), renderer CPU +25%. With each preload returning at once where it isn't meant (#922, measured on CI): load +48 to 125 ms (+2 to 4%), memory +4 to 28 MB, renderer CPU +2 to 8%. **On in every tab** since #922. Phase 4 (the sentinel in other sites' frames) still waits for its own route.
 6. **The preload.** The sentinel runs in 0.1 ms, within memory noise. Waking the agent costs 4–6 ms and +0.35 MB on a sign-in page.
 7. **`PerformanceObserver` in the isolated world** sees what the page's own observer sees, `responseStatus` included, once a body is read. It's a hint for §4's success check, never the only signal.
 
