@@ -110,6 +110,10 @@ export class NotificationsAPI {
         icon = opts.iconUrl
       } else {
         icon = await validateExtensionResource(extension, opts.iconUrl)
+        // Chord (#732): gone by now, or without the permission: what it showed went with that, and this would stay.
+        if (!this.ctx.permissions.has(extension.id, 'notifications')) {
+          throw new Error('notifications.create requires an extension with notifications permissions')
+        }
       }
 
       if (!icon) {

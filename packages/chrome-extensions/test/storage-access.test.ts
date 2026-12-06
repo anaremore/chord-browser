@@ -49,12 +49,15 @@ describe('an extension unloaded', () => {
       apiHandler: () => (name: string, handler: (event: unknown, arg?: unknown) => unknown) => void handlers.set(name, handler),
       apiEvents: () => () => undefined,
       sendEvent: (_id: string, _name: string, changes: unknown) => void heard.push(changes),
+      // As the router says it once it's gone (#732: not as it's only loaded again).
+      onGone: (callback: (id: string) => void) => void gone.push(callback),
     }
+    const gone: ((id: string) => void)[] = []
     new StorageAPI({ router, session: { extensions } } as never)
     const extension = { id: 'a' }
     const set = (k: string) => handlers.get('storage.session.set')!({ extension }, { k })
     await set('old')
-    extensions.emit('extension-unloaded', {}, extension)
+    for (const callback of gone) callback(extension.id)
     await set('new')
     await new Promise((done) => setTimeout(done, 5))
     expect(heard).toEqual([{ k: { newValue: 'new' } }])

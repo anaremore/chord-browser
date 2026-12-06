@@ -143,6 +143,8 @@ const FIRST_PAGE_MS = 15_000;
 const GONE_MS = 60_000;
 const WORKER_MS = 15_000;
 const LOAD_AGAIN_MS = 30_000;
+/** How long an extension's open pages wait for its worker and its scripts in pages, as it's loaded again. */
+const AGAIN_READY_MS = 3_000;
 
 /** How often one ruleset is tried in one page: a changed file is refused once, for its old checksum, then taken. */
 const INDEX_TRIES = 3;
@@ -533,6 +535,25 @@ export class ExtensionHost {
       page.close();
     }
     return !this.pages.isClosed;
+  }
+
+  /**
+   * `load` takes it out and loads it again in one go (#732): what it set (its menus, its button, `storage.session`, what its open pages listen for) is
+   * kept through that. Once its worker is there, those pages are brought back: they go on, with working APIs.
+   */
+  async inOneGo<T>(id: string, load: () => Promise<T>, ready: () => Promise<unknown>): Promise<T> {
+    const { loaded, bringBack } = await this.lib.loadAgain(id, load);
+    if (this.get(id)) {
+      await within(ready(), AGAIN_READY_MS);
+      // Removed meanwhile: its pages are dead, and would be waited for until they're late.
+      if (this.get(id)) await bringBack();
+    }
+    return loaded;
+  }
+
+  /** Its pages and its worker are told of what it was given, or had taken back. */
+  permissionsChanged(id: string, how: 'onAdded' | 'onRemoved', { sites, permissions }: { sites: readonly string[]; permissions: readonly string[] }): void {
+    this.lib.permissionsChanged(id, how, { origins: [...sites], permissions: [...permissions] });
   }
 
   /** What a load waits for: the session's proxy taken, or the session held (#468); null when nothing's being set. */

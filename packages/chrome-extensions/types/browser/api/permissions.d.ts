@@ -10,6 +10,12 @@ export declare class PermissionsAPI {
     private clicked;
     constructor(ctx: Omit<ExtensionContext, 'permissions'>);
     private processExtension;
+    private changedCallbacks;
+    /**
+     * Chord (#732): told as what an extension has is read again. What it set is kept as it's loaded again in one go (`router.keepThrough`), so an API that
+     * keeps something set with a permission drops it here, once that's gone.
+     */
+    onChanged(callback: (extensionId: string) => void): void;
     /** Chord: whether an extension has an API permission: its manifest's, or an optional one it was given. */
     has(extensionId: string, permission: chrome.runtime.ManifestPermissions): boolean;
     /**

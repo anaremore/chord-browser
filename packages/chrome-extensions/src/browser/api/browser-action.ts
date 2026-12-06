@@ -188,12 +188,12 @@ export class BrowserActionAPI {
   private setupSession(session: Electron.Session) {
     const sessionExtensions = session.extensions || session
     sessionExtensions.on('extension-loaded', (event, extension) => {
+      // Chord (#732): loaded again in one go, its button is as it set it.
+      if (this.ctx.router.isLoadingAgain(extension.id) && this.actionMap.has(extension.id)) return
       this.processExtension(extension)
     })
 
-    sessionExtensions.on('extension-unloaded', (event, extension) => {
-      this.removeActions(extension.id)
-    })
+    this.ctx.router.onGone((extensionId) => this.removeActions(extensionId))
   }
 
   /**
