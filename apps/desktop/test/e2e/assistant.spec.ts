@@ -1661,7 +1661,7 @@ for (const appearance of ['light', 'dark'] as const) {
  * or its processes ended) as the row expects. A request on the tab's session after it's gone marks when to look. Linux
  * container or CI.
  */
-const CLOSES: { name: string; graceful: boolean | null; quit?: true; host: (o: { frame: (path: string, site?: number) => string; sends: (tag: string) => string }) => { html: string; headers?: Record<string, string> } }[] = [
+const CLOSES: { name: string; graceful: boolean | null; quit?: true; private?: true; host: (o: { frame: (path: string, site?: number) => string; sends: (tag: string) => string }) => { html: string; headers?: Record<string, string> } }[] = [
   { name: 'a frame of another site', graceful: true, host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}</script>` }) },
   {
     name: 'frames three deep, of three sites',
@@ -1697,6 +1697,12 @@ const CLOSES: { name: string; graceful: boolean | null; quit?: true; host: (o: {
     host: ({ frame, sends }) => ({
       html: `${frame('/frame?frame')}<script>${sends('host')}; addEventListener('visibilitychange', () => { document.querySelector('iframe').src = '${'${THIRD}'}/frame?third'; });</script>`,
     }),
+  },
+  {
+    name: 'a frame of another site, with ad blocking on in its session and a private window open',
+    graceful: true,
+    private: true,
+    host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}</script>` }),
   },
   {
     name: 'at quit: a frame of another site',
@@ -1775,6 +1781,13 @@ for (const kind of CLOSES) {
           return what === 'alive' || ((globalThis as Record<string, unknown>)['chordTestHooks'] as Hooks).sendHold(page.id).held === true;
         }, [`${O}/host`, what] as const);
       await expect.poll(() => host('loaded'), { timeout: 20_000 }).toBe(true);
+      if (kind.private) {
+        // Ad blocking's rules applied in the tab's session (its own request listeners there), and a private window beside.
+        type AdHooks = { adBlocking(): { profiles: Record<string, { applied: boolean }> } };
+        await expect.poll(() => app.evaluate(() => ((globalThis as Record<string, unknown>)['chordTestHooks'] as AdHooks).adBlocking().profiles['default']?.applied), { timeout: 30_000 }).toBe(true);
+        await runAction(shell, 'window.newPrivate');
+        await expect.poll(() => app.windows().filter((p) => p.url().includes('shell')).length, { timeout: 20_000 }).toBeGreaterThan(1);
+      }
       // A step that stays under way a while: its click, then a wait.
       await send(panel, `Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: 'Plain' } }, { tool: 'click', name: 'Plain' }, { sleep: 8000 }])}`);
       await expect
@@ -1821,7 +1834,8 @@ for (const kind of CLOSES) {
 /**
  * #939: a window of the tab's group (a popup of another site, with a frame of a third), closed by you while the
  * assistant's step is under way in the tab: nothing it sends as it goes reaches the site. A request on its session
- * after it's gone marks when to look. Linux container or CI.
+ * after it's gone marks when to look. (A window of the same site in the group can't come up here: the assistant's step
+ * is refused while one is open, #607.) Linux container or CI.
  */
 test('the assistant acting: closing a popup of its tab’s group sends nothing from it as it goes (#939)', async () => {
   test.setTimeout(240_000);
@@ -1889,7 +1903,8 @@ test('the assistant acting: closing a popup of its tab’s group sends nothing f
     await app.evaluate(async (_e, url) => void (await ((globalThis as Record<string, unknown>)['kidSession'] as Electron.Session).fetch(url, { method: 'POST', body: 'x' })), `${O}/after`);
     await expect.poll(() => arrived.includes('/after'), { timeout: 10_000 }).toBe(true);
     expect(arrived).toEqual(['/after']);
-    expect(await app.evaluate(() => ((globalThis as Record<string, unknown>)['chordTestHooks'] as Hooks).leasedCloses().length)).toBeGreaterThan(0);
+    const ended = await app.evaluate(() => ((globalThis as Record<string, unknown>)['chordTestHooks'] as Hooks).leasedCloses().at(-1));
+    expect(ended?.graceful).toBe(true);
   } finally {
     await app.close();
     server.close();
