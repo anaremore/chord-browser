@@ -142,7 +142,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // or comes after all (late), it's held again, and sent on from there.
   // (A frame is never in both this and `owed`: holding it again takes it from here.)
   const dropped = new Map<number, { to: string; origin: string; blank: string }>();
-  // The blank pages of holds given up that a new hold took the place of, until any document comes: if one comes after all, it ends nothing.
+  // The blank pages of holds given up that a new hold took the place of, in the order given up, until another document comes: if one comes after all, it
+  // ends nothing.
   const stale = new Map<number, Set<string>>();
   // How many navigations have started in each frame followed (to tell whether one has since the page stopped loading).
   const starts = new Map<number, number>();
@@ -197,6 +198,19 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     told.delete(id);
     if (beforeItComes) void frame.executeJavaScript(tell(HELD_EVENT)).catch(() => undefined);
   };
+  /** From its parent, if that's its extension's document: on to `to`. A parent of another origin can't be asked: it stays where it is. */
+  const sendAgain = (frame: WebFrameMain, id: number, held: { to: string; origin: string }): void => {
+    let parent: WebFrameMain | null;
+    let at: number;
+    try {
+      parent = frame.parent;
+      at = parent ? parent.frames.findIndex((f) => f.frameTreeNodeId === id) : -1;
+    } catch {
+      return;
+    }
+    if (!parent || at < 0 || originOf(parent) !== held.origin) return;
+    void parent.executeJavaScript(`(() => { const w = frames[${at}]; if (w) w.location.replace(${JSON.stringify(held.to)}); })()`).catch(() => undefined);
+  };
   const frameOf = (processId: number, routingId: number): WebFrameMain | undefined => {
     try {
       return webFrameMain.fromId(processId, routingId) ?? undefined;
@@ -211,9 +225,15 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const id = frame.frameTreeNodeId;
     // The blank page of a hold given up, come after a new hold took its place: the new hold goes on. If the new one's blank page hasn't started, its step
     // won't run in a document that has come (it stops on one with an entry): this one is its blank page, and goes on as its own would, sent on as it loads.
-    const wasStale = stale.get(id)?.has(_url) === true;
-    // Another document came, whichever: the old blank pages can't come after it.
-    stale.delete(id);
+    const olds = stale.get(id);
+    const wasStale = olds?.has(_url) === true;
+    // One of them came: it, and those given up before it, can't come after it; those given up later still can. Another document came: none can.
+    if (wasStale)
+      for (const old of olds!) {
+        olds!.delete(old);
+        if (old === _url) break;
+      }
+    if (!wasStale || olds!.size === 0) stale.delete(id);
     if (wasStale) {
       const now = owed.get(id);
       if (now && !leaving.has(id) && originOf(frame) === now.origin) owed.set(id, { ...now, blank: _url });
@@ -255,6 +275,9 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (held && !itsBlank) {
       owed.delete(id);
       if (held.to !== _url && last !== _url && !isFresh(_url) && origin === held.origin) goOn(held.to);
+      // Another origin's document, whose navigation began before it was held (none since has come to this): its extension's navigation came later, and
+      // goes on, as it would have without the hold. Sent again from its parent, the extension's own document, as that can send it anywhere.
+      else if (origin !== held.origin && last !== _url && !isFresh(_url)) sendAgain(frame, id, held);
     }
     // A blank page of a hold that's over (another document came first): nothing sends it on, so it stays there.
     if (!itsBlank && isFresh(_url)) stays(frame);
@@ -447,6 +470,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     owed.set(id, { to, origin, blank });
     told.delete(id);
     came.delete(id);
+    // What's started in it from now on: one that began before, coming, is sent on from (sendAgain).
+    latest.delete(id);
     const given = dropped.get(id);
     if (given) stale.set(id, (stale.get(id) ?? new Set()).add(given.blank));
     dropped.delete(id);

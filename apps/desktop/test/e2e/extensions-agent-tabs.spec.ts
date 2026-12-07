@@ -392,8 +392,9 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
         ),
         '/echo.html?e',
       );
-      // (The site's page answers a moment late: one that comes before main sends the frame on from its blank page wins, a stated limit.)
+      // The site's page answering a moment late, and at once: whichever comes first, the extension's navigation, which came later, is where it ends.
       out.replaceAsSiteLoads = await settled(add((f) => (f.src = `${siteOrigin}/slow?ms=1500`), (f) => f.contentWindow!.location.replace('echo.html?f')), '/echo.html?f');
+      out.replaceAsSiteAnswers = await settled(add((f) => (f.src = `${siteOrigin}/notes`), (f) => f.contentWindow!.location.replace('echo.html?f2')), '/echo.html?f2');
       out.replaceOnFirstLoad = await settled(
         add((f) => {
           f.src = 'plain.html?g';
@@ -464,6 +465,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       toUnreachable: 'another origin',
       namedTarget: '/echo.html?e',
       replaceAsSiteLoads: '/echo.html?f',
+      replaceAsSiteAnswers: '/echo.html?f2',
       replaceOnFirstLoad: '/echo.html?g',
       revokedOnLoad: [expect.stringMatching(/^blob:/), 'made'],
       afterError: '/echo.html?h',
