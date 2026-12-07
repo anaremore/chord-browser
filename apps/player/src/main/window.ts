@@ -16,6 +16,7 @@ import { size } from '@chord/tokens';
 import { BaseWindow, ipcMain, nativeTheme, screen, WebContentsView, type Session } from 'electron';
 import { join } from 'node:path';
 import { barSizes, SMALLEST } from './bar-size';
+import { pixelSize } from './pixel-size';
 /** Room the window controls take in the bar (Chord's own numbers, apps/desktop/src/main/platform.ts). */
 const CONTROLS = { win32: { side: 'right', width: 3 * 46 }, linux: { side: 'right', width: 120 }, darwin: { side: 'left', width: 76 } } as const;
 
@@ -336,7 +337,8 @@ export class PlayerWindow {
     try {
       const image = await this.page.webContents.capturePage();
       if (image.isEmpty()) return null;
-      const size = image.getSize();
+      // In pixels, which resize() takes: on Electron 46, getSize() is in DIPs (#220).
+      const size = pixelSize(image);
       for (const [width, quality] of [
         [1600, 70],
         [1100, 60],
@@ -385,11 +387,13 @@ export class PlayerWindow {
     const { nativeImage } = await import('electron');
     const top = await this.bar.webContents.capturePage();
     const bottom = await this.page.webContents.capturePage();
-    const a = top.getSize();
-    const b = bottom.resize({ width: a.width }).getSize();
+    // Sized by their bitmaps' pixels: on Electron 46, getSize() is in DIPs (#220).
+    const topBits = top.toBitmap();
+    const a = pixelSize(top, topBits.length);
     const scaled = bottom.resize({ width: a.width });
-    const buffer = Buffer.concat([top.toBitmap(), scaled.toBitmap()]);
-    return nativeImage.createFromBitmap(buffer, { width: a.width, height: a.height + b.height }).toPNG();
+    const bottomBits = scaled.toBitmap();
+    const b = pixelSize(scaled, bottomBits.length);
+    return nativeImage.createFromBitmap(Buffer.concat([topBits, bottomBits]), { width: a.width, height: a.height + b.height }).toPNG();
   }
 }
 

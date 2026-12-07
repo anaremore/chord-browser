@@ -34,11 +34,11 @@ function startSite(): Promise<{ server: Server; origin: string }> {
   return new Promise((done) => server.listen(0, '127.0.0.1', () => done({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` })));
 }
 
-async function launch(env: Record<string, string>): Promise<ElectronApplication> {
+async function launch(env: Record<string, string>, args: string[] = []): Promise<ElectronApplication> {
   // A fresh profile per launch: tests never touch a developer's real data.
   const childEnv: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: mkdtempSync(join(tmpdir(), 'chord-e2e-')), ...env };
   delete childEnv['ELECTRON_RUN_AS_NODE'];
-  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir], env: childEnv, cwd: appDir }));
+  return watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, ...args], env: childEnv, cwd: appDir }));
 }
 
 async function pageWhere(app: ElectronApplication, match: (url: string) => boolean): Promise<Page> {
@@ -334,8 +334,8 @@ test('Favorites: added by action or by dragging, a chord’s own or in every cho
 
 /**
  * Motion on whatever the OS says (CI's Windows and macOS machines ask for
- * reduced motion), as frame-snapshot.spec.ts does: main's reading is
- * replaced and announced, and the shell's own media query follows.
+ * reduced motion): main's reading is replaced and announced, and the shell's
+ * own media query follows.
  */
 async function motionOn(app: ElectronApplication, shell: Page): Promise<void> {
   await app.evaluate(({ nativeTheme, systemPreferences }) => {
@@ -373,6 +373,38 @@ test('the active highlight glides to the tab you switch to, from Pinned into Tod
     await expect(today.getByRole('treeitem', { name: 'Second page', exact: true })).toHaveAttribute('aria-current', 'page');
     await shell.waitForTimeout(50);
     expect(await gliding()).toBe(false);
+  } finally {
+    await app.close();
+  }
+});
+
+test('on a scaled screen (125%), collapsing the sidebar glides the page by its picture, at its device pixels (#220)', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/`, CHORD_E2E_HOOKS: '1' }, ['--force-device-scale-factor=1.25']);
+  try {
+    const { shell } = await setUp(app, []);
+    await motionOn(app, shell);
+    expect(await shell.evaluate(() => devicePixelRatio)).toBe(1.25);
+    const fallbacks = () => app.evaluate(() => (globalThis as unknown as { chordTestHooks: { snapshotFallbacks(): (string | null)[] } }).chordTestHooks.snapshotFallbacks());
+    // The page's picture in the shell as it glides: its canvas's width, in pixels.
+    const glided = async () => {
+      const seen = shell.waitForFunction(() => [...document.querySelectorAll('canvas')].find((c) => c.style.transform !== '')?.width ?? null, undefined, { polling: 'raf', timeout: 5000 });
+      await runAction(shell, 'view.toggleSidebar');
+      return seen.then((h) => h.jsonValue(), () => null);
+    };
+    // A picture whose size doesn't match its pixels is dropped, and the frame changes at once ('capture'). So is one a
+    // busy machine takes too long over: a few tries, and one glide is enough.
+    let width: number | null = null;
+    let page = 0;
+    for (let i = 0; i < 3 && !width; i++) {
+      page = (await views(app)).find((v) => v.url.startsWith(site.origin))!.width;
+      await app.evaluate(async ({ webContents }, origin) => {
+        await Promise.all(webContents.getAllWebContents().filter((c) => c.getURL().startsWith(origin)).map((c) => c.capturePage()));
+      }, site.origin);
+      width = await glided();
+      await expect.poll(() => shell.evaluate(() => document.querySelectorAll('canvas').length)).toBe(0);
+    }
+    expect(width, `no glide: ${(await fallbacks()).join(', ')}`).not.toBeNull();
+    expect(Math.abs(width! - page * 1.25)).toBeLessThanOrEqual(1);
   } finally {
     await app.close();
   }

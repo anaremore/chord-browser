@@ -28,6 +28,7 @@ import type { FrameSnapshotEvent, Rect, SnapshotPane } from '@chord/ipc';
 import { springCurve, springs } from '@chord/tokens';
 import type { Event, Input, WebContents, WebContentsView } from 'electron';
 import { pageOf } from './view-page';
+import { pixelSize } from './pixel-size';
 
 /** From asking for the pictures to the shell showing them. Any longer and the frame changes at once. */
 const PREPARE_TIMEOUT_MS = 200;
@@ -110,9 +111,9 @@ async function picture(contents: WebContents | undefined): Promise<Omit<Snapshot
   if (!contents) return null;
   const image = await contents.capturePage();
   if (image.isEmpty()) return null;
-  const scale = Math.max(1, ...image.getScaleFactors());
-  const { width, height } = image.getSize(scale);
-  const pixels = image.toBitmap({ scaleFactor: scale });
+  // On Electron 46, getSize() is in DIPs and the bitmap is the screen's pixels (#220): the size is the bitmap's.
+  const pixels = image.toBitmap({ scaleFactor: Math.max(1, ...image.getScaleFactors()) });
+  const { width, height } = pixelSize(image, pixels.length);
   if (width < 1 || height < 1 || pixels.length !== width * height * 4) return null;
   return { width, height, pixels };
 }

@@ -14,6 +14,7 @@ import type { PreviewCard, PreviewRow, PreviewTarget } from '@chord/ipc';
 import type { WebContents } from 'electron';
 import { CaptureStore } from './captures';
 import { send } from './ipc';
+import { pixelSize } from './pixel-size';
 import type { AppWindow } from './window';
 
 /** The thumbnail is 280 × 175 (DESIGN.md §7.6), kept at 2× for sharp displays. */
@@ -138,7 +139,8 @@ export class Previews {
     const { width, height } = image.getSize();
     if (width < 2 || height < 2) return;
     const top = image.crop({ x: 0, y: 0, width, height: Math.min(height, Math.round(width / THUMB_ASPECT)) });
-    const small = top.resize({ width: Math.min(THUMB_WIDTH, width), quality: 'good' });
+    // crop() takes getSize()'s units (DIPs on Electron 46), resize() pixels: a 2x screen's card stays THUMB_WIDTH wide (#220).
+    const small = top.resize({ width: Math.min(THUMB_WIDTH, pixelSize(top).width), quality: 'good' });
     await this.store.put(nodeId, small.toJPEG(JPEG_QUALITY));
   }
 

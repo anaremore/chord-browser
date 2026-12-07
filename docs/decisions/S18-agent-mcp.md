@@ -381,7 +381,8 @@ Three stacked PRs: #147 (M2e-2a), #150 (M2e-2b), and #151 (M2e-2c, which turns `
 - **Stated limits:**
   - in some cases, what a page sends as it closes may still reach the network, for example a page that shares a process with a page that isn't going, a page whose site runs a shared worker another open page uses, or a frame that moved to another site before the close;
   - a deferred fetch (`fetchLater`) a page scheduled before the assistant took hold of it is sent when the page goes;
-  - Chord ending without quitting (Windows ending the session, a crash, a forced end) closes the page as any page is closed.
+  - Chord ending without quitting (Windows ending the session, a crash, a forced end) closes the page as any page is closed;
+  - a page's own close waits in the last event it gets (`apps/desktop/src/preload/unload-wait.ts`): `unload` where its policy lets it run, else a visible page's `visibilitychange` (Chromium 160 runs no `unload` on websites). A page with no `unload` that's already hidden as it closes (a window out of sight) gets neither, so it doesn't wait, and what it sends in its `pagehide` is held only by its close above.
 
 ## M2a: as built (2026-11-22)
 

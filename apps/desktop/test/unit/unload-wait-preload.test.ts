@@ -1,16 +1,20 @@
-// #633: a frame's unload waits on main only while the assistant's lease holds its page, after the page's own listeners.
+// #633: a frame's close waits on main only while the assistant's lease holds its page, after the page's own listeners.
 import { describe, expect, it } from 'vitest';
 import { installUnloadWait } from '../../src/preload/unload-wait';
 
-/** A window: Node's EventTarget, counting what's added to it. */
-function frame() {
+/**
+ * A window: Node's EventTarget, counting what's added to it. `unload`: whether the page's policy lets unload run (Electron
+ * 45; 46's websites: not). `visibility`: the document's as it closes.
+ */
+function frame({ unload = true, visibility = 'visible' }: { unload?: boolean; visibility?: 'visible' | 'hidden' } = {}) {
   const target = new EventTarget();
   const added: string[] = [];
   const win = {
-    addEventListener(type: string, listener: () => void, options: boolean | { capture?: boolean; once?: boolean }) {
+    addEventListener(type: string, listener: (event: { persisted?: boolean }) => void, options: boolean | { capture?: boolean; once?: boolean }) {
       added.push(type);
-      target.addEventListener(type, listener, options);
+      target.addEventListener(type, listener as (event: Event) => void, options);
     },
+    document: { visibilityState: visibility, featurePolicy: { allowsFeature: (feature: string) => feature !== 'unload' || unload } },
   };
   const order: string[] = [];
   let tell: (up: boolean) => void = () => undefined;
@@ -21,12 +25,13 @@ function frame() {
     () => void order.push('ask'),
     (add) => add(),
   );
-  // As the page goes: pagehide, then unload.
+  // As the page goes, Chromium's order: pagehide, visibilitychange (a visible page's), then unload (where the policy lets it).
   const go = () => {
     target.dispatchEvent(new Event('pagehide'));
-    target.dispatchEvent(new Event('unload'));
+    if (visibility === 'visible') target.dispatchEvent(new Event('visibilitychange'));
+    if (unload) target.dispatchEvent(new Event('unload'));
   };
-  const fire = (type: string) => target.dispatchEvent(new Event(type));
+  const fire = (type: string, init: { persisted?: boolean } = {}) => target.dispatchEvent(Object.assign(new Event(type), init));
   return { added, order, page, go, fire, tell: (up: boolean) => tell(up) };
 }
 
@@ -66,6 +71,42 @@ describe('a frame’s unload, while its page is held', () => {
     f.fire('pagehide');
     f.tell(false);
     f.fire('unload');
+    expect(f.order).toEqual([]);
+  });
+
+  it('kept for the back/forward cache (pagehide persisted): no ask, nothing added for its close', () => {
+    const f = frame();
+    f.tell(true);
+    const before = f.added.length;
+    f.fire('pagehide', { persisted: true });
+    f.fire('visibilitychange');
+    f.fire('unload');
+    expect([f.order, f.added.length - before]).toEqual([[], 0]);
+  });
+
+  // #220: Chromium 160 (Electron 46) runs no unload on websites, in the page's world or this one; visibilitychange is then
+  // the last event a closing visible page gets. Where unload runs, it's the last, after the page's own unload senders.
+  it.each([
+    { name: 'unload runs (Electron 45, file: pages): asks once, at unload, after the page’s unload', unload: true, visibility: 'visible', order: ['page pagehide', 'page visibilitychange', 'page unload', 'ask'] },
+    { name: 'unload runs, the page already hidden: asks once, at unload', unload: true, visibility: 'hidden', order: ['page pagehide', 'page unload', 'ask'] },
+    { name: 'no unload (Electron 46’s websites), visible: asks once, at visibilitychange, after the page’s', unload: false, visibility: 'visible', order: ['page pagehide', 'page visibilitychange', 'ask'] },
+    { name: 'no unload, the page already hidden: no event comes after pagehide, so no ask (a stated limit)', unload: false, visibility: 'hidden', order: ['page pagehide'] },
+  ] as const)('$name', ({ unload, visibility, order }) => {
+    const f = frame({ unload, visibility });
+    f.page('pagehide', 'page pagehide');
+    f.page('visibilitychange', 'page visibilitychange');
+    f.page('unload', 'page unload');
+    f.tell(true);
+    f.go();
+    expect(f.order).toEqual(order);
+  });
+
+  it('no unload: let go of between its pagehide and its visibilitychange: no ask', () => {
+    const f = frame({ unload: false });
+    f.tell(true);
+    f.fire('pagehide');
+    f.tell(false);
+    f.fire('visibilitychange');
     expect(f.order).toEqual([]);
   });
 });

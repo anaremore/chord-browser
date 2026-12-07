@@ -15,7 +15,7 @@ export const DEAD_MS = 500;
 /** How long a card waits for you. */
 export const WAIT_MS = 5 * 60_000;
 /** *Not now* in a row to its cards, whatever they say, and then it isn't asked about until Chord starts again. */
-export const NOT_NOW = 2;
+const NOT_NOW = 2;
 
 /** Chrome's own words, which extensions look for. */
 export const NO_CLICK = 'This function must be called during a user gesture';
