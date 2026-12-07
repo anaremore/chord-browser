@@ -429,9 +429,9 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   let steppedNow = () => undefined as void;
   const stepped = new Promise<void>((done) => (steppedNow = done));
   const going: Going = { done: Promise.resolve(), host, session, processes: new Map(), navigating: 0, stepping: true, stepped, steppedNow, killed: 0, sharedWorkers: new Set(), closingNow: false };
-  goingPages.set(contents, going);
   recordFrames(contents, going.processes);
-  const workersRead = readSharedWorkers(closing, going);
+  // Never failing the steps: the kill counts every shared worker when its read fails.
+  const workersRead = readSharedWorkers(closing, going).catch(() => undefined);
   // Every process a frame of it comes to have, too (one it moves to keeps its old document going in the old one).
   const onNavigate = (_e: unknown, _url: string, _code: number, _status: string, _main: boolean, processId: number, routingId: number) => {
     try {
@@ -487,8 +487,11 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   host.debugger.on('detach', onDetach);
   contents.on('render-process-gone', onGone);
   contents.prependListener('will-prevent-unload', letGo);
+  // Going only once all is set up, in the same tick (#965: a set-up that throws leaves none waiting on its steps).
+  goingPages.set(contents, going);
   going.done = (async () => {
     let graceful = false;
+    let ended = false;
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<boolean>((done) => (timer = setTimeout(() => done(false), Math.max(0, deadline - performance.now()))));
@@ -507,7 +510,17 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
         // Fetch still on: what was on its way as they went fails too.
         await sendsQuiet(host, QUIET_MS, Math.max(deadline, performance.now() + QUIET_MS));
       }
+      ended = true;
     } finally {
+      // A step that threw, not let go of gently: what it had is ended before any page waiting on its steps goes on.
+      if (!ended && !graceful) {
+        try {
+          const killed = kill(going);
+          if (killed.length) await goneAll(killed);
+        } catch {
+          // Nothing more to end.
+        }
+      }
       going.stepping = false;
       going.steppedNow();
       outcomes.push({ graceful, killed: going.killed });
