@@ -4,6 +4,7 @@
  * (and whatever its parent did to it) for the document that comes next. So such a navigation, when the extension's own
  * document asks for it, is held: the frame first shows a blank page of its own (replacing its entry), then goes on to the
  * same address (replacing that one too), or to where its extension sent it meanwhile. One anything else asks for is refused.
+ * Once its blank page has started, nothing is stopped: what comes next takes that page's place, in a window of its own.
  * Its parent hears one load, its own document's, as for any other frame, and its parent's load waits for it (the extensions'
  * preload, packages/chrome-extensions/src/preload.ts, which hears from here which frames are held and which stay).
  */
@@ -71,6 +72,15 @@ interface FrameNavigation {
   preventDefault(): void;
 }
 
+/** A frame's address now; undefined if it can't be read. */
+const urlOf = (frame: WebFrameMain): string | undefined => {
+  try {
+    return frame.url;
+  } catch {
+    return undefined;
+  }
+};
+
 /** A frame's origin now, lowercase; undefined if it can't be read. */
 const originOf = (frame: WebFrameMain | null | undefined): string | undefined => {
   try {
@@ -115,6 +125,16 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // Of those, the ones whose navigation there has started: if the page stops loading and it hasn't come (a download, say),
   // it stays where it is.
   const started = new Set<number>();
+  // Of those, where its extension sent it since main sent it on (from its blank page, it may get there after): it goes on
+  // there.
+  const since = new Map<number, string>();
+  // Held frames whose blank page has started, until a document commits: nothing that comes after is stopped (Chromium
+  // can't stop a navigation that took the place of that one), and none of it keeps the frame's first window (a document
+  // that has started a navigation of its own to a blank page doesn't keep its window for the next; measured in the
+  // container).
+  const leaving = new Set<number>();
+  // Of those, the ones another navigation has started in since: that one, not the blank page, says whether it stays.
+  const replaced = new Set<number>();
   holds.set(contents, (id) => owed.has(id) || sent.has(id));
   // Where an unshown frame of an extension's origin was sent by its extension, until that commits or fails: a redirect goes
   // on from there.
@@ -131,7 +151,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       } catch {
         gone = true;
       }
-      if (gone) for (const kept of [shown, owed, sent, started, began, followed]) kept.delete(known);
+      if (gone) for (const kept of [shown, owed, sent, started, since, leaving, replaced, began, followed]) kept.delete(known);
     }
   };
   /** Its parent's load needn't wait for `frame`: it stays where it is. */
@@ -147,14 +167,28 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (isMainFrame) return;
     const frame = frameOf(processId, routingId);
     if (!frame) return;
-    began.delete(frame.frameTreeNodeId);
-    sent.delete(frame.frameTreeNodeId);
-    started.delete(frame.frameTreeNodeId);
+    const id = frame.frameTreeNodeId;
+    const onwardCame = sent.get(id) === _url;
+    const then = since.get(id);
+    began.delete(id);
+    sent.delete(id);
+    started.delete(id);
+    since.delete(id);
+    leaving.delete(id);
+    replaced.delete(id);
     // Another document than its blank page came first (its extension, or a site, sent it there): it's no longer held.
-    if (owed.get(frame.frameTreeNodeId)?.blank !== _url) owed.delete(frame.frameTreeNodeId);
-    if (!originOf(frame)?.startsWith('chrome-extension://')) return;
-    shown.add(frame.frameTreeNodeId);
-    follow(frame.frameTreeNodeId, frame);
+    const held = owed.get(id);
+    if (held?.blank !== _url) owed.delete(id);
+    // A blank page of a hold that's over (another document came first): nothing sends it on, so it stays there.
+    if (held?.blank !== _url && isFresh(_url)) stays(frame);
+    const origin = originOf(frame);
+    // Where main sent it on came, and its extension has sent it elsewhere since: on there, from its own document.
+    if (onwardCame && then !== undefined && origin !== undefined && origin === extensionOrigin(_url)) {
+      void frame.executeJavaScript(`(() => { if (location.href === ${JSON.stringify(_url)}) location.replace(${JSON.stringify(then)}); })()`).catch(() => undefined);
+    }
+    if (!origin?.startsWith('chrome-extension://')) return;
+    shown.add(id);
+    follow(id, frame);
   });
   const failed = (_event: unknown, _code: number, _description: string, url: string, isMainFrame: boolean, processId: number, routingId: number) => {
     if (isMainFrame) return;
@@ -162,15 +196,30 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (!frame) return;
     const id = frame.frameTreeNodeId;
     began.delete(id);
-    // Its blank page, or where it was sent on from there, didn't come (stopped, say): it stays where it is.
-    const blankFailed = owed.get(id)?.blank === url;
-    const onwardFailed = sent.get(id) === url;
-    if (blankFailed) owed.delete(id);
-    if (onwardFailed) {
-      sent.delete(id);
-      started.delete(id);
+    // Its blank page didn't come (stopped, say): it stays where it is, unless another navigation has taken its place (one
+    // that aborts it may start just after).
+    if (owed.get(id)?.blank === url) {
+      owed.delete(id);
+      const at = urlOf(frame);
+      setTimeout(() => {
+        if (!replaced.has(id) && urlOf(frame) === at) stays(frame);
+      }, 0);
+      return;
     }
-    if (blankFailed || onwardFailed) stays(frame);
+    // What took its place didn't come either: it stays.
+    if (leaving.has(id) && replaced.has(id) && !isFresh(url)) {
+      owed.delete(id);
+      replaced.delete(id);
+      return stays(frame);
+    }
+    // Where it was sent on from its blank page didn't come: it stays, unless its extension has sent it elsewhere since
+    // (that's on its way).
+    if (sent.get(id) !== url) return;
+    const goesOn = since.has(id);
+    sent.delete(id);
+    started.delete(id);
+    since.delete(id);
+    if (!goesOn) stays(frame);
   };
   contents.on('did-fail-load', failed);
   contents.on('did-fail-provisional-load', failed);
@@ -204,9 +253,20 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // Sent elsewhere by its extension as it's held: that's where it goes on to, whichever of its blank page and that
   // navigation wins. One sent there after it's shown a document goes there as any other.
   contents.on('did-start-navigation', (details: FrameNavigation) => {
-    if (details.isMainFrame || details.isSameDocument || isFresh(details.url)) return;
+    if (details.isMainFrame || details.isSameDocument) return;
+    try {
+      const id = details.frame?.frameTreeNodeId;
+      if (id !== undefined && isFresh(details.url)) {
+        if (owed.get(id)?.blank === details.url) leaving.add(id);
+        return;
+      }
+      if (id !== undefined && leaving.has(id)) replaced.add(id);
+    } catch {
+      // Gone meanwhile.
+    }
+    if (isFresh(details.url)) return;
     // One will-frame-navigate stops, below: no start of a navigation to the extension's.
-    if (looksAfter(details.url) && (!details.frame || background || keeps(details.frame, details.url))) (details as unknown as Record<symbol, boolean>)[STOPPED_START] = true;
+    if (looksAfter(details.url) && (!details.frame || background || (keeps(details.frame, details.url) && !isLeaving(details.frame)))) (details as unknown as Record<symbol, boolean>)[STOPPED_START] = true;
     if (!details.frame) return;
     try {
       const id = details.frame.frameTreeNodeId;
@@ -215,6 +275,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       const held = owed.get(id);
       if (held) held.to = details.url;
       if (sent.get(id) === details.url) started.add(id);
+      else if (sent.has(id)) since.set(id, details.url);
       if (shown.has(id)) return;
       began.set(id, details.url);
       follow(id, details.frame);
@@ -234,6 +295,14 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const origin = originOf(frame);
     // A first window takes the origin of whoever made it: a sandboxed or another origin's one is never kept.
     return origin === undefined ? 'unknown' : origin === extensionOrigin(url);
+  };
+  /** Whether `frame` is held and its blank page has started (main stops nothing in it then). */
+  const isLeaving = (frame: WebFrameMain): boolean => {
+    try {
+      return leaving.has(frame.frameTreeNodeId);
+    } catch {
+      return false;
+    }
   };
   /** Refused: if it isn't on its way already, it stays where it is. */
   const refuse = (frame: WebFrameMain, details: FrameNavigation): void => {
@@ -255,18 +324,24 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     }
     const origin = originOf(frame);
     if (origin === undefined) return; // Gone as it's asked: refused.
+    // Held already (its script on its way): where it goes on to, by the same blank page.
+    const already = owed.get(id);
+    if (already) return void (already.to = to);
     const blank = `${FRESH_FRAME}#${randomUUID()}`;
     owed.set(id, { to, origin, blank });
     follow(id, frame);
-    // (Its first document hears no navigateerror if this is stopped: a failed load says so, above.)
-    void frame.executeJavaScript(`${tell(HELD_EVENT)}; location.replace(${JSON.stringify(blank)})`).catch(() => owed.delete(id));
+    // Only in its first document, still there (the Navigation API has no entries there), not one that came meanwhile.
+    // (That document hears no navigateerror if this is stopped: a failed load says so, above.)
+    void frame
+      .executeJavaScript(`(() => { if (navigation.currentEntry) return; ${tell(HELD_EVENT)}; location.replace(${JSON.stringify(blank)}); })()`)
+      .catch(() => owed.delete(id));
   };
   contents.on('will-frame-navigate', (details: FrameNavigation) => {
     if (details.isMainFrame || details.isSameDocument || !looksAfter(details.url)) return;
     // Its frame can't be told: refused.
     if (!details.frame) return details.preventDefault();
     const keep = keeps(details.frame, details.url);
-    if (!keep) return;
+    if (!keep || isLeaving(details.frame)) return;
     // Its own document, or anything else, asks for it: held, or refused.
     if (background || keep === 'unknown' || !fromItsExtension(details, details.frame)) return refuse(details.frame, details);
     hold(details.frame, details.url, details);
@@ -278,7 +353,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (details.isMainFrame || !looksAfter(details.url)) return;
     if (!details.frame) return details.preventDefault();
     const keep = keeps(details.frame, details.url);
-    if (!keep) return;
+    if (!keep || isLeaving(details.frame)) return;
     let first: string | undefined;
     try {
       first = background ? undefined : began.get(details.frame.frameTreeNodeId);

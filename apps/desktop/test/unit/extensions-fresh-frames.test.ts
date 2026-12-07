@@ -66,6 +66,7 @@ function page({ origin = EXT, sandboxPages, listed = [ID], type = 'window' }: Op
   return { go, committed, failed, loaded, stopped, holds, blank, ran, frame };
 }
 
+const tick = () => new Promise((done) => setTimeout(done, 0));
 const isHold = (code: string) => code.includes(HELD_EVENT) && /location\.replace\("about:blank\?chord-fresh-frame#[0-9a-f-]{36}"\)/.test(code);
 const isStays = (code: string) => code.includes(STAYS_EVENT) && !code.includes('location');
 /** What main ran in the frame: held (its blank page), told it stays, or something else. */
@@ -230,10 +231,11 @@ describe('a frame sent to an extension’s own document', () => {
     ['its blank page doesn’t come (stopped)', (p) => p.failed(p.blank(), true), true],
     ['where it was sent on from there doesn’t come', (p) => (p.committed(p.blank()), p.loaded(), p.failed(`${EXT}/a.html`, true)), true],
     ['the navigation held fails, as it’s stopped here', (p) => p.failed(`${EXT}/a.html`, true), false],
-  ])('%s: told it stays: %s', (_name, then, told) => {
+  ])('%s: told it stays: %s', async (_name, then, told) => {
     const p = page();
     p.go('will-frame-navigate', `${EXT}/a.html`);
     then(p);
+    await tick();
     expect(kinds(p.ran).includes('stays')).toBe(told);
   });
 
@@ -260,13 +262,133 @@ describe('a frame sent to an extension’s own document', () => {
     expect([runOnward(p.ran[1]!, FRESH_FRAME).to, runOnward(p.ran[1]!, q.blank()).to, runOnward(p.ran[1]!, p.blank()).to]).toEqual([null, null, `${EXT}/a.html`]);
   });
 
-  it('a blank page another origin put in it (a site sent it there): not sent on from, and it isn’t held any more', () => {
+  it('a blank page another origin put in it (a site sent it there): not sent on from, it isn’t held any more, and it stays', () => {
     const p = page();
     p.go('will-frame-navigate', `${EXT}/a.html`);
     p.frame.at = SITE;
     p.committed(FRESH_FRAME);
     p.loaded();
-    expect([kinds(p.ran), p.holds()]).toEqual([['hold'], false]);
+    expect([kinds(p.ran), p.holds()]).toEqual([['hold', 'stays'], false]);
+  });
+
+  it('its blank page, come after another document (its hold over): nothing sends it on, so it stays', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    const blank = p.blank();
+    p.committed(`${SITE}/x`);
+    p.committed(blank);
+    p.loaded();
+    expect([kinds(p.ran), p.holds()]).toEqual([['hold', 'stays'], false]);
+  });
+
+  it('sent again by its extension before its blank page has started: stopped, the same blank page, on to the latest', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    const blank = p.blank();
+    expect(p.go('did-start-navigation', `${EXT}/b.html`)).toBe(true);
+    expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(true);
+    expect(kinds(p.ran)).toEqual(['hold']);
+    p.go('did-start-navigation', blank);
+    p.committed(blank);
+    p.loaded();
+    expect(runOnward(p.ran[1]!, blank).to).toBe(`${EXT}/b.html`);
+  });
+
+  it('once its blank page has started, nothing after is stopped, its extension’s or a site’s, nor its start marked', () => {
+    for (const initiator of [{ origin: EXT }, { origin: SITE }]) {
+      const p = page();
+      p.go('will-frame-navigate', `${EXT}/a.html`);
+      p.go('did-start-navigation', p.blank());
+      expect(p.go('did-start-navigation', `${EXT}/b.html`, { initiator })).toBe(false);
+      expect(p.go('will-frame-navigate', `${EXT}/b.html`, { initiator })).toBe(false);
+      expect(p.go('will-redirect', `${EXT}/c.html`, { initiator })).toBe(false);
+      expect(kinds(p.ran)).toEqual(['hold']);
+    }
+  });
+
+  it('what took its started blank page’s place: the blank page’s failure says nothing; its own does (it stays); its commit ends the hold', async () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    const blank = p.blank();
+    p.go('did-start-navigation', blank);
+    p.go('did-start-navigation', `${EXT}/b.html`);
+    p.failed(blank, true);
+    await tick();
+    expect(kinds(p.ran)).toEqual(['hold']);
+    p.failed(`${EXT}/b.html`, true);
+    expect([kinds(p.ran), p.holds()]).toEqual([['hold', 'stays'], false]);
+    const q = page();
+    q.go('will-frame-navigate', `${EXT}/a.html`);
+    q.go('did-start-navigation', q.blank());
+    q.go('did-start-navigation', `${EXT}/b.html`);
+    q.committed(`${EXT}/b.html`);
+    expect([kinds(q.ran), q.holds()]).toEqual([['hold'], false]);
+  });
+
+  it('its started blank page aborted by one that starts just after: that one isn’t stopped, and says whether it stays', async () => {
+    const r = page();
+    r.go('will-frame-navigate', `${EXT}/a.html`);
+    r.go('did-start-navigation', r.blank());
+    r.failed(r.blank(), true);
+    expect(r.go('did-start-navigation', `${EXT}/b.html`)).toBe(false);
+    expect(r.go('will-frame-navigate', `${EXT}/b.html`)).toBe(false);
+    await tick();
+    expect(kinds(r.ran)).toEqual(['hold']);
+    r.failed(`${EXT}/b.html`, true);
+    expect(kinds(r.ran)).toEqual(['hold', 'stays']);
+  });
+
+  it('its started blank page stopped, nothing in its place: it stays; something come meanwhile: not', async () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', p.blank());
+    p.failed(p.blank(), true);
+    await tick();
+    expect([kinds(p.ran), p.holds()]).toEqual([['hold', 'stays'], false]);
+    const q = page();
+    q.go('will-frame-navigate', `${EXT}/a.html`);
+    q.go('did-start-navigation', q.blank());
+    q.failed(q.blank(), true);
+    q.committed(`${EXT}/b.html`);
+    await tick();
+    expect(kinds(q.ran)).toEqual(['hold']);
+  });
+
+  it('sent elsewhere by its extension after it was sent on: once that comes, on to there, from its own document only', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    const blank = p.blank();
+    p.committed(blank);
+    p.loaded();
+    p.go('did-start-navigation', `${EXT}/b.html`);
+    p.go('did-start-navigation', `${EXT}/a.html`, { initiator: { origin: EXT } });
+    p.committed(`${EXT}/a.html`);
+    expect(p.ran).toHaveLength(3);
+    const then = runOnward(p.ran[2]!, `${EXT}/a.html`);
+    expect([then.to, runOnward(p.ran[2]!, `${EXT}/c.html`).to]).toEqual([`${EXT}/b.html`, null]);
+    // A site's, or not asked for since: nothing.
+    for (const [ask, origin] of [[undefined, EXT], [`${EXT}/b.html`, SITE]] as const) {
+      const q = page();
+      q.go('will-frame-navigate', `${EXT}/a.html`);
+      q.committed(q.blank());
+      q.loaded();
+      if (ask) q.go('did-start-navigation', ask);
+      q.go('did-start-navigation', `${EXT}/a.html`);
+      q.frame.at = origin;
+      q.committed(`${EXT}/a.html`);
+      expect(q.ran).toHaveLength(2);
+    }
+  });
+
+  it('where it was sent on from its blank page didn’t come, and its extension sent it elsewhere since: not told it stays', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.committed(p.blank());
+    p.loaded();
+    p.go('did-start-navigation', `${EXT}/a.html`);
+    p.go('did-start-navigation', `${EXT}/b.html`);
+    p.failed(`${EXT}/a.html`, true);
+    expect(kinds(p.ran)).toEqual(['hold', 'other']);
   });
 
   it('its own blank page’s address, but another origin’s by the time it has loaded: not sent on from', () => {

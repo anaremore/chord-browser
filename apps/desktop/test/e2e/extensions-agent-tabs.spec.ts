@@ -105,6 +105,15 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     join(folder, 'dlp.js'),
     `const f = document.createElement('iframe'); f.src = URL.createObjectURL(new Blob(['x'], { type: 'application/octet-stream' })); document.body.append(f); const t0 = performance.now(); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { within: performance.now() - t0 < 5000 } }, '*'));`,
   );
+  // A page with a frame of its own page in its markup that sends that frame elsewhere, as it loads, after `?d` ms (or at
+  // DOMContentLoaded), and the frame's page, which says whether it has the window its parent touched and its APIs.
+  writeFileSync(join(folder, 'rsp.html'), '<!doctype html><html><body><iframe id="f" src="rsf.html?first"></iframe><script src="rsp.js"></script></body></html>');
+  writeFileSync(
+    join(folder, 'rsp.js'),
+    `frames[0].mark = 'first'; const d = new URLSearchParams(location.search).get('d'); const go = () => (document.getElementById('f').src = 'rsf.html?second'); if (d === 'dcl') addEventListener('DOMContentLoaded', go); else setTimeout(go, Number(d));`,
+  );
+  writeFileSync(join(folder, 'rsf.html'), '<!doctype html><html><head><script src="rsf.js"></script></head><body>rsf</body></html>');
+  writeFileSync(join(folder, 'rsf.js'), `window.state = (window.mark === 'first' ? 'its parent’s first window' : 'a window of its own') + ', ' + typeof chrome.runtime?.id;`);
   // A page a site can show, with a frame of its own page in it.
   writeFileSync(join(folder, 'warhost.html'), '<!doctype html><html><body><iframe src="plain.html"></iframe></body></html>');
   // A page of its own that keeps what's posted to it.
@@ -565,6 +574,34 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     const navs = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript('navs') as Promise<string[]>, inTab);
     await expect.poll(async () => (await navs()).some((n) => n.startsWith('commit ') && n.endsWith('/fn.html'))).toBe(true);
     expect((await navs()).filter((n) => /\/fn\.html$|chord-fresh-frame/.test(n)).map((n) => n.replace(/chrome-extension:\/\/[a-p]+/, '')), 'webNavigation, of its frame').toEqual(['start /fn.html', 'commit /fn.html']);
+    // A page that sends its frame of its own page elsewhere as it loads, in a later task, at several moments (the frame on
+    // its way through its blank page, or there, or past it), each 4 times, in a window made as tabs are: the frame ends
+    // where it was sent last, in a window of its own, with its APIs; and Chord runs on.
+    const resent: Record<string, number> = {};
+    for (const d of ['dcl', '0', '1', '2', '3', '5', '8', '15']) {
+      for (let i = 0; i < 4; i++) {
+        const said = await app.evaluate(async ({ BrowserWindow, webContents }, [from, u]) => {
+          const session = webContents.getAllWebContents().find((c) => c.getURL() === from)!.session;
+          const win = new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true } });
+          try {
+            await win.loadURL(u);
+            for (let n = 0; n < 250; n++) {
+              const f = win.webContents.mainFrame.frames[0];
+              if (f?.url.endsWith('/rsf.html?second') && !win.webContents.isLoading()) {
+                const state = await f.executeJavaScript('window.state').catch(() => undefined);
+                if (state) return `second, ${state}`;
+              }
+              await new Promise((done) => setTimeout(done, 20));
+            }
+            return `still ${win.webContents.mainFrame.frames[0]?.url.replace(/^chrome-extension:\/\/[a-p]+/, '')}`;
+          } finally {
+            win.destroy();
+          }
+        }, [inTab, `${/^chrome-extension:\/\/[a-p]{32}/.exec(inTab)![0]}/rsp.html?d=${d}`] as const);
+        resent[said] = (resent[said] ?? 0) + 1;
+      }
+    }
+    expect(resent, 'a frame its page sends elsewhere as it loads').toEqual({ 'second, a window of its own, string': 32 });
     // A site's page with a page of the extension it may show, whose frame of the extension's own page the site sends, as
     // that frame appears, to a page the extension doesn't let sites show: Chord never sends it there for the site. What
     // starts there in that page's frames, and by whom, as main hears it.
