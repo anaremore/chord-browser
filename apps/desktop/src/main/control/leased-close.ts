@@ -101,12 +101,13 @@ export function pageGoingByMain(contents: object): boolean {
 
 /**
  * The closes of the pages closing through this one (windows of its group, held on its debugger), other than its own.
- * The page this one closes through itself (#965): only its steps, as waiting for its whole close would have each wait
- * for the other for good; its steps never wait on this one's close.
+ * One this page closes through itself, at any remove (#965: a pair, or a ring): only its steps, as waiting for its
+ * whole close would have each wait for the next for good; steps never wait on a close.
  */
 function hostedCloses(host: WebContents): Promise<void>[] {
-  const own = goingPages.get(host)?.host;
-  return [...goingPages].filter(([other, theirs]) => other !== host && theirs.host === host).map(([other, theirs]) => (other === own ? theirs.stepped : theirs.done));
+  const through = new Set<WebContents>();
+  for (let up = goingPages.get(host)?.host; up && up !== host && !through.has(up); up = goingPages.get(up)?.host) through.add(up);
+  return [...goingPages].filter(([other, theirs]) => other !== host && theirs.host === host).map(([other, theirs]) => (through.has(other) ? theirs.stepped : theirs.done));
 }
 
 /** Whether pages are closing through this one now (#939): its own close waits for them, held or not. */

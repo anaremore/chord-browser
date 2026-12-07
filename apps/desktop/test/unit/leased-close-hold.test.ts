@@ -397,6 +397,9 @@ describe('a window of the group as it goes (#965)', () => {
     live.delete('kid-frame');
     expect(closing.pageSession('kid-frame')).toBe(true);
     expect(closing.sessions?.().has('kid-frame')).toBe(true);
+    // One of its that comes after its close began: its too.
+    live.add('kid-late');
+    expect(closing.pageSession('kid-late')).toBe(true);
     // The control: the acted tab's own, and another's, aren't.
     expect(closing.pageSession(undefined)).toBe(false);
     expect(closing.pageSession('other')).toBe(false);
@@ -428,6 +431,22 @@ describe('a window of the group as it goes (#965)', () => {
     const closing = watch.userTabClosing(kid.contents)!;
     expect((await under).begun).toBe('no');
     closing.unpin();
+  });
+
+  it('one that starts going as the begin last tops up its group: no action handed out either', async () => {
+    const { watch, kid } = await group();
+    const { WorkerHold } = await import('../../src/main/control/workers');
+    let closing: ReturnType<typeof watch.userTabClosing> = null;
+    let once = true;
+    vi.spyOn(WorkerHold.prototype, 'unheld').mockImplementation(() => once);
+    vi.spyOn(WorkerHold.prototype, 'topUp').mockImplementation(async () => {
+      once = false;
+      closing = watch.userTabClosing(kid.contents);
+      return true;
+    });
+    expect((await watch.beginUserAction(kid.contents, 'chat:2', deps)).begun).toBe('no');
+    expect(closing).not.toBeNull();
+    closing!.unpin();
   });
 
   it.each([

@@ -252,7 +252,7 @@ let puttingNow = 0;
 const leftovers = new WeakMap<WebContents, Map<string, boolean>>();
 /** Tabs whose lease was lost (the debugger let go, the renderer gone): an action there checks this before any input. */
 const lost = new WeakSet<WebContents>();
-/** #939: tabs whose own page main is closing (control/leased-close.ts). */
+/** #939: pages main is closing (control/leased-close.ts): a tab's own, and (#965) a window of a held tab's group. */
 const closing = new WeakSet<WebContents>();
 /**
  * #939: tabs whose lease is pinned (their own page, or a window of their group, being closed by main: one pin each), and
@@ -1168,8 +1168,10 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   // first; the last read and the handout in one tick.
   for (let round = 0; lease.workers.unheld(); round++) {
     if (round >= 3 || !(await lease.workers.topUp())) return giveUp('workers');
-    if (lease.ended || me.cancelled || closing.has(contents) || contents.isDestroyed() || !debug.isAttached()) return giveUp();
+    if (lease.ended || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   }
+  // #965: a window of a group main began closing while this was set up: never handed out; read in the handout's tick.
+  if (closing.has(contents)) return giveUp();
   handedOut = true;
   handedOutLeases.add(lease);
   lost.delete(contents);

@@ -3,7 +3,9 @@
  * gently, deepest first, to main's own empty pages, then its top; or, when that fails, its answers in, then its
  * processes killed (only those nothing not going uses, each pid checked), a quiet moment with Fetch on, then the close.
  * The send hold and the lease are faked here (their own rows: leased-close-hold.test.ts); the page's debugger answers
- * as Chromium's does, as far as the close asks it.
+ * as Chromium's does, as far as the close asks it. A page destroyed takes its debugger with it (`detachOnDestroy`): of a pair each
+ * closing through the other, one still going then ends by the kill that detach brings; so the first goes only once
+ * the other's steps are over (#965).
  */
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
@@ -50,6 +52,8 @@ const settleLeft: number[] = [];
 const hosts = new Map<Page, Page>();
 /** Run as a navigation of main's is sent (a pid begun again meanwhile, say). */
 let onNavigate: (() => void) | null = null;
+/** A page destroyed lets go of its debugger, as Chromium's does: whatever is held on it sees `detach`. */
+let detachOnDestroy = false;
 
 const hostOf = (p: Page) => hosts.get(p) ?? p;
 
@@ -122,6 +126,7 @@ function page(rows: [number, number, string?][], workers: number[] = [], session
     destroy: () => {
       if (destroyed) return;
       destroyed = true;
+      if (detachOnDestroy) contents.debugger.emit('detach', {}, 'target closed');
       queueMicrotask(() => contents.emit('destroyed'));
     },
     mainFrame: { framesInSubtree: rows.map(([processId, osProcessId, origin = 'https://top.example']) => ({ processId, osProcessId, origin })) },
@@ -147,6 +152,7 @@ beforeEach(() => {
   ownContext = 'ctx-page';
   hosts.clear();
   onNavigate = null;
+  detachOnDestroy = false;
   metrics = [];
   all = [];
   lingers = 0;
@@ -470,6 +476,48 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     await Promise.all([closeLeasedPage(tab as unknown as WebContents, 100), closeLeasedPage(kid as unknown as WebContents, 1500)]);
     expect(tab.isDestroyed() && kid.isDestroyed()).toBe(true);
     expect(killsAtFirst).toEqual(expect.arrayContaining(['kill 101', 'kill 102']));
+  }, 10_000);
+
+  it('a ring of three, each closing through the next (#965): all go, each unpinned', async () => {
+    const [a, b, c] = [page([[1, 101]]), page([[2, 102]]), page([[3, 103]])];
+    hosts.set(a, b);
+    hosts.set(b, c);
+    hosts.set(c, a);
+    renderers(101, 102, 103);
+    all = [a, b, c];
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    await Promise.all([a, b, c].map((p) => closeLeasedPage(p as unknown as WebContents, 100)));
+    expect([a, b, c].every((p) => p.isDestroyed())).toBe(true);
+    expect(log.filter((l) => l === 'unpin')).toHaveLength(3);
+  }, 10_000);
+
+  it('a pair each closing through the other, the first’s debugger gone with it (#965): the first goes only once the second’s steps are over', async () => {
+    const tab = page([[1, 101]]);
+    const kid = page([[2, 102]]);
+    hosts.set(kid, tab);
+    hosts.set(tab, kid);
+    detachOnDestroy = true;
+    renderers(101, 102);
+    all = [tab, kid];
+    const { closeLeasedPage, leasedClosesForTests } = await import('../../src/main/control/leased-close');
+    // The tab lets go gently at once; the window's top never answers, so it's killed at its cap.
+    const first = closeLeasedPage(tab as unknown as WebContents, 2000);
+    await vi.waitFor(() => expect(log.some((l) => l.startsWith('navigate top'))).toBe(true));
+    topHow = 'never';
+    const second = closeLeasedPage(kid as unknown as WebContents, 300);
+    // Read as the tab is closed, before its debugger goes.
+    let killsAtFirst: string[] | undefined;
+    const close = tab['close'] as () => void;
+    tab['close'] = () => ((killsAtFirst = kills()), close());
+    await Promise.all([first, second]);
+    expect(tab.isDestroyed() && kid.isDestroyed()).toBe(true);
+    // The window's steps were over (its kill done) before the tab, and its debugger, went.
+    expect(killsAtFirst).toContain('kill 102');
+    expect(kills()).not.toContain('kill 101');
+    expect(leasedClosesForTests().slice(-2)).toEqual(expect.arrayContaining([
+      { graceful: true, killed: 0 },
+      { graceful: false, killed: 1 },
+    ]));
   }, 10_000);
 
   it('the same, with the tab’s own lease over: its plain close still waits for the window closing through it', async () => {
