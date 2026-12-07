@@ -20,6 +20,7 @@ const { FRESH_FRAME, freshExtensionFrames } = await import('../../src/main/exten
 const ID = 'a'.repeat(32);
 const EXT = `chrome-extension://${ID}`;
 const SITE = 'https://site.test';
+const OTHER_SITE = 'https://other.test';
 const HOLDS = Symbol.for('chord.freshFrameHolds');
 
 interface Doc {
@@ -29,28 +30,45 @@ interface Doc {
   window: 'first' | 'own';
   /** The frame's initial empty document (the Navigation API has no entries there). */
   initial?: boolean;
+  /** A non-web-accessible extension document that committed while main couldn't stop its start. */
+  disallowed?: boolean;
   navigateError?: () => void;
 }
 interface Navigation {
   n: number;
   url: string;
-  initiator: string;
+  initiator: string | null;
+  hops: string[];
   byMain: boolean;
   /** It has begun to commit: a later navigation doesn't abort it. */
   committing?: boolean;
 }
 
+const isAllowedExtensionNav = (url: string, initiator: string | null, hops: readonly string[]): boolean => {
+  if (!url.startsWith(EXT)) return true;
+  if (initiator === null) return false;
+  const war = url === `${EXT}/war.html`;
+  if (initiator !== EXT && !(war && initiator === SITE)) return false;
+  return hops.every((hop) => hop === EXT || (war && hop === SITE));
+};
+
 async function run(sim: Sim) {
   const contents = Object.assign(new EventEmitter(), {
     getType: () => 'window',
-    session: { extensions: { getExtension: (id: string) => (id === ID ? { manifest: {} } : null), getAllExtensions: () => [{ id: ID }] } },
+    session: {
+      extensions: {
+        getExtension: (id: string) =>
+          id === ID ? { manifest: { manifest_version: 3, web_accessible_resources: [{ resources: ['war.html'], matches: [`${SITE}/*`] }] } } : null,
+        getAllExtensions: () => [{ id: ID }],
+      },
+    },
   });
   // The frame's first document: blank, of the extension (its parent made it).
   let doc: Doc = { url: 'about:blank', origin: EXT, window: 'first', initial: true };
   let initial = true;
   let navs: Navigation[] = [];
   let count = 0;
-  /** Where its extension asked it to go (main may only send it to one of these). */
+  /** Where its extension (or an allowed WAR caller) asked it to go, plus about:blank for blanking a disallowed commit. */
   const asked = new Set<string>();
   let finishOwed = false;
   /** The last place its extension sent it, and whether a site, a stop or a failure came after. */
@@ -86,8 +104,13 @@ async function run(sim: Sim) {
 
   const extensionUrl = (url: string) => url.startsWith(EXT);
   const held = () => (globalThis as Record<symbol, WeakMap<object, (id: number) => boolean>>)[HOLDS]!.get(contents)!(7);
+  const syncAllowed = (): boolean => {
+    const event: { senderFrame: object | null; returnValue: unknown } = { senderFrame: frame, returnValue: undefined };
+    contents.emit('ipc-message-sync', event, 'crx-frame-allowed');
+    return event.returnValue === true;
+  };
   /** A navigation of the frame starts: what Chromium tells main, and what main does with it. */
-  const start = (url: string, initiator: string, byMain: boolean) => {
+  const start = (url: string, initiator: string | null, byMain: boolean) => {
     // Another one aborts the ones before it, but not one that has begun to commit.
     const supersedesBlank = navs.some((old) => old.byMain && old.url.startsWith('about:') && !old.committing);
     for (const old of navs.filter((o) => !o.committing)) {
@@ -97,15 +120,47 @@ async function run(sim: Sim) {
     }
     navs = navs.filter((o) => o.committing);
     const n = ++count;
-    const details = { url, isMainFrame: false, isSameDocument: false, frame, initiator: { origin: initiator }, prevented: false, preventDefault: () => void (details.prevented = true) };
+    const details = {
+      url,
+      isMainFrame: false,
+      isSameDocument: false,
+      frame,
+      initiator: initiator === null ? null : { origin: initiator },
+      prevented: false,
+      preventDefault: () => void (details.prevented = true),
+    };
     contents.emit('did-start-navigation', details);
     if (!url.startsWith('about:')) contents.emit('will-frame-navigate', details);
-    sim.log(`start #${n} ${url} by ${initiator}${byMain ? ' (main)' : ''}${details.prevented ? ': stopped' : ''}`);
+    sim.log(`start #${n} ${url} by ${initiator ?? 'detached'}${byMain ? ' (main)' : ''}${details.prevented ? ': stopped' : ''}`);
     invariant(!(details.prevented && supersedesBlank), `main stops ${url}, which took the place of the frame's blank page (Chromium dies)`);
     if (details.prevented) return contents.emit('did-fail-provisional-load', {}, -3, 'ABORTED', url, false, 1, 2);
-    // Chromium's own rule: a site can't reach a page of the extension that it doesn't make reachable.
-    if (extensionUrl(url) && initiator !== EXT) return sim.log(`  #${n} blocked by Chromium`);
-    navs.push({ n, url, initiator, byMain });
+    navs.push({ n, url, initiator, hops: [], byMain });
+  };
+  const redirect = () => {
+    const nav = navs.find((o) => !o.committing && /^https?:/i.test(o.url));
+    if (!nav) return;
+    disturbed = true;
+    const prevOrigin = new URL(nav.url).origin;
+    const nextUrl = sim.rng.pick([`${SITE}/hop`, `${OTHER_SITE}/hop`, `${EXT}/war.html`, `${EXT}/not-for-sites.html`]);
+    if (nextUrl === `${EXT}/war.html` && isAllowedExtensionNav(nextUrl, nav.initiator, [...nav.hops, prevOrigin])) asked.add(nextUrl);
+    const details = {
+      url: nextUrl,
+      isMainFrame: false,
+      isSameDocument: false,
+      frame,
+      initiator: nav.initiator === null ? null : { origin: nav.initiator },
+      prevented: false,
+      preventDefault: () => void (details.prevented = true),
+    };
+    contents.emit('will-redirect', details);
+    sim.log(`redirect #${nav.n} ${nav.url} -> ${nextUrl}${details.prevented ? ': stopped' : ''}`);
+    if (details.prevented) {
+      navs = navs.filter((o) => o !== nav);
+      contents.emit('did-fail-provisional-load', {}, -3, 'ABORTED', nextUrl, false, 1, 2);
+      return;
+    }
+    nav.hops.push(prevOrigin);
+    nav.url = nextUrl;
   };
   /** A script main runs in the frame, in the document it has now. */
   const runScript = (code: string) => {
@@ -122,7 +177,8 @@ async function run(sim: Sim) {
         // late in a document another origin put there) only once that's no use: the frame isn't held any more.
         if (url.startsWith(FRESH_FRAME)) invariant(at.origin === EXT || !held(), `a held frame's blank page's address is heard by a document of ${at.origin}`);
         else invariant(at.origin === EXT, `main navigates from a document of ${at.origin} (it'd hear where to: ${url})`);
-        invariant(url.startsWith(FRESH_FRAME) || asked.has(url), `main sends the frame to ${url}, which its extension didn't ask for`);
+        const blankingDisallowed = url === 'about:blank' && at.disallowed === true;
+        invariant(url.startsWith(FRESH_FRAME) || blankingDisallowed || asked.has(url), `main sends the frame to ${url}, which wasn't allowed`);
         start(url, at.origin, true);
       },
     };
@@ -135,14 +191,27 @@ async function run(sim: Sim) {
   const commit = () => {
     const nav = navs.shift();
     if (!nav) return;
-    const origin = nav.url.startsWith('about:') ? nav.initiator : /^[a-z-]+:\/\/[^/?#]+/.exec(nav.url)![0];
+    const origin = nav.url.startsWith('about:') ? (nav.initiator ?? 'null') : /^[a-z-]+:\/\/[^/?#]+/.exec(nav.url)![0];
     // A first window is kept for the next document of its origin.
     const window = initial && origin === doc.origin ? 'first' : 'own';
     invariant(!(extensionUrl(nav.url) && window === 'first'), `${nav.url} commits in the frame's first window`);
-    doc = { url: nav.url, origin, window };
+    const legit = isAllowedExtensionNav(nav.url, nav.initiator, nav.hops);
+    doc = { url: nav.url, origin, window, disallowed: !legit };
     initial = false;
-    sim.log(`commit #${nav.n} ${nav.url} (${origin}, ${window} window)`);
+    sim.log(`commit #${nav.n} ${nav.url} (${origin}, ${window} window${legit ? '' : ', disallowed'})`);
+    if (extensionUrl(nav.url)) {
+      const preloadAllowed = syncAllowed();
+      invariant(preloadAllowed === legit, `crx-frame-allowed answered ${preloadAllowed} for ${legit ? 'allowed' : 'disallowed'} ${nav.url}`);
+      // Preload's stopDisallowedFrame replaces disallowed extension commits at document_start.
+      if (!preloadAllowed) start('about:blank', EXT, false);
+    }
     contents.emit('did-frame-navigate', {}, nav.url, 200, 'OK', false, 1, 2);
+    // Committing a cross-document navigation cancels an uncommitted fresh-frame replace started inside the old document.
+    for (const old of navs.filter((o) => !o.committing && o.byMain && o.url.startsWith(FRESH_FRAME))) {
+      sim.log(`  abort #${old.n} ${old.url} (superseded by commit)`);
+      contents.emit('did-fail-provisional-load', {}, -3, 'ABORTED', old.url, false, 1, 2);
+    }
+    navs = navs.filter((o) => o.committing || !(o.byMain && o.url.startsWith(FRESH_FRAME)));
     finishOwed = true;
   };
   const fail = () => {
@@ -179,14 +248,17 @@ async function run(sim: Sim) {
   };
   const siteGoes = () => {
     disturbed = true;
-    start(sim.rng.pick([`${EXT}/not-for-sites.html`, FRESH_FRAME, leaked ?? FRESH_FRAME, `${SITE}/own`]), SITE, false);
+    const initiator = sim.rng.pick([SITE, OTHER_SITE, null]);
+    const url = sim.rng.pick([`${EXT}/not-for-sites.html`, `${EXT}/war.html`, 'about:blank', FRESH_FRAME, leaked ?? FRESH_FRAME, `${SITE}/own`, `${OTHER_SITE}/own`]);
+    if (url === `${EXT}/war.html` && initiator === SITE) asked.add(url);
+    start(url, initiator, false);
   };
 
   // Its page sends it to one of its documents first, as it's put in the page.
   asked.add(`${EXT}/a.html`);
   start(`${EXT}/a.html`, EXT, false);
   for (let step = 0; step < 40; step++) {
-    const op = sim.rng.pick([commit, commit, ready, finish, finish, fail, extensionGoes, extensionGoes, siteGoes, stop, () => sim.advance(sim.rng.latency(40))]);
+    const op = sim.rng.pick([commit, commit, ready, redirect, finish, finish, fail, extensionGoes, extensionGoes, siteGoes, stop, () => sim.advance(sim.rng.latency(40))]);
     await op();
     await sim.advance(0);
   }
@@ -196,14 +268,17 @@ async function run(sim: Sim) {
     finish();
     await sim.settle(1_000);
   }
-  // Nothing in flight: no frame is still held.
+  // Nothing in flight: no frame is still held, and no disallowed extension document stays committed.
   const holds = (globalThis as Record<symbol, WeakMap<object, (id: number) => boolean>>)[HOLDS]!;
-  if (!navs.length && !finishOwed) invariant(!holds.get(contents)!(7) || doc.url.startsWith(FRESH_FRAME), 'a frame on no blank page of its is still held');
+  if (!navs.length && !finishOwed) {
+    invariant(!doc.disallowed, `disallowed document ${doc.url} stayed committed`);
+    invariant(!holds.get(contents)!(7) || doc.url.startsWith(FRESH_FRAME), 'a frame on no blank page of its is still held');
+  }
   if (!navs.length && !finishOwed && !disturbed) invariant(doc.url === lastAsk, `the frame ends on ${doc.url}, not where its extension last sent it (${lastAsk})`);
 }
 
-describe('a held frame, the extension and a site both sending it places', () => {
-  it('main never navigates from another origin’s document, nor anywhere its extension didn’t ask; no extension document in a first window; nothing stopped that took a started blank page’s place; it ends where its extension last sent it', async () => {
-    await forSeeds(600, run);
+describe('a held frame, the extension and sites sending it places', () => {
+  it('main never navigates from another origin’s document, nor anywhere unauthorized; no extension document in a first window; crx-frame-allowed stops every disallowed commit; nothing stopped that took a started blank page’s place; it ends where its extension last sent it', async () => {
+    await forSeeds(1000, run);
   });
 });

@@ -15,7 +15,7 @@ import { uiScale } from '../platform';
 import { toWindowRect, type AppWindow, type FloatingView } from '../window';
 import { POPUP_MAX, popupPosition, popupSize } from './geometry';
 import { openableFrom } from './links';
-import { hasOpaqueFrame, openedByExtension } from './opened-by';
+import { hasOpaqueFrame } from './opened-by';
 import { parseSizeMessage, SIZER_SCRIPT, SIZER_WORLD } from './sizer';
 import { whileRunning } from './stuck';
 import { onlyOwnLoads } from '../own-loads';
@@ -31,6 +31,8 @@ export interface ExtensionPopupOptions {
   anchor: Rect | null;
   /** Links the popup opens go to tabs. */
   openTab(url: string): void;
+  /** Adopt a window opened while the popup has a sandboxed frame (#946), keeping its sandbox flags as a tab. */
+  adoptTab?(url: string, guest: WebContents): WebContents;
   onClosed(reason: 'blur' | 'other'): void;
   /** Its page is made: what it asks is Chord's card over it (page-dialogs.ts). */
   made(contents: WebContents): void;
@@ -151,37 +153,23 @@ export class ExtensionPopup implements FloatingView {
     // window.close() from the popup's page.
     contents.on('close' as 'destroyed', () => this.close());
     contents.once('destroyed', () => this.close());
-    // Links open as tabs; the popup itself stays on the extension's own pages. A sandboxed frame's popup keeps its sandbox (#946).
-    let pendingOpen: string | null = null;
+    // Links open as tabs; the popup itself stays on the extension's own pages. A sandboxed frame's open keeps its sandbox (#946).
     contents.setWindowOpenHandler(({ url }) => {
       const openable = openableFrom(contents, url);
       if (!openable) return { action: 'deny' };
-      if (/^chrome-extension:/i.test(openable) && hasOpaqueFrame(contents)) {
-        pendingOpen = openable;
+      if (hasOpaqueFrame(contents) && options.adoptTab) {
         return {
           action: 'allow',
           outlivesOpener: true,
           overrideBrowserWindowOptions: {
-            autoHideMenuBar: true,
-            useContentSize: true,
+            show: false,
             webPreferences: { session: options.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true },
           },
+          createWindow: (o) => options.adoptTab!(openable, (o as { webContents: WebContents }).webContents),
         };
       }
       options.openTab(openable);
       return { action: 'deny' };
-    });
-    contents.on('did-create-window', (child) => {
-      const target = pendingOpen;
-      pendingOpen = null;
-      child.removeMenu();
-      child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      if (openedByExtension(child.webContents)) {
-        setImmediate(() => {
-          if (!child.isDestroyed()) child.close();
-        });
-        if (target) options.openTab(target);
-      }
     });
     contents.on('will-navigate', (event, url) => {
       if (!url.startsWith(`chrome-extension://${options.extensionId}/`)) {

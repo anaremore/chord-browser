@@ -12,7 +12,7 @@ import { FakeContents, FakeView } from './fake-view';
 
 vi.mock('electron', async () => ({
   WebContentsView: (await import('./fake-view')).FakeView,
-  webContents: { fromFrame: () => undefined, getAllWebContents: () => [] },
+  webContents: { fromFrame: () => undefined, getAllWebContents: () => [], getFocusedWebContents: () => null },
   BaseWindow: class extends EventEmitter {},
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
   screen: {},
@@ -649,5 +649,128 @@ describe('fromTop', () => {
     ['its main frame', top, true],
   ])('%s', (_what, senderFrame, is) => {
     expect(fromTop({ senderFrame } as never, contents)).toBe(is);
+  });
+});
+
+describe('extension and sandboxed window opens (#946)', () => {
+  const EXT = `chrome-extension://${'a'.repeat(32)}`;
+  const flushImmediate = () => new Promise((r) => setImmediate(r));
+
+  it('website with an opaque subframe opening an extension page without noopener opens a fresh tab without opener (Opus S1)', async () => {
+    const t = setup();
+    const view = t.manager.ensure('n1' as NodeId)! as unknown as FakeView;
+    const siteTop = { origin: 'https://shop.example', parent: null };
+    Object.assign(view.page, {
+      session: t.session,
+      mainFrame: { ...siteTop, framesInSubtree: [siteTop, { origin: 'null', parent: siteTop }] },
+    });
+    const handler = view.page.setWindowOpenHandler.mock.calls[0]![0] as (d: Partial<HandlerDetails>) => WindowOpenHandlerResponse;
+    const res = handler({ url: `${EXT}/war.html`, disposition: 'foreground-tab', features: '' });
+    expect(res.action).toBe('allow');
+    const guest = new FakeContents();
+    Object.assign(guest, { session: t.session, opener: siteTop, executeJavaScriptInIsolatedWorld: vi.fn() });
+    (res as { createWindow: (o: unknown) => unknown }).createWindow({ webContents: guest });
+    await flushImmediate();
+    expect(guest.close).toHaveBeenCalled();
+    const opened = t.commands.filter((c) => c.t === 'tab.open' && c.url === `${EXT}/war.html`);
+    expect(opened).toHaveLength(1);
+    expect((opened[0] as { sandbox?: unknown }).sandbox).toBeUndefined();
+  });
+
+  it('unrelated noopener popup window cannot navigate its top frame to an extension page, while an opaque-opened one only loads its extension URL (Opus S2, Neon B4)', async () => {
+    const t = setup();
+    const view = t.manager.ensure('n1' as NodeId)! as unknown as FakeView;
+    const extTop = { origin: EXT, parent: null };
+    Object.assign(view.page, {
+      session: t.session,
+      mainFrame: { ...extTop, framesInSubtree: [extTop, { origin: 'null', parent: extTop }] },
+    });
+
+    // 1. Unrelated https noopener popup cannot navigate top frame to chrome-extension://.
+    const adPopup = new FakeContents();
+    Object.assign(adPopup, { session: t.session, opener: null, mainFrame: { origin: 'https://ads.example', parent: null } });
+    view.page.emit('did-create-window', { removeMenu: vi.fn(), webContents: adPopup }, { url: 'https://ads.example/' });
+    const preventAd = vi.fn();
+    adPopup.emit('will-frame-navigate', { isMainFrame: true, url: `${EXT}/war.html`, preventDefault: preventAd });
+    expect(preventAd).toHaveBeenCalledTimes(1);
+
+    // 2. Unsandboxed extension frame opening a sized noopener popup on a page with an opaque subframe turns into a fresh tab.
+    const sizedFromExt = new FakeContents();
+    Object.assign(sizedFromExt, { session: t.session, opener: null, mainFrame: { origin: 'null', parent: null } });
+    view.page.emit('did-create-window', { removeMenu: vi.fn(), webContents: sizedFromExt }, { url: `${EXT}/page.html` });
+    sizedFromExt.emit('did-start-navigation', { isMainFrame: true, url: `${EXT}/page.html`, initiator: extTop });
+    const preventExt = vi.fn();
+    sizedFromExt.emit('will-frame-navigate', { isMainFrame: true, url: `${EXT}/page.html`, preventDefault: preventExt });
+    await flushImmediate();
+    expect(preventExt).toHaveBeenCalledTimes(1);
+    expect(sizedFromExt.close).toHaveBeenCalled();
+    expect(t.commands.some((c) => c.t === 'tab.open' && c.url === `${EXT}/page.html` && !(c as { sandbox?: unknown }).sandbox)).toBe(true);
+
+    // 3. Sandboxed opaque frame opening a sized popup (even after an interleaved https popup) keeps its sandboxed popup.
+    const opaquePopup = new FakeContents();
+    const opaqueFrame = { origin: 'null', parent: extTop };
+    Object.assign(opaquePopup, { session: t.session, opener: opaqueFrame, mainFrame: { origin: 'null', parent: null } });
+    view.page.emit('did-create-window', { removeMenu: vi.fn(), webContents: opaquePopup }, { url: `${EXT}/sbx.html` });
+    const preventOpaque = vi.fn();
+    opaquePopup.emit('will-frame-navigate', { isMainFrame: true, url: `${EXT}/sbx.html`, preventDefault: preventOpaque });
+    await flushImmediate();
+    expect(preventOpaque).not.toHaveBeenCalled();
+    expect(opaquePopup.close).not.toHaveBeenCalled();
+  });
+
+  it('adoptWindowOpen adopts sandboxed https and extension popups from extension UI surfaces and opens unsandboxed extension opens on their own (Opus S3, Neon B3)', async () => {
+    const t = setup();
+    const { ExtensionPopup } = await import('../../src/main/extensions/popup');
+    const host = {
+      window: Object.assign(new EventEmitter(), { isDestroyed: () => false, isFocused: () => true }),
+      shell: new FakeView(),
+      frameBounds: { x: 0, y: 0, width: 1000, height: 800 },
+      showFloating: vi.fn(),
+      releaseFloating: vi.fn(),
+      placeCards: vi.fn(),
+      popupShown: vi.fn(),
+    };
+    const popup = new ExtensionPopup(host as never, {
+      extensionId: 'a'.repeat(32),
+      session: t.session,
+      url: `${EXT}/popup.html`,
+      anchor: null,
+      openTab: (url: string) => t.commands.push({ t: 'tab.open', windowId: 'w1', url }),
+      adoptTab: (url, guest) => t.manager.adoptWindowOpen('w1', url, guest),
+      onClosed: vi.fn(),
+      made: vi.fn(),
+      cardHasKeys: () => false,
+      freeIfStuck: async () => false,
+      wasEnded: () => false,
+      stillStuck: vi.fn(),
+    });
+    const popupPage = (popup.view as unknown as FakeView).page;
+    const extTop = { origin: EXT, parent: null };
+    const sbxFrame = { origin: 'null', parent: extTop };
+    Object.assign(popupPage, {
+      session: t.session,
+      mainFrame: { ...extTop, framesInSubtree: [extTop, sbxFrame] },
+    });
+    const handler = popupPage.setWindowOpenHandler.mock.calls[0]![0] as (d: Partial<HandlerDetails>) => WindowOpenHandlerResponse;
+
+    // 1. Sandboxed iframe opening https:// preserves sandbox by adopting guest as a pending tab (Neon B3.1).
+    const httpsRes = handler({ url: 'https://site.example/doc' });
+    expect(httpsRes.action).toBe('allow');
+    expect(typeof (httpsRes as { createWindow?: unknown }).createWindow).toBe('function');
+    const httpsGuest = new FakeContents();
+    Object.assign(httpsGuest, { session: t.session, opener: sbxFrame, executeJavaScriptInIsolatedWorld: vi.fn(() => new Promise(() => {})) });
+    (httpsRes as { createWindow: (o: unknown) => unknown }).createWindow({ webContents: httpsGuest });
+    expect(t.made.some((n) => n.sandbox?.state === 'pending')).toBe(true);
+
+    // 2. Unsandboxed popup top calling window.open(EXT) without noopener closes guest and opens a fresh tab (Opus S3).
+    const extRes = handler({ url: `${EXT}/options.html` });
+    expect(extRes.action).toBe('allow');
+    const extGuest = new FakeContents();
+    Object.assign(extGuest, { session: t.session, opener: extTop, executeJavaScriptInIsolatedWorld: vi.fn() });
+    (extRes as { createWindow: (o: unknown) => unknown }).createWindow({ webContents: extGuest });
+    await flushImmediate();
+    expect(extGuest.close).toHaveBeenCalled();
+    expect(t.commands.some((c) => c.t === 'tab.open' && c.url === `${EXT}/options.html` && !(c as { sandbox?: unknown }).sandbox)).toBe(true);
+    popup.close();
   });
 });

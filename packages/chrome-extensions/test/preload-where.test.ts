@@ -3,11 +3,11 @@
 import { runInNewContext } from 'node:vm'
 import { afterEach, expect, it, vi } from 'vitest'
 
-const into = vi.hoisted(() => ({ extension: [] as string[], contentScripts: 0, webFrame: {} as object, agentTab: false, mainWorld: [] as (() => void)[] }))
+const into = vi.hoisted(() => ({ extension: [] as string[], contentScripts: 0, webFrame: {} as object, agentTab: false, frameAllowed: true, mainWorld: [] as (() => void)[] }))
 vi.mock('electron', () => ({
   contextBridge: { executeInMainWorld: ({ func }: { func: () => void }) => void into.mainWorld.push(func) },
-  // Main's answer to whether the frame's page is an agent's tab's (frame-gate.ts).
-  ipcRenderer: { sendSync: (channel: string) => channel === 'chord:agent-tab' && into.agentTab },
+  // Main's answer to whether the frame's page is an agent's tab's (frame-gate.ts), or whether an extension subframe may run (#947).
+  ipcRenderer: { sendSync: (channel: string) => (channel === 'crx-frame-allowed' ? into.frameAllowed : channel === 'chord:agent-tab' && into.agentTab) },
   // No isolated worlds to look at unless a row gives some: the content scripts' branch does nothing then.
   get webFrame() {
     return into.webFrame
@@ -69,6 +69,7 @@ afterEach(() => {
   into.contentScripts = 0
   into.webFrame = {}
   into.agentTab = false
+  into.frameAllowed = true
   into.mainWorld = []
   vi.resetModules()
 })
@@ -400,4 +401,30 @@ it('one main said stays, then holds after all (its extension’s navigation, aft
   let stopped = false
   page.loads[0]!({ isTrusted: true, stopImmediatePropagation: () => void (stopped = true) })
   expect(stopped).toBe(true)
+})
+
+it('noApisHere clears non-configurable writable data properties when accessor redefinition throws (#946 r2)', async () => {
+  globals['location'] = { protocol: 'chrome-extension:', href: `${EXT}/sbx.html` }
+  globals['origin'] = 'null'
+  await import('../src/preload')
+  expect(into.mainWorld).toHaveLength(1)
+  const world = runInNewContext(
+    `const native = {}; Object.defineProperty(native, 'runtime', { value: { id: 'secret' }, writable: true, configurable: false, enumerable: true }); Object.defineProperty(globalThis, 'chrome', { value: native, writable: false, configurable: false }); (${into.mainWorld[0]!.toString()})(); ({ runtime: globalThis.chrome.runtime, desc: Object.getOwnPropertyDescriptor(globalThis.chrome, 'runtime') })`,
+  ) as { runtime: unknown; desc: PropertyDescriptor }
+  expect(world.runtime).toBeUndefined()
+  expect(world.desc.writable).toBe(false)
+})
+
+it('disallowed extension subframe stops parsing, strips chrome, gives no APIs, and replaces with about:blank (#947 r2)', async () => {
+  into.frameAllowed = false
+  globals['top'] = {}
+  globals['location'] = { protocol: 'chrome-extension:', href: `${EXT}/private.html` }
+  globals['origin'] = EXT
+  await import('../src/preload')
+  expect(into.extension).toEqual([])
+  expect(into.mainWorld).toHaveLength(1)
+  const world = runInNewContext(
+    `let stopped = 0, replaced = null; globalThis.stop = () => { stopped++; }; globalThis.location = { replace: (u) => { replaced = u; } }; globalThis.chrome = { runtime: { id: 'secret' } }; (${into.mainWorld[0]!.toString()})(); ({ stopped, replaced, runtime: globalThis.chrome?.runtime })`,
+  ) as { stopped: number; replaced: string | null; runtime: unknown }
+  expect(world).toEqual({ stopped: 1, replaced: 'about:blank', runtime: undefined })
 })

@@ -74,8 +74,14 @@ document.getElementById('b-link').href = 'sbx-win.html?k=' + tag + '-link';
 document.getElementById('i-form').value = tag + '-form';`,
   );
   writeFileSync(
+    join(folder, 'sbx-host.js'),
+    `document.getElementById('top-open').onclick = () => void window.open('sbx-win.html?k=top-open', '_blank');
+document.getElementById('top-sized').onclick = () => void window.open('sbx-win.html?k=top-sized', '_blank', 'width=300,height=220');
+document.getElementById('top-noopener').onclick = () => void window.open('sbx-win.html?k=top-noopener', '_blank', 'width=300,height=220,noopener');`,
+  );
+  writeFileSync(
     join(folder, 'sbx-host.html'),
-    '<!doctype html><html><body><iframe id="kept" sandbox="allow-scripts allow-popups" src="sbx-opener.html?tag=kept"></iframe><iframe id="kept-form" sandbox="allow-scripts allow-popups allow-forms" src="sbx-opener.html?tag=kept"></iframe><iframe id="escaped" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" src="sbx-opener.html?tag=escaped"></iframe><iframe id="escaped-form" sandbox="allow-scripts allow-popups allow-forms allow-popups-to-escape-sandbox" src="sbx-opener.html?tag=escaped"></iframe></body></html>',
+    '<!doctype html><html><body><button id="top-open">top-open</button><button id="top-sized">top-sized</button><button id="top-noopener">top-noopener</button><iframe id="kept" sandbox="allow-scripts allow-popups" src="sbx-opener.html?tag=kept"></iframe><iframe id="kept-form" sandbox="allow-scripts allow-popups allow-forms" src="sbx-opener.html?tag=kept"></iframe><iframe id="escaped" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" src="sbx-opener.html?tag=escaped"></iframe><iframe id="escaped-form" sandbox="allow-scripts allow-popups allow-forms allow-popups-to-escape-sandbox" src="sbx-opener.html?tag=escaped"></iframe><script src="sbx-host.js"></script></body></html>',
   );
   // A page of its own with a frame of its page in its markup, that calls into that frame once it has loaded.
   writeFileSync(join(folder, 'fn.html'), '<!doctype html><html><head><script src="fn.js"></script></head><body>fn</body></html>');
@@ -150,7 +156,10 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
   writeFileSync(join(folder, 'war.html'), '<!doctype html><title>war</title><p>war</p>');
   // A page of its own that keeps what's posted to it.
   writeFileSync(join(folder, 'echo.html'), '<!doctype html><html><head><script src="echo.js"></script></head><body>echo</body></html>');
-  writeFileSync(join(folder, 'echo.js'), `addEventListener('message', (e) => void chrome.storage.local.set({ ['echo-' + e.data]: location.pathname }));`);
+  writeFileSync(
+    join(folder, 'echo.js'),
+    `if (location.search.startsWith('?never-')) void chrome.storage.local.set({ ['ran-' + location.search.slice(1)]: location.href }); addEventListener('message', (e) => void chrome.storage.local.set({ ['echo-' + e.data]: location.pathname }));`,
+  );
   writeFileSync(join(folder, 'nest.html'), '<!doctype html><html><head><script src="nest.js"></script></head><body>nest</body></html>');
   writeFileSync(join(folder, 'nest.js'), `const f = document.createElement('iframe'); f.src = 'frame.html' + location.search; document.documentElement.append(f); void f.contentWindow.length;`);
   // …and one it puts in a page of yours, as a password manager does.
@@ -633,9 +642,77 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
         for (const c of webContents.getAllWebContents()) if (!c.isDestroyed() && c.getURL().endsWith(`/sbx-win.html?k=${k}`)) c.close();
       }, key);
     }
+    // Unsandboxed top on a page that also has opaque frames (#946 r2, Opus S5, Neon B4.2): opens become fresh tabs with no opener.
+    for (const [buttonId, key] of [
+      ['#top-open', 'top-open'],
+      ['#top-sized', 'top-sized'],
+      ['#top-noopener', 'top-noopener'],
+    ] as const) {
+      await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)?.focus(), sbxHostUrl);
+      await sbxHost.locator(buttonId).click();
+      await expect
+        .poll(
+          () =>
+            app.evaluate(async ({ webContents }, k) => {
+              const all = webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL().endsWith(`/sbx-win.html?k=${k}`) && !w.isLoading());
+              if (all.length !== 1) return null;
+              const c = all[0]!;
+              const said = (await c.executeJavaScript('window.winSaid').catch(() => null)) as Record<string, unknown> | null;
+              return said ? { ...said, noOpener: c.opener === null } : null;
+            }, key),
+          { message: `unsandboxed top open (${key})` },
+        )
+        .toEqual({ origin: extOrigin, scripting: 'object', tabs: 'object', userScripts: 'undefined', runtime: 'object', noOpener: true });
+      await app.evaluate(({ webContents }, k) => {
+        for (const c of webContents.getAllWebContents()) if (!c.isDestroyed() && c.getURL().endsWith(`/sbx-win.html?k=${k}`)) c.close();
+      }, key);
+    }
     await app.evaluate(({ webContents }) => {
       for (const c of webContents.getAllWebContents()) if (!c.isDestroyed() && c.getURL().endsWith('/sbx-host.html')) c.close();
     });
+    // Toolbar popup with a sandboxed frame (#946 r2, Opus S3, Neon B3): sandboxed open keeps opaque origin in a tab; popup link opens a tab.
+    for (const mode of ['popup-open', 'popup-link'] as const) {
+      await button.click();
+      const tbPopup = await pageWhere(app, (url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html'));
+      await tbPopup.evaluate(() => {
+        const f = document.createElement('iframe');
+        f.id = 'popup-sbx';
+        f.setAttribute('sandbox', 'allow-scripts allow-popups');
+        f.src = 'sbx-opener.html?tag=popup';
+        const a = document.createElement('a');
+        a.id = 'popup-link';
+        a.href = 'sbx-win.html?k=popup-link';
+        a.target = '_blank';
+        a.textContent = 'link';
+        document.body.append(f, a);
+      });
+      if (mode === 'popup-open') {
+        await tbPopup.frameLocator('#popup-sbx').locator('#b-open').click();
+      } else {
+        await tbPopup.locator('#popup-link').click();
+      }
+      await expect
+        .poll(
+          () =>
+            app.evaluate(async ({ BaseWindow, webContents }, k) => {
+              const c = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().endsWith(`/sbx-win.html?k=${k}`) && !w.isLoading());
+              if (!c) return null;
+              const said = (await c.executeJavaScript('window.winSaid').catch(() => null)) as Record<string, unknown> | null;
+              return said ? { ...said, bareWindows: BaseWindow.getAllWindows().length } : null;
+            }, mode),
+          { message: `toolbar popup open (${mode})` },
+        )
+        .toMatchObject(
+          mode === 'popup-open'
+            ? { origin: 'null', scripting: 'undefined', tabs: 'undefined', userScripts: 'undefined', runtime: 'undefined' }
+            : { origin: extOrigin, scripting: 'object', tabs: 'object', userScripts: 'undefined', runtime: 'object' },
+        );
+      await app.evaluate(({ webContents }, k) => {
+        for (const c of webContents.getAllWebContents()) if (!c.isDestroyed() && c.getURL().endsWith(`/sbx-win.html?k=${k}`)) c.close();
+      }, mode);
+      await expect.poll(() => tbPopup.isClosed()).toBe(true);
+      await new Promise((r) => setTimeout(r, 450));
+    }
     // A page with a frame of its own in its markup, in a tab: its load as in a frame; and the extension's webNavigation
     // hears its frame start once, and commit once, there (not its blank page).
     await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript("window.navs = []; chrome.webNavigation.onBeforeNavigate.addListener((d) => navs.push('start ' + d.url)); chrome.webNavigation.onCommitted.addListener((d) => navs.push('commit ' + d.url)); chrome.webNavigation.onErrorOccurred?.addListener((d) => navs.push('error ' + d.url))"), inTab);
@@ -835,6 +912,64 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
         }
       }
     }
+    // Cross-origin intermediate redirect hop, about:blank supersede, and site with opaque frame opening WAR (#946/#947 r2).
+    const crossHopOuter = `${ext}/warhost-named.html?name=cross-hop`;
+    const crossHopVia = `${site.origin}/302?to=${encodeURIComponent(`${other}/302?to=${encodeURIComponent(`${ext}/war.html?t=cross-hop`)}`)}`;
+    await app.evaluate(
+      ({ webContents }, [u, outer, via]) =>
+        webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(
+          `new Promise((done) => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(outer)}; document.body.append(f); const t = () => { try { if (f.contentWindow.frames[0]?.location?.href?.endsWith('/plain.html')) { f.contentWindow.frames[0].location = ${JSON.stringify(via)}; return done(true); } } catch {} setTimeout(t, 20); }; t(); })`,
+        ),
+      [host, crossHopOuter, crossHopVia] as const,
+    );
+    await expect
+      .poll(() =>
+        app.evaluate(({ webContents }, [u, outer]) => {
+          const c = webContents.getAllWebContents().find((w) => w.getURL() === u)!;
+          if (c.isLoading()) return 'loading';
+          const inner = c.mainFrame.framesInSubtree.find((f) => f.parent?.url === outer);
+          return inner?.url.replace(/^chrome-extension:\/\/[a-p]+/, '') ?? 'missing';
+        }, [host, crossHopOuter] as const),
+      )
+      .toMatch(/^\/plain\.html$|^about:blank$|^chrome-error:/);
+    // Superseding about:blank on a shown frame and racing a leaving blank page: private echo.js never runs (Opus B1).
+    const b1AboutOuter = `${ext}/warhost-named.html?name=b1-about`;
+    await app.evaluate(
+      ({ webContents }, [u, outer, priv]) =>
+        webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(
+          `new Promise((done) => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(outer)}; document.body.append(f); const t = () => { try { if (f.contentWindow.frames[0]?.location?.href?.endsWith('/plain.html')) { const inner = f.contentWindow.frames[0]; inner.location = 'about:blank'; inner.location = ${JSON.stringify(priv)}; return done(true); } } catch {} setTimeout(t, 20); }; t(); })`,
+        ),
+      [host, b1AboutOuter, `${ext}/echo.html?never-about`] as const,
+    );
+    for (const d of [0, 1, 3]) {
+      await app.evaluate(
+        ({ webContents }, [u, outer, priv, delay]) =>
+          webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(
+            `new Promise((done) => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(outer)}; document.body.append(f); const t = () => { try { if (f.contentWindow.frames.length) { setTimeout(() => { try { f.contentWindow.frames[0].location = ${JSON.stringify(priv)}; } catch {} done(true); }, ${delay}); return; } } catch {} setTimeout(t, 0); }; t(); })`,
+          ),
+        [host, `${ext}/warhost.html?b1-leaving-${d}`, `${ext}/echo.html?never-leaving`, d] as const,
+      );
+    }
+    await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.isLoading(), host)).toBe(false);
+    await new Promise((r) => setTimeout(r, 400));
+    const neverRan = await reader.evaluate(() => (globalThis as unknown as Local).chrome.storage.local.get(['ran-never-about', 'ran-never-leaving']));
+    expect(neverRan, 'disallowed frame scripts never ran').toEqual({});
+    // Website with an opaque subframe calling window.open on a web-accessible extension page gets no opener (Opus S1).
+    await app.evaluate(
+      ({ webContents }, [u, warUrl]) =>
+        webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(
+          `(() => { const s = document.createElement('iframe'); s.setAttribute('sandbox', ''); document.body.append(s); window.open(${JSON.stringify(warUrl)}); })()`,
+        ),
+      [host, `${ext}/war.html?site-open`] as const,
+    );
+    await expect
+      .poll(() =>
+        app.evaluate(({ webContents }, warUrl) => {
+          const c = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === warUrl && !w.isLoading());
+          return c ? { noOpener: c.opener === null } : null;
+        }, `${ext}/war.html?site-open`),
+      )
+      .toEqual({ noOpener: true });
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {

@@ -4,7 +4,7 @@
  * sleep: its page closes, and its back/forward history (scroll position
  * included) comes back when it's shown again.
  */
-import { hasOpaqueFrame, isExtensionAddress, mayOpenExtensionTop, openedByExtension } from './extensions/opened-by';
+import { hasOpaqueFrame, isExtensionAddress, mayOpenExtensionTop } from './extensions/opened-by';
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
@@ -859,8 +859,6 @@ export class TabManager {
 
   /** Popups on their way to being tabs (#598), each until tab.open's view.ensure makes its view (openAdopted). */
   private readonly adopting = new Map<NodeId, WebContents>();
-  /** Sized popups asked for at an extension's address while the opener has an opaque frame (#946), until wirePopup sees who opened each. */
-  private readonly extensionPopupOpens = new WeakMap<WebContents, { url: string; background: boolean }>();
   /** Floating pages' sandbox marks (#606, SF1), by the id each would have as a tab: a popup's, till it answers clean. */
   private readonly floatingMarks = new Map<NodeId, TabSandbox>();
   /** Remakes in flight (#601 PR 2, B4), one per tab: sleep, destroy (a close, a move, holdTabs) cancel theirs. */
@@ -1462,7 +1460,7 @@ export class TabManager {
         ? { action: 'deny' }
         : this.capped(nodeId, contents, details, agentPage, () => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents)))),
     );
-    contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
+    contents.on('did-create-window', (popup, details) => this.wirePopup(popup, nodeId, contents, details?.url));
     guardRelatedNavigations(contents);
     const tabView = this.views.get(nodeId);
     if (tabView && pageOf(tabView) === contents) this.closeTabWithPage(nodeId, tabView, contents);
@@ -1622,7 +1620,6 @@ export class TabManager {
         this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
         return { action: 'deny' };
       }
-      if (!intent && disposition === 'new-window' && features && from) this.extensionPopupOpens.set(from, { url, background: false });
     }
     if (!intent && disposition === 'new-window' && features) {
       return {
@@ -1760,7 +1757,7 @@ export class TabManager {
       overrideBrowserWindowOptions: { webPreferences: { ...PAGE_PREFERENCES } },
       createWindow: (options) => {
         const guest = (options as { webContents: WebContents }).webContents;
-        if (extensionPage && openedByExtension(guest)) {
+        if (extensionPage && !mayOpenExtensionTop(guest, url)) {
           this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
           return closeLater(guest);
         }
@@ -1796,6 +1793,34 @@ export class TabManager {
     const by = guest.opener ? (electronContents.fromFrame(guest.opener) ?? pageOf(this.views.get(openerNodeId))) : undefined;
     noteMade(guest, pageOf(this.views.get(openerNodeId)));
     return this.adoptAsTab(windowId, opener.chordId, by, url, guest, background) ? guest : closeLater(guest);
+  }
+
+  /**
+   * Adopt a window opened from an extension's popup or own window when it has a sandboxed frame (#946): sandboxed `https:`
+   * and `chrome-extension:` opens keep their sandbox flags as a tab, while an unsandboxed opener's extension open becomes
+   * a fresh tab with no opener.
+   */
+  adoptWindowOpen(windowId: WindowId, url: string, guest: WebContents, background = false): WebContents {
+    const state = this.deps.state();
+    const win = state.windows[windowId];
+    if (!win) return closeLater(guest);
+    const candidates = chordsFor(state, windowId);
+    const active = candidates.find((c) => c.id === win.activeChordId);
+    const chord =
+      active && !active.agent && this.deps.sessionFor({ chordId: active.id }) === guest.session
+        ? active
+        : candidates.find((c) => !c.agent && this.deps.sessionFor({ chordId: c.id }) === guest.session);
+    if (!chord) return closeLater(guest);
+    if (isExtensionAddress(url)) {
+      if (!/^chrome-extension:/i.test(url)) return closeLater(guest);
+      if (!mayOpenExtensionTop(guest, url)) {
+        this.deps.dispatch({ t: 'tab.open', windowId, url, background, id: uuidv7(), chordId: chord.id });
+        return closeLater(guest);
+      }
+    }
+    const by = guest.opener ? electronContents.fromFrame(guest.opener) : undefined;
+    if (by) noteMade(guest, by);
+    return this.adoptAsTab(windowId, chord.id, by, url, guest, background) ? guest : closeLater(guest);
   }
 
   /** openAdopted's tab, for a tab's popup or a floating page's (#606): its id, or null if none was made (said). */
@@ -2055,7 +2080,7 @@ export class TabManager {
     guest.on('did-stop-loading', look);
   }
 
-  private wirePopup(popup: BrowserWindow, openerNodeId: NodeId, opener: WebContents): void {
+  private wirePopup(popup: BrowserWindow, openerNodeId: NodeId, opener: WebContents, initialUrl = ''): void {
     // Not the app menu: Alt would otherwise reveal it on Windows and Linux.
     popup.removeMenu();
     const contents = popup.webContents;
@@ -2063,16 +2088,49 @@ export class TabManager {
     if (scriptsOff.has(opener)) scriptsOff.add(contents);
     // Its navigations too: a caught tab moving a popup window it opened (#605 r1, Fable's limit).
     guardRelatedNavigations(contents);
-    const pendingExtension = this.extensionPopupOpens.get(opener);
-    this.extensionPopupOpens.delete(opener);
-    if (pendingExtension && openedByExtension(contents)) {
-      this.openOnItsOwn(openerNodeId, pendingExtension.url, pendingExtension.background);
+    let extensionTopAllowed = /^chrome-extension:/i.test(initialUrl) ? initialUrl : null;
+    if (extensionTopAllowed && !mayOpenExtensionTop(contents, extensionTopAllowed)) {
+      this.openOnItsOwn(openerNodeId, extensionTopAllowed, false);
       closeLater(contents);
       return;
     }
+    if (extensionTopAllowed && !contents.opener) {
+      const checkInitiator = (details: { isMainFrame: boolean; initiator?: WebFrameMain | null }) => {
+        if (!details.isMainFrame) return;
+        contents.off('did-start-navigation', checkInitiator as never);
+        let initiatorOrigin: string | undefined;
+        try {
+          initiatorOrigin = details.initiator?.origin;
+        } catch {
+          initiatorOrigin = undefined;
+        }
+        if (initiatorOrigin !== 'null') {
+          const target = extensionTopAllowed;
+          extensionTopAllowed = null;
+          if (target) this.openOnItsOwn(openerNodeId, target, false);
+          closeLater(contents);
+        }
+      };
+      contents.on('did-start-navigation', checkInitiator as never);
+    }
+    let topCommitted = false;
+    contents.once('did-navigate', () => {
+      topCommitted = true;
+    });
+    const opaqueHere = (): boolean => {
+      try {
+        return contents.opener?.origin === 'null' || (topCommitted && contents.mainFrame.origin === 'null');
+      } catch {
+        return false;
+      }
+    };
     // Never to an extension's own page (unless opened by a sandboxed frame, #946), nor its blob: ones (#921 r4).
     const extensionTop = (details: { isMainFrame: boolean; url: string; preventDefault(): void }) => {
-      if (details.isMainFrame && isExtensionAddress(details.url) && !mayOpenExtensionTop(contents, details.url)) details.preventDefault();
+      if (!details.isMainFrame || !isExtensionAddress(details.url)) return;
+      const allowed =
+        mayOpenExtensionTop(contents, details.url) &&
+        (opaqueHere() || (!topCommitted && extensionTopAllowed !== null && details.url === extensionTopAllowed));
+      if (!allowed) details.preventDefault();
     };
     contents.on('will-frame-navigate', extensionTop);
     contents.on('will-redirect', extensionTop);
@@ -2086,7 +2144,7 @@ export class TabManager {
     // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1); a `noopener` one has none (#610 r1, S1).
     if (contents.opener) recordOpener(contents, opener);
     startedBy.set(contents, opener);
-    contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId, contents));
+    contents.on('did-create-window', (child, details) => this.wirePopup(child, openerNodeId, contents, details?.url));
     this.deps.onPopupCreated(contents, openerNodeId);
   }
 

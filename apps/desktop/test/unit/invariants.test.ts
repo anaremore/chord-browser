@@ -285,14 +285,8 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
   'control/pdf.ts': [['fetch', 'contents.session', "the PDF a tab shows, for a read tool: `readable` (isNeverReadable) is asked about the final address, after redirects"]],
   'devtools.ts': [['window-open', 'contents', 'DevTools: denied']],
   'dictation/walls.ts': [['window-open', 'contents', "dictation's own pages, the speech engine's and the microphone's (S21): denied"]],
-  'extensions/index.ts': [
-    ['window-open', 'win.webContents', "an extension's own window: links become tabs of yours"],
-    ['window-open', 'child.webContents', "a window opened by a sandboxed frame in an extension's window (#946): denied"],
-  ],
-  'extensions/popup.ts': [
-    ['window-open', 'contents', "an extension's popup: links become tabs of yours"],
-    ['window-open', 'child.webContents', "a window opened by a sandboxed frame in an extension's popup (#946): denied"],
-  ],
+  'extensions/index.ts': [['window-open', 'win.webContents', "an extension's own window: links become tabs of yours"]],
+  'extensions/popup.ts': [['window-open', 'contents', "an extension's popup: links become tabs of yours"]],
   'extensions/webstore.ts': [
     ['fetch', 'this.options', "the Web Store's update check, with the injected fetch: no page's session"],
     ['fetch', 'this.options', "an extension's package download, with the injected fetch: no page's session"],

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 const frames = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('electron', () => ({ webFrameMain: { fromId: (processId: number, routingId: number) => frames.get(`${processId}:${routingId}`) } }));
-const { FRESH_FRAME, HELD_EVENT, STAYS_EVENT, STOPPED_START, freshExtensionFrames } = await import('../../src/main/extensions/fresh-frames');
+const { FRAME_ALLOWED_ASK, FRESH_FRAME, HELD_EVENT, STAYS_EVENT, STOPPED_START, freshExtensionFrames } = await import('../../src/main/extensions/fresh-frames');
 
 const ID = 'a'.repeat(32);
 const EXT = `chrome-extension://${ID}`;
@@ -67,7 +67,12 @@ function page({ origin = EXT, sandboxPages, webAccessible, listed = [ID], type =
   const blank = () => /"(about:blank\?chord-fresh-frame#[^"]+)"/.exec(ran.find(isHold) ?? '')?.[1] ?? 'none';
   const stopped = () => contents.emit('did-stop-loading');
   const holds = () => (globalThis as Record<symbol, WeakMap<object, (id: number) => boolean>>)[Symbol.for('chord.freshFrameHolds')]!.get(contents)!(7);
-  return { go, committed, failed, loaded, stopped, holds, blank, ran, frame };
+  const allowedSync = (senderFrame: object | null = frame) => {
+    const event: { senderFrame: object | null; returnValue: unknown } = { senderFrame, returnValue: undefined };
+    contents.emit('ipc-message-sync', event, FRAME_ALLOWED_ASK);
+    return event.returnValue;
+  };
+  return { go, committed, failed, loaded, stopped, holds, allowedSync, blank, ran, frame };
 }
 
 const tick = () => new Promise((done) => setTimeout(done, 0));
@@ -539,6 +544,82 @@ describe('a frame sent to an extension’s own document', () => {
       expect(p.go('will-frame-navigate', `${EXT}/private.html`, { initiator: bySite })).toBe(false);
       p.committed(`${EXT}/private.html`);
       expect(runOnward(p.ran[1]!, `${EXT}/private.html`).to).toBe('about:blank');
+      expect(runOnward(p.ran[1]!, `${EXT}/plain.html`).to).toBeNull();
+    });
+
+    it('r1 B1: site about:blank on a shown frame does not arm onwardAbout; two disallowed URLs while leaving both stay tracked; redirects always preventDefault', () => {
+      const p = page({ webAccessible: war });
+      p.committed(`${EXT}/plain.html`);
+      p.go('did-start-navigation', 'about:blank', { initiator: bySite });
+      expect(p.go('will-frame-navigate', `${EXT}/private.html`, { initiator: bySite })).toBe(true);
+
+      // Extension's own onward `about:blank` arms onwardAbout, yet `will-redirect` still refuses a non-WAR redirect.
+      const r = page({ webAccessible: war });
+      r.committed(`${EXT}/plain.html`);
+      r.go('did-start-navigation', 'about:blank', { initiator: { origin: EXT } });
+      r.go('did-start-navigation', `${SITE}/302`, { initiator: bySite });
+      expect(r.go('will-redirect', `${EXT}/private.html`, { initiator: bySite })).toBe(true);
+
+      // Two disallowed navigations started while leaving: committing the first refuses crx-frame-allowed and blanks it.
+      const two = page({ webAccessible: war });
+      expect(two.allowedSync()).toBe(true);
+      expect(two.allowedSync(null)).toBe(false);
+      two.go('will-frame-navigate', `${EXT}/plain.html`);
+      two.go('did-start-navigation', two.blank());
+      two.go('did-start-navigation', `${EXT}/private.html?1`, { initiator: bySite });
+      two.go('will-frame-navigate', `${EXT}/private.html?1`, { initiator: bySite });
+      two.go('did-start-navigation', `${EXT}/private.html?2`, { initiator: bySite });
+      two.go('will-frame-navigate', `${EXT}/private.html?2`, { initiator: bySite });
+      two.frame.url = `${EXT}/private.html?1`;
+      expect(two.allowedSync()).toBe(false);
+      two.committed(`${EXT}/private.html?1`);
+      expect(two.allowedSync()).toBe(false);
+      expect(runOnward(two.ran[1]!, `${EXT}/private.html?1`).to).toBe('about:blank');
+      expect(runOnward(two.ran[1]!, `${EXT}/plain.html`).to).toBeNull();
+      two.committed('about:blank');
+      expect(two.allowedSync()).toBe(true);
+    });
+
+    it('r1 B2 & SF1: detached initiator does not reuse stale startedBy; 3-hop and ext-started evil redirects are refused; initiator self-navigation cannot escalate; cross-extension WAR does not overwrite held.to', () => {
+      // B2.1: detached initiator while held for plain.html must not overwrite held.to with private.html.
+      const held = page({ webAccessible: war });
+      held.go('did-start-navigation', `${EXT}/plain.html`);
+      held.go('will-frame-navigate', `${EXT}/plain.html`);
+      expect(held.go('did-start-navigation', `${EXT}/private.html`, { initiator: null })).toBe(true);
+      expect(held.go('will-frame-navigate', `${EXT}/private.html`, { initiator: null })).toBe(true);
+      held.committed(held.blank());
+      held.loaded();
+      expect(runOnward(held.ran[1]!, held.blank()).to).toBe(`${EXT}/plain.html`);
+
+      // B2.2: 3-hop redirect (SITE -> other.test -> SITE -> war.html) refuses because of intermediate other.test.
+      const hops = page({ webAccessible: war });
+      hops.committed(`${EXT}/plain.html`);
+      hops.go('did-start-navigation', `${SITE}/1`, { initiator: bySite });
+      expect(hops.go('will-redirect', 'https://other.test/2', { initiator: bySite })).toBe(false);
+      expect(hops.go('will-redirect', `${SITE}/3`, { initiator: bySite })).toBe(false);
+      expect(hops.go('will-redirect', `${EXT}/war.html`, { initiator: bySite })).toBe(true);
+
+      // B2.3: extension-started navigation on a shown frame redirecting through an unauthorized site to private.html is refused.
+      const extBounce = page({ webAccessible: war });
+      extBounce.committed(`${EXT}/plain.html`);
+      extBounce.go('did-start-navigation', 'https://other.test/bounce', { initiator: { origin: EXT } });
+      expect(extBounce.go('will-redirect', `${EXT}/private.html`, { initiator: { origin: EXT } })).toBe(true);
+
+      // B2.4: disallowed site starts redirect, then navigates itself to EXT before will-redirect: still refused.
+      const morph = page({ webAccessible: war });
+      morph.committed(`${EXT}/plain.html`);
+      const initiator = { origin: 'https://other.test' };
+      morph.go('did-start-navigation', `${SITE}/slow`, { initiator });
+      initiator.origin = EXT;
+      expect(morph.go('will-redirect', `${EXT}/war.html`, { initiator })).toBe(true);
+
+      // Superseded navigation's late failure does not wipe a newer navigation's initiator or hops (sim seed 549).
+      const lateFail = page({ webAccessible: war });
+      lateFail.committed(`${EXT}/plain.html`);
+      lateFail.go('did-start-navigation', `${SITE}/old`, { initiator: byOtherSite });
+      lateFail.go('did-start-navigation', 'https://other.test/bounce', { initiator: { origin: EXT } });
+      lateFail.failed(`${SITE}/old`, true);
+      expect(lateFail.go('will-redirect', `${EXT}/private.html`, { initiator: { origin: EXT } })).toBe(true);
     });
   });
 });
