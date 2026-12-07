@@ -23,7 +23,8 @@ vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class { stat
     }
     isDestroyed = () => false;
     isVisible = () => this.shown;
-    isMinimized = () => false;
+    minimized = false;
+    isMinimized = () => this.minimized;
     loadURL = async () => undefined;
     getBounds = () => this.bounds;
     showInactive() {
@@ -36,7 +37,7 @@ vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class { stat
     }
   }, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
 /** Its open pages: what happens as they come back, and what they're told. What its worker's start waits for. */
-const pages = vi.hoisted(() => ({ made: [] as { setBounds(b: object): void; emit(event: string): boolean; shown: boolean }[], place: { x: 100, y: 100, width: 400, height: 300 }, back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined, refused: false, front: null as object | null, popupPage: null as unknown, popup: null as { options: { cardHasKeys(): boolean } } | null, lib: null as { requestPermissions(extension: { id: string }, permissions: object, asker: object): Promise<boolean>; openActionPopup(details: object): void } | null, emitter: null as { emit(event: string, ...args: unknown[]): boolean } | null }));
+const pages = vi.hoisted(() => ({ made: [] as { setBounds(b: object): void; emit(event: string): boolean; shown: boolean; minimized: boolean }[], place: { x: 100, y: 100, width: 400, height: 300 }, back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined, refused: false, front: null as object | null, popupPage: null as unknown, popup: null as { options: { cardHasKeys(): boolean } } | null, lib: null as { requestPermissions(extension: { id: string }, permissions: object, asker: object): Promise<boolean>; openActionPopup(details: object): void } | null, emitter: null as { emit(event: string, ...args: unknown[]): boolean } | null }));
 vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { constructor(options: never) { super(); pages.lib = options; pages.emitter = this; } getActionState = () => ({ actions: [] }); loadAgain = async (id: string, load: () => Promise<unknown>) => { if (pages.refused) throw new Error(`${id} is being loaded again already`); return { loaded: await load(), bringBack: async () => (await pages.back(), []) }; }; permissionsChanged = (_id: string, how: string, what: object) => void pages.told.push(`${how} ${JSON.stringify(what)}`); dispatchRuntimeInstalled = async () => true; } }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/own-loads', () => ({ onlyOwnLoads: () => undefined }));
@@ -1249,18 +1250,23 @@ describe('asking for more as it’s used (#732)', () => {
     await under;
   });
 
-  it('a load of it under way, its pages still coming back: no card', async () => {
+  it.each(['give', 'take back'] as const)('a load of it under way (a %s), its pages still coming back: no card', async (how) => {
     const a = await asking();
+    if (how === 'take back') {
+      expect(await a.t.extensions.give('default', ID, A)).toBe(true);
+      a.t.log.length = 0;
+    }
     // Its pages come back only once this is let go: every call waits for it, whoever's.
     let letGo!: () => void;
     const gate = new Promise<void>((resolve) => (letGo = resolve));
     pages.back = () => gate;
-    const giving = a.t.extensions.give('default', ID, A);
+    const turn = how === 'give' ? a.t.extensions.give('default', ID, A) : a.t.extensions.takeBack('default', ID, A);
     await vi.waitFor(() => expect(a.t.log).toContain('load 1.0'));
     a.clicks();
     expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
     letGo();
-    expect(await giving).toBe(true);
+    // Over (a take back says no here: its scripts require that site).
+    expect(await turn).toBe(how === 'give');
   });
 
   it('its popup in a window you’re not in: no card; its card’s window gone private (never as such): the card goes', async () => {
@@ -1492,7 +1498,7 @@ describe('asking for more as it’s used (#732)', () => {
     expect([await answer, a.card(), a.t.record()!.access!.given]).toEqual([false, null, undefined]);
   });
 
-  it.each(['closed', 'hide', 'minimize'])('one elsewhere, %s: its buttons wait again (Fable’s r2 S4 on #877)', async (event) => {
+  it.each(['closed', 'hide', 'minimize', 'show', 'restore', 'resize'])('one elsewhere, %s: its buttons wait again (Fable’s r2 S4, r3 on #877)', async (event) => {
     const a = await asking();
     const win = await ownWindow(AWAY);
     a.clicks();
@@ -1517,12 +1523,59 @@ describe('asking for more as it’s used (#732)', () => {
     expect(await answer).toBe(true);
   });
 
-  it('gone out by itself, to come back (chrome.runtime.reload()): no card', async () => {
+  it('gone out by itself, to come back (chrome.runtime.reload()): no card, though Electron still lists it a moment (Fable’s r3 N on #877)', async () => {
     const a = await asking();
-    const comesBack = a.t.reloads();
+    const ext = (a.t.electron as unknown as { getExtension(id: string): unknown }).getExtension(ID);
+    a.t.electron.emit('extension-unloaded', {}, ext);
     a.clicks();
     expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
-    comesBack();
+    a.t.electron.emit('extension-loaded', {}, ext);
+  });
+
+  it.each<[string, { x: number; y: number; width: number; height: number }]>([
+    ['to its right', { x: 1000, y: 100, width: 400, height: 300 }],
+    ['to its left', { x: -400, y: 100, width: 400, height: 300 }],
+    ['below it', { x: 100, y: 800, width: 400, height: 300 }],
+    ['above it', { x: 100, y: -300, width: 400, height: 300 }],
+  ])('a window of its own just %s, touching: its card comes, and Allow gives it (Fable’s r3 on #877)', async (_where, place) => {
+    const a = await asking();
+    await ownWindow(place);
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(await answer).toBe(true);
+  });
+
+  it('one minimized over Chord’s: its card comes, and Allow gives it (Fable’s r3 on #877)', async () => {
+    const a = await asking();
+    const win = await ownWindow();
+    win.minimized = true;
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(await answer).toBe(true);
+  });
+
+  it('a card from its popup: none with a window of its own over Chord’s; one that comes stays while that popup is there (Fable’s r3 on #877)', async () => {
+    const a = await asking();
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    pages.popupPage = page;
+    pages.lib!.openActionPopup({ extensionId: ID, tab: page, window: FRONT, url: `chrome-extension://${ID}/p.html` });
+    const asks = () => pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame });
+    const win = await ownWindow();
+    a.clicks();
+    expect([await asks(), a.card()]).toEqual([false, null]);
+    win.minimized = true;
+    a.clicks();
+    const answer = asks();
+    await a.shown();
+    a.t.extensions.asks.look();
+    expect(a.card()).not.toBeNull();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(await answer).toBe(true);
+    pages.popupPage = null;
   });
 
   it.each<[string, (s: { gone: boolean }) => () => void]>([
