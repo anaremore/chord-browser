@@ -1,5 +1,7 @@
-// Modified by Chord contributors, 2026-10-22: the openActionPopup hook; 2026-11-26: navigateTab, reloadTab and goTab; 2026-12-05: hiddenTab.
+// Modified by Chord contributors, 2026-10-22: the openActionPopup hook; 2026-11-26: navigateTab, reloadTab and goTab; 2026-12-05: hiddenTab; 2026-12-06: requestPermissions hears who asked.
 // See CHORD-CHANGES.md in this package.
+import type { ExtensionEvent } from './router'
+
 /** App-specific implementation details for extensions. */
 export interface ChromeExtensionImpl {
   createTab?(
@@ -32,9 +34,14 @@ export interface ChromeExtensionImpl {
   createWindow?(details: chrome.windows.CreateData): Promise<Electron.BaseWindow>
   removeWindow?(window: Electron.BaseWindow): void
 
+  /**
+   * Chord: `asker` is the page or worker that asked. When implemented, it's asked before the library looks at what's
+   * asked for, so it can look for your click first, as Chrome does, and say what's wrong itself.
+   */
   requestPermissions?(
     extension: Electron.Extension,
     permissions: chrome.permissions.Permissions,
+    asker: ExtensionEvent,
   ): Promise<boolean>
 
   /**

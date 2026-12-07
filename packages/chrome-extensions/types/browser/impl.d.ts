@@ -1,3 +1,4 @@
+import type { ExtensionEvent } from './router';
 /** App-specific implementation details for extensions. */
 export interface ChromeExtensionImpl {
     createTab?(details: chrome.tabs.CreateProperties): Promise<[Electron.WebContents, Electron.BaseWindow]>;
@@ -23,7 +24,11 @@ export interface ChromeExtensionImpl {
     assignTabDetails?(details: chrome.tabs.Tab, tab: Electron.WebContents): void;
     createWindow?(details: chrome.windows.CreateData): Promise<Electron.BaseWindow>;
     removeWindow?(window: Electron.BaseWindow): void;
-    requestPermissions?(extension: Electron.Extension, permissions: chrome.permissions.Permissions): Promise<boolean>;
+    /**
+     * Chord: `asker` is the page or worker that asked. When implemented, it's asked before the library looks at what's
+     * asked for, so it can look for your click first, as Chrome does, and say what's wrong itself.
+     */
+    requestPermissions?(extension: Electron.Extension, permissions: chrome.permissions.Permissions, asker: ExtensionEvent): Promise<boolean>;
     /**
      * Chord: show an extension action's popup. When implemented, the library
      * calls this instead of opening its own popup window. `anchorRect` is what

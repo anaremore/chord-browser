@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { accessLines, accessOf, agreedNow, agreementsChecked, agreedTo, cleaned, extensionName, heldLines, heldUpdate, isALot, isNews, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, savedAgreement, together, toldOf, writePattern, type ExtensionAccess, type ExtensionAgreement, type SitePattern } from '../src/extension-access';
+import { accessLines, accessOf, agreedNow, agreementsChecked, agreedTo, cleaned, extensionName, heldLines, heldUpdate, isALot, isNews, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, savedAgreement, scriptsMatch, together, toldOf, writePattern, type ExtensionAccess, type ExtensionAgreement, type SitePattern } from '../src/extension-access';
 import { NAMES } from '../src/extension-permissions';
 import { hasOthersUnder } from '../src/public-suffix';
 import listed from '../src/extension-permission-names.json';
@@ -399,4 +399,28 @@ describe('the names', () => {
     // Those that aren't in the list are for apps or Chromium's own parts, kept as nothing.
     expect(Object.keys(NAMES).filter((name) => !listed.names.includes(name) && NAMES[name] !== 'nothing')).toEqual([]);
   });
+});
+
+describe('scriptsMatch: a content script’s pattern, and a tab’s address', () => {
+  it.each<[string, string, boolean]>([
+    ['<all_urls>', 'https://charts.example/a?b', true],
+    ['<all_urls>', 'chrome-extension://abc/page.html', false],
+    ['*://*/*', 'http://charts.example/', true],
+    ['https://*/*', 'http://charts.example/', false],
+    ['https://charts.example/*', 'https://charts.example/x', true],
+    ['https://charts.example/*', 'https://www.charts.example/x', false],
+    ['https://*.charts.example/*', 'https://www.charts.example/x', true],
+    ['https://*.charts.example/*', 'https://charts.example/x', true],
+    ['https://*.charts.example/*', 'https://notcharts.example/x', false],
+    ['https://charts.example:8443/*', 'https://charts.example:8443/', true],
+    ['https://charts.example:8443/*', 'https://charts.example/', false],
+    ['https://charts.example:443/*', 'https://charts.example/', true],
+    ['https://charts.example/docs/*', 'https://charts.example/docs/a', true],
+    ['https://charts.example/docs/*', 'https://charts.example/other', false],
+    ['https://charts.example/*?q=*', 'https://charts.example/a?q=1', true],
+    ['https://charts.example/a.html', 'https://charts.example/aXhtml', false],
+    ['file:///*', 'file:///home/a.txt', false],
+    ['not a pattern', 'https://charts.example/', false],
+    ['https://charts.example/*', 'not an address', false],
+  ])('%s, %s: %s', (pattern, url, matches) => expect(scriptsMatch(pattern, url)).toBe(matches));
 });

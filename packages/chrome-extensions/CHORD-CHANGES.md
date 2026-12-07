@@ -104,8 +104,8 @@ Extensions are told apart, and given what they ask for, as in Chrome.
   fails with a callback sets `chrome.runtime.lastError`. Two extensions' content scripts in one page each hear their own events.
 - **Removed:** `src/browser-action.ts` (`<browser-action-list>`) and `src/browser/partition.ts`: Chord used neither.
 
-**Limits, until Chord can ask for more permissions.** Chord refuses every `permissions.request`, and gives nothing for `activeTab`
-(Chrome lets an extension at the tab you click it on) but that tab's address (below). So some extensions do less than in Chrome:
+**Limits.** Chord gives nothing for `activeTab` (Chrome lets an extension at the tab you click it on) but that tab's address (below), and
+`permissions.request` asks you only in the extension's own pages and its worker, after a click (below). So some extensions do less than in Chrome:
 
 - one with `cookies` whose sites are optional, or that has only `activeTab`, can't reach any cookies;
 - a Manifest V2 one with only `activeTab` can't use `tabs.insertCSS`;
@@ -149,6 +149,13 @@ its open pages go on.
   page's. A worker that answers such a page with `tabs.sendMessage(…, { frameId: sender.frameId })` doesn't reach it: without `frameId`, or with `documentId`, it does (measured).
   A page that writes itself anew (`document.open()`) loses the frame, and is dead again. The extension's frames inside other pages aren't brought back.
   A function the page took from `chrome` before (`const send = chrome.runtime.sendMessage`, or a polyfill's bound copy) stays dead.
+
+### Asking for more (#732)
+
+- **`src/browser/impl.ts`**: `requestPermissions()` is told who asked (the frame and its page, or the worker). **`store.ts`**: `asksItself`, true when
+  the app answers that: then **`api/permissions.ts`**' `request()` leaves what can be asked for, and whether there was a click, to the app, which throws
+  Chrome's own errors for them, in Chrome's order.
+- **`src/browser/api/permissions.ts`**: `clickedOn()` also emits `extension-clicked`, for its button or its menu item: the app counts that as a click in it.
 
 ### A tab's address, title and icon (#743)
 

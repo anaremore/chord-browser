@@ -9,7 +9,7 @@ import { GIVEN_KEY } from './extension-given-key';
 import { NAMES, NEVER_OPTIONAL, type Meaning } from './extension-permissions';
 import { hasOthersUnder } from './public-suffix';
 
-declare const URL: new (url: string) => { hostname: string };
+declare const URL: new (url: string) => { hostname: string; protocol: string; port: string; pathname: string; search: string };
 
 /* ---------- Patterns ---------- */
 
@@ -71,6 +71,31 @@ export function parsePattern(text: string): SitePattern | 'file' | null {
 
 /** The pattern, from its parts: the one text that's compared, kept and given. */
 export const writePattern = (p: SitePattern): string => `${p.scheme}://${p.host === '' ? '*' : `${p.subdomains ? '*.' : ''}${p.host}`}${p.port === '*' ? '' : `:${p.port}`}/*`;
+
+/**
+ * Whether a content script's pattern (`matches` in its manifest) is for this address: its scheme (`*` is http and https), its host (`*.` and what's under it),
+ * its port, and its path, `*` for anything, as Chromium matches them, against the address's path and query. One that can't be read is for nothing.
+ */
+export function scriptsMatch(pattern: string, url: string): boolean {
+  const p = parsePattern(pattern);
+  if (p === null || p === 'file') return false;
+  let at: InstanceType<typeof URL>;
+  try {
+    at = new URL(url);
+  } catch {
+    return false;
+  }
+  const scheme = at.protocol.slice(0, -1);
+  if (scheme !== 'http' && scheme !== 'https') return false;
+  if (p.scheme !== '*' && p.scheme !== scheme) return false;
+  const host = at.hostname;
+  if (p.host !== '' && host !== p.host && !(p.subdomains && host.endsWith(`.${p.host}`))) return false;
+  const port = at.port || (scheme === 'https' ? '443' : '80');
+  if (p.port !== '*' && p.port !== port) return false;
+  const path = pattern === '<all_urls>' ? '/*' : /^[^:]+:\/\/[^/]*(\/.*)$/s.exec(pattern)![1]!;
+  const glob = new RegExp(`^${path.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's');
+  return glob.test(`${at.pathname}${at.search}`);
+}
 
 /** One with numbers, which can have `*.` before it. An IPv6 one can't. */
 const isAddress = (host: string) => /^\d+(\.\d+){3}$/.test(host);

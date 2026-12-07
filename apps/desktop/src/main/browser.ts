@@ -1064,6 +1064,8 @@ export class Browser {
       windowOfNode: (nodeId) => this.windowShowing(nodeId),
       nodeFor: (contents) => this.tabs.nodeFor(contents),
       liveTabs: () => this.tabs.entries(),
+      windowOf: (contents) => this.windowFor(contents)?.id,
+      reloadTab: (nodeId) => this.reloadTab(nodeId),
       ensureTab: (nodeId) => this.tabs.ensure(nodeId)?.webContents,
       toast: (windowId, message, action, id) => this.windows.get(windowId)?.toast({ id: id ?? `extension:${Date.now()}`, message, ...(action ? { action } : {}) }) ?? false,
       cardsChanged: () => this.syncPopovers(),
@@ -1459,6 +1461,8 @@ export class Browser {
       queueMicrotask(() => {
         if (this.windows.get(windowId) !== w || w.window.isDestroyed()) return;
         this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
+        // An extension's card that asks for more, moved under your pointer: its buttons wait a moment again (#732).
+        this.extensions.asks.moved(w.id);
         this.syncPopover(w);
       });
     this.finders.set(windowId, new FindInPage(() => this.syncPopover(w)));
@@ -2014,6 +2018,7 @@ export class Browser {
       // Only in a window that isn't private: extensions don't run there.
       extensionAdd: w.isPrivate ? null : this.extensions.adding.cardFor(w.id),
       extensionUpdate: w.isPrivate ? null : this.extensions.held.cardFor(w.id),
+      extensionAsk: w.isPrivate ? null : this.extensions.asks.cardFor(w.id),
       share: this.options.screenShare.promptFor(activeTabId(state, w.id)),
       // Peek's page is in front while it's open: its sign-in box first.
       auth: this.options.httpAuth.promptFor(this.peeks.nodeOf(w) ?? activeTabId(state, w.id)),
@@ -2303,6 +2308,16 @@ export class Browser {
   async answerExtensionUpdate(sender: WebContents, id: number, update: boolean): Promise<void> {
     const windowId = this.popoverWindow(sender, 'cards');
     if (windowId) await this.extensions.held.answer(windowId, id, update);
+  }
+
+  answerExtensionAsk(sender: WebContents, id: number, allow: boolean): void {
+    const windowId = this.popoverWindow(sender, 'cards');
+    if (windowId) this.extensions.asks.respond(windowId, id, allow);
+  }
+
+  extensionAskSeen(sender: WebContents, id: number): void {
+    const windowId = this.popoverWindow(sender, 'cards');
+    if (windowId) this.extensions.asks.seen(windowId, id);
   }
 
   private syncPopovers(): void {
@@ -2910,6 +2925,7 @@ export class Browser {
       appLink: null,
       extensionAdd: null,
       extensionUpdate: null,
+      extensionAsk: null,
       share: null,
       auth: null,
       passkey: null,

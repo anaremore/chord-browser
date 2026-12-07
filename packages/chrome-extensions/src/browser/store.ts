@@ -200,15 +200,21 @@ export class ExtensionStore extends EventEmitter {
     return []
   }
 
+  /** Chord: whether the app answers `permissions.request` itself, and looks at what's asked for first (impl.ts). */
+  get asksItself(): boolean {
+    return typeof this.impl.requestPermissions === 'function'
+  }
+
   async requestPermissions(
     extension: Electron.Extension,
     permissions: chrome.permissions.Permissions,
+    asker: ExtensionEvent,
   ) {
     if (typeof this.impl.requestPermissions !== 'function') {
       // Default to allowed.
       return true
     }
-    const result: unknown = await this.impl.requestPermissions(extension, permissions)
+    const result: unknown = await this.impl.requestPermissions(extension, permissions, asker)
     return typeof result === 'boolean' ? result : false
   }
 }

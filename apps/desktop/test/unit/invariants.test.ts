@@ -108,6 +108,11 @@ const INPUT_LISTENERS: Record<string, (typeof CHECKS | Exempt | Gap)[]> = {
   'devtools.ts': ["the DevTools window's bar (Chord's UI): never an agent's page", CHECKS],
   // A press of yours in the shell, which may start dictation (S21).
   'dictation/press.ts': [CHECKS, CHECKS, CHECKS],
+  'extensions/index.ts': [
+    // Your clicks and keys in a page: an extension's own may ask for more after one (#732). An agent's never count.
+    CHECKS,
+    CHECKS,
+  ],
   'extensions/popup.ts': [
     // Your press elsewhere while it's coming: the page it's in may be one the assistant acts in.
     CHECKS,

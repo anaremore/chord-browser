@@ -263,6 +263,8 @@ export class PermissionsAPI {
   /** Chord: you clicked an extension's button, or its menu item, with this tab in front. Only `activeTab` makes anything of it. */
   clickedOn(extensionId: string, tab: TabContents) {
     if (this.has(extensionId, 'activeTab')) this.clicked.add(extensionId, tab)
+    // Chord: the app hears your click too, as an extension may ask for more after one (impl.ts' requestPermissions).
+    this.ctx.emit('extension-clicked', extensionId)
   }
 
   private contains = (
@@ -295,17 +297,20 @@ export class PermissionsAPI {
   }
 
   private request = async (
-    { extension }: ExtensionEvent,
+    event: ExtensionEvent,
     request: chrome.permissions.Permissions,
   ) => {
+    const { extension } = event
     const permissions = this.permissionMap.get(extension.id)!
     const declaredPermissions = new Set(permissions.declaredPermissions)
 
-    if (request.permissions && !request.permissions.every((p) => declaredPermissions.has(p))) {
+    // Chord: an app that answers itself looks for your click first, and at what's asked for after that (impl.ts).
+    if (!this.ctx.store.asksItself && request.permissions && !request.permissions.every((p) => declaredPermissions.has(p))) {
       throw new Error('Permissions request includes undeclared permission')
     }
 
     if (
+      !this.ctx.store.asksItself &&
       request.origins &&
       !request.origins.every((origin) =>
         permissions.declaredExplicitOrigins.some((declaredOrigin) =>
@@ -316,7 +321,7 @@ export class PermissionsAPI {
       throw new Error('Permissions request includes undeclared origin')
     }
 
-    const granted = await this.ctx.store.requestPermissions(extension, request)
+    const granted = await this.ctx.store.requestPermissions(extension, request, event)
     if (!granted) return false
 
     if (request.origins) {

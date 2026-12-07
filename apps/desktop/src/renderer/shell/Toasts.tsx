@@ -51,6 +51,7 @@ function runAction(action: ToastAction | undefined): void {
   else if ('passwordRevert' in action) void api.passwords.revert(action.passwordRevert);
   else if ('proxySettings' in action) void api.proxy.openSettings(action.proxySettings);
   else if ('appLink' in action) void api.appLink.toast(action.appLink);
+  else if ('extensionReload' in action) void api.extensionReload.toast(action.extensionReload);
   else if ('extensionUpdate' in action) void api.extensions.review(action.extensionUpdate.profileId, action.extensionUpdate.id);
   else void api.state.dispatch(action.command);
 }

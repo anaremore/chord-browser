@@ -165,6 +165,11 @@ export class ExtensionAsks {
     return this.giving.has(key) || [...this.cards.values()].some((waiting) => waiting.key === key);
   }
 
+  /** That window shows a card of this extension's: its popup stays open while the keyboard is in the card. */
+  showsIn(windowId: WindowId, profileId: string, id: string): boolean {
+    return this.cards.get(windowId)?.key === extensionKey(profileId, id);
+  }
+
   /** A copy: what was asked is what was shown, whatever's done with this. */
   cardFor(windowId: WindowId): AskCard | null {
     return structuredClone(this.cards.get(windowId)?.card ?? null);

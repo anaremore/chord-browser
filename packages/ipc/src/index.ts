@@ -645,6 +645,16 @@ export interface ExtensionUpdateCard {
   lines: AccessLine[];
 }
 
+/** An extension you're using asks for more (#732): what, in its words of access. Its buttons do nothing until it's been on screen a moment. */
+export interface ExtensionAskCard {
+  id: number;
+  name: string;
+  icon: string | null;
+  lines: AccessLine[];
+  /** *Not now* is the highlighted button: it asks for a lot. */
+  lot: boolean;
+}
+
 /** A link that opens another program (#712): the card that asks, or says there's none. Its address stays in main. */
 export interface AppLinkPrompt {
   id: number;
@@ -1067,6 +1077,7 @@ export interface PopoverState {
   appLink: AppLinkPrompt | null;
   extensionAdd: ExtensionAddCard | null;
   extensionUpdate: ExtensionUpdateCard | null;
+  extensionAsk: ExtensionAskCard | null;
   share: SharePrompt | null;
   auth: AuthPrompt | null;
   passkey: PasskeyPrompt | null;
@@ -1388,7 +1399,9 @@ export type ToastAction =
   /** A link's *Stop always*, or its Undo (#899): main knows what, by its token, once. */
   | { label: string; appLink: string }
   /** A held update's *Review* (#591): opens its card. */
-  | { label: string; extensionUpdate: { profileId: string; id: string } };
+  | { label: string; extensionUpdate: { profileId: string; id: string } }
+  /** *Reload* on "{Name} works on {site} after a reload" (#732): main knows the tab, by its token, once. */
+  | { label: string; extensionReload: string };
 
 export interface Toast {
   id: string;
@@ -2321,6 +2334,12 @@ export const invokeChannels = {
   /** A link to another program: open it, or not now (or just OK, with no program for it). Main has its address. */
   'appLink:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), open: z.boolean(), always: z.boolean().optional() }), response: z.void() },
   'appLink:toast': { roles: ['shell'], request: z.strictObject({ token: z.string().max(40) }), response: z.void() },
+  /** The answer to an extension's card that asks for more (#732): *Allow* or *Not now*. */
+  'extensionAsk:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), allow: z.boolean() }), response: z.void() },
+  /** That card is on screen now: its buttons answer from a moment later. */
+  'extensionAsk:seen': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1) }), response: z.void() },
+  /** A toast's *Reload*, after an extension was given more (#732). */
+  'extensions:reloadFromToast': { roles: ['shell'], request: z.strictObject({ token: z.string().max(40) }), response: z.void() },
   /**
    * A sign-in box's answer: what was typed, a saved sign-in by its place in the box's `accounts` (main sends its
    * password), or null to cancel (the site then shows its own "unauthorized" page). `remember`: save what was typed
@@ -2581,6 +2600,8 @@ export interface ShellApi {
   /** The key beside the address: a closed save card, back; and *Password updated*'s Undo. */
   passwords: { reopen(nodeId: string): Promise<void>; revert(id: string): Promise<void> };
   appLink: { toast(token: string): Promise<void> };
+  /** A toast's *Reload*, after an extension was given more (#732). */
+  extensionReload: { toast(token: string): Promise<void> };
   /** A tab that plays in Chord Player: back to the player, or show its page here instead; and what its frame shows. */
   player: { act(nodeId: string, action: 'show' | 'release'): Promise<void>; view(): Promise<PlayerFrame | null>; onState(listener: (frame: PlayerFrame | null) => void): () => void };
   /** The Now playing card: the window's media as main pushes it, and the card's own buttons. */
@@ -2913,6 +2934,7 @@ export interface PopoverApi {
   appLink: { respond(id: number, open: boolean, always?: boolean): Promise<void> };
   extensionAdd: { respond(id: number, answer: 'add' | 'cancel' | 'store'): Promise<void> };
   extensionUpdate: { respond(id: number, update: boolean): Promise<void> };
+  extensionAsk: { respond(id: number, allow: boolean): Promise<void>; seen(id: number): Promise<void> };
   /** The screen-share picker: a source to share (or SYSTEM_SHARE_SOURCE, the system's picker), or null to cancel. */
   share: { respond(id: number, sourceId: string | null, audio: boolean): Promise<void> };
   /** A sign-in box: a username and password, or null to cancel. */
