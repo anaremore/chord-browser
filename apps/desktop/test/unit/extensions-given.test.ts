@@ -1235,30 +1235,32 @@ describe('asking for more as it’s used (#732)', () => {
     SHOWN.activeTabContents = null;
   });
 
-  it.each<[string, (t: Awaited<ReturnType<typeof chord>>) => void]>([
+  it.each<[string, (t: Awaited<ReturnType<typeof chord>>) => unknown]>([
     ['another extension is being added there', (t) => void ((t.extensions.adding as unknown as { cardFor: () => object }).cardFor = () => ({}))],
     ['an update waits there', (t) => void ((t.extensions.held as unknown as { cardFor: () => object }).cardFor = () => ({}))],
     ['it’s a folder of yours (development)', (t) => void (t.state.extensions = { [KEY]: { ...t.record()!, source: 'unpacked' } })],
-    ['something of Chord’s is under way with it', (t) => void t.extensions.give('default', ID, A)],
+    ['something of Chord’s is under way with it', (t) => t.extensions.give('default', ID, A)],
   ])('%s: no card', async (_what, happens) => {
     const a = await asking();
-    happens(a.t);
+    const under = happens(a.t);
     a.clicks();
     expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
+    // Over before the next test: nothing of this one's is left to call what that one sets up.
+    await under;
   });
 
   it('a load of it under way, its pages still coming back: no card', async () => {
     const a = await asking();
-    let back: (() => void) | undefined;
-    pages.back = () => new Promise<void>((resolve) => (back = resolve));
+    // Its pages come back only once this is let go: every call waits for it, whoever's.
+    let letGo!: () => void;
+    const gate = new Promise<void>((resolve) => (letGo = resolve));
+    pages.back = () => gate;
     const giving = a.t.extensions.give('default', ID, A);
     await vi.waitFor(() => expect(a.t.log).toContain('load 1.0'));
     a.clicks();
     expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
-    // Its pages are told to come back a moment after the load: only then can that end.
-    await vi.waitFor(() => expect(back).toBeDefined());
-    back!();
-    await giving;
+    letGo();
+    expect(await giving).toBe(true);
   });
 
   it('its popup in a window you’re not in: no card; its card’s window gone private (never as such): the card goes', async () => {
