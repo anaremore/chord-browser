@@ -952,5 +952,42 @@ describe('a frame sent to an extension’s own document', () => {
       q.loaded();
       expect(runOnward(q.ran.at(-1)!, qBlank).to).toBe(`${EXT}/war.html`);
     });
+
+    it('r2: quiet() clears onwardAbout after a stopped about: load; failed() clears disallowed URL; non-extension site subframes are not followed', () => {
+      // 1. Neon SF1: extension starts about:blank on a shown frame, then it stops without commit/fail -> quiet() clears onwardAbout so later site navigation is prevented synchronously.
+      const p = page({ webAccessible: war });
+      p.committed(`${EXT}/plain.html`);
+      p.go('did-start-navigation', 'about:blank', { initiator: { origin: EXT } });
+      p.stopped();
+      expect(p.go('did-start-navigation', `${EXT}/private.html`, { initiator: bySite })).toBe(true);
+      expect(p.go('will-frame-navigate', `${EXT}/private.html`, { initiator: bySite })).toBe(true);
+
+      // 2. Neon SF2 / Opus Nit 1: a disallowed navigation while leaving that fails provisional load is removed from disallowed immediately.
+      const f = page({ webAccessible: war });
+      f.go('will-frame-navigate', `${EXT}/plain.html`);
+      f.go('did-start-navigation', f.blank());
+      f.go('did-start-navigation', `${EXT}/private.html?fail`, { initiator: bySite });
+      f.go('will-frame-navigate', `${EXT}/private.html?fail`, { initiator: bySite });
+      f.frame.url = `${EXT}/private.html?fail`;
+      f.failed(`${EXT}/private.html?fail`, true);
+      expect(f.allowedSync()).toBe(true);
+
+      // 3. Opus SF1: 100 ordinary website subframes navigating to website URLs do not populate `followed` or read `.detached`.
+      const s = page({ origin: SITE, webAccessible: war });
+      let detachedReads = 0;
+      for (let id = 200; id < 300; id++) {
+        const siteFrame = {
+          frameTreeNodeId: id,
+          origin: SITE,
+          get detached() {
+            detachedReads++;
+            return false;
+          },
+        };
+        s.go('did-start-navigation', `${SITE}/ad-${id}`, { frame: siteFrame, initiator: bySite });
+        s.go('will-redirect', `${SITE}/ad-${id}-2`, { frame: siteFrame, initiator: bySite });
+      }
+      expect(detachedReads).toBe(0);
+    });
   });
 });

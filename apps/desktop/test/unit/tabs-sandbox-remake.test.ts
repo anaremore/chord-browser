@@ -771,6 +771,38 @@ describe('extension and sandboxed window opens (#946)', () => {
     await flushImmediate();
     expect(extGuest.close).toHaveBeenCalled();
     expect(t.commands.some((c) => c.t === 'tab.open' && c.url === `${EXT}/options.html` && !(c as { sandbox?: unknown }).sandbox)).toBe(true);
+
+    // 3. Unsandboxed popup top calling window.open('https://...') when a sibling opaque frame exists opens a fresh tab without opener (r2 Opus SF3).
+    const plainHttpsRes = handler({ url: 'https://outside.example/hello' });
+    expect(plainHttpsRes.action).toBe('allow');
+    const plainHttpsGuest = new FakeContents();
+    Object.assign(plainHttpsGuest, { session: t.session, opener: extTop, executeJavaScriptInIsolatedWorld: vi.fn() });
+    (plainHttpsRes as { createWindow: (o: unknown) => unknown }).createWindow({ webContents: plainHttpsGuest });
+    await flushImmediate();
+    expect(plainHttpsGuest.close).toHaveBeenCalled();
+    expect(t.commands.some((c) => c.t === 'tab.open' && c.url === 'https://outside.example/hello' && !(c as { sandbox?: unknown }).sandbox)).toBe(true);
+
+    // 4. wirePopup fails closed when a noopener extension popup's initiator throws, and prevents main-frame navigation while closing an unsandboxed extension popup (r2 Opus Nit 2 & 3).
+    const view = t.manager.ensure('n1' as NodeId)! as unknown as FakeView;
+    const beforeCount = t.commands.length;
+    const unreadablePopup = new FakeContents();
+    Object.assign(unreadablePopup, { session: t.session, opener: null, mainFrame: { origin: 'null', parent: null } });
+    view.page.emit('did-create-window', { removeMenu: vi.fn(), webContents: unreadablePopup }, { url: `${EXT}/unreadable.html` });
+    unreadablePopup.emit('did-start-navigation', {
+      isMainFrame: true,
+      url: `${EXT}/unreadable.html`,
+      initiator: { get origin(): string { throw new Error('gone'); } },
+    });
+    await flushImmediate();
+    expect(unreadablePopup.close).toHaveBeenCalled();
+    expect(t.commands.slice(beforeCount).some((c) => c.t === 'tab.open' && c.url === `${EXT}/unreadable.html`)).toBe(false);
+
+    const unsandboxedPopup = new FakeContents();
+    Object.assign(unsandboxedPopup, { session: t.session, opener: extTop, mainFrame: { origin: 'null', parent: null } });
+    view.page.emit('did-create-window', { removeMenu: vi.fn(), webContents: unsandboxedPopup }, { url: `${EXT}/early.html` });
+    const preventEarly = vi.fn();
+    unsandboxedPopup.emit('will-frame-navigate', { isMainFrame: true, url: `${EXT}/early.html`, preventDefault: preventEarly });
+    expect(preventEarly).toHaveBeenCalledTimes(1);
     popup.close();
   });
 });

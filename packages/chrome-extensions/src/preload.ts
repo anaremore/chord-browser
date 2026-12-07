@@ -266,10 +266,11 @@ if (process.type === 'service-worker') {
     injectIntoExtension(extensionIdOf(globalThis.origin)!)
   }
 } else if (/^(?:blob:|filesystem:)?chrome-extension:\/\/[a-p]{32}\//.test(location.href)) {
-  // Chord (#941): a document at one of an extension's addresses whose origin is opaque (a frame sandboxed by its attribute,
+  // Chord (#941, #947): a document at one of an extension's addresses whose origin is opaque (a frame sandboxed by its attribute,
   // or a sandbox page of its manifest) has no extension APIs, as in Chrome: whatever Electron put there, its `chrome` is an
-  // empty object that stays so.
-  ;(contextBridge as any).executeInMainWorld({ func: noApisHere })
+  // empty object that stays so; if main marked this subframe disallowed while leaving, stop parsing and replace with blank.
+  const disallowedSubframe = Boolean(globalThis.top && (globalThis.top as unknown) !== globalThis && ipcRenderer.sendSync('crx-frame-allowed') === false)
+  ;(contextBridge as any).executeInMainWorld({ func: disallowedSubframe ? stopDisallowedFrame : noApisHere })
 } else if (webFrame && 'getIsolatedWorlds' in webFrame && contentScriptsHere(globalThis as any, (channel) => ipcRenderer.sendSync(channel))) {
   // Scan for extensions isolated worlds and inject into them
   // Requires Electron 41+ (TBD)

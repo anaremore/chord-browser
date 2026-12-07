@@ -214,6 +214,17 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       if (gone) for (const kept of [shown, owed, sent, endedBlank, started, since, leaving, replaced, told, latest, starts, began, startedBy, lastUrl, hopOrigins, disallowed, blockedCommitted, blockedBlanking, onwardAbout, otherInFlight, allowedInFlight, followed, came, dropped]) kept.delete(known);
     }
   };
+  const shouldFollow = (id: number, frame: WebFrameMain, url: string): boolean =>
+    followed.has(id) || installedExtension(url) !== undefined || Boolean(originOf(frame)?.startsWith('chrome-extension://'));
+  const capTransient = (): void => {
+    if (startedBy.size <= PRUNE_PAST * 4) return;
+    const oldest = startedBy.keys().next().value;
+    if (oldest !== undefined) {
+      startedBy.delete(oldest);
+      lastUrl.delete(oldest);
+      hopOrigins.delete(oldest);
+    }
+  };
   const addDisallowed = (id: number, url: string, frame: WebFrameMain): void => {
     let urls = disallowed.get(id);
     if (!urls) {
@@ -379,7 +390,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const frame = frameOf(processId, routingId);
     if (!frame) return;
     const id = frame.frameTreeNodeId;
-    if (lastUrl.get(id) === url) {
+    const wasLast = lastUrl.get(id) === url;
+    if (wasLast) {
       began.delete(id);
       startedBy.delete(id);
       lastUrl.delete(id);
@@ -388,7 +400,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       allowedInFlight.delete(id);
     }
     const blockedSet = disallowed.get(id);
-    if (blockedSet && lastUrl.get(id) === url) {
+    if (blockedSet && wasLast) {
       blockedSet.delete(url);
       if (blockedSet.size === 0) disallowed.delete(id);
     }
@@ -458,10 +470,11 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
         const frame = followed.get(id);
         if (frame) stays(frame);
       }
-      for (const id of new Set([...leaving, ...started, ...since.keys(), ...disallowed.keys()])) {
+      for (const id of new Set([...leaving, ...started, ...since.keys(), ...disallowed.keys(), ...onwardAbout])) {
         if (starts.get(id) !== then.get(id)) continue;
         since.delete(id);
         disallowed.delete(id);
+        onwardAbout.delete(id);
         if (!leaving.has(id) && !started.has(id)) continue;
         const held = owed.get(id);
         if (held) dropped.set(id, held);
@@ -521,7 +534,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
         startedBy.set(id, originOf(details.initiator) ?? null);
         lastUrl.set(id, details.url);
         hopOrigins.delete(id);
-        follow(id, details.frame);
+        capTransient();
+        if (shouldFollow(id, details.frame, details.url)) follow(id, details.frame);
       } catch {
         // Gone meanwhile.
       }
@@ -716,7 +730,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (id !== undefined && details.frame) {
       addHop(id, lastUrl.get(id));
       lastUrl.set(id, details.url);
-      follow(id, details.frame);
+      if (shouldFollow(id, details.frame, details.url)) follow(id, details.frame);
     }
     // Not stopped: the latest navigation in it.
     const goes = (): void => {

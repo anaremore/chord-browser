@@ -673,16 +673,24 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       await expect
         .poll(
           () =>
-            app.evaluate(async ({ webContents }, k) => {
-              const all = webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL().endsWith(`/sbx-win.html?k=${k}`) && !w.isLoading());
-              if (all.length !== 1) return null;
-              const c = all[0]!;
-              const said = (await c.executeJavaScript('window.winSaid').catch(() => null)) as Record<string, unknown> | null;
-              return said ? { ...said, noOpener: c.opener === null } : null;
-            }, key),
+            app.evaluate(
+              async ({ webContents }, [k, from]) => {
+                const all = webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL().endsWith(`/sbx-win.html?k=${k}`) && !w.isLoading());
+                if (all.length !== 1) return null;
+                const c = all[0]!;
+                const said = (await c.executeJavaScript('window.winSaid').catch(() => null)) as Record<string, unknown> | null;
+                if (!said) return null;
+                const isTab = (await webContents
+                  .getAllWebContents()
+                  .find((w) => w.getURL() === from)!
+                  .executeJavaScript(`chrome.tabs.get(${c.id}).then((t) => t?.id === ${c.id}, () => false)`)) as boolean;
+                return { ...said, noOpener: c.opener === null, isTab };
+              },
+              [key, inTab] as const,
+            ),
           { message: `unsandboxed top open (${key})` },
         )
-        .toEqual({ origin: extOrigin, scripting: 'object', tabs: 'object', userScripts: 'undefined', runtime: 'object', noOpener: true });
+        .toEqual({ origin: extOrigin, scripting: 'object', tabs: 'object', userScripts: 'undefined', runtime: 'object', noOpener: true, isTab: true });
       await closeSbxWin(key);
     }
     await app.evaluate(({ webContents }) => {
@@ -715,18 +723,26 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       await expect
         .poll(
           () =>
-            app.evaluate(async ({ BaseWindow, webContents }, k) => {
-              const c = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().endsWith(`/sbx-win.html?k=${k}`) && !w.isLoading());
-              if (!c) return null;
-              const said = (await c.executeJavaScript('window.winSaid').catch(() => null)) as Record<string, unknown> | null;
-              return said ? { ...said, bareWindows: BaseWindow.getAllWindows().length } : null;
-            }, mode),
+            app.evaluate(
+              async ({ webContents }, [k, from]) => {
+                const c = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().endsWith(`/sbx-win.html?k=${k}`) && !w.isLoading());
+                if (!c) return null;
+                const said = (await c.executeJavaScript('window.winSaid').catch(() => null)) as Record<string, unknown> | null;
+                if (!said) return null;
+                const isTab = (await webContents
+                  .getAllWebContents()
+                  .find((w) => w.getURL() === from)!
+                  .executeJavaScript(`chrome.tabs.get(${c.id}).then((t) => t?.id === ${c.id}, () => false)`)) as boolean;
+                return { ...said, isTab };
+              },
+              [mode, inTab] as const,
+            ),
           { message: `toolbar popup open (${mode})` },
         )
-        .toMatchObject(
+        .toEqual(
           mode === 'popup-open'
-            ? { origin: 'null', scripting: 'undefined', tabs: 'undefined', userScripts: 'undefined', runtime: 'undefined' }
-            : { origin: extOrigin, scripting: 'object', tabs: 'object', userScripts: 'undefined', runtime: 'object' },
+            ? { origin: 'null', scripting: 'undefined', tabs: 'undefined', userScripts: 'undefined', runtime: 'undefined', isTab: true }
+            : { origin: extOrigin, scripting: 'object', tabs: 'object', userScripts: 'undefined', runtime: 'object', isTab: true },
         );
       await closeSbxWin(mode);
       await expect.poll(() => tbPopup.isClosed()).toBe(true);

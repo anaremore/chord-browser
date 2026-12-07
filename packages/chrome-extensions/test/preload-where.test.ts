@@ -428,3 +428,16 @@ it('disallowed extension subframe stops parsing, strips chrome, gives no APIs, a
   ) as { stopped: number; replaced: string | null; runtime: unknown }
   expect(world).toEqual({ stopped: 1, replaced: 'about:blank', runtime: undefined })
 })
+
+it('disallowed opaque-origin extension subframe (non-WAR manifest sandbox page) also runs stopDisallowedFrame (#947 r2 Neon SF3)', async () => {
+  into.frameAllowed = false
+  globals['top'] = {}
+  globals['location'] = { protocol: 'chrome-extension:', href: `${EXT}/sbx-private.html` }
+  globals['origin'] = 'null'
+  await import('../src/preload')
+  expect(into.mainWorld).toHaveLength(1)
+  const world = runInNewContext(
+    `let stopped = 0, replaced = null; globalThis.stop = () => { stopped++; }; globalThis.location = { replace: (u) => { replaced = u; } }; globalThis.chrome = { runtime: { id: 'secret' } }; (${into.mainWorld[0]!.toString()})(); ({ stopped, replaced, runtime: globalThis.chrome?.runtime })`,
+  ) as { stopped: number; replaced: string | null; runtime: unknown }
+  expect(world).toEqual({ stopped: 1, replaced: 'about:blank', runtime: undefined })
+})

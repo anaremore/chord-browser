@@ -1811,12 +1811,23 @@ export class TabManager {
         ? active
         : candidates.find((c) => !c.agent && this.deps.sessionFor({ chordId: c.id }) === guest.session);
     if (!chord) return closeLater(guest);
+    let openerOrigin: string | null | undefined;
+    try {
+      openerOrigin = guest.opener ? guest.opener.origin : null;
+    } catch {
+      openerOrigin = undefined;
+    }
+    if (openerOrigin === undefined) return closeLater(guest);
     if (isExtensionAddress(url)) {
       if (!/^chrome-extension:/i.test(url)) return closeLater(guest);
       if (!mayOpenExtensionTop(guest, url)) {
         this.deps.dispatch({ t: 'tab.open', windowId, url, background, id: uuidv7(), chordId: chord.id });
         return closeLater(guest);
       }
+    } else if (openerOrigin !== null && openerOrigin !== 'null') {
+      if (!/^https?:/i.test(url)) return closeLater(guest);
+      this.deps.dispatch({ t: 'tab.open', windowId, url, background, id: uuidv7(), chordId: chord.id });
+      return closeLater(guest);
     }
     const by = guest.opener ? electronContents.fromFrame(guest.opener) : undefined;
     if (by) noteMade(guest, by);
@@ -2090,6 +2101,9 @@ export class TabManager {
     guardRelatedNavigations(contents);
     let extensionTopAllowed = /^chrome-extension:/i.test(initialUrl) ? initialUrl : null;
     if (extensionTopAllowed && !mayOpenExtensionTop(contents, extensionTopAllowed)) {
+      contents.on('will-frame-navigate', (d: { isMainFrame: boolean; preventDefault(): void }) => {
+        if (d.isMainFrame) d.preventDefault();
+      });
       this.openOnItsOwn(openerNodeId, extensionTopAllowed, false);
       closeLater(contents);
       return;
@@ -2107,7 +2121,7 @@ export class TabManager {
         if (initiatorOrigin !== 'null') {
           const target = extensionTopAllowed;
           extensionTopAllowed = null;
-          if (target) this.openOnItsOwn(openerNodeId, target, false);
+          if (target && initiatorOrigin !== undefined) this.openOnItsOwn(openerNodeId, target, false);
           closeLater(contents);
         }
       };
