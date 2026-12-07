@@ -259,19 +259,26 @@ const closing = new WeakSet<WebContents>();
  * what would have ended the lease meanwhile: run once the last is gone. While pinned, nothing turns the lease off (its
  * Fetch and its debugger stay till the close is over).
  */
-const pins = new WeakMap<WebContents, { count: number; ends: (() => void)[] }>();
+const pins = new WeakMap<WebContents, { count: number; ends: (() => void)[]; released: Promise<void>; release: () => void }>();
 
 function pin(contents: WebContents): () => void {
-  const at = pins.get(contents) ?? { count: 0, ends: [] };
-  at.count++;
-  pins.set(contents, at);
+  let at = pins.get(contents);
+  if (!at) {
+    let release = () => undefined as void;
+    const released = new Promise<void>((done) => (release = done));
+    at = { count: 0, ends: [], released, release };
+    pins.set(contents, at);
+  }
+  const mine = at;
+  mine.count++;
   let once = false;
   return () => {
     if (once) return;
     once = true;
-    if (--at.count > 0) return;
+    if (--mine.count > 0) return;
     pins.delete(contents);
-    for (const end of at.ends) end();
+    for (const end of mine.ends) end();
+    mine.release();
   };
 }
 /** Begins under way (queued, or setting up), per tab: an end meanwhile cancels its owner's (or, from your hands, all). */
@@ -346,7 +353,10 @@ export interface UserTabClosing {
 }
 export function userTabClosing(contents: WebContents): UserTabClosing | null {
   const lease = leases.get(contents);
-  if (lease && !lease.ended) {
+  // Its own lease, if that's what holds it now (or no other does): a page with an idle lease of its own that's a window
+  // of another tab's group being acted in is held by that one.
+  const member = heldNow(contents) ? null : heldMemberOf(contents);
+  if (lease && !lease.ended && !member) {
     closing.add(contents);
     const unpin = pin(contents);
     // A step under way stops (its page is going).
@@ -363,19 +373,25 @@ export function userTabClosing(contents: WebContents): UserTabClosing | null {
       },
     };
   }
-  const held = heldMemberOf(contents);
-  if (!held) return null;
-  const { tab, lease: theirs, member } = held;
+  if (!member) return null;
+  const { tab, lease: theirs, member: window } = member;
   const unpin = pin(tab);
   theirs.workers.memberClosing(contents, true);
+  // Its sessions as they come, kept: once its window's own close drops them from the group, they're still its.
+  const known = new Set<string>();
+  const sessions = () => {
+    for (const id of window.sessions()) known.add(id);
+    return new Set(known);
+  };
+  sessions();
   return {
     host: tab,
-    top: member.session,
-    pageSession: (sessionId) => sessionId !== undefined && member.sessions().has(sessionId),
-    sessions: member.sessions,
+    top: window.session,
+    pageSession: (sessionId) => sessionId !== undefined && (known.has(sessionId) || sessions().has(sessionId)),
+    sessions,
     // Its frames' own sessions: worker sessions are its too, but never sent away.
-    frames: () => member.frames.sessions(),
-    send: (method, params = {}, sessionId) => command(tab.debugger, method, params, sessionId ?? member.session),
+    frames: () => window.frames.sessions(),
+    send: (method, params = {}, sessionId) => command(tab.debugger, method, params, sessionId ?? window.session),
     unpin: () => {
       theirs.workers.memberClosing(contents, false);
       unpin();
@@ -647,7 +663,12 @@ function command(debug: Electron.Debugger, method: string, params: object = {}, 
  * meanwhile, or the lease was ended meanwhile: nothing is pressed or typed then.
  */
 export async function beginUserAction(contents: WebContents, owner: string, deps: UserTabDeps, going?: string): Promise<UserAction> {
-  if (contents.isDestroyed()) return NOT_ON('no');
+  // #939: a page main is closing is acted in no more; a tab pinned by a window of its group closing waits until it's
+  // gone (its last lease's Fetch and debugger are let go of then), bounded by that close.
+  if (closing.has(contents)) return NOT_ON('no');
+  const pinned = pins.get(contents);
+  if (pinned) await pinned.released;
+  if (contents.isDestroyed() || closing.has(contents)) return NOT_ON('no');
   // GHSA-282j: a tab tripped (a frame moved on unfollowed while acting): nothing until its page is loaded anew.
   if (tabTripped(contents)) return NOT_ON('no');
   // #607: a tab that can reach another window sharing a site with it acts nowhere: what its script would send through
@@ -1517,11 +1538,6 @@ export function endUserLease(contents: WebContents, owner?: string): void {
 /** Lost (the debugger let go, the renderer gone): what was held fails at once, and the action hears it. */
 function lose(contents: WebContents, lease: Lease): void {
   if (lease.ended) return;
-  // #939: the page going (its close kills its renderer, among others): lost once it's gone, never before.
-  if (keptForClose(contents, () => lose(contents, lease))) {
-    lost.add(contents);
-    return;
-  }
   lease.ended = true;
   if (lease.timer) clearTimeout(lease.timer);
   lease.timer = null;
@@ -1532,9 +1548,19 @@ function lose(contents: WebContents, lease: Lease): void {
   failHeld(contents);
   ended(contents, lease);
   void putBackClipboard(contents, lease);
+  if (!contents.isDestroyed()) contents.off('will-prevent-unload', onUnload);
+  // #939: its page, or a window of its group, being closed by main: lost now, but Fetch and the debugger stay on until
+  // that page is gone.
+  if (keptForClose(contents, () => loseOff(contents, lease))) return;
+  loseOff(contents, lease);
+}
+
+/** A lost lease let go of: Fetch off and the debugger, once nothing closing needs them. */
+function loseOff(contents: WebContents, lease: Lease): void {
   // #618 r2: its debugger gone with the page: only its share of the workers' counts let go of.
   if (contents.isDestroyed()) return void (lease.workers.forget(), debugOff(contents, lease));
-  contents.off('will-prevent-unload', onUnload);
+  // What came to be held since its end (kept for a close) fails before the debugger lets go.
+  failHeld(contents);
   // The renderer gone with the debugger still on: Fetch off (Chord's attachment let go of), or the reloaded tab's
   // requests would wait on a hold no one answers (Claude's S1, round 2). The listener stays until then.
   void withDebugger(contents, async () => {
@@ -1757,8 +1783,6 @@ async function turnOffAttached(contents: WebContents, lease: Lease, debug: Elect
 /** `putBack`: the clipboard too (every end but your own input's). */
 async function release(contents: WebContents, lease: Lease, putBack: boolean): Promise<void> {
   if (lease.ended) return;
-  // #939: the page going: let go of once it's gone, never before (Fetch and the debugger stay on till then).
-  if (keptForClose(contents, () => void release(contents, lease, putBack))) return;
   // Ended first: from here what the tab sends is yours (whose() says 'user'), and what was held for the assistant
   // fails now. The hold keeps answering until Fetch is off, so nothing of yours waits (Neon's B4 on #147).
   lease.ended = true;
@@ -1772,14 +1796,28 @@ async function release(contents: WebContents, lease: Lease, putBack: boolean): P
   if (leases.get(contents) === lease) leases.delete(contents);
   onLeases.delete(lease);
   failHeld(contents);
-  letPrintsGo(contents, lease);
+  // #939: its own page going: its close stays held (#624) until it's gone.
+  const going = closing.has(contents);
+  if (!going) letPrintsGo(contents, lease);
   handOn(contents, lease);
   ended(contents, lease);
   // Off before the clipboard's await (Neon's N3): an unload after the end isn't the assistant's.
   if (!contents.isDestroyed()) contents.off('will-prevent-unload', onUnload);
   if (putBack) await putBackClipboard(contents, lease);
+  // #939: its page, or a window of its group, being closed by main: ended now, but Fetch and the debugger stay on until
+  // that page is gone.
+  const off = () => releaseOff(contents, lease, going);
+  if (keptForClose(contents, () => void off())) return;
+  await off();
+}
+
+/** An ended lease let go of: Fetch off and the debugger, once nothing closing needs them. */
+async function releaseOff(contents: WebContents, lease: Lease, going: boolean): Promise<void> {
+  if (going) letPrintsGo(contents, lease);
   // #618 r2: its debugger gone with the page: only its share of the workers' counts let go of.
   if (contents.isDestroyed()) return void (lease.workers.forget(), debugOff(contents, lease));
+  // What came to be held since its end (kept for a close) fails before the debugger lets go.
+  failHeld(contents);
   await withDebugger(contents, async () => {
     if (superseded(contents, lease)) return supersededOff(contents, lease);
     try {

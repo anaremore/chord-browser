@@ -34,7 +34,7 @@
  */
 import type { WebContents } from 'electron';
 import { clicksTheTab, isAgentInput, usesTheTab } from './control/input';
-import { pageGoing } from './control/leased-close';
+import { pageGoing, pageGoingByMain } from './control/leased-close';
 import { userTabHeld } from './control/user-watch';
 import { takenByChord } from './keyboard';
 import { LEAVE_AGAIN, LEAVE_WATCH, leaveTake, type LeaveTaken } from './leave-again';
@@ -334,8 +334,10 @@ export class LeaveGuard {
   /** The page minds being left, and Chromium wants to know now: `preventDefault` lets it go, anything else keeps it. */
   private keeps(contents: WebContents, page: Page, event: Electron.Event): void {
     const now = Date.now();
-    // #939: a page Chord is closing is let go of: no card.
-    if (this.deps.leavingAll() || now < page.letGo || pageGoing(contents)) return event.preventDefault();
+    // #939: a page Chord is closing asks no one. Main's own navigation of it goes on; its own close (or its opener's)
+    // stays held, so it stays until Chord's close is done.
+    if (pageGoing(contents)) return void (pageGoingByMain(contents) && event.preventDefault());
+    if (this.deps.leavingAll() || now < page.letGo) return event.preventDefault();
     // Never what the assistant's click set off, on the strength of a *Leave* of yours.
     const quiet = this.deps.quiet(contents);
     if (!quiet && now < page.pass) {

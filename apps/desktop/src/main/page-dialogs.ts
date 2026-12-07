@@ -38,6 +38,7 @@ import { cleanName, hostOf, siteOf } from '@chord/core';
 import type { LeavingPages, PageDialog } from '@chord/ipc';
 import type { WebContents } from 'electron';
 import { isReleaseAlert, releaseToken } from './dialog-release';
+import { pageGoing } from './control/leased-close';
 
 /** What Electron says of the frame that asks. */
 export interface AskingFrame {
@@ -379,7 +380,8 @@ export class PageDialogs {
 
   private asked(contents: WebContents, info: RunDialog, answer: Answer): void {
     if (contents.isDestroyed()) return;
-    if (this.closing.has(contents)) return answer(false, '');
+    // #939: a page Chord is closing asks nothing (a window of the assistant's group too).
+    if (this.closing.has(contents) || pageGoing(contents)) return answer(false, '');
     const page = this.pageFor(contents);
     // Chord's own (release, below): answered as it's asked, and that's all it was for.
     if (isReleaseAlert(contents, info.messageText)) {

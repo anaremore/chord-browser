@@ -1317,8 +1317,9 @@ export class TabManager {
     // A load still waiting for the session keeps the tab loading (a navigation stopped for it: Opus's L1 on #323).
     contents.on('did-stop-loading', () => {
       live({ loading: this.waiting.has(contents), ...history() });
-      // Loaded with no title of its own: none (its host shows), as for any page (#529).
-      if (savedHeld && !contents.isDestroyed()) {
+      // Loaded with no title of its own: none (its host shows), as for any page (#529). Not Chord's blank page as it
+      // closes one (#939).
+      if (savedHeld && !contents.isDestroyed() && !pageGoing(contents)) {
         savedHeld = false;
         dispatch({ t: 'tab.updated', nodeId, title: committedTitle(contents.getTitle(), contents.getURL()) });
       }
@@ -1399,6 +1400,8 @@ export class TabManager {
       if (isMainFrame && code !== -3) live({ loading: false, error: { code, url }, ...history() });
     });
     contents.on('page-title-updated', (_event, title) => {
+      // #939: not the blank page Chord sends one it's closing to.
+      if (pageGoing(contents)) return;
       savedHeld = false;
       dispatch({ t: 'tab.updated', nodeId, title });
       if (reportsHistory()) this.deps.onTitle(contents.getURL(), title, nodeId);
@@ -1444,7 +1447,8 @@ export class TabManager {
     });
 
     contents.on('render-process-gone', (_event, details) => {
-      if (details.reason === 'clean-exit' || !current()) return;
+      // #939: one Chord is closing (its processes ended) is never loaded again.
+      if (details.reason === 'clean-exit' || !current() || pageGoing(contents)) return;
       // Reload automatically at most twice, then show "This page stopped" (borrowed from Crest). Never an agent's tab:
       // reloaded at once, it would load before its hold is armed again (round 4 of #112); it shows "This page stopped",
       // and its hold, lost, refuses acting there until it's armed again.

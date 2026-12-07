@@ -1,15 +1,17 @@
 /**
- * #939: a page whose sends the assistant holds is closed by main (control/leased-close.ts): its answers in, then its
- * processes killed (only those every page of which is going, each pid checked), a quiet moment with Fetch on, then the
- * close. The send hold and the lease are faked here (their own rows: leased-close-hold.test.ts).
+ * #939: a page whose sends the assistant holds is closed by main (control/leased-close.ts): its frames let go of
+ * gently, deepest first, to main's own empty pages, then its top; or, when that fails, its answers in, then its
+ * processes killed (only those nothing not going uses, each pid checked), a quiet moment with Fetch on, then the close.
+ * The send hold and the lease are faked here (their own rows: leased-close-hold.test.ts); the page's debugger answers
+ * as Chromium's does, as far as the close asks it.
  */
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const log: string[] = [];
-let metrics: { pid: number; type: string }[] = [];
-let all: unknown[] = [];
+let metrics: { pid: number; type: string; creationTime: number }[] = [];
+let all: Page[] = [];
 const fromId = vi.fn();
 
 vi.mock('electron', () => ({
@@ -17,47 +19,81 @@ vi.mock('electron', () => ({
   webContents: { getAllWebContents: () => all },
   webFrameMain: { fromId: (...a: unknown[]) => fromId(...a) },
 }));
+vi.mock('../../src/main/control/reach', () => ({ reachSiteOf: (url: string) => new URL(url).hostname }));
 
+/** A frame session of the page: its parent's (the top's: undefined), its address and origin, and how it answers a navigation. */
+interface FrameRow {
+  parent?: string;
+  url: string;
+  origin: string;
+  /** 'commits' (main's page arrives), 'refused', 'never' (no answer), 'unserved' (it commits, but not as main served it). */
+  how?: 'commits' | 'refused' | 'never' | 'unserved';
+}
+let frames: Record<string, FrameRow> = {};
+let topHow: FrameRow['how'] = 'commits';
 let held = true;
 let settled = true;
 /** The answers never come in (a close that stalls). */
 let stalls = false;
-/** Whether the top's empty page commits (the graceful part's end); false: the steps fail, and the kill follows. */
-let commits = false;
-let current: ReturnType<typeof page> | null = null;
+let sharedWorkers: string[] = [];
+let served = new Set<string>();
+/** Each page's host (a window of a group: the acted tab), when it isn't the page itself. */
+const hosts = new Map<Page, Page>();
+/** Run as a navigation of main's is sent (a pid begun again meanwhile, say). */
+let onNavigate: (() => void) | null = null;
+
+const hostOf = (p: Page) => hosts.get(p) ?? p;
+
 vi.mock('../../src/main/control/user-watch', () => ({
   userTabHeld: () => held,
-  userTabClosing: (host: unknown) =>
-    held
-      ? {
-          host,
-          top: undefined,
-          pageSession: () => true,
-          frames: () => [],
-          send: async (method: string, params: { url?: string }) => {
-            if (method === 'Page.navigate') {
-              log.push(`navigate ${params.url}`);
-              if (!commits) throw new Error('refused');
-              queueMicrotask(() => current?.debugger.emit('message', {}, 'Page.frameNavigated', { frame: { url: params.url } }));
-            }
-            return {};
-          },
-          unpin: () => log.push('unpin'),
+  userTabClosing: (contents: Page) => {
+    if (!held) return null;
+    const on = hostOf(contents);
+    return {
+      host: on,
+      top: undefined,
+      pageSession: () => true,
+      frames: () => Object.entries(frames).map(([s, f]) => [s, f.parent] as [string, string | undefined]),
+      send: async (method: string, params: { url?: string }, session?: string) => {
+        if (method === 'Target.getTargets') return { targetInfos: sharedWorkers.map((url) => ({ url })) };
+        if (method === 'Page.getFrameTree') {
+          const f = session ? frames[session] : { url: 'https://top.example/', origin: 'https://top.example' };
+          return f ? { frameTree: { frame: { url: f.url, securityOrigin: f.origin } } } : null;
         }
-      : null,
+        if (method === 'Page.navigate') {
+          onNavigate?.();
+          log.push(`navigate ${session ?? 'top'} ${params.url?.replace(/chord-gone=[0-9a-f]+/, 'chord-gone=*')}`);
+          // Its beforeunload, as Chromium asks for main's own navigation: heard while it's under way.
+          const asked = { prevented: false, preventDefault: () => void (asked.prevented = true) };
+          contents.emit('will-prevent-unload', asked);
+          if (asked.prevented) log.push('beforeunload passed');
+          const how = session ? frames[session]?.how : topHow;
+          if (how === 'refused') return { errorText: 'net::ERR_ABORTED' };
+          if (how === 'never') return new Promise(() => undefined);
+          if (how !== 'unserved' && session) served.add(session);
+          queueMicrotask(() => on.debugger.emit('message', {}, 'Page.frameNavigated', { frame: { url: params.url } }, session));
+          return {};
+        }
+        return {};
+      },
+      unpin: () => log.push('unpin'),
+    };
+  },
 }));
 vi.mock('../../src/main/control/sends', () => ({
   sendsGoing: () => (log.push('going'), true),
   sendsSettled: async () => (log.push('settled'), stalls ? new Promise<boolean>(() => undefined) : settled),
   sendsQuiet: async () => (log.push('quiet'), true),
   sendsServe: () => undefined,
-  sendsServed: () => true,
+  sendsServed: (_host: unknown, session: string) => served.has(session),
   sendsGone: () => undefined,
 }));
 
-/** A page: frames as [Chromium id, OS pid]; `workers` the Chromium ids of its session's running service workers. */
-function page(frames: [number, number][], workers: number[] = []) {
-  const contents = new EventEmitter() as EventEmitter & Record<string, unknown> & { debugger: EventEmitter };
+type Page = EventEmitter & Record<string, unknown> & { debugger: EventEmitter; destroy(): void; isDestroyed(): boolean };
+
+/** A page: its frames as [Chromium id, OS pid, origin]; `workers`, the Chromium ids of its session's running service workers. */
+function page(rows: [number, number, string?][], workers: number[] = []): Page {
+  const contents = new EventEmitter() as Page;
   let destroyed = false;
   Object.assign(contents, {
     debugger: new EventEmitter(),
@@ -65,30 +101,45 @@ function page(frames: [number, number][], workers: number[] = []) {
     stop: () => log.push('stop'),
     close: () => {
       log.push('close');
+      contents.destroy();
+    },
+    destroy: () => {
+      if (destroyed) return;
       destroyed = true;
       queueMicrotask(() => contents.emit('destroyed'));
     },
-    mainFrame: { framesInSubtree: frames.map(([processId, osProcessId]) => ({ processId, osProcessId })) },
+    mainFrame: { framesInSubtree: rows.map(([processId, osProcessId, origin = 'https://top.example']) => ({ processId, osProcessId, origin })) },
     session: { serviceWorkers: { getAllRunning: () => Object.fromEntries(workers.map((renderProcessId, i) => [i, { renderProcessId }])) } },
   });
-  current = contents;
   return contents;
 }
 
 let kill: ReturnType<typeof vi.spyOn>;
+/** How long a killed process stays in the metrics (goneAll waits it out). */
+let lingers = 0;
 beforeEach(() => {
   log.length = 0;
+  frames = {};
+  topHow = 'commits';
   held = true;
   settled = true;
   stalls = false;
-  commits = false;
+  sharedWorkers = [];
+  served = new Set();
+  hosts.clear();
+  onNavigate = null;
   metrics = [];
   all = [];
+  lingers = 0;
   fromId.mockReset();
   kill = vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
     log.push(`kill ${pid}`);
-    // Gone at once from the metrics.
-    metrics = metrics.filter((m) => m.pid !== pid);
+    const drop = () => {
+      log.push(`gone ${pid}`);
+      metrics = metrics.filter((m) => m.pid !== pid);
+    };
+    if (lingers) setTimeout(drop, lingers);
+    else drop();
     return true;
   }) as typeof process.kill);
 });
@@ -97,49 +148,164 @@ afterEach(() => {
   vi.resetModules();
 });
 
-const renderers = (...pids: number[]) => (metrics = [...pids.map((pid) => ({ pid, type: 'Tab' })), { pid: process.pid, type: 'Browser' }]);
+/** Chord's renderers now, each begun at its pid (so a pid begun again has another `creationTime`). */
+const renderers = (...pids: number[]) => (metrics = [...pids.map((pid) => ({ pid, type: 'Tab', creationTime: pid })), { pid: process.pid, type: 'Browser', creationTime: 1 }]);
 
-async function close(p: ReturnType<typeof page>): Promise<void> {
-  const { closeLeasedPage } = await import('../../src/main/control/leased-close');
-  await closeLeasedPage(p as unknown as WebContents);
+async function closeIt(p: Page, cap?: number): Promise<{ graceful: boolean; killed: number } | undefined> {
+  const { closeLeasedPage, leasedClosesForTests } = await import('../../src/main/control/leased-close');
+  await closeLeasedPage(p as unknown as WebContents, cap);
+  return leasedClosesForTests().at(-1);
 }
+const kills = () => log.filter((l) => l.startsWith('kill'));
 
-describe('a held page’s close (#939)', () => {
-  it('the steps failing: answers in, then its processes killed, a quiet moment with Fetch on, then the close; the lease after', async () => {
+describe('a held page’s close (#939): let go of gently', () => {
+  it('its frames deepest first, each to main’s own page at its own origin and path, then the top; nothing killed', async () => {
+    frames = {
+      a: { url: 'https://a.example/x/y?q', origin: 'https://a.example' },
+      b: { parent: 'a', url: 'https://b.example/in', origin: 'https://b.example' },
+      c: { parent: 'b', url: 'https://c.example/', origin: 'https://c.example' },
+    };
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    expect(await closeIt(p)).toEqual({ graceful: true, killed: 0 });
+    expect(log.filter((l) => l.startsWith('navigate'))).toEqual([
+      'navigate c https://c.example/?chord-gone=*',
+      'navigate b https://b.example/in?chord-gone=*',
+      'navigate a https://a.example/x/y?chord-gone=*',
+      'navigate top about:blank',
+    ]);
+    expect(kills()).toEqual([]);
+    expect(log.at(-1)).toBe('unpin');
+  });
+
+  // Where a frame of no web origin goes: one with an address of its own, that address's site; one with none, its
+  // nearest ancestor's with one.
+  it.each([
+    ['a sandboxed frame with an address of its own: that address’s origin and path', { url: 'https://s.example/p', origin: 'null' }, 'https://s.example/p?chord-gone=*'],
+    ['a sandboxed srcdoc: its nearest web ancestor’s origin', { url: 'about:srcdoc', origin: 'null' }, 'https://a.example/?chord-gone=*'],
+  ])('%s', async (_name, row, to) => {
+    frames = { a: { url: 'https://a.example/', origin: 'https://a.example' }, s: { parent: 'a', ...row } };
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    await closeIt(p);
+    expect(log).toContain(`navigate s ${to}`);
+  });
+
+  it('its beforeunload asks no one while main’s own navigation is under way; never otherwise', async () => {
+    frames = { a: { url: 'https://a.example/', origin: 'https://a.example' } };
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    const done = closeLeasedPage(p as unknown as WebContents);
+    // The page's own close meanwhile (no navigation of main's under way): it stays.
+    const own = { prevented: false, preventDefault: () => void (own.prevented = true) };
+    p.emit('will-prevent-unload', own);
+    await done;
+    expect(own.prevented).toBe(false);
+    expect(log.filter((l) => l === 'beforeunload passed')).toHaveLength(2);
+  });
+});
+
+describe('a held page’s close (#939): otherwise, its processes ended', () => {
+  // Each way the gentle part fails, beside the control (let go of gently, above): ended by the kill.
+  const failing: [string, () => void, (p: Page) => void][] = [
+    ['the top’s navigation refused', () => void (topHow = 'refused'), () => undefined],
+    ['a frame’s navigation refused', () => void (frames = { a: { url: 'https://a.example/', origin: 'https://a.example', how: 'refused' } }), () => undefined],
+    ['a frame committed a page main didn’t answer', () => void (frames = { a: { url: 'https://a.example/', origin: 'https://a.example', how: 'unserved' } }), () => undefined],
+    [
+      'a frame leaving that main didn’t send away',
+      () => void (frames = { a: { parent: 'z', url: 'https://a.example/', origin: 'https://a.example', how: 'never' }, z: { url: 'https://z.example/', origin: 'https://z.example' } }),
+      (p) => p.debugger.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'z' }),
+    ],
+    ['its renderer gone', () => void (topHow = 'never'), (p) => p.emit('render-process-gone', {}, { reason: 'crashed' })],
+  ];
+  it.each(failing)('%s', async (_name, arrange, meanwhile) => {
+    arrange();
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    const { closeLeasedPage, leasedClosesForTests } = await import('../../src/main/control/leased-close');
+    // A deadline well past the test's own timeout: ended by what failed, never by it.
+    const done = closeLeasedPage(p as unknown as WebContents, 60_000);
+    await new Promise((r) => setTimeout(r, 20));
+    meanwhile(p);
+    await done;
+    expect(leasedClosesForTests().at(-1)).toEqual({ graceful: false, killed: 1 });
+    expect(log.indexOf('kill 101')).toBeLessThan(log.indexOf('close'));
+  });
+
+  it('the order: answers in, then killed, waited out, a quiet moment with Fetch on, then the close; the lease after', async () => {
+    topHow = 'refused';
+    lingers = 30;
     const p = page([
       [1, 101],
       [2, 102],
     ]);
     renderers(101, 102);
     all = [p];
-    await close(p);
-    expect(log).toEqual(['going', 'stop', 'navigate about:blank', 'settled', 'kill 101', 'kill 102', 'quiet', 'close', 'unpin']);
+    await closeIt(p);
+    const at = (l: string) => log.indexOf(l);
+    expect(at('settled')).toBeLessThan(at('kill 101'));
+    expect(at('kill 102')).toBeLessThan(at('gone 101'));
+    expect(at('gone 102')).toBeLessThan(at('quiet'));
+    expect(at('quiet')).toBeLessThan(at('close'));
+    expect(log.at(-1)).toBe('unpin');
   });
 
-  it('let go of gracefully (the top committed main’s empty page, quiet): closed, nothing killed', async () => {
-    commits = true;
+  it('the deadline holds against steps that never answer: closed by it, not by each command’s own wait', async () => {
+    frames = { a: { url: 'https://a.example/', origin: 'https://a.example', how: 'never' } };
     const p = page([[1, 101]]);
     renderers(101);
     all = [p];
-    await close(p);
-    expect(log).toEqual(['going', 'stop', 'navigate about:blank', 'quiet', 'settled', 'close', 'unpin']);
+    // Its commands never answer at all: only the deadline ends it (else the test's own timeout would).
+    expect(await closeIt(p, 100)).toEqual({ graceful: false, killed: 1 });
+  });
+
+  it('its debugger let go by another: killed at once, before the steps end', async () => {
+    topHow = 'never';
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    const done = closeLeasedPage(p as unknown as WebContents, 2000);
+    await new Promise((r) => setTimeout(r, 10));
+    p.debugger.emit('detach', {}, 'canceled_by_user');
+    expect(kills()).toEqual(['kill 101']);
+    await done;
+  });
+
+  it('closed by itself meanwhile (gone before the kill): what it had is killed all the same', async () => {
+    topHow = 'never';
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    const done = closeLeasedPage(p as unknown as WebContents, 100);
+    await new Promise((r) => setTimeout(r, 10));
+    p.destroy();
+    await done;
+    expect(kills()).toEqual(['kill 101']);
+  });
+
+  it('answers not in by the deadline: killed all the same', async () => {
+    settled = false;
+    topHow = 'refused';
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    await closeIt(p);
+    expect(kills()).toEqual(['kill 101']);
   });
 
   it('a page no lease holds: closed at once, nothing killed', async () => {
     held = false;
     const p = page([[1, 101]]);
     renderers(101);
-    await close(p);
+    await closeIt(p);
     expect(log).toEqual(['close']);
-  });
-
-  it('answers not in by the deadline: killed all the same', async () => {
-    settled = false;
-    const p = page([[1, 101]]);
-    renderers(101);
-    all = [p];
-    await close(p);
-    expect(log).toContain('kill 101');
   });
 
   it('one close, however often asked', async () => {
@@ -152,46 +318,48 @@ describe('a held page’s close (#939)', () => {
   });
 
   it('a process a frame of it moved to while going is killed too', async () => {
+    topHow = 'refused';
     const p = page([[1, 101]]);
     renderers(101, 103);
     all = [p];
-    fromId.mockReturnValue({ processId: 3, osProcessId: 103 });
+    fromId.mockReturnValue({ processId: 3, osProcessId: 103, origin: 'https://x.example' });
     const { closeLeasedPage } = await import('../../src/main/control/leased-close');
     const done = closeLeasedPage(p as unknown as WebContents);
     p.emit('did-frame-navigate', {}, 'https://x.example/', 200, 'OK', false, 3, 7);
     await done;
-    expect(log).toEqual(expect.arrayContaining(['kill 101', 'kill 103']));
+    expect(kills().sort()).toEqual(['kill 101', 'kill 103']);
   });
 
-  it('at quit: listed first, so each lease is pinned before any other part ends; at its cap, killed there and then, before quit stops waiting', async () => {
-    stalls = true;
-    const p = page([[1, 101]]);
-    renderers(101);
-    all = [p];
-    const { closeLeasedPagesAtQuit } = await import('../../src/main/control/leased-close');
-    const { quitInOrder } = await import('../../src/main/quit');
-    await quitInOrder({
-      parts: { 'assistant tabs': () => closeLeasedPagesAtQuit(40), assistant: () => void log.push('assistant ends') },
-      close: async () => void log.push('data closes'),
-      quit: () => log.push('quit'),
-      limitMs: 200,
-    });
-    expect(log.indexOf('going')).toBeLessThan(log.indexOf('assistant ends'));
-    expect(log.indexOf('kill 101')).toBeGreaterThan(-1);
-    expect(log.indexOf('kill 101')).toBeLessThan(log.indexOf('data closes'));
+  it('one process shared, another not: the other is killed', async () => {
+    topHow = 'refused';
+    const p = page([
+      [1, 101],
+      [2, 102],
+    ]);
+    all = [p, page([[1, 101]])];
+    renderers(101, 102);
+    await closeIt(p);
+    expect(kills()).toEqual(['kill 102']);
   });
 
-  it('at quit, nothing held: nothing to do', async () => {
-    held = false;
-    all = [page([[1, 101]])];
-    renderers(101);
-    const { closeLeasedPagesAtQuit } = await import('../../src/main/control/leased-close');
-    await closeLeasedPagesAtQuit(40);
-    expect(log).toEqual([]);
+  it('a window of a group: the tab it’s held on closes only once the window is gone', async () => {
+    const tab = page([[1, 101]]);
+    const kid = page([[2, 102]]);
+    hosts.set(kid, tab);
+    topHow = 'never';
+    renderers(101, 102);
+    all = [tab, kid];
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    const window = closeLeasedPage(kid as unknown as WebContents, 150);
+    topHow = 'commits';
+    let kidGoneFirst = false;
+    tab.once('destroyed', () => (kidGoneFirst = kid.isDestroyed()));
+    await Promise.all([window, closeLeasedPage(tab as unknown as WebContents, 2000)]);
+    expect(kidGoneFirst).toBe(true);
   });
 
   // What isn't killed: one row each beside the control above (killed).
-  const spared: [string, () => ReturnType<typeof page>][] = [
+  const spared: [string, () => Page][] = [
     [
       'shared with a page that isn’t going (a tab you haven’t handed over)',
       () => {
@@ -202,10 +370,20 @@ describe('a held page’s close (#939)', () => {
       },
     ],
     [
-      'a service worker runs in it',
+      'a service worker of another session runs in it',
       () => {
         const p = page([[1, 101]]);
         all = [p, page([[9, 109]], [1])];
+        renderers(101, 109);
+        return p;
+      },
+    ],
+    [
+      'a shared worker of its site runs, with another page of that site about',
+      () => {
+        sharedWorkers = ['https://top.example/w.js'];
+        const p = page([[1, 101]]);
+        all = [p, page([[9, 109]])];
         renderers(101, 109);
         return p;
       },
@@ -224,12 +402,12 @@ describe('a held page’s close (#939)', () => {
       () => {
         const p = page([[1, process.pid]]);
         all = [p];
-        metrics = [{ pid: process.pid, type: 'Tab' }];
+        metrics = [{ pid: process.pid, type: 'Tab', creationTime: 1 }];
         return p;
       },
     ],
     [
-      'its pid isn’t one of Chord’s renderers now (gone, or reused)',
+      'its pid isn’t one of Chord’s renderers now (gone)',
       () => {
         const p = page([[1, 101]]);
         all = [p];
@@ -237,10 +415,71 @@ describe('a held page’s close (#939)', () => {
         return p;
       },
     ],
+    [
+      'its pid was begun again since (another renderer now)',
+      () => {
+        const p = page([[1, 101]]);
+        all = [p];
+        renderers(101);
+        // Recorded as begun at 101; then that process ends, and another renderer begins with its pid.
+        onNavigate = () => void (metrics = [{ pid: 101, type: 'Tab', creationTime: 999 }]);
+        return p;
+      },
+    ],
   ];
   it.each(spared)('not killed when %s; closed after its answers', async (_name, make) => {
-    await close(make());
-    expect(log.filter((l) => l.startsWith('kill'))).toEqual([]);
-    expect(log).toEqual(['going', 'stop', 'navigate about:blank', 'settled', 'quiet', 'close', 'unpin']);
+    topHow = 'refused';
+    await closeIt(make());
+    expect(kills()).toEqual([]);
+    expect(log.indexOf('close')).toBeGreaterThan(log.indexOf('settled'));
+  });
+
+  // Beside the rows above: what is killed though it looks shared.
+  it.each([
+    ['its own service worker, in its own process and session', () => page([[1, 101]], [1])],
+    [
+      'a shared worker of its site with no other page of that site about',
+      () => {
+        sharedWorkers = ['https://top.example/w.js'];
+        return page([[1, 101]]);
+      },
+    ],
+  ])('killed though %s runs there', async (_name, make) => {
+    topHow = 'refused';
+    const p = make();
+    renderers(101);
+    all = [p];
+    await closeIt(p);
+    expect(kills()).toEqual(['kill 101']);
+  });
+});
+
+describe('a held page’s close at quit (#939)', () => {
+  it('listed first, so each lease is pinned before any other part ends; at its cap, killed there and then, before quit stops waiting', async () => {
+    stalls = true;
+    topHow = 'refused';
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    const { closeLeasedPagesAtQuit } = await import('../../src/main/control/leased-close');
+    const { quitInOrder } = await import('../../src/main/quit');
+    await quitInOrder({
+      parts: { 'assistant tabs': () => closeLeasedPagesAtQuit(40), assistant: () => void log.push('assistant ends') },
+      close: async () => void log.push('data closes'),
+      quit: () => log.push('quit'),
+      limitMs: 200,
+    });
+    expect(log.indexOf('going')).toBeLessThan(log.indexOf('assistant ends'));
+    expect(log.indexOf('kill 101')).toBeGreaterThan(-1);
+    expect(log.indexOf('kill 101')).toBeLessThan(log.indexOf('data closes'));
+  });
+
+  it('nothing held: nothing to do', async () => {
+    held = false;
+    all = [page([[1, 101]])];
+    renderers(101);
+    const { closeLeasedPagesAtQuit } = await import('../../src/main/control/leased-close');
+    await closeLeasedPagesAtQuit(40);
+    expect(log).toEqual([]);
   });
 });

@@ -9,8 +9,8 @@
  * lease for QUIET_MS, and after CAP_MS at most. Then what the page sent is held, and fails as its close comes (the lease's
  * and the group's own close paths). Outside a lease no frame is told, and none asks: nothing waits.
  *
- * Limits: an unload listener the page adds during its own pagehide or unload runs after the wait; a page that sends for
- * longer than CAP_MS sends the rest as it goes; and if Chromium stops firing unload (its deprecation), nothing waits.
+ * Limits: the wait is bounded, so in some cases what a page sends as it closes may still reach the network (the stated
+ * limits in docs/decisions/S18-agent-mcp.md); and if Chromium stops firing unload (its deprecation), nothing waits.
  */
 import { webFrameMain, type WebContents } from 'electron';
 

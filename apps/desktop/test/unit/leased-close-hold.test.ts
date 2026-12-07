@@ -78,6 +78,19 @@ describe('the send hold as its page goes (#939)', () => {
     expect(t.answers()).toEqual(['continueRequest a', 'failRequest b @kid', 'continueRequest none @kid', 'failRequest c @kid-frame', 'continueRequest none @kid-frame', 'continueRequest d @kid']);
   });
 
+  it('a document’s response as it goes fails too (never let on with the agent’s policy)', async () => {
+    const sends = await import('../../src/main/control/sends');
+    const t = tab();
+    (t.debug as unknown as { attach(): void }).attach();
+    sends.holdSends(t.contents);
+    sends.sendHoldDeps(t.contents, { ...deps, whose: () => 'user' });
+    sends.sendsGoing(t.contents, () => true);
+    t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId: 'res', request: { method: 'GET', url: 'https://game.example/next' }, resourceType: 'Document', responseStatusCode: 200, responseHeaders: [] });
+    await new Promise((done) => setTimeout(done, 0));
+    expect(t.sent.some(([m]) => m === 'Fetch.continueResponse')).toBe(false);
+    expect(t.sent.find(([m]) => m === 'Fetch.fulfillRequest')?.[1]).toMatchObject({ requestId: 'res', responseCode: 204 });
+  });
+
   it('a document it loads gets the hold’s empty answer, never a failure', async () => {
     const sends = await import('../../src/main/control/sends');
     const t = tab();
@@ -192,17 +205,23 @@ describe('the lease as its page goes (#939)', () => {
     ['the debugger let go', (_watch, t) => void t.debug.emit('detach')],
     ['the renderer gone (the close’s own kill)', (_watch, t) => void (t.contents as unknown as EventEmitter).emit('render-process-gone', {}, { reason: 'killed' })],
   ];
-  it.each(ends)('%s: Fetch stays on and the lease stays until it’s unpinned', async (_name, end) => {
+  it.each(ends)('%s: the lease ends at once (the step stops, what it sends is yours); Fetch stays on until it’s unpinned', async (_name, end) => {
     const { watch, t } = await leased();
     const closing = watch.userTabClosing(t.contents)!;
     expect(closing).not.toBeNull();
     end(watch, t);
     await new Promise((done) => setTimeout(done, 0));
-    expect(t.sent.some(([m]) => m === 'Fetch.disable')).toBe(false);
-    expect(watch.userLeaseOwner(t.contents)).toBe('chat:1');
-    closing.unpin();
-    await new Promise((done) => setTimeout(done, 0));
     expect(watch.userLeaseOwner(t.contents)).toBeNull();
+    expect(t.sent.some(([m]) => m === 'Fetch.disable')).toBe(false);
+    closing.unpin();
+    await vi.waitFor(() => expect(t.sent.some(([m]) => m === 'Fetch.disable') || !(t.debug as unknown as { isAttached(): boolean }).isAttached()).toBe(true), { timeout: 2000 });
+  });
+
+  it('no begin on a page that’s going; one on a tab pinned meanwhile waits until it’s unpinned', async () => {
+    const { watch, t } = await leased();
+    const closing = watch.userTabClosing(t.contents)!;
+    expect((await watch.beginUserAction(t.contents, 'chat:1', deps)).begun).toBe('no');
+    closing.unpin();
   });
 
   it('the control: unpinned, the same end ends it at once', async () => {
@@ -211,11 +230,56 @@ describe('the lease as its page goes (#939)', () => {
     expect(watch.userLeaseOwner(t.contents)).toBeNull();
   });
 
-  it('a frame waiting for the debugger is never run once the page is going', async () => {
+  // A frame of it, and a worker of it, attaching as it goes, each waiting for the debugger: never run (it waits for good).
+  it.each([
+    ['a frame', 'iframe'],
+    ['a dedicated worker', 'worker'],
+  ])('%s waiting for the debugger is never run once the page is going', async (_name, type) => {
     const { watch, t } = await leased();
     watch.userTabClosing(t.contents);
-    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'late', waitingForDebugger: true, targetInfo: { type: 'iframe', targetId: 't-late' } });
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'late', waitingForDebugger: true, targetInfo: { type, targetId: 't-late', url: 'https://game.example/w.js' } });
     await new Promise((done) => setTimeout(done, 10));
     expect(t.sent.filter(([m, , s]) => m === 'Runtime.runIfWaitingForDebugger' && s === 'late')).toEqual([]);
   });
+
+  it('a step under way as it goes is lost (no input of it lands), and isn’t joined again', async () => {
+    const { watch, t } = await leased();
+    expect(watch.userLeaseLost(t.contents)).toBe(false);
+    watch.userTabClosing(t.contents);
+    expect(watch.userLeaseLost(t.contents)).toBe(true);
+    expect((await watch.beginUserAction(t.contents, 'chat:1', deps)).begun).toBe('no');
+  });
+
+  it('its frames stay on record when the debugger lets go as it goes (its close reads them); the control: cleared', async () => {
+    for (const going of [true, false]) {
+      vi.resetModules();
+      const { watch, t } = await leased();
+      t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f1', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 't-f1' } });
+      await new Promise((done) => setTimeout(done, 10));
+      const closing = going ? watch.userTabClosing(t.contents) : null;
+      const { frameSessionsOf } = await import('../../src/main/control/frame-sends');
+      expect(frameSessionsOf(t.contents).sessions().map(([id]) => id)).toContain('f1');
+      t.debug.emit('detach');
+      expect(frameSessionsOf(t.contents).sessions().map(([id]) => id).includes('f1')).toBe(going);
+      closing?.unpin();
+    }
+  });
+
+  it('it isn’t said to have stayed for unsaved changes as it goes; the control: said', async () => {
+    for (const going of [true, false]) {
+      vi.resetModules();
+      const note = vi.fn();
+      const reach = await import('../../src/main/control/reach');
+      const watch = await import('../../src/main/control/user-watch');
+      reach.setReachGroup(() => []);
+      const t = tab();
+      expect((await watch.beginUserAction(t.contents, 'chat:1', { ...deps, note })).begun).toBe('on');
+      const closing = going ? watch.userTabClosing(t.contents) : null;
+      (t.contents as unknown as EventEmitter).emit('will-prevent-unload', { preventDefault: () => undefined });
+      await new Promise((done) => setTimeout(done, 300));
+      expect(note.mock.calls.some(([what]) => what === 'unload')).toBe(!going);
+      closing?.unpin();
+    }
+  });
+
 });

@@ -102,7 +102,7 @@ import { extensionAmong, leavingPages, PageDialogs, startsAfresh, type DialogCar
 import { lastGestureIn, watchGestures } from './popup-cap';
 import { noteUserTab, userTabCatching, userTabHeld } from './control/user-watch';
 import { yourLoadStarting } from './control/frame-sends';
-import { closeLeasedPage, pageGoing } from './control/leased-close';
+import { closeLeasedPage, pageGoing, pageGoingClosed } from './control/leased-close';
 import { attachShortcuts, takenByChord, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
 import { IdleKeeper, keptAwake, type IdleTiming } from './idle';
@@ -2598,8 +2598,12 @@ export class Browser {
     this.ownWindows.set(contents, window);
     // It asks its page as it closes, by itself (Electron's, not Chord's, as a tab's is).
     window.on('close', (event) => {
-      // #939: its page Chord is closing now: it goes, asked nothing.
-      if (contents.isDestroyed() || pageGoing(contents)) return;
+      if (contents.isDestroyed()) return;
+      // #939: its page Chord is closing now: the window stays (out of sight) until that close's own last step.
+      if (pageGoing(contents)) {
+        if (!pageGoingClosed(contents)) event.preventDefault();
+        return;
+      }
       // A window of a group the assistant is acting in: Chord closes its page first, so nothing it sends as it goes is
       // sent; the window, out of sight meanwhile, goes with it.
       if (userTabHeld(contents)) {

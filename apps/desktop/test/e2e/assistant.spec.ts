@@ -1820,6 +1820,8 @@ for (const kind of CLOSES) {
       const ended = await app.evaluate(() => ((globalThis as Record<string, unknown>)['chordTestHooks'] as Hooks).leasedCloses().at(-1));
       expect(ended).toBeDefined();
       if (kind.graceful !== null) expect(ended!.graceful).toBe(kind.graceful);
+      // Ended by the kill: its processes were.
+      if (kind.graceful === false) expect(ended!.killed).toBeGreaterThan(0);
       // No card asked whether to leave it.
       await expect(shell.getByRole('button', { name: 'Leave' })).toHaveCount(0);
     } finally {

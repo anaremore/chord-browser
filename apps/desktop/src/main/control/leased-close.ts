@@ -10,14 +10,15 @@
  * 2. **Ended.** Its answers all in, none new meanwhile (sendsSettled); then its processes are killed, so no script of it
  *    runs again; they're waited out; a quiet moment with Fetch still on fails what was on its way; then it's closed.
  *
- * Only processes every page of which is going are killed (a tab you haven't handed over is never taken down with it):
- * a process shared with one is left, and the page is closed after its answers (the Limits in docs). Each pid is checked
- * before it's killed: a real one, not Chord's own, still one of Chord's renderers.
+ * A process something that isn't going uses is never killed (a tab you haven't handed over is never taken down with it;
+ * the Limits in docs). Each pid is checked before it's killed: a real one, not Chord's own, still the same one of
+ * Chord's renderers.
  */
 import { randomBytes } from 'node:crypto';
 import { app, webContents as allContents, webFrameMain, type WebContents } from 'electron';
 import { sendsGoing, sendsGone, sendsQuiet, sendsServe, sendsServed, sendsSettled } from './sends';
 import { QUIT_LIMIT_MS } from '../quit';
+import { reachSiteOf } from './reach';
 import { userTabClosing, userTabHeld, type UserTabClosing } from './user-watch';
 
 /** How long a going page's close takes at most, from its start, before its processes are killed anyway. */
@@ -40,10 +41,24 @@ export function leasedClosesForTests(): { graceful: boolean; killed: number }[] 
   return outcomes.slice();
 }
 
-/** A page going: its close under way, and its renderer processes (Chromium's id → the OS's). */
+/** One of a going page's renderer processes: the OS's id, when Chord's metrics say it began (a reused id is another), and its frames' sites. */
+interface Process {
+  pid: number;
+  created: number | undefined;
+  sites: Set<string>;
+}
+
+/** A page going: its close under way, the tab whose hold holds it, its renderer processes (by Chromium's id), and whether main's own navigation is under way in it. */
 interface Going {
   done: Promise<void>;
-  processes: Map<number, number>;
+  host: WebContents;
+  session: Electron.Session | null;
+  processes: Map<number, Process>;
+  navigating: number;
+  /** The sites of the shared workers running now, as last read. */
+  sharedWorkers: Set<string>;
+  /** Its close's own last step: its window may go now. */
+  closingNow: boolean;
 }
 const goingPages = new Map<WebContents, Going>();
 
@@ -52,8 +67,28 @@ export function pageGoing(contents: object): boolean {
   return goingPages.has(contents as WebContents);
 }
 
-/** Its frames' processes now, into `into` (Chromium's id → the OS's). A frame going meanwhile is passed over. */
-function recordFrames(contents: WebContents, into: Map<number, number>): void {
+/** Whether main's own navigation of a going page is under way (its beforeunload asks no one then; never the page's own close). */
+export function pageGoingByMain(contents: object): boolean {
+  return (goingPages.get(contents as WebContents)?.navigating ?? 0) > 0;
+}
+
+/** Whether a going page's close is at its own last step: its window may go (#939). */
+export function pageGoingClosed(contents: object): boolean {
+  return goingPages.get(contents as WebContents)?.closingNow ?? false;
+}
+
+/** Chord's processes now: the OS's id → its type and when it began. */
+function metricsNow(): Map<number, { type: string; created: number }> {
+  return new Map(app.getAppMetrics().map((m) => [m.pid, { type: m.type, created: m.creationTime }]));
+}
+
+/** A frame's site, from its origin (an opaque one has none). */
+function siteOfOrigin(origin: string): string | null {
+  return /^https?:\/\/[^/]+$/i.test(origin) ? reachSiteOf(`${origin}/`) : null;
+}
+
+/** Its frames' processes now, into `into`. A frame going meanwhile is passed over. */
+function recordFrames(contents: WebContents, into: Map<number, Process>, metrics = metricsNow()): void {
   let frames: Electron.WebFrameMain[];
   try {
     frames = contents.mainFrame?.framesInSubtree ?? [];
@@ -62,56 +97,76 @@ function recordFrames(contents: WebContents, into: Map<number, number>): void {
   }
   for (const frame of frames) {
     try {
-      into.set(frame.processId, frame.osProcessId);
+      recordProcess(into, frame.processId, frame.osProcessId, frame.origin, metrics);
     } catch {
       // Gone meanwhile.
     }
   }
 }
 
-/** Chromium ids of the renderer processes something not going uses: every other page's frames, the running service workers. */
-function inUseElsewhere(): Set<number> {
-  const ids = new Set<number>();
-  for (const other of allContents.getAllWebContents()) {
-    if (other.isDestroyed() || goingPages.has(other)) continue;
-    const theirs = new Map<number, number>();
-    recordFrames(other, theirs);
-    for (const id of theirs.keys()) ids.add(id);
-    try {
-      for (const worker of Object.values(other.session.serviceWorkers.getAllRunning())) ids.add(worker.renderProcessId);
-    } catch {
-      // No session to read.
-    }
-  }
-  return ids;
-}
-
-/** A pid that can be killed: a real one, not Chord's own, and one of Chord's renderers now. */
-function killable(pid: number, renderers: Set<number>): boolean {
-  return Number.isInteger(pid) && pid > 0 && pid !== process.pid && renderers.has(pid);
-}
-
-/** Chord's renderer processes now (the OS's ids). */
-function renderersNow(): Set<number> {
-  return new Set(
-    app
-      .getAppMetrics()
-      .filter((m) => m.type === 'Tab')
-      .map((m) => m.pid),
-  );
+function recordProcess(into: Map<number, Process>, id: number, pid: number, origin: string, metrics: Map<number, { type: string; created: number }>): void {
+  const was = into.get(id);
+  const process = was && was.pid === pid ? was : { pid, created: metrics.get(pid)?.created, sites: new Set<string>() };
+  const site = siteOfOrigin(origin);
+  if (site) process.sites.add(site);
+  into.set(id, process);
 }
 
 /**
- * Its processes killed, those every page of which is going (pids checked); the pids killed. Empty when one is shared
- * with a page that isn't going, or none can be: then nothing is killed.
+ * Chromium ids of the renderer processes something not going uses: every other page's frames, a service worker of
+ * another session, or of the going page's own session in a process that isn't the going page's own (one of its own
+ * there is its, and restarts when it's needed); and the sites any other page has frames of.
+ */
+function inUseElsewhere(going: Going): { ids: Set<number>; sites: Set<string> } {
+  const ids = new Set<number>();
+  const sites = new Set<string>();
+  const sessions = new Set<Electron.Session>();
+  for (const other of allContents.getAllWebContents()) {
+    if (other.isDestroyed()) continue;
+    try {
+      sessions.add(other.session);
+    } catch {
+      // No session to read.
+    }
+    if (goingPages.has(other)) continue;
+    const theirs = new Map<number, Process>();
+    recordFrames(other, theirs, new Map());
+    for (const [id, process] of theirs) {
+      ids.add(id);
+      for (const site of process.sites) sites.add(site);
+    }
+  }
+  for (const session of sessions) {
+    try {
+      for (const worker of Object.values(session.serviceWorkers.getAllRunning())) {
+        if (session === going.session && going.processes.has(worker.renderProcessId)) continue;
+        ids.add(worker.renderProcessId);
+      }
+    } catch {
+      // No workers to read.
+    }
+  }
+  return { ids, sites };
+}
+
+/**
+ * Its processes killed, each that nothing not going uses (pids checked: a real one, not Chord's own, one of Chord's
+ * renderers now, begun when it was recorded); the pids killed. One that's shared is left: the Limits in docs.
  */
 function kill(going: Going): number[] {
-  const shared = inUseElsewhere();
-  if ([...going.processes.keys()].some((id) => shared.has(id))) return [];
-  const renderers = renderersNow();
-  const pids = [...new Set(going.processes.values())].filter((pid) => killable(pid, renderers));
+  const elsewhere = inUseElsewhere(going);
+  const metrics = metricsNow();
   const killed: number[] = [];
-  for (const pid of pids) {
+  const done = new Set<number>();
+  for (const [id, { pid, created, sites }] of going.processes) {
+    if (elsewhere.ids.has(id) || done.has(pid)) continue;
+    // A shared worker of one of its sites, with another page of that site about: it may be theirs.
+    if ([...sites].some((site) => going.sharedWorkers.has(site) && elsewhere.sites.has(site))) continue;
+    const now = metrics.get(pid);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || now?.type !== 'Tab' || created === undefined || now.created !== created) continue;
+    // Every Chromium id with this pid has to be the going page's own and unshared.
+    if ([...going.processes].some(([other, p]) => p.pid === pid && elsewhere.ids.has(other))) continue;
+    done.add(pid);
     try {
       process.kill(pid, 'SIGKILL');
       killed.push(pid);
@@ -122,12 +177,23 @@ function kill(going: Going): number[] {
   return killed;
 }
 
+/** The shared workers running now, by site, read through the host's debugger (best effort: none if it can't be read). */
+async function readSharedWorkers(closing: UserTabClosing, going: Going): Promise<void> {
+  const listed = (await closing.send('Target.getTargets', { filter: [{ type: 'shared_worker' }] }).catch(() => null)) as { targetInfos?: { url?: unknown }[] } | null;
+  const sites = new Set<string>();
+  for (const t of listed?.targetInfos ?? []) {
+    const site = typeof t.url === 'string' ? reachSiteOf(t.url) : null;
+    if (site) sites.add(site);
+  }
+  going.sharedWorkers = sites;
+}
+
 /** Killed processes waited out (gone from Chord's metrics), up to GONE_MS. */
 async function goneAll(pids: number[]): Promise<void> {
   const until = performance.now() + GONE_MS;
   while (performance.now() < until) {
-    const now = renderersNow();
-    if (!pids.some((pid) => now.has(pid))) return;
+    const now = metricsNow();
+    if (!pids.some((pid) => now.get(pid)?.type === 'Tab')) return;
     await new Promise((done) => setTimeout(done, GONE_TICK_MS));
   }
 }
@@ -145,7 +211,7 @@ function destroyed(contents: WebContents): Promise<void> {
 }
 
 /** A frame's commit and the like, as the steps wait on them: true once `done`, false at `until` or once it `failed`. */
-async function until(done: () => boolean, deadline: number, failed: () => boolean): Promise<boolean> {
+async function waitFor(done: () => boolean, deadline: number, failed: () => boolean): Promise<boolean> {
   while (!done()) {
     if (failed() || performance.now() >= deadline) return false;
     await new Promise((resume) => setTimeout(resume, STEP_TICK_MS));
@@ -177,8 +243,11 @@ async function emptyPageFor(contents: WebContents, closing: UserTabClosing, sess
   const token = `chord-gone=${randomBytes(12).toString('hex')}`;
   const own = await frameOf(closing, session);
   if (!own) return null;
-  const origin = webOrigin(own.origin);
-  if (origin && /^https?:/i.test(own.url)) return `${origin}${new URL(own.url).pathname}?${token}`;
+  // Its own address's origin and path (a sandboxed frame with an address of its own too: its process is that site's).
+  if (/^https?:/i.test(own.url)) {
+    const at = new URL(own.url);
+    return `${at.origin}${at.pathname}?${token}`;
+  }
   for (let up = parentOf.get(session); ; up = parentOf.get(up)) {
     if (up === undefined) {
       let top: string | null;
@@ -195,13 +264,23 @@ async function emptyPageFor(contents: WebContents, closing: UserTabClosing, sess
   }
 }
 
+/** Main's own navigation under way, sent and until it committed (or failed): only then does the page's beforeunload ask no one. */
+async function byMain(going: Going, step: () => Promise<boolean>): Promise<boolean> {
+  going.navigating++;
+  try {
+    return await step();
+  } finally {
+    going.navigating--;
+  }
+}
+
 /**
  * The graceful part: each of the page's frames in other processes, deepest first, sent to main's own empty page on its
  * own session (same site, same process: its old document unloads under the page's hold); a quiet moment after each
  * level; then the top to about:blank, and quiet. True only if every frame committed main's own page, the top
  * committed, and nothing went that main didn't send away (`failed`).
  */
-async function letGoOfFrames(contents: WebContents, closing: UserTabClosing, deadline: number, failed: () => boolean, sent: Set<string>, commits: Map<string | undefined, string>): Promise<boolean> {
+async function letGoOfFrames(contents: WebContents, going: Going, closing: UserTabClosing, deadline: number, failed: () => boolean, sent: Set<string>, commits: Map<string | undefined, string>): Promise<boolean> {
   const frames = closing.frames();
   const parentOf = new Map(frames);
   const depth = (session: string) => {
@@ -221,16 +300,18 @@ async function letGoOfFrames(contents: WebContents, closing: UserTabClosing, dea
       sendsServe(closing.host, session, url);
       sent.add(session);
     }
-    if (!(await Promise.all([...to].map(([session, url]) => navigated(closing, url, session)))).every(Boolean)) return false;
-    // Each committed main's own page (it answered it), at its own address.
-    if (!(await until(() => [...to].every(([session, url]) => commits.get(session) === url && sendsServed(closing.host, session)), deadline, failed))) return false;
+    // Each committed main's own page (it answered it), at its own address; any other commit there fails it.
+    const wrong = () => failed() || [...to].some(([session, url]) => commits.has(session) && (commits.get(session) !== url || !sendsServed(closing.host, session)));
+    if (!(await byMain(going, async () => (await Promise.all([...to].map(([session, url]) => navigated(closing, url, session)))).every(Boolean) && (await waitFor(() => [...to].every(([session, url]) => commits.get(session) === url && sendsServed(closing.host, session)), deadline, wrong))))) return false;
     // What their old documents sent as they went reaches main a moment after.
     if (!(await sendsQuiet(closing.host, QUIET_MS, deadline)) || failed()) return false;
   }
-  if (!(await navigated(closing, 'about:blank'))) return false;
-  if (!(await until(() => commits.get(undefined) === 'about:blank', deadline, failed))) return false;
+  if (!(await byMain(going, async () => (await navigated(closing, 'about:blank')) && (await waitFor(() => commits.get(undefined) === 'about:blank', deadline, failed))))) return false;
   return (await sendsQuiet(closing.host, QUIET_MS, deadline)) && !failed();
 }
+
+/** After the deadline, how long the answers already sent are given before the kill (Fetch's own answers, no page's). */
+const ANSWER_MS = 250;
 
 /**
  * The page closed by main, as the rule says (above). A page no lease holds is closed as ever. Its close under way:
@@ -246,16 +327,23 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     contents.close();
     return destroyed(contents);
   }
-  const start = performance.now();
-  const until = start + cap;
-  const going: Going = { done: Promise.resolve(), processes: new Map() };
+  const deadline = performance.now() + cap;
+  const host = closing.host;
+  let session: Electron.Session | null = null;
+  try {
+    session = contents.session;
+  } catch {
+    // None to read.
+  }
+  const going: Going = { done: Promise.resolve(), host, session, processes: new Map(), navigating: 0, sharedWorkers: new Set(), closingNow: false };
   goingPages.set(contents, going);
   recordFrames(contents, going.processes);
+  const workersRead = readSharedWorkers(closing, going);
   // Every process a frame of it comes to have, too (one it moves to keeps its old document going in the old one).
   const onNavigate = (_e: unknown, _url: string, _code: number, _status: string, _main: boolean, processId: number, routingId: number) => {
     try {
       const frame = webFrameMain.fromId(processId, routingId);
-      if (frame) going.processes.set(frame.processId, frame.osProcessId);
+      if (frame) recordProcess(going.processes, frame.processId, frame.osProcessId, frame.origin, metricsNow());
     } catch {
       // Gone meanwhile.
     }
@@ -269,10 +357,15 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   // What the steps wait on: each session's commits (the page's own: undefined), and anything main didn't do.
   const commits = new Map<string | undefined, string>();
   const sent = new Set<string>();
-  const startFrames = new Set(closing.frames().map(([session]) => session));
+  const startFrames = new Set(closing.frames().map(([frame]) => frame));
   let failed = false;
+  let fail = () => undefined as void;
+  const failure = new Promise<false>((done) => (fail = () => done(false)));
+  const failNow = () => {
+    failed = true;
+    fail();
+  };
   let stepping = true;
-  const host = closing.host;
   const onMessage = (_e: unknown, method: string, params: unknown, on?: string) => {
     // Only the page's own (a window of a group: on its acted tab's debugger, its top on its own session).
     if (!closing.pageSession(on)) return;
@@ -283,38 +376,58 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
       if (sessionId || p.frame.parentId === undefined) commits.set(sessionId || undefined, p.frame.url);
     }
     // A frame of the page that left while main was sending them away, not by main's doing: fail closed.
-    if (method === 'Target.detachedFromTarget' && stepping && typeof p.sessionId === 'string' && startFrames.has(p.sessionId) && !sent.has(p.sessionId)) failed = true;
+    if (method === 'Target.detachedFromTarget' && stepping && typeof p.sessionId === 'string' && startFrames.has(p.sessionId) && !sent.has(p.sessionId)) failNow();
   };
-  const onGone = () => void (failed = true);
+  const onGone = () => failNow();
+  // The debugger let go by another (its Fetch with it): nothing holds what the page sends now, so it's ended at once.
+  const onDetach = () => {
+    failNow();
+    if (!contents.isDestroyed()) recordFrames(contents, going.processes);
+    kill(going);
+  };
+  // Its beforeunload asks no one while main's own navigation is under way; never otherwise (its own close stays held).
+  const letGo = (event: Electron.Event) => {
+    if (going.navigating > 0) event.preventDefault();
+  };
   host.debugger.on('message', onMessage);
+  host.debugger.on('detach', onDetach);
   contents.on('render-process-gone', onGone);
-  // Its beforeunload asks no one: it goes (the leave guard passes over a going page too).
-  const letGo = (event: Electron.Event) => event.preventDefault();
   contents.prependListener('will-prevent-unload', letGo);
   going.done = (async () => {
     let graceful = false;
     let killed: number[] = [];
     try {
-      graceful = await letGoOfFrames(contents, closing, until, () => failed, sent, commits).catch(() => false);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<boolean>((done) => (timer = setTimeout(() => done(false), Math.max(0, deadline - performance.now()))));
+      graceful = await Promise.race([letGoOfFrames(contents, going, closing, deadline, () => failed, sent, commits).catch(() => false), late, failure]);
+      clearTimeout(timer);
+      // Past the deadline, or done: no step of main's goes on.
+      if (!graceful) failed = true;
       stepping = false;
-      await sendsSettled(host, graceful ? Math.max(until, performance.now() + QUIET_MS) : until);
+      await sendsSettled(host, Math.max(deadline, performance.now() + (graceful ? QUIET_MS : ANSWER_MS)));
       if (!graceful) {
-        recordFrames(contents, going.processes);
-        killed = contents.isDestroyed() ? [] : kill(going);
+        await Promise.race([workersRead, new Promise((done) => setTimeout(done, ANSWER_MS))]);
+        if (!contents.isDestroyed()) recordFrames(contents, going.processes);
+        // Gone already (its own close, a crash): what it had is ended all the same.
+        killed = kill(going);
         if (killed.length) await goneAll(killed);
         // Fetch still on: what was on its way as they went fails too.
-        await sendsQuiet(host, QUIET_MS, Math.max(until, performance.now() + QUIET_MS));
+        await sendsQuiet(host, QUIET_MS, Math.max(deadline, performance.now() + QUIET_MS));
       }
     } finally {
       outcomes.push({ graceful, killed: killed.length });
       if (outcomes.length > 20) outcomes.shift();
-      if (!host.isDestroyed()) host.debugger.off('message', onMessage);
+      // The pages closing through this one (windows of its group) first: its hold is theirs.
+      await Promise.all([...goingPages].filter(([other, theirs]) => other !== contents && theirs.host === contents).map(([, theirs]) => theirs.done));
+      if (!host.isDestroyed()) {
+        host.debugger.off('message', onMessage);
+        host.debugger.off('detach', onDetach);
+      }
       if (!contents.isDestroyed()) {
         contents.off('render-process-gone', onGone);
         contents.off('will-prevent-unload', letGo);
-      }
-      if (!contents.isDestroyed()) {
         contents.off('did-frame-navigate', onNavigate);
+        going.closingNow = true;
         contents.close();
       }
       await destroyed(contents);
@@ -341,9 +454,8 @@ export async function closeLeasedPagesAtQuit(cap = QUIT_CLOSE_MS): Promise<void>
   if (!capped) return;
   for (const c of pages) {
     const going = goingPages.get(c);
-    if (going && !c.isDestroyed()) {
-      recordFrames(c, going.processes);
-      kill(going);
-    }
+    if (!going) continue;
+    if (!c.isDestroyed()) recordFrames(c, going.processes);
+    kill(going);
   }
 }
