@@ -57,6 +57,9 @@ interface Going {
   navigating: number;
   /** Main's steps under way: none once one failed or they're over (its beforeunload is passed over only meanwhile). */
   stepping: boolean;
+  /** Resolved once main's steps are over: let go of gently, or killed and gone (#965). */
+  stepped: Promise<void>;
+  steppedNow: () => void;
   /** Killed so far, by a foreign detach or its own end. */
   killed: number;
   /** The sites of the shared workers running now, as last read. */
@@ -96,11 +99,14 @@ export function pageGoingByMain(contents: object): boolean {
   return Boolean(going && going.stepping && going.navigating > 0);
 }
 
-/** The closes of the pages closing through this one (windows of its group, held on its debugger), other than its own. */
+/**
+ * The closes of the pages closing through this one (windows of its group, held on its debugger), other than its own.
+ * The page this one closes through itself (#965): only its steps, as waiting for its whole close would have each wait
+ * for the other for good; its steps never wait on this one's close.
+ */
 function hostedCloses(host: WebContents): Promise<void>[] {
-  // Never the page this one closes through itself (#965): two pages each waiting for the other would wait for good.
   const own = goingPages.get(host)?.host;
-  return [...goingPages].filter(([other, theirs]) => other !== host && other !== own && theirs.host === host).map(([, theirs]) => theirs.done);
+  return [...goingPages].filter(([other, theirs]) => other !== host && theirs.host === host).map(([other, theirs]) => (other === own ? theirs.stepped : theirs.done));
 }
 
 /** Whether pages are closing through this one now (#939): its own close waits for them, held or not. */
@@ -419,7 +425,9 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   } catch {
     // None to read.
   }
-  const going: Going = { done: Promise.resolve(), host, session, processes: new Map(), navigating: 0, stepping: true, killed: 0, sharedWorkers: new Set(), closingNow: false };
+  let steppedNow = () => undefined as void;
+  const stepped = new Promise<void>((done) => (steppedNow = done));
+  const going: Going = { done: Promise.resolve(), host, session, processes: new Map(), navigating: 0, stepping: true, stepped, steppedNow, killed: 0, sharedWorkers: new Set(), closingNow: false };
   goingPages.set(contents, going);
   recordFrames(contents, going.processes);
   const workersRead = readSharedWorkers(closing, going);
@@ -499,6 +507,8 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
         await sendsQuiet(host, QUIET_MS, Math.max(deadline, performance.now() + QUIET_MS));
       }
     } finally {
+      going.stepping = false;
+      going.steppedNow();
       outcomes.push({ graceful, killed: going.killed });
       if (outcomes.length > 20) outcomes.shift();
       // The pages closing through this one (windows of its group) first: its hold is theirs.

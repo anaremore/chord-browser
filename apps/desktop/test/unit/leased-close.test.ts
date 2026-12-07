@@ -453,16 +453,23 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     expect(kidGoneFirst).toBe(true);
   });
 
-  it('two pages each closing through the other (#965): neither waits for good', async () => {
+  it('two pages each closing through the other (#965): neither waits for good, nor goes before the other’s steps are over', async () => {
     const tab = page([[1, 101]]);
     const kid = page([[2, 102]]);
     hosts.set(kid, tab);
     hosts.set(tab, kid);
+    topHow = 'never';
     renderers(101, 102);
     all = [tab, kid];
     const { closeLeasedPage } = await import('../../src/main/control/leased-close');
-    await Promise.all([closeLeasedPage(tab as unknown as WebContents, 100), closeLeasedPage(kid as unknown as WebContents, 100)]);
+    // Each one's hold is the other's: whichever goes first, the other's steps (here: its kill) are over by then.
+    let killsAtFirst: string[] | undefined;
+    const first = () => (killsAtFirst ??= kills());
+    tab.once('destroyed', first);
+    kid.once('destroyed', first);
+    await Promise.all([closeLeasedPage(tab as unknown as WebContents, 100), closeLeasedPage(kid as unknown as WebContents, 1500)]);
     expect(tab.isDestroyed() && kid.isDestroyed()).toBe(true);
+    expect(killsAtFirst).toEqual(expect.arrayContaining(['kill 101', 'kill 102']));
   }, 10_000);
 
   it('the same, with the tab’s own lease over: its plain close still waits for the window closing through it', async () => {

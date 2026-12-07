@@ -422,6 +422,14 @@ describe('a window of the group as it goes (#965)', () => {
     expect((await watch.beginUserAction(kid.contents, 'chat:1', deps)).begun).toBe('on');
   });
 
+  it('a begin under way as it starts going: no action handed out either', async () => {
+    const { watch, kid } = await group();
+    const under = watch.beginUserAction(kid.contents, 'chat:2', deps);
+    const closing = watch.userTabClosing(kid.contents)!;
+    expect((await under).begun).toBe('no');
+    closing.unpin();
+  });
+
   it.each([
     ['its own lease idle: the acted tab’s hold holds it', true],
     ['the control: its own lease acting: its own holds it', false],

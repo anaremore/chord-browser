@@ -380,7 +380,8 @@ export function userTabClosing(contents: WebContents): UserTabClosing | null {
   if (!member) return null;
   const { tab, lease: theirs, member: window } = member;
   const unpin = pin(tab);
-  // Acted in no more while main closes it, as a tab's own page isn't (#965).
+  // Acted in no more while main closes it, as a tab's own page isn't (#965). Its own idle lease, if any, goes as a
+  // closing page's does too (no unsaved note, its paused frames not run, its frames kept on detach): all benign.
   closing.add(contents);
   theirs.workers.memberClosing(contents, true);
   // Its sessions as they come, kept: once its window's own close drops them from the group, they're still its.
@@ -1155,9 +1156,10 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   // #608: its sites' workers held (and its shared workers blocked for this action), before any input; one that can't
   // be: no action here.
   // Gone or ended while it was set up: never handed out with nothing on (Neon's B1 and B2, round 2).
-  if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
+  // A window of a group main began closing meanwhile (#965): no action in it either.
+  if (lease.ended || lease.frameFailed || me.cancelled || closing.has(contents) || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   if (!(await lease.workers.begin()) && !lease.ended && !me.cancelled) return giveUp('workers');
-  if (lease.ended || lease.frameFailed || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
+  if (lease.ended || lease.frameFailed || me.cancelled || closing.has(contents) || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   // Test only (#652's B1 row): a pause between the begin's reads of the group and the handout, for a window to join
   // in. Never in a packaged build (#665 r1, N3: `app.isPackaged`).
   const pause = unpackaged() ? Number(process.env['CHORD_TEST_HANDOUT_DELAY_MS'] ?? 0) : 0;
@@ -1166,7 +1168,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   // first; the last read and the handout in one tick.
   for (let round = 0; lease.workers.unheld(); round++) {
     if (round >= 3 || !(await lease.workers.topUp())) return giveUp('workers');
-    if (lease.ended || me.cancelled || contents.isDestroyed() || !debug.isAttached()) return giveUp();
+    if (lease.ended || me.cancelled || closing.has(contents) || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   }
   handedOut = true;
   handedOutLeases.add(lease);
