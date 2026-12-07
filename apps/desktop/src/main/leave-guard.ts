@@ -337,7 +337,8 @@ export class LeaveGuard {
     // #939: a page Chord is closing asks no one. Main's own navigation of it goes on; its own close (or its opener's)
     // stays held, so it stays until Chord's close is done.
     if (pageGoing(contents)) return void (pageGoingByMain(contents) && event.preventDefault());
-    // A tab's close decided before it waited for its group's closing windows (#939): let go, never asked again.
+    // A tab in its own plain close after waiting for its group's closing windows (#939): a safeguard (that close asks no
+    // beforeunload); any unload asked before its end is let go, its close having been decided before it waited.
     if (pageClosingPlainly(contents)) return event.preventDefault();
     if (this.deps.leavingAll() || now < page.letGo) return event.preventDefault();
     // Never what the assistant's click set off, on the strength of a *Leave* of yours.

@@ -405,7 +405,8 @@ export function userTabClosing(contents: WebContents): UserTabClosing | null {
 
 /**
  * #939: a tab closing plainly (its own lease over) once the windows of its group closing through it are gone: acted in
- * no more from now (a begin waiting on its pin is refused as it's unpinned). The undo, for a tab you kept (its leave card).
+ * no more from now (a begin waiting on its pin is refused as it's unpinned). The undo: only if Electron didn't destroy
+ * it within the close's wait for its end (no card is involved).
  */
 export function userTabClosingPlainly(contents: WebContents): () => void {
   closing.add(contents);

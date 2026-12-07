@@ -73,13 +73,13 @@ const waitingHosts = new WeakSet<WebContents>();
 /** Each host's plain close under way, from its wait to its end: asked again meanwhile, the same one. */
 const hostCloses = new WeakMap<WebContents, Promise<void>>();
 
-/** Hosts in their own plain close, after the wait: decided before it (your *Leave*, or Chord's own close), so let go. */
+/** Hosts in their own plain close, after the wait: a safeguard, should anything ask to unload before it ends (let go). */
 const plainCloses = new WeakSet<WebContents>();
 
 /**
- * Whether a tab is in its own plain close after waiting for the windows of its group (#939): its close was decided
- * before it waited (its leave card asked as its close was asked, or none to ask), so its page doesn't ask again now
- * (leave-guard.ts' keeps), however long the wait was.
+ * Whether a tab is in its own plain close after waiting for the windows of its group (#939). That close() asks no
+ * beforeunload; a safeguard all the same: any unload asked between it and the tab's end is let go (leave-guard.ts'
+ * keeps), its close having been decided before it waited (its leave card, if any, answered then).
  */
 export function pageClosingPlainly(contents: object): boolean {
   return plainCloses.has(contents as WebContents);
@@ -390,16 +390,21 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     waitingHosts.add(contents);
     const kept = userTabClosingPlainly(contents);
     const done = Promise.allSettled(hosted).then(async () => {
-      // Its own close now, as decided before it waited: no card asks again (leave-guard.ts' keeps lets it go).
-      waitingHosts.delete(contents);
-      if (contents.isDestroyed()) return;
-      plainCloses.add(contents);
-      contents.close();
-      await destroyed(contents);
-      plainCloses.delete(contents);
-      // Still there all the same (its close refused some other way): a tab as any other again, the assistant's to act in.
-      if (!contents.isDestroyed()) kept();
-      hostCloses.delete(contents);
+      try {
+        waitingHosts.delete(contents);
+        if (contents.isDestroyed()) return;
+        // Its own close now: a plain close(), which asks no beforeunload. A safeguard all the same: any unload asked
+        // between it and its end is let go (leave-guard.ts' keeps), its close having been decided before it waited.
+        plainCloses.add(contents);
+        contents.close();
+        await destroyed(contents);
+        // Not destroyed within DESTROYED_MS (Electron didn't end it; no card is involved): a tab as any other again, the
+        // assistant's to act in, and a later close of it runs anew.
+        if (!contents.isDestroyed()) kept();
+      } finally {
+        plainCloses.delete(contents);
+        hostCloses.delete(contents);
+      }
     });
     hostCloses.set(contents, done);
     return done;

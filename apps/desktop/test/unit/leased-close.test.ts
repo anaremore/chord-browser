@@ -507,6 +507,9 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     expect(tab.isDestroyed()).toBe(false);
     expect(log).toContain('plainly undone');
     expect(pageGoing(tab)).toBe(false);
+    // Closed again later: a close anew, not the last one's promise.
+    await closeLeasedPage(tab as unknown as WebContents, 2000);
+    expect(log.filter((l) => l === 'close asked, stayed')).toHaveLength(2);
   });
 
   // What isn't killed: one row each beside the control above (killed).
