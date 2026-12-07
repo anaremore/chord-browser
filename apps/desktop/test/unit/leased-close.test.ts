@@ -27,9 +27,11 @@ let commits = false;
 let current: ReturnType<typeof page> | null = null;
 vi.mock('../../src/main/control/user-watch', () => ({
   userTabHeld: () => held,
-  userTabClosing: () =>
+  userTabClosing: (host: unknown) =>
     held
       ? {
+          host,
+          top: undefined,
           pageSession: () => true,
           frames: () => [],
           send: async (method: string, params: { url?: string }) => {
@@ -50,6 +52,7 @@ vi.mock('../../src/main/control/sends', () => ({
   sendsQuiet: async () => (log.push('quiet'), true),
   sendsServe: () => undefined,
   sendsServed: () => true,
+  sendsGone: () => undefined,
 }));
 
 /** A page: frames as [Chromium id, OS pid]; `workers` the Chromium ids of its session's running service workers. */

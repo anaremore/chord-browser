@@ -252,11 +252,28 @@ let puttingNow = 0;
 const leftovers = new WeakMap<WebContents, Map<string, boolean>>();
 /** Tabs whose lease was lost (the debugger let go, the renderer gone): an action there checks this before any input. */
 const lost = new WeakSet<WebContents>();
+/** #939: tabs whose own page main is closing (control/leased-close.ts). */
+const closing = new WeakSet<WebContents>();
 /**
- * #939: tabs whose page main is closing (control/leased-close.ts), and what would have ended their lease meanwhile: run
- * once the page is gone. While here, nothing turns the lease off (its Fetch and its debugger stay till the close is over).
+ * #939: tabs whose lease is pinned (their own page, or a window of their group, being closed by main: one pin each), and
+ * what would have ended the lease meanwhile: run once the last is gone. While pinned, nothing turns the lease off (its
+ * Fetch and its debugger stay till the close is over).
  */
-const closing = new WeakMap<WebContents, (() => void)[]>();
+const pins = new WeakMap<WebContents, { count: number; ends: (() => void)[] }>();
+
+function pin(contents: WebContents): () => void {
+  const at = pins.get(contents) ?? { count: 0, ends: [] };
+  at.count++;
+  pins.set(contents, at);
+  let once = false;
+  return () => {
+    if (once) return;
+    once = true;
+    if (--at.count > 0) return;
+    pins.delete(contents);
+    for (const end of at.ends) end();
+  };
+}
 /** Begins under way (queued, or setting up), per tab: an end meanwhile cancels its owner's (or, from your hands, all). */
 const starting = new WeakMap<WebContents, Set<{ owner: string; cancelled: boolean }>>();
 
@@ -284,49 +301,93 @@ export function anyUserLease(): boolean {
  * its close is main's to run (control/leased-close.ts). The catch's AFTER_MS alone isn't: what the page sends is yours then.
  */
 export function userTabHeld(contents: object): boolean {
-  const lease = leases.get(contents as WebContents);
-  if (!lease || lease.ended || !handedOutLeases.has(lease)) return false;
+  return Boolean(heldNow(contents as WebContents) ?? heldMemberOf(contents as WebContents));
+}
+
+/** The tab's own lease, if what it sends is held now. */
+function heldNow(contents: WebContents): Lease | null {
+  const lease = leases.get(contents);
+  if (!lease || lease.ended || !handedOutLeases.has(lease)) return null;
   const now = Date.now();
-  return lease.actions > 0 || now < lease.sendsUntil || (lease.revoked !== undefined && now < lease.revoked.drainUntil);
+  return lease.actions > 0 || now < lease.sendsUntil || (lease.revoked !== undefined && now < lease.revoked.drainUntil) ? lease : null;
+}
+
+/** #939: a window of a group whose acted tab's sends are held now, held with them: that tab, its lease, and the window's sessions. */
+function heldMemberOf(page: WebContents): { tab: WebContents; lease: Lease; member: NonNullable<ReturnType<WorkerHold['member']>> } | null {
+  for (const tab of leased) {
+    if (tab === page || tab.isDestroyed()) continue;
+    const lease = heldNow(tab);
+    const member = lease?.workers.member(page);
+    if (lease && member) return { tab, lease, member };
+  }
+  return null;
 }
 
 /**
- * #939: the tab's page is going, its close run by main: its lease pinned until `unpin` (nothing ends it meanwhile: an end
- * is kept and runs then); no frame waiting for the debugger is run; and which debugger sessions are the page's own (never
- * a background worker's or a window of its group's), for the send hold. Null when no lease is on.
+ * #939: a page is going, its close run by main: the lease that holds what it sends pinned until `unpin` (nothing ends it
+ * meanwhile: an end is kept and runs then); no frame of it waiting for the debugger is run; and which debugger sessions
+ * are the page's own, for the send hold. The page is a tab's own (its lease's), or a window of an acted tab's group (that
+ * tab's lease, on that tab's debugger). Null when no lease holds it.
  */
 export interface UserTabClosing {
-  /** Whether a debugger session is the page's own (never a background worker's or a window of its group's). */
+  /** The tab whose debugger and send hold hold the page: the page itself, or the acted tab of its group. */
+  host: WebContents;
+  /** The page's own session on that debugger: none for the tab's own page. */
+  top: string | undefined;
+  /** Whether a debugger session is the page's own (never a background worker's, another window of the group's, or the acted tab's). */
   pageSession: (sessionId: string | undefined) => boolean;
+  /** Every session of the page now, for a window of a group (its frames', its workers'); none for a tab's own page. */
+  sessions?: () => Set<string>;
   /** The page's frame sessions in other processes now, each with its parent's (the page's own: undefined). */
   frames: () => [string, string | undefined][];
-  /** A command on the tab's debugger, sent at once (never behind the debugger queue), within COMMAND_MS. */
+  /** A command on the host's debugger, sent at once (never behind the debugger queue), within COMMAND_MS; no session: the page's top. */
   send: (method: string, params?: object, sessionId?: string) => Promise<unknown>;
   unpin: () => void;
 }
 export function userTabClosing(contents: WebContents): UserTabClosing | null {
   const lease = leases.get(contents);
-  if (!lease || lease.ended) return null;
-  if (!closing.has(contents)) closing.set(contents, []);
-  // A step under way stops (its page is going).
-  if (lease.actions > 0) lost.add(contents);
+  if (lease && !lease.ended) {
+    closing.add(contents);
+    const unpin = pin(contents);
+    // A step under way stops (its page is going).
+    if (lease.actions > 0) lost.add(contents);
+    return {
+      host: contents,
+      top: undefined,
+      pageSession: (sessionId) => !sessionId || !lease.workers.by(sessionId),
+      frames: () => frameSessionsOf(contents).sessions().filter(([session]) => !lease.workers.by(session)),
+      send: (method, params = {}, sessionId) => command(contents.debugger, method, params, sessionId),
+      unpin: () => {
+        closing.delete(contents);
+        unpin();
+      },
+    };
+  }
+  const held = heldMemberOf(contents);
+  if (!held) return null;
+  const { tab, lease: theirs, member } = held;
+  const unpin = pin(tab);
+  theirs.workers.memberClosing(contents, true);
   return {
-    pageSession: (sessionId) => !sessionId || !lease.workers.by(sessionId),
-    frames: () => frameSessionsOf(contents).sessions().filter(([session]) => !lease.workers.by(session)),
-    send: (method, params = {}, sessionId) => command(contents.debugger, method, params, sessionId),
+    host: tab,
+    top: member.session,
+    pageSession: (sessionId) => sessionId !== undefined && member.sessions().has(sessionId),
+    sessions: member.sessions,
+    // Its frames' own sessions: worker sessions are its too, but never sent away.
+    frames: () => member.frames.sessions(),
+    send: (method, params = {}, sessionId) => command(tab.debugger, method, params, sessionId ?? member.session),
     unpin: () => {
-      const ends = closing.get(contents) ?? [];
-      closing.delete(contents);
-      for (const end of ends) end();
+      theirs.workers.memberClosing(contents, false);
+      unpin();
     },
   };
 }
 
-/** #939: an end that came while the page is going: kept for its close's end. True if it was kept. */
+/** #939: an end that came while the tab's lease is pinned: kept for the close's end. True if it was kept. */
 function keptForClose(contents: WebContents, end: () => void): boolean {
-  const ends = closing.get(contents);
-  if (!ends) return false;
-  ends.push(end);
+  const at = pins.get(contents);
+  if (!at) return false;
+  at.ends.push(end);
   return true;
 }
 

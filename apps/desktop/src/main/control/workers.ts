@@ -241,6 +241,8 @@ export class WorkerHold {
   private readonly members = new Map<string, string>();
   /** S6: each member page, its session, and its close listener. */
   private readonly memberPages = new Map<WebContents, MemberEntry>();
+  /** #939: windows of the group main is closing (control/leased-close.ts): a frame of one waiting for the debugger isn't run. */
+  private readonly goingMembers = new Set<WebContents>();
   /** The tab's browser context, once known. */
   private context: string | null = null;
   private discovering = false;
@@ -288,6 +290,23 @@ export class WorkerHold {
     if (root === undefined) return undefined;
     for (const [page, { session, frames }] of this.memberPages) if (session === root) return { page, frames };
     return undefined;
+  }
+
+  /**
+   * #939: a window of the group fully held now: its own session, and every session of it (its frames', its workers').
+   * None for one that isn't (not of the group, or not held yet).
+   */
+  member(page: WebContents): { session: string; frames: FrameSessions; sessions: () => Set<string> } | undefined {
+    const entry = this.memberPages.get(page);
+    if (!entry?.ready) return undefined;
+    const root = entry.session;
+    return { session: root, frames: entry.frames, sessions: () => new Set([...this.members].filter(([, r]) => r === root).map(([id]) => id)) };
+  }
+
+  /** #939: main is closing this window of the group (true), or is done (false). */
+  memberClosing(page: WebContents, going: boolean): void {
+    if (going) this.goingMembers.add(page);
+    else this.goingMembers.delete(page);
   }
 
   /** Whether to say now that a frame of this window was stopped because the window was loading: once an action. */
@@ -888,7 +907,9 @@ export class WorkerHold {
       if (!this.deps.ended() && this.members.has(sessionId)) this.childFailed = true;
       return;
     }
-    if (waiting) await this.deps.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined);
+    // #939: never in a window main is closing.
+    const page = this.memberOf(root)?.page;
+    if (waiting && !(page && this.goingMembers.has(page))) await this.deps.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined);
   }
 
   /** Whether a worker is the tab's sites' (or its group's), in its context, a web one. */

@@ -180,6 +180,8 @@ interface Hold {
    */
   going: {
     from: (sessionId: string | undefined) => boolean;
+    /** Each page going (the tab's own, a window of its group's), by its `from`: `from` above is any of them. */
+    pages: Set<(sessionId: string | undefined) => boolean>;
     answers: Set<Promise<unknown>>;
     came: number;
     /** Main's own empty page for each session (its exact address), answered once (sendsServe), and those it answered. */
@@ -376,12 +378,26 @@ export function holdSends(contents: WebContents): void {
  * never a background worker's or a window of its group's) fails as it comes. What's held already fails now. False if
  * the tab has no hold (nothing is held there).
  */
-export function sendsGoing(contents: object, from: (sessionId: string | undefined) => boolean): boolean {
+export function sendsGoing(contents: object, from: (sessionId: string | undefined) => boolean, sessions?: () => ReadonlySet<string>): boolean {
   const hold = holds.get(contents);
   if (!hold) return false;
-  hold.going ??= { from, answers: new Set(), came: 0, serve: new Map(), served: new Set() };
-  failHeld(contents);
+  if (!hold.going) {
+    const pages = new Set<(sessionId: string | undefined) => boolean>();
+    hold.going = { from: (sessionId) => [...pages].some((page) => page(sessionId)), pages, answers: new Set(), came: 0, serve: new Map(), served: new Set() };
+  }
+  hold.going.pages.add(from);
+  // A window of the tab's group (`sessions`, its own): only what it holds fails; the tab's own page: all.
+  if (sessions) failHeldFrom(contents, sessions(), false);
+  else failHeld(contents);
   return true;
+}
+
+/** #939: a window of the tab's group that was going is gone: its pauses are no longer the going page's. */
+export function sendsGone(contents: object, from: (sessionId: string | undefined) => boolean): void {
+  const hold = holds.get(contents);
+  if (!hold?.going) return;
+  hold.going.pages.delete(from);
+  if (hold.going.pages.size === 0) hold.going = null;
 }
 
 /**

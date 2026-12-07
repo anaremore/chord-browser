@@ -16,7 +16,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { app, webContents as allContents, webFrameMain, type WebContents } from 'electron';
-import { sendsGoing, sendsQuiet, sendsServe, sendsServed, sendsSettled } from './sends';
+import { sendsGoing, sendsGone, sendsQuiet, sendsServe, sendsServed, sendsSettled } from './sends';
 import { QUIT_LIMIT_MS } from '../quit';
 import { userTabClosing, userTabHeld, type UserTabClosing } from './user-watch';
 
@@ -218,18 +218,18 @@ async function letGoOfFrames(contents: WebContents, closing: UserTabClosing, dea
       to.set(session, url);
     }
     for (const [session, url] of to) {
-      sendsServe(contents, session, url);
+      sendsServe(closing.host, session, url);
       sent.add(session);
     }
     if (!(await Promise.all([...to].map(([session, url]) => navigated(closing, url, session)))).every(Boolean)) return false;
     // Each committed main's own page (it answered it), at its own address.
-    if (!(await until(() => [...to].every(([session, url]) => commits.get(session) === url && sendsServed(contents, session)), deadline, failed))) return false;
+    if (!(await until(() => [...to].every(([session, url]) => commits.get(session) === url && sendsServed(closing.host, session)), deadline, failed))) return false;
     // What their old documents sent as they went reaches main a moment after.
-    if (!(await sendsQuiet(contents, QUIET_MS, deadline)) || failed()) return false;
+    if (!(await sendsQuiet(closing.host, QUIET_MS, deadline)) || failed()) return false;
   }
   if (!(await navigated(closing, 'about:blank'))) return false;
   if (!(await until(() => commits.get(undefined) === 'about:blank', deadline, failed))) return false;
-  return (await sendsQuiet(contents, QUIET_MS, deadline)) && !failed();
+  return (await sendsQuiet(closing.host, QUIET_MS, deadline)) && !failed();
 }
 
 /**
@@ -241,7 +241,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   if (already) return already.done;
   if (contents.isDestroyed()) return Promise.resolve();
   const closing = userTabClosing(contents);
-  if (!closing || !sendsGoing(contents, closing.pageSession)) {
+  if (!closing || !sendsGoing(closing.host, closing.pageSession, closing.sessions)) {
     closing?.unpin();
     contents.close();
     return destroyed(contents);
@@ -272,7 +272,11 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   const startFrames = new Set(closing.frames().map(([session]) => session));
   let failed = false;
   let stepping = true;
-  const onMessage = (_e: unknown, method: string, params: unknown, sessionId?: string) => {
+  const host = closing.host;
+  const onMessage = (_e: unknown, method: string, params: unknown, on?: string) => {
+    // Only the page's own (a window of a group: on its acted tab's debugger, its top on its own session).
+    if (!closing.pageSession(on)) return;
+    const sessionId = on === closing.top ? undefined : on;
     const p = params as { frame?: { url?: unknown; parentId?: unknown }; sessionId?: unknown };
     if (method === 'Page.frameNavigated' && typeof p.frame?.url === 'string') {
       // A frame session's own frame (its root), or the page's top.
@@ -282,7 +286,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     if (method === 'Target.detachedFromTarget' && stepping && typeof p.sessionId === 'string' && startFrames.has(p.sessionId) && !sent.has(p.sessionId)) failed = true;
   };
   const onGone = () => void (failed = true);
-  contents.debugger.on('message', onMessage);
+  host.debugger.on('message', onMessage);
   contents.on('render-process-gone', onGone);
   // Its beforeunload asks no one: it goes (the leave guard passes over a going page too).
   const letGo = (event: Electron.Event) => event.preventDefault();
@@ -293,19 +297,19 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     try {
       graceful = await letGoOfFrames(contents, closing, until, () => failed, sent, commits).catch(() => false);
       stepping = false;
-      await sendsSettled(contents, graceful ? Math.max(until, performance.now() + QUIET_MS) : until);
+      await sendsSettled(host, graceful ? Math.max(until, performance.now() + QUIET_MS) : until);
       if (!graceful) {
         recordFrames(contents, going.processes);
         killed = contents.isDestroyed() ? [] : kill(going);
         if (killed.length) await goneAll(killed);
         // Fetch still on: what was on its way as they went fails too.
-        await sendsQuiet(contents, QUIET_MS, Math.max(until, performance.now() + QUIET_MS));
+        await sendsQuiet(host, QUIET_MS, Math.max(until, performance.now() + QUIET_MS));
       }
     } finally {
       outcomes.push({ graceful, killed: killed.length });
       if (outcomes.length > 20) outcomes.shift();
+      if (!host.isDestroyed()) host.debugger.off('message', onMessage);
       if (!contents.isDestroyed()) {
-        contents.debugger.off('message', onMessage);
         contents.off('render-process-gone', onGone);
         contents.off('will-prevent-unload', letGo);
       }
@@ -315,6 +319,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
       }
       await destroyed(contents);
       goingPages.delete(contents);
+      sendsGone(host, closing.pageSession);
       closing.unpin();
     }
   })();

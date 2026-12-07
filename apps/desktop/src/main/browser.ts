@@ -100,9 +100,9 @@ import { closedBy, type UsedPage } from './closed-by';
 import { LeaveGuard } from './leave-guard';
 import { extensionAmong, leavingPages, PageDialogs, startsAfresh, type DialogCard } from './page-dialogs';
 import { lastGestureIn, watchGestures } from './popup-cap';
-import { noteUserTab, userTabCatching } from './control/user-watch';
+import { noteUserTab, userTabCatching, userTabHeld } from './control/user-watch';
 import { yourLoadStarting } from './control/frame-sends';
-import { pageGoing } from './control/leased-close';
+import { closeLeasedPage, pageGoing } from './control/leased-close';
 import { attachShortcuts, takenByChord, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
 import { IdleKeeper, keptAwake, type IdleTiming } from './idle';
@@ -2597,7 +2597,19 @@ export class Browser {
     if (!window) return;
     this.ownWindows.set(contents, window);
     // It asks its page as it closes, by itself (Electron's, not Chord's, as a tab's is).
-    window.on('close', () => this.leaveGuard.windowCloses(contents, () => void (window.isDestroyed() || window.close())));
+    window.on('close', (event) => {
+      // #939: its page Chord is closing now: it goes, asked nothing.
+      if (contents.isDestroyed() || pageGoing(contents)) return;
+      // A window of a group the assistant is acting in: Chord closes its page first, so nothing it sends as it goes is
+      // sent; the window, out of sight meanwhile, goes with it.
+      if (userTabHeld(contents)) {
+        event.preventDefault();
+        window.hide();
+        void closeLeasedPage(contents).finally(() => void (window.isDestroyed() || window.destroy()));
+        return;
+      }
+      this.leaveGuard.windowCloses(contents, () => void (window.isDestroyed() || window.close()));
+    });
   }
 
   /** A tab whose page waits for your answer, or doesn't any more: its row says so, it's kept awake, and the assistant is told. */
@@ -3717,8 +3729,12 @@ export class Browser {
       const shown = this.windowShowing(nodeId) ?? peeking;
       const other = !shown && this.minis.has(nodeId) ? this.normalWindowForLinks() : undefined;
       const windowId = shown ?? other?.id;
-      // Closed whatever its page says.
-      BrowserWindow.fromWebContents(contents)?.destroy();
+      // Closed whatever its page says; one of a group the assistant is acting in, its page by Chord first (#939).
+      const window = BrowserWindow.fromWebContents(contents);
+      if (userTabHeld(contents)) {
+        window?.hide();
+        void closeLeasedPage(contents).finally(() => void (window?.isDestroyed() || window?.destroy()));
+      } else window?.destroy();
       if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url });
       // You weren't in that window: there it is, with the warning.
       if (other) this.comeForward(other);

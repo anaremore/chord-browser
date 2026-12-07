@@ -61,6 +61,23 @@ describe('the send hold as its page goes (#939)', () => {
     expect(t.answers()).toEqual(['continueRequest a', 'failRequest b', 'failRequest c @frame', 'continueRequest none @frame', 'continueRequest d @worker']);
   });
 
+  it('a window of the group going: only its pauses fail; the tab’s own go on as ever, and again once it’s gone', async () => {
+    const sends = await import('../../src/main/control/sends');
+    const t = tab();
+    (t.debug as unknown as { attach(): void }).attach();
+    sends.holdSends(t.contents);
+    sends.sendHoldDeps(t.contents, { ...deps, whose: () => 'user' });
+    const kid = (s: string | undefined) => s === 'kid' || s === 'kid-frame';
+    expect(sends.sendsGoing(t.contents, kid, () => new Set(['kid', 'kid-frame']))).toBe(true);
+    t.pause('a');
+    t.pause('b', 'kid');
+    t.pause('c', 'kid-frame');
+    sends.sendsGone(t.contents, kid);
+    t.pause('d', 'kid');
+    await new Promise((done) => setTimeout(done, 0));
+    expect(t.answers()).toEqual(['continueRequest a', 'failRequest b @kid', 'continueRequest none @kid', 'failRequest c @kid-frame', 'continueRequest none @kid-frame', 'continueRequest d @kid']);
+  });
+
   it('a document it loads gets the hold’s empty answer, never a failure', async () => {
     const sends = await import('../../src/main/control/sends');
     const t = tab();
