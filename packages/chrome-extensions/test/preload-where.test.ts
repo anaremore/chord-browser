@@ -106,12 +106,12 @@ it('an opaque document of an extension’s: its `chrome` is empty, and stays so'
   expect(runInNewContext('Object.keys(chrome).length', page)).toBe(0)
   runInNewContext("chrome = { tabs: 1 }; chrome.tabs = 2; try { Object.defineProperty(globalThis, 'chrome', { value: { tabs: 3 } }) } catch {}", page)
   expect(runInNewContext('[Object.isFrozen(chrome), typeof chrome.tabs]', page)).toEqual([true, 'undefined'])
-  // `chrome` kept as Electron's (it can't be replaced): what of it reaches a tab goes.
-  const kept = { tabs, scripting: {}, userScripts: {}, runtime: {} }
+  // `chrome` kept as Electron's (it can't be replaced): every API on it goes, `runtime` included (#946).
+  const kept = { tabs, scripting: {}, userScripts: {}, runtime: {}, storage: {} }
   const page2 = { } as Record<string, unknown>
   Object.defineProperty(page2, 'chrome', { value: kept, writable: false, configurable: false })
   runInNewContext(`(${into.mainWorld[0]!.toString()})()`, page2)
-  expect([kept.tabs, kept.scripting, kept.userScripts, typeof kept.runtime]).toEqual([undefined, undefined, undefined, 'object'])
+  expect([kept.tabs, kept.scripting, kept.userScripts, kept.runtime, kept.storage, Object.keys(kept)]).toEqual([undefined, undefined, undefined, undefined, undefined, []])
 })
 
 // #941: a frame of its document shows a blank page of its own first (Chord's main, fresh-frames.ts); that load alone is

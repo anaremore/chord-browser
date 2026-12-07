@@ -176,17 +176,18 @@ function loadWaitsForFrames(extensionOrigin: string) {
   )
 }
 
-/** In the page's own world: `chrome` an empty object, kept so; or, if Electron's can't be replaced, without the calls that reach a tab. */
+/** In the page's own world: `chrome` an empty object, kept so; or, if Electron's can't be replaced, with every property of it undefined. */
 function noApisHere() {
   const empty = Object.freeze({})
   try {
     Object.defineProperty(globalThis, 'chrome', { get: () => empty, set: () => undefined, enumerable: true, configurable: false })
     return
   } catch {
-    // Electron's own can't be replaced: what of it reaches a tab goes.
+    // Electron's own can't be replaced: every API on it goes.
   }
   const native = (globalThis as any).chrome
-  for (const name of ['scripting', 'tabs', 'userScripts']) {
+  if (!native || typeof native !== 'object') return
+  for (const name of new Set([...Object.getOwnPropertyNames(native), 'runtime', 'scripting', 'tabs', 'userScripts'])) {
     try {
       Object.defineProperty(native, name, { get: () => undefined, enumerable: false, configurable: false })
     } catch {

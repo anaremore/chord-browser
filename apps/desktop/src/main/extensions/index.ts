@@ -36,6 +36,7 @@ import { manifestFile, putGiven, stageGiven } from './given';
 import { HeldUpdates, type UpdateOutcome } from './held';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { openableFrom } from './links';
+import { hasOpaqueFrame, openedByExtension } from './opened-by';
 import { packageName } from './package-name';
 import { ExtensionPopup } from './popup';
 import { ExtensionQueue } from './queue';
@@ -520,11 +521,38 @@ export class Extensions {
     // As Chrome does: there, with the keyboard left where it was. One nobody sees could wait for an answer for ever.
     if (details.focused === false) win.showInactive();
     win.on('closed', () => this.popupWindows.delete(win));
+    let pendingOpen: string | null = null;
     win.webContents.setWindowOpenHandler(({ url: link }) => {
       const w = this.deps.lastWindow();
       const openable = openableFrom(win.webContents, link);
-      if (w && openable) this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: openable });
+      if (!w || !openable) return { action: 'deny' };
+      if (/^chrome-extension:/i.test(openable) && hasOpaqueFrame(win.webContents)) {
+        pendingOpen = openable;
+        return {
+          action: 'allow',
+          outlivesOpener: true,
+          overrideBrowserWindowOptions: {
+            autoHideMenuBar: true,
+            useContentSize: true,
+            webPreferences: { session: win.webContents.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true },
+          },
+        };
+      }
+      this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: openable });
       return { action: 'deny' };
+    });
+    win.webContents.on('did-create-window', (child) => {
+      const target = pendingOpen;
+      pendingOpen = null;
+      child.removeMenu();
+      child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      if (openedByExtension(child.webContents)) {
+        setImmediate(() => {
+          if (!child.isDestroyed()) child.close();
+        });
+        const w = this.deps.lastWindow();
+        if (w && target) this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: target });
+      }
     });
     // Its session's pages wait until it's ready (#189); so does this one, asked again as each wait ends (#277).
     // A wait that rejects is over (#299): asked again, a source answering that same wait isn't waited on.

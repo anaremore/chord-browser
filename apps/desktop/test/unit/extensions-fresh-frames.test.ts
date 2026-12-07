@@ -15,18 +15,22 @@ type Origin = string | (() => string);
 interface Options {
   origin?: Origin;
   sandboxPages?: string[];
+  webAccessible?: unknown[];
   /** The extensions Electron lists (the user's). */
   listed?: string[];
   type?: string;
 }
 
 /** A page with one frame (tree node 7, process 1, routing 2) whose own origin is `origin` (as it changes: `frame.at`). */
-function page({ origin = EXT, sandboxPages, listed = [ID], type = 'window' }: Options = {}) {
+function page({ origin = EXT, sandboxPages, webAccessible, listed = [ID], type = 'window' }: Options = {}) {
   const contents = Object.assign(new EventEmitter(), {
     getType: () => type,
     session: {
       extensions: {
-        getExtension: (id: string) => (id === ID ? { manifest: sandboxPages ? { sandbox: { pages: sandboxPages } } : {} } : null),
+        getExtension: (id: string) =>
+          id === ID
+            ? { manifest: { ...(sandboxPages ? { sandbox: { pages: sandboxPages } } : {}), ...(webAccessible ? { web_accessible_resources: webAccessible } : {}) } }
+            : null,
         getAllExtensions: () => listed.map((id) => ({ id })),
       },
     },
@@ -469,5 +473,72 @@ describe('a frame sent to an extension’s own document', () => {
     const p = page();
     p.committed(`${EXT}/a.html`);
     expect(p.go('did-start-navigation', `${EXT}/b.html`)).toBe(false);
+  });
+
+  describe('a site sending an extension’s frame places (#947)', () => {
+    const war = [{ resources: ['war.html'], matches: [`${SITE}/*`] }];
+    const bySite = { origin: SITE };
+    const byOtherSite = { origin: 'https://other.test' };
+
+    it('when new: a web-accessible page is held and sent on there; a non-web-accessible page is refused', () => {
+      const ok = page({ webAccessible: war });
+      expect(ok.go('did-start-navigation', `${EXT}/war.html`, { initiator: bySite })).toBe(true);
+      expect(ok.go('will-frame-navigate', `${EXT}/war.html`, { initiator: bySite })).toBe(true);
+      expect(kinds(ok.ran)).toEqual(['hold']);
+      ok.committed(ok.blank());
+      ok.loaded();
+      expect(runOnward(ok.ran[1]!, ok.blank()).to).toBe(`${EXT}/war.html`);
+
+      const no = page({ webAccessible: war });
+      expect(no.go('did-start-navigation', `${EXT}/private.html`, { initiator: bySite })).toBe(true);
+      expect(no.go('will-frame-navigate', `${EXT}/private.html`, { initiator: bySite })).toBe(true);
+      expect(kinds(no.ran)).toEqual(['stays']);
+    });
+
+    it('after showing a document: a web-accessible page goes on; a non-web-accessible page is refused', () => {
+      const p = page({ webAccessible: war });
+      p.committed(`${EXT}/plain.html`);
+      expect(p.go('did-start-navigation', `${EXT}/private.html`, { initiator: bySite })).toBe(true);
+      expect(p.go('will-frame-navigate', `${EXT}/private.html`, { initiator: bySite })).toBe(true);
+      expect(kinds(p.ran)).toEqual(['stays']);
+
+      expect(p.go('did-start-navigation', `${EXT}/war.html`, { initiator: bySite })).toBe(false);
+      expect(p.go('will-frame-navigate', `${EXT}/war.html`, { initiator: bySite })).toBe(false);
+    });
+
+    it('by a redirect (new and after showing): checked against both the initiator and the redirecting site', () => {
+      const freshWar = page({ webAccessible: war });
+      freshWar.go('did-start-navigation', `${SITE}/302`, { initiator: bySite });
+      expect(freshWar.go('will-redirect', `${EXT}/war.html`, { initiator: bySite })).toBe(true);
+      freshWar.committed(freshWar.blank());
+      freshWar.loaded();
+      expect(runOnward(freshWar.ran[1]!, freshWar.blank()).to).toBe(`${EXT}/war.html`);
+
+      const shownCases = page({ webAccessible: war });
+      shownCases.committed(`${EXT}/plain.html`);
+      // Allowed site -> non-accessible page: refused.
+      shownCases.go('did-start-navigation', `${SITE}/302`, { initiator: bySite });
+      expect(shownCases.go('will-redirect', `${EXT}/private.html`, { initiator: bySite })).toBe(true);
+      // Allowed site -> disallowed intermediate site -> accessible page: refused.
+      shownCases.go('did-start-navigation', `${SITE}/302`, { initiator: bySite });
+      expect(shownCases.go('will-redirect', 'https://other.test/302', { initiator: bySite })).toBe(false);
+      expect(shownCases.go('will-redirect', `${EXT}/war.html`, { initiator: bySite })).toBe(true);
+      // Disallowed site -> allowed site -> accessible page: refused.
+      shownCases.go('did-start-navigation', `${SITE}/302`, { initiator: byOtherSite });
+      expect(shownCases.go('will-redirect', `${EXT}/war.html`, { initiator: byOtherSite })).toBe(true);
+      // Allowed site -> accessible page: goes on.
+      shownCases.go('did-start-navigation', `${SITE}/302`, { initiator: bySite });
+      expect(shownCases.go('will-redirect', `${EXT}/war.html`, { initiator: bySite })).toBe(false);
+    });
+
+    it('a non-web-accessible page started while the blank page is leaving: not stopped in will-frame-navigate, made blank if it commits', () => {
+      const p = page({ webAccessible: war });
+      p.go('will-frame-navigate', `${EXT}/plain.html`);
+      p.go('did-start-navigation', p.blank());
+      expect(p.go('did-start-navigation', `${EXT}/private.html`, { initiator: bySite })).toBe(false);
+      expect(p.go('will-frame-navigate', `${EXT}/private.html`, { initiator: bySite })).toBe(false);
+      p.committed(`${EXT}/private.html`);
+      expect(runOnward(p.ran[1]!, `${EXT}/private.html`).to).toBe('about:blank');
+    });
   });
 });

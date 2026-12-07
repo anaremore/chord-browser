@@ -4,7 +4,7 @@
  * sleep: its page closes, and its back/forward history (scroll position
  * included) comes back when it's shown again.
  */
-import { isExtensionAddress } from './extensions/opened-by';
+import { hasOpaqueFrame, isExtensionAddress, mayOpenExtensionTop, openedByExtension } from './extensions/opened-by';
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
@@ -379,7 +379,7 @@ const SANDBOX_LOOK = `(() => {
   try { document.domain = ''; domain = 'no throw'; } catch (e) { try { domain = String(e && e.message); } catch {} }
   try { opaque = self.origin === 'null'; } catch {}
   try { scripts = matchMedia('(scripting: enabled)').matches ? true : matchMedia('(scripting: none)').matches ? false : undefined; } catch {}
-  try { web = location.protocol === 'http:' || location.protocol === 'https:'; } catch {}
+  try { web = location.protocol === 'http:' || location.protocol === 'https:' || location.protocol === 'chrome-extension:'; } catch {}
   return { domain, opaque, scripts, web };
 })()`;
 const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
@@ -859,6 +859,8 @@ export class TabManager {
 
   /** Popups on their way to being tabs (#598), each until tab.open's view.ensure makes its view (openAdopted). */
   private readonly adopting = new Map<NodeId, WebContents>();
+  /** Sized popups asked for at an extension's address while the opener has an opaque frame (#946), until wirePopup sees who opened each. */
+  private readonly extensionPopupOpens = new WeakMap<WebContents, { url: string; background: boolean }>();
   /** Floating pages' sandbox marks (#606, SF1), by the id each would have as a tab: a popup's, till it answers clean. */
   private readonly floatingMarks = new Map<NodeId, TabSandbox>();
   /** Remakes in flight (#601 PR 2, B4), one per tab: sleep, destroy (a close, a move, holdTabs) cancel theirs. */
@@ -1607,13 +1609,20 @@ export class TabManager {
     // (Electron would show an empty window).
     const asker = opener ?? pageOf(this.floating.get(openerNodeId)?.view);
     if (from && handedOver(url, from.session)) return asker && from === asker ? this.programLink(asker, url) : { action: 'deny' };
-    // An extension's own page, at its blob: addresses too, never in a page that keeps its opener (#921 r3, r4), from its
-    // popup, its other pages or anything else; nor sent there after (wirePopup, opened-by.ts). It opens as
-    // \`chrome.tabs.create\` would: a tab of its own, with no opener, in the opener's window and chord (#921 r6, Opus's N3).
-    // A blob: or filesystem: one of its is a document of the page that made it, and isn't opened.
-    if (isExtensionAddress(url)) {
-      if (/^chrome-extension:/i.test(url)) this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
-      return { action: 'deny' };
+    // An extension's own page, at its blob: addresses too, never in a page that keeps an unsandboxed extension document as
+    // its opener (#921 r3, r4), from its popup, its other pages or anything else; nor sent there after (wirePopup,
+    // opened-by.ts). It opens as `chrome.tabs.create` would: a tab of its own, with no opener, in the opener's window and
+    // chord (#921 r6, Opus's N3). When the opener has an opaque frame (#946), Chromium makes the window or tab so a
+    // sandboxed frame's flags stay on it; if its opener turns out to be an unsandboxed extension document, it's closed and
+    // opened on its own instead. A blob: or filesystem: one is a document of the page that made it, and isn't opened.
+    const extensionPage = isExtensionAddress(url);
+    if (extensionPage) {
+      if (!/^chrome-extension:/i.test(url)) return { action: 'deny' };
+      if (!hasOpaqueFrame(from)) {
+        this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
+        return { action: 'deny' };
+      }
+      if (!intent && disposition === 'new-window' && features && from) this.extensionPopupOpens.set(from, { url, background: false });
     }
     if (!intent && disposition === 'new-window' && features) {
       return {
@@ -1627,12 +1636,12 @@ export class TabManager {
         },
       };
     }
-    if (!/^https?:/i.test(url)) return { action: 'deny' };
+    if (!extensionPage && !/^https?:/i.test(url)) return { action: 'deny' };
     // A floating page's (Peek's, a mini window's) link that wants a new tab (#606, routes 3 and 4). Never its address
     // loaded in the floating page's own top: a fresh page there drops a sandboxed frame's flags, and moves a top the
     // frame wasn't allowed to. Main can't tell a sandboxed frame's link from any other here, so every one goes so: the
     // popup Chromium makes, keeping what its frame set on it.
-    const floating = this.floating.get(openerNodeId);
+    const floating = !extensionPage ? this.floating.get(openerNodeId) : undefined;
     if (floating) {
       const page = pageOf(floating.view);
       if (!page) return { action: 'deny' };
@@ -1699,7 +1708,7 @@ export class TabManager {
     // A pinned tab's link to another site opens in Peek, unless it was asked for in the background (⌘/Ctrl-click). Peek
     // shows the popup Chromium makes (#606, route 1), so it keeps what its frame set on it; one Peek can't take now (it's
     // growing into a tab, or its window isn't showing the pinned tab) is a tab behind, never held for later (B4).
-    if (!intent && disposition !== 'background-tab' && opener && this.leadsToPeek(openerNodeId, opener, url)) {
+    if (!extensionPage && !intent && disposition !== 'background-tab' && opener && this.leadsToPeek(openerNodeId, opener, url)) {
       const peekWindow = this.deps.windowFor(openerNodeId);
       // No window for it: refused before any page, as the general path does (#613 r1, S5), and said.
       if (!peekWindow) {
@@ -1749,7 +1758,14 @@ export class TabManager {
       // Its page's preferences, set here, never left to Electron's copy of the opener's and the page's own `features`
       // (`noopener,nodeIntegration=yes` comes this way: #605 r1, N1).
       overrideBrowserWindowOptions: { webPreferences: { ...PAGE_PREFERENCES } },
-      createWindow: (options) => this.openAdopted(openerNodeId, windowId, url, (options as { webContents: WebContents }).webContents, disposition === 'background-tab'),
+      createWindow: (options) => {
+        const guest = (options as { webContents: WebContents }).webContents;
+        if (extensionPage && openedByExtension(guest)) {
+          this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
+          return closeLater(guest);
+        }
+        return this.openAdopted(openerNodeId, windowId, url, guest, disposition === 'background-tab');
+      },
     };
   }
 
@@ -2047,9 +2063,16 @@ export class TabManager {
     if (scriptsOff.has(opener)) scriptsOff.add(contents);
     // Its navigations too: a caught tab moving a popup window it opened (#605 r1, Fable's limit).
     guardRelatedNavigations(contents);
-    // Never to an extension's own page, its blob: ones too, whoever sends it there (#921 r4): as openFrom never opens one.
+    const pendingExtension = this.extensionPopupOpens.get(opener);
+    this.extensionPopupOpens.delete(opener);
+    if (pendingExtension && openedByExtension(contents)) {
+      this.openOnItsOwn(openerNodeId, pendingExtension.url, pendingExtension.background);
+      closeLater(contents);
+      return;
+    }
+    // Never to an extension's own page (unless opened by a sandboxed frame, #946), nor its blob: ones (#921 r4).
     const extensionTop = (details: { isMainFrame: boolean; url: string; preventDefault(): void }) => {
-      if (details.isMainFrame && isExtensionAddress(details.url)) details.preventDefault();
+      if (details.isMainFrame && isExtensionAddress(details.url) && !mayOpenExtensionTop(contents, details.url)) details.preventDefault();
     };
     contents.on('will-frame-navigate', extensionTop);
     contents.on('will-redirect', extensionTop);

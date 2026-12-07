@@ -15,6 +15,7 @@ import { uiScale } from '../platform';
 import { toWindowRect, type AppWindow, type FloatingView } from '../window';
 import { POPUP_MAX, popupPosition, popupSize } from './geometry';
 import { openableFrom } from './links';
+import { hasOpaqueFrame, openedByExtension } from './opened-by';
 import { parseSizeMessage, SIZER_SCRIPT, SIZER_WORLD } from './sizer';
 import { whileRunning } from './stuck';
 import { onlyOwnLoads } from '../own-loads';
@@ -150,11 +151,37 @@ export class ExtensionPopup implements FloatingView {
     // window.close() from the popup's page.
     contents.on('close' as 'destroyed', () => this.close());
     contents.once('destroyed', () => this.close());
-    // Links open as tabs; the popup itself stays on the extension's own pages.
+    // Links open as tabs; the popup itself stays on the extension's own pages. A sandboxed frame's popup keeps its sandbox (#946).
+    let pendingOpen: string | null = null;
     contents.setWindowOpenHandler(({ url }) => {
       const openable = openableFrom(contents, url);
-      if (openable) options.openTab(openable);
+      if (!openable) return { action: 'deny' };
+      if (/^chrome-extension:/i.test(openable) && hasOpaqueFrame(contents)) {
+        pendingOpen = openable;
+        return {
+          action: 'allow',
+          outlivesOpener: true,
+          overrideBrowserWindowOptions: {
+            autoHideMenuBar: true,
+            useContentSize: true,
+            webPreferences: { session: options.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true },
+          },
+        };
+      }
+      options.openTab(openable);
       return { action: 'deny' };
+    });
+    contents.on('did-create-window', (child) => {
+      const target = pendingOpen;
+      pendingOpen = null;
+      child.removeMenu();
+      child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      if (openedByExtension(child.webContents)) {
+        setImmediate(() => {
+          if (!child.isDestroyed()) child.close();
+        });
+        if (target) options.openTab(target);
+      }
     });
     contents.on('will-navigate', (event, url) => {
       if (!url.startsWith(`chrome-extension://${options.extensionId}/`)) {
