@@ -38,6 +38,9 @@ describe('a window’s views, bottom to top', () => {
     ['a page filling the screen over the sidebar out', { raised: true, full: 'tab', cards: asks('tab', 'beside') }, 'beside beside? shell popover menu preview tab tab? overlay'],
     ['Peek over a page filling the screen', { full: 'tab', peek, cards: asks('tab') }, 'shell beside menu preview tab tab? overlay peek popover'],
     ['a card whose page isn’t in the window', { cards: asks('gone') }, 'shell tab beside popover menu preview overlay'],
+    ['an extension’s card that asks for more: over its popup, and over a page’s card', { popup: 'popup', boxOver: true, askOver: true, cards: asks('tab') }, 'shell tab beside menu tab? preview popup popover overlay'],
+    ['the same with a card over the popup', { popup: 'popup', popupCard: 'popup?', boxOver: true, askOver: true }, 'shell tab beside menu preview popup popup? popover overlay'],
+    ['the same filling the screen', { full: 'tab', popup: 'popup', boxOver: true, askOver: true }, 'shell beside menu preview popup popover tab overlay'],
   ])('%s', (_what, shown, order) => {
     expect(stackOrder({ ...base, ...shown }).join(' ')).toBe(order);
   });
@@ -52,8 +55,10 @@ function* every(): Generator<Shown<string>> {
         for (const menu of [null, 'menu'])
           for (const popup of [null, 'popup'])
             for (const boxOver of bool)
-              for (let asking = 0; asking < 8; asking++)
-                yield { ...base, raised, full, peek: peeking, menu, popup, boxOver, cards: asks(...['tab', 'beside', 'peek'].filter((_, i) => asking & (1 << i))) };
+              for (const askOver of bool)
+                for (let asking = 0; asking < 8; asking++)
+                  // An ask is a box over.
+                  if (boxOver || !askOver) yield { ...base, raised, full, peek: peeking, menu, popup, boxOver, askOver, cards: asks(...['tab', 'beside', 'peek'].filter((_, i) => asking & (1 << i))) };
 }
 
 /**
@@ -112,6 +117,8 @@ describe('in every state', () => {
       // The menu under a field is over the popover's cards, and under a box.
       if (s.peek || s.boxOver) above(s.popover, s.menu);
       else above(s.menu, s.popover);
+      // An extension's card that asks for more is over its popup.
+      if (s.askOver) above(s.popover, s.popup);
       for (const { page, card } of here) {
         above(card, page);
         const front = inFrontOf(page, s);
@@ -130,6 +137,7 @@ describe('in every state', () => {
         } else {
           above(card, s.menu);
           above(s.popup, card);
+          if (s.askOver) above(s.popover, card);
           above(s.overlay, card);
           if (s.boxOver) {
             above(s.popover, card);
@@ -142,7 +150,7 @@ describe('in every state', () => {
         }
       }
     }
-    expect(states).toBe(768);
+    expect(states).toBe(1152);
   });
 });
 

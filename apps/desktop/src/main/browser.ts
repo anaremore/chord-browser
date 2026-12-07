@@ -1064,6 +1064,8 @@ export class Browser {
       windowOfNode: (nodeId) => this.windowShowing(nodeId),
       nodeFor: (contents) => this.tabs.nodeFor(contents),
       liveTabs: () => this.tabs.entries(),
+      windowOf: (contents) => this.windowFor(contents)?.id,
+      reloadTab: (nodeId) => this.reloadTab(nodeId),
       ensureTab: (nodeId) => this.tabs.ensure(nodeId)?.webContents,
       toast: (windowId, message, action, id) => this.windows.get(windowId)?.toast({ id: id ?? `extension:${Date.now()}`, message, ...(action ? { action } : {}) }) ?? false,
       cardsChanged: () => this.syncPopovers(),
@@ -1459,6 +1461,8 @@ export class Browser {
       queueMicrotask(() => {
         if (this.windows.get(windowId) !== w || w.window.isDestroyed()) return;
         this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
+        // An extension's card that asks for more, moved under your pointer: its buttons wait a moment again (#732).
+        this.extensions.asks.moved(w.id);
         this.syncPopover(w);
       });
     this.finders.set(windowId, new FindInPage(() => this.syncPopover(w)));
@@ -1501,16 +1505,7 @@ export class Browser {
     });
     this.options.windowMade?.(w);
     this.lastWindowId ??= windowId;
-    w.window.on('focus', () => {
-      // A click that brings the window to the front isn't its card's (#712).
-      this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
-      this.lastWindowId = windowId;
-      if (!w.isPrivate) this.agentWindowFocused?.(windowId);
-      // An update that asks for more, which nobody was there to be told of.
-      this.extensions.held.tell();
-      this.settingsWindow?.update(this.settingsSnapshot());
-      this.options.windowFocused?.();
-    });
+    w.window.on('focus', () => this.windowFocused(w));
     w.window.on('blur', () => this.options.windowBlurred?.());
     // A link's card waits while its window is minimized (syncAppLinks).
     w.window.on('minimize', () => this.syncPopover(w));
@@ -2014,6 +2009,7 @@ export class Browser {
       // Only in a window that isn't private: extensions don't run there.
       extensionAdd: w.isPrivate ? null : this.extensions.adding.cardFor(w.id),
       extensionUpdate: w.isPrivate ? null : this.extensions.held.cardFor(w.id),
+      extensionAsk: w.isPrivate ? null : this.extensions.asks.cardFor(w.id),
       share: this.options.screenShare.promptFor(activeTabId(state, w.id)),
       // Peek's page is in front while it's open: its sign-in box first.
       auth: this.options.httpAuth.promptFor(this.peeks.nodeOf(w) ?? activeTabId(state, w.id)),
@@ -2305,6 +2301,29 @@ export class Browser {
     if (windowId) await this.extensions.held.answer(windowId, id, update);
   }
 
+  answerExtensionAsk(sender: WebContents, id: number, allow: boolean): void {
+    const windowId = this.popoverWindow(sender, 'cards');
+    if (windowId) this.extensions.asks.respond(windowId, id, allow);
+  }
+
+  /** A window comes to the front. */
+  private windowFocused(w: AppWindow): void {
+    // A click that brings the window to the front isn't its card's (#712), nor an extension's card that asks for more's (#732).
+    this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
+    this.extensions.asks.moved(w.id);
+    this.lastWindowId = w.id;
+    if (!w.isPrivate) this.agentWindowFocused?.(w.id);
+    // An update that asks for more, which nobody was there to be told of.
+    this.extensions.held.tell();
+    this.settingsWindow?.update(this.settingsSnapshot());
+    this.options.windowFocused?.();
+  }
+
+  extensionAskSeen(sender: WebContents, id: number): void {
+    const windowId = this.popoverWindow(sender, 'cards');
+    if (windowId) this.extensions.asks.seen(windowId, id);
+  }
+
   private syncPopovers(): void {
     this.syncAppLinks();
     for (const w of this.windows.values()) if (!w.window.isDestroyed()) this.drawPopover(w);
@@ -2354,8 +2373,10 @@ export class Browser {
       }
     }
     const popover = this.popoverState(w);
-    // A box that takes a secret or a yes of yours goes over a page's card, and the card waits (#797).
-    w.setPopoverOver(Boolean(popover.auth || popover.passkey || popover.passwordsUnlock || popover.passwordSave));
+    // A box that takes a secret or a yes of yours goes over a page's card, and the card waits (#797). An extension's card that asks for more also goes over
+    // its popup (#732): nothing the extension or a site draws in the window lies over its words. A window any extension made over this one ends its
+    // card (extensions/index.ts, `ownWindowOver`).
+    w.setPopoverOver(Boolean(popover.auth || popover.passkey || popover.passwordsUnlock || popover.passwordSave || popover.extensionAsk), Boolean(popover.extensionAsk));
     // Centered only while the connect card is all it shows: find and the page's prompts keep their corner.
     // The password menu counts as something else it shows (it hangs from its field, not the page's top).
     const { agentCard, moves: _moves, covered: _covered, theme: _theme, interface: _interface, ...others } = popover;
@@ -2910,6 +2931,7 @@ export class Browser {
       appLink: null,
       extensionAdd: null,
       extensionUpdate: null,
+      extensionAsk: null,
       share: null,
       auth: null,
       passkey: null,

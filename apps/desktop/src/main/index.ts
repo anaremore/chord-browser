@@ -717,6 +717,9 @@ function registerIpc(): void {
   handle('extensionUpdate:respond', ({ id, update }, sender) => browser!.answerExtensionUpdate(sender, id, update));
   handle('appLink:respond', ({ id, open, always }, sender) => browser!.answerAppLink(sender, id, open, always));
   handle('appLink:toast', ({ token }) => browser!.appLinks.toastAct(token));
+  handle('extensionAsk:respond', ({ id, allow }, sender) => browser!.answerExtensionAsk(sender, id, allow));
+  handle('extensionAsk:seen', ({ id }, sender) => browser!.extensionAskSeen(sender, id));
+  handle('extensions:reloadFromToast', ({ token }) => browser!.extensions.reloadFromToast(token));
   handle('assistant:view', (_request, sender) => assistant!.view(senderWindow(sender).id, true));
   handle('assistant:ask', ({ text, image }, sender) => assistant!.askAboutImage(senderWindow(sender).id, text, { mime: 'image/jpeg', ...image }));
   handle('assistant:do', (action, sender) => assistant!.act(senderWindow(sender).id, action));
@@ -986,6 +989,8 @@ if (!app.requestSingleInstanceLock()) {
   // An extension's document in a frame of its own document always gets a window of its own, so its frame preloads run.
   // Only the user's extensions: Chromium's PDF viewer goes on as it is.
   app.on('web-contents-created', (_event, contents) => freshExtensionFrames(contents));
+  // Your clicks and keys: in an extension's own page, it may ask for more then; in any window, its card's buttons wait a moment longer (#732).
+  app.on('web-contents-created', (_event, contents) => browser?.extensions.watchClicks(contents));
   // A site or proxy asking for a username and password: Chord's own box over the tab, or cancelled.
   app.on('login', (event, contents, details, info, callback) => {
     if (httpAuth.login(contents, details, info, callback)) event.preventDefault();

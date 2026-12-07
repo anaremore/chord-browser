@@ -58,9 +58,9 @@ function Line({ line }: { line: AccessLine }) {
   );
 }
 
-export const Lines = ({ intro, lines }: { intro: string; lines: readonly AccessLine[] }) => (
+export const Lines = ({ intro, lines }: { intro?: string; lines: readonly AccessLine[] }) => (
   <>
-    <p className={styles.accessIntro}>{intro}</p>
+    {intro !== undefined && <p className={styles.accessIntro}>{intro}</p>}
     <ul className={styles.accessList}>
       {/* By place: two can say the same, and a card's lines never change. */}
       {lines.map((line, i) => (

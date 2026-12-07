@@ -43,5 +43,7 @@ export declare class ExtensionStore extends EventEmitter {
     /** Chord (#745): an extension asks for this tab to be shown. */
     showTab(tab: Electron.WebContents): void;
     buildMenuItems(extensionId: string, menuType: ContextMenuType): Electron.MenuItem[];
-    requestPermissions(extension: Electron.Extension, permissions: chrome.permissions.Permissions): Promise<boolean>;
+    /** Chord: whether the app answers `permissions.request` itself, and looks at what's asked for first (impl.ts). */
+    get asksItself(): boolean;
+    requestPermissions(extension: Electron.Extension, permissions: chrome.permissions.Permissions, asker: ExtensionEvent): Promise<boolean>;
 }

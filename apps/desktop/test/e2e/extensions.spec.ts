@@ -848,7 +848,7 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
     app.evaluate((_electron, [of, id, given]) => (globalThis as unknown as { chordTestHooks: Record<string, (id: string, given: unknown) => Promise<unknown>> }).chordTestHooks[of]!(id, given), [name, store.id, what] as const);
   const own = `chrome-extension://${store.id}`;
   /** `chrome`, as a page of its has it: whatever is asked of it. */
-  type Api = ((...args: unknown[]) => Promise<never>) & { readonly lastError?: { message: string } } & { readonly [name in 'runtime' | 'storage' | 'tabs' | 'scripting' | 'permissions' | 'onMessage' | 'onDisconnect' | 'onChanged' | 'addListener' | 'removeListener' | 'sendMessage' | 'connect' | 'disconnect' | 'postMessage' | 'session' | 'local' | 'get' | 'set' | 'remove' | 'query' | 'executeScript' | 'request' | 'id' | 'alarms' | 'power' | 'cookies' | 'chrome' | 'onAlarm' | 'hasListeners']: Api };
+  type Api = ((...args: unknown[]) => Promise<never>) & { readonly lastError?: { message: string } } & { readonly [name in 'runtime' | 'storage' | 'tabs' | 'scripting' | 'permissions' | 'onMessage' | 'onDisconnect' | 'onChanged' | 'addListener' | 'removeListener' | 'sendMessage' | 'connect' | 'disconnect' | 'postMessage' | 'session' | 'local' | 'get' | 'set' | 'remove' | 'query' | 'executeScript' | 'request' | 'id' | 'alarms' | 'power' | 'cookies' | 'chrome' | 'onAlarm' | 'hasListeners' | 'setAccessLevel']: Api };
   type Its = { its: { kept: Api; heard: string[]; typed: string; area(): void }; chrome: Api };
   try {
     await store.add(app);
@@ -877,7 +877,7 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
             // As a page that still uses callbacks does, and one with a port.
             callback: await new Promise((done) => kept.runtime.sendMessage('who', (answer: { url: string } | undefined) => done([answer?.url, chrome.runtime.lastError?.message ?? 'no error']))),
             // Chromium's own call, and one of the library's.
-            lastErrors: [await new Promise((done) => kept.scripting.executeScript({ target: { tabId: 987654 }, func: () => 1 }, () => done(chrome.runtime.lastError?.message))), await new Promise((done) => chrome.permissions.request({ permissions: ['history'] }, () => done(chrome.runtime.lastError?.message)))],
+            lastErrors: [await new Promise((done) => kept.scripting.executeScript({ target: { tabId: 987654 }, func: () => 1 }, () => done(chrome.runtime.lastError?.message))), await new Promise((done) => kept.storage.session.setAccessLevel({ accessLevel: 'nope' }, () => done(chrome.runtime.lastError?.message)))],
             lastErrorAfter: chrome.runtime.lastError === undefined,
             port: await new Promise((done) => {
               const port = kept.runtime.connect() as unknown as Api;
@@ -908,7 +908,7 @@ test('an extension’s open pages go on as it’s given more, and as it’s take
     const inPopup = (like: typeof before) => JSON.parse(JSON.stringify(like).replaceAll(`${own}/p.html`, `${own}/p.html?popup`)) as typeof before;
     expect(await look(popup)).toEqual(inPopup(before));
     console.log('[#732 pages] before', JSON.stringify(before));
-    expect(before).toMatchObject({ same: true, callback: [`${own}/p.html`, 'no error'], lastErrors: ['No tab with id: 987654', 'Permissions request includes undeclared permission'], lastErrorAfter: true, port: `hello from ${own}/p.html`, worker: { url: `${own}/p.html`, frame: 0, alarms: false }, session: 'in session', tabs: true, apis: [], frames: 0 });
+    expect(before).toMatchObject({ same: true, callback: [`${own}/p.html`, 'no error'], lastErrors: ['No tab with id: 987654', 'Invalid access level'], lastErrorAfter: true, port: `hello from ${own}/p.html`, worker: { url: `${own}/p.html`, frame: 0, alarms: false }, session: 'in session', tabs: true, apis: [], frames: 0 });
     expect([String(before.runs).startsWith('fails'), String(before.reads).startsWith('fails')]).toEqual([true, true]);
     await heard();
 
@@ -1064,6 +1064,91 @@ test('an extension’s open page, given `scripting` and having it taken back: an
     expect([mine.scripting, mine.inFrame], 'taken back, in your tab').toEqual(['none', 'none']);
     mcp.child.stdin!.end();
     await mcp.exited;
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test('an extension asks for more as you use it (#732): only after a click in it; its card, Not now, then Allow, which gives it that', async () => {
+  test.setTimeout(120_000);
+  const store = await storeWith(
+    { permissions: ['storage'], optional_host_permissions: ['http://127.0.0.1/*'], background: { service_worker: 'sw.js' }, action: { default_popup: 'p.html' } },
+    {
+      'sw.js': '',
+      'p.html': '<!doctype html><title>Its popup</title><button id="ask">Ask</button><script src="p.js"></script>',
+      'p.js': `const ask = () => chrome.permissions.request({ origins: ['http://127.0.0.1/*'] }).then((yes) => 'answer ' + yes, (error) => 'error ' + error.message).then((said) => (document.title = said));
+        document.querySelector('#ask').addEventListener('click', ask);
+        globalThis.askNow = ask;`,
+    },
+  );
+  const app = await store.start();
+  /** A card's buttons do nothing for its first moment (asking.ts' DEAD_MS). */
+  const MEANT_MS = 700;
+  const has = () => app.evaluate(({ webContents }, [home, id]) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getExtension(id)?.manifest.host_permissions ?? [], [store.origin, store.id] as const);
+  try {
+    await store.add(app);
+    const shell = await pageWhere(app, isShell);
+    const button = shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Only Rules/ });
+    const opens = async () => {
+      await button.click();
+      return await pageWhere(app, (url) => url === `chrome-extension://${store.id}/p.html`);
+    };
+    const popup = await opens();
+    const askNow = () => popup.evaluate(() => (globalThis as unknown as { askNow(): Promise<string> }).askNow());
+    // Its button's click counts: its card.
+    void askNow();
+    const card = (await pageWhere(app, isPopover)).getByRole('alertdialog', { name: 'Only Rules asks for more' });
+    await expect(card).toBeVisible({ timeout: 20_000 });
+    await expect(card).toContainText('You clicked something in it that needs this');
+    await expect(card).toContainText('127.0.0.1');
+    // One site: *Allow* is the highlighted one.
+    expect(await card.getByRole('button').evaluateAll((all) => all.filter((b) => /primary/.test(b.className)).map((b) => b.textContent))).toEqual(['Allow']);
+    // Its popup grows as large as it may, over the card: the card stays over it.
+    await popup.evaluate(() => void document.body.setAttribute('style', 'margin:0;width:800px;height:600px'));
+    const stacked = () =>
+      app.evaluate(({ BaseWindow }, url) => {
+        // In the window that holds the popup, bottom to top.
+        for (const w of BaseWindow.getAllWindows()) {
+          const urls = w.contentView.children.map((v) => (v as Electron.WebContentsView).webContents?.getURL() ?? '');
+          const popup = urls.indexOf(url);
+          if (popup >= 0) return { popup, popover: urls.findIndex((u) => (u.startsWith('chord://popover') || u.includes('/popover/index.html')) && !u.endsWith('#menu')) };
+        }
+        return { popup: -1, popover: -1 };
+      }, `chrome-extension://${store.id}/p.html`);
+    await expect.poll(async () => (await popup.evaluate(() => innerWidth)) >= 700, { timeout: 10_000 }).toBe(true);
+    const order = await stacked();
+    expect(order.popup).toBeGreaterThanOrEqual(0);
+    expect(order.popover).toBeGreaterThan(order.popup);
+    for (const appearance of ['light', 'dark'] as const) {
+      await app.evaluate(({ nativeTheme }, to) => void (nativeTheme.themeSource = to), appearance);
+      expectClean(await audit(await pageWhere(app, isPopover), `an extension asks for more, ${appearance}`, { appearance }));
+    }
+    await card.page().waitForTimeout(MEANT_MS);
+    await card.getByRole('button', { name: 'Not now' }).click();
+    await expect(card).toHaveCount(0);
+    await expect(popup).toHaveTitle('answer false');
+    expect(await has()).not.toContain('http://127.0.0.1/*');
+    // Its popup stayed open while its card was up, and is still open. One click, one ask: Chrome's own error, and no card.
+    expect(popup.isClosed()).toBe(false);
+    expect(await askNow()).toBe('error This function must be called during a user gesture');
+    await expect(card).toHaveCount(0);
+
+    // A click right after an answer isn't another (asking.ts' DEAD_MS): a double click never asks again.
+    await popup.waitForTimeout(MEANT_MS);
+    // A click as the system gives one, through Chromium's input (main hears it there).
+    const at = (await popup.locator('#ask').boundingBox())!;
+    await app.evaluate(({ webContents }, [url, x, y]) => {
+      const contents = webContents.getAllWebContents().find((c) => c.getURL() === url)!;
+      for (const type of ['mouseDown', 'mouseUp'] as const) contents.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
+    }, [`chrome-extension://${store.id}/p.html`, Math.round(at.x + at.width / 2), Math.round(at.y + at.height / 2)] as const);
+    await expect(card).toBeVisible({ timeout: 20_000 });
+    await card.page().waitForTimeout(MEANT_MS);
+    await card.getByRole('button', { name: 'Allow' }).click();
+    await expect(card).toHaveCount(0);
+    await expect.poll(has, { timeout: 20_000 }).toContain('http://127.0.0.1/*');
+    // Its popup's own call answers yes: it goes on through its load again.
+    await expect(popup).toHaveTitle('answer true', { timeout: 20_000 });
   } finally {
     await app.close();
     store.close();
