@@ -32,6 +32,8 @@ interface FrameRow {
 let frames: Record<string, FrameRow> = {};
 let topHow: FrameRow['how'] = 'commits';
 let held = true;
+/** Pages whose own lease is over (no hold of their own), while others may still be held. */
+const unheld = new Set<Page>();
 let settled = true;
 /** The answers never come in (a close that stalls). */
 let stalls = false;
@@ -49,7 +51,7 @@ const hostOf = (p: Page) => hosts.get(p) ?? p;
 vi.mock('../../src/main/control/user-watch', () => ({
   userTabHeld: () => held,
   userTabClosing: (contents: Page) => {
-    if (!held) return null;
+    if (!held || unheld.has(contents)) return null;
     const on = hostOf(contents);
     return {
       host: on,
@@ -124,6 +126,7 @@ beforeEach(() => {
   frames = {};
   topHow = 'commits';
   held = true;
+  unheld.clear();
   settled = true;
   stalls = false;
   sharedWorkers = [];
@@ -401,6 +404,24 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     tab.once('destroyed', () => (kidGoneFirst = kid.isDestroyed()));
     await Promise.all([window, closeLeasedPage(tab as unknown as WebContents, 2000)]);
     expect(kidGoneFirst).toBe(true);
+  });
+
+  it('the same, with the tab’s own lease over: its plain close still waits for the window closing through it', async () => {
+    const tab = page([[1, 101]]);
+    const kid = page([[2, 102]]);
+    hosts.set(kid, tab);
+    topHow = 'never';
+    renderers(101, 102);
+    all = [tab, kid];
+    const { closeLeasedPage, pageHostsGoing } = await import('../../src/main/control/leased-close');
+    const window = closeLeasedPage(kid as unknown as WebContents, 150);
+    expect(pageHostsGoing(tab)).toBe(true);
+    unheld.add(tab);
+    let kidGoneFirst = false;
+    tab.once('destroyed', () => (kidGoneFirst = kid.isDestroyed()));
+    await Promise.all([window, closeLeasedPage(tab as unknown as WebContents, 2000)]);
+    expect(kidGoneFirst).toBe(true);
+    expect(pageHostsGoing(tab)).toBe(false);
   });
 
   // What isn't killed: one row each beside the control above (killed).

@@ -19,7 +19,7 @@ import { trimNavState } from './nav';
 import { platform } from './platform';
 import { pageCall } from './page-call';
 import { failHeld } from './control/sends';
-import { closeLeasedPage, pageGoing } from './control/leased-close';
+import { closeLeasedPage, pageGoing, pageHostsGoing } from './control/leased-close';
 import { yourLoadStarts } from './control/frame-sends';
 import { pickFavicon } from './favicon-pick';
 import type * as PasswordSites from '@chord/core/password-sites';
@@ -387,11 +387,11 @@ const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': 
 /** Chromium's answer for a sandboxed page (#601 PR 2: a remade page must give this one, word for word). */
 const SANDBOXED_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
 /**
- * A page's close: one whose sends the assistant holds is main's to run (#939, control/leased-close.ts); any other's,
- * closed at once.
+ * A page's close: one whose sends the assistant holds, or that windows of its group are closing through, is main's to
+ * run (#939, control/leased-close.ts); any other's, closed at once.
  */
 function closePage(contents: WebContents): void {
-  if (!contents.isDestroyed() && userTabHeld(contents)) void closeLeasedPage(contents);
+  if (!contents.isDestroyed() && (userTabHeld(contents) || pageHostsGoing(contents))) void closeLeasedPage(contents);
   else contents.close();
 }
 

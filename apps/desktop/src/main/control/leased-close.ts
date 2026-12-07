@@ -77,6 +77,16 @@ export function pageGoingByMain(contents: object): boolean {
   return Boolean(going && going.stepping && going.navigating > 0);
 }
 
+/** The closes of the pages closing through this one (windows of its group, held on its debugger), other than its own. */
+function hostedCloses(host: WebContents): Promise<void>[] {
+  return [...goingPages].filter(([other, theirs]) => other !== host && theirs.host === host).map(([, theirs]) => theirs.done);
+}
+
+/** Whether pages are closing through this one now (#939): its own close waits for them, held or not. */
+export function pageHostsGoing(contents: object): boolean {
+  return [...goingPages.values()].some((going) => going.host === contents);
+}
+
 /** Whether a going page's close is at its own last step: its window may go (#939). */
 export function pageGoingClosed(contents: object): boolean {
   return goingPages.get(contents as WebContents)?.closingNow ?? false;
@@ -330,8 +340,17 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   const closing = userTabClosing(contents);
   if (!closing || !sendsGoing(closing.host, closing.pageSession, closing.sessions)) {
     closing?.unpin();
-    contents.close();
-    return destroyed(contents);
+    // Not held itself (its own lease over): the windows of its group closing through it still go first, as their hold is its.
+    const hosted = hostedCloses(contents);
+    if (hosted.length === 0) {
+      contents.close();
+      return destroyed(contents);
+    }
+    return Promise.all(hosted).then(() => {
+      if (contents.isDestroyed()) return;
+      contents.close();
+      return destroyed(contents);
+    });
   }
   const deadline = performance.now() + cap;
   const host = closing.host;
@@ -424,7 +443,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
       outcomes.push({ graceful, killed: going.killed });
       if (outcomes.length > 20) outcomes.shift();
       // The pages closing through this one (windows of its group) first: its hold is theirs.
-      await Promise.all([...goingPages].filter(([other, theirs]) => other !== contents && theirs.host === contents).map(([, theirs]) => theirs.done));
+      await Promise.all(hostedCloses(contents));
       if (!host.isDestroyed()) {
         host.debugger.off('message', onMessage);
         host.debugger.off('detach', onDetach);
