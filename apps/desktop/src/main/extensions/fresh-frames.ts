@@ -564,10 +564,21 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   const refuse = (frame: WebFrameMain, details: FrameNavigation): void => {
     details.preventDefault();
     try {
-      allowedInFlight.delete(frame.frameTreeNodeId);
-      if (owed.has(frame.frameTreeNodeId) || sent.has(frame.frameTreeNodeId)) return;
+      const id = frame.frameTreeNodeId;
+      allowedInFlight.delete(id);
+      if (owed.has(id)) return;
+      sent.delete(id);
+      started.delete(id);
     } catch {
       return;
+    }
+    const at = urlOf(frame);
+    if (at?.startsWith(`${FRESH_FRAME}#`) && originOf(frame)?.startsWith('chrome-extension://')) {
+      setTimeout(() => {
+        if (urlOf(frame) === at && originOf(frame)?.startsWith('chrome-extension://')) {
+          void frame.executeJavaScript(blankDisallowed(at)).catch(() => undefined);
+        }
+      }, 0);
     }
     stays(frame);
   };
@@ -659,7 +670,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       return;
     }
     if (!mayReach) {
-      if (shown.has(id) && isFresh(urlOf(details.frame) ?? '')) {
+      if (shown.has(id) && by === target && isFresh(urlOf(details.frame) ?? '')) {
         allowedInFlight.delete(id);
         addDisallowed(id, details.url, details.frame);
         stays(details.frame);

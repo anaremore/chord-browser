@@ -155,7 +155,7 @@ async function run(sim: Sim) {
         // late in a document another origin put there) only once that's no use: the frame isn't held any more.
         if (url.startsWith(FRESH_FRAME)) invariant(at.origin === EXT || !held(), `a held frame's blank page's address is heard by a document of ${at.origin}`);
         else invariant(at.origin === EXT, `main navigates from a document of ${at.origin} (it'd hear where to: ${url})`);
-        const blankingDisallowed = url === 'about:blank' && at.disallowed === true;
+        const blankingDisallowed = url === 'about:blank' && (at.disallowed === true || at.url.startsWith(FRESH_FRAME));
         invariant(url.startsWith(FRESH_FRAME) || blankingDisallowed || asked.has(url), `main sends the frame to ${url}, which wasn't allowed`);
         start(url, at.origin, true);
       },

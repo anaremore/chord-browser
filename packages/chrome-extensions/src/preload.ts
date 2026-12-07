@@ -229,11 +229,15 @@ function stopDisallowedFrame() {
   } catch {
     // As it is.
   }
-  try {
-    globalThis.location?.replace('about:blank')
-  } catch {
-    // As it is.
+  const blank = () => {
+    try {
+      globalThis.location?.replace('about:blank')
+    } catch {
+      // As it is.
+    }
   }
+  blank()
+  globalThis.setTimeout?.(blank, 0)
 }
 
 /** An extension's ID, from an origin that is its own. A sandboxed page of its has an opaque one. */

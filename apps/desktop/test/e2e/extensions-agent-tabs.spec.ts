@@ -32,7 +32,8 @@ test('extensions can’t run scripts in an agent’s tab, nor act on it by its I
       // Its content script on localhost too: the other site a pinned tab's link opens in Peek.
       content_scripts: [{ matches: ['http://127.0.0.1/*', 'http://localhost/*'], js: ['content.js'], run_at: 'document_start' }],
       web_accessible_resources: [
-        { resources: ['frame.html', 'frame.js', 'warhost.html', 'warhost-named.html', 'warhost-named.js', 'war.html'], matches: ['http://127.0.0.1/*', 'http://localhost/*'] },
+        { resources: ['frame.html', 'frame.js'], matches: ['http://127.0.0.1/*', 'http://localhost/*'] },
+        { resources: ['warhost.html', 'warhost-named.html', 'warhost-named.js', 'war.html'], matches: ['http://127.0.0.1/*'] },
         { resources: ['sbx-win.html', 'sbx-win.js'], matches: ['<all_urls>'], extension_ids: ['*'] },
       ],
       sandbox: { pages: ['sbx-m.html'] },
@@ -688,10 +689,13 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
         a.textContent = 'link';
         document.body.append(f, a);
       });
+      const ignorePopupClose = (e: Error) => {
+        if (!/closed/i.test(e.message)) throw e;
+      };
       if (mode === 'popup-open') {
-        await tbPopup.frameLocator('#popup-sbx').locator('#b-open').click();
+        await tbPopup.frameLocator('#popup-sbx').locator('#b-open').click().catch(ignorePopupClose);
       } else {
-        await tbPopup.locator('#popup-link').click();
+        await tbPopup.locator('#popup-link').click().catch(ignorePopupClose);
       }
       await expect
         .poll(
@@ -934,13 +938,26 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       }
     }
     // Cross-origin intermediate redirect hop, about:blank supersede, and site with opaque frame opening WAR (#946/#947 r2).
+    const waitInnerPlain = (outer: string) =>
+      expect
+        .poll(() =>
+          app.evaluate(({ webContents }, [u, o]) => {
+            const inner = webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.framesInSubtree.find((f) => f.parent?.url === o);
+            return inner?.url.endsWith('/plain.html') ?? false;
+          }, [host, outer] as const),
+        )
+        .toBe(true);
     const crossHopOuter = `${ext}/warhost-named.html?name=cross-hop`;
     const crossHopVia = `${site.origin}/302?to=${encodeURIComponent(`${other}/302?to=${encodeURIComponent(`${ext}/war.html?t=cross-hop`)}`)}`;
     await app.evaluate(
+      ({ webContents }, [u, outer]) =>
+        webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(`(() => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(outer)}; document.body.append(f); })()`),
+      [host, crossHopOuter] as const,
+    );
+    await waitInnerPlain(crossHopOuter);
+    await app.evaluate(
       ({ webContents }, [u, outer, via]) =>
-        webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(
-          `new Promise((done) => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(outer)}; document.body.append(f); const t = () => { try { if (f.contentWindow.frames[0]?.location?.href?.endsWith('/plain.html')) { f.contentWindow.frames[0].location = ${JSON.stringify(via)}; return done(true); } } catch {} setTimeout(t, 20); }; t(); })`,
-        ),
+        webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(`(() => { const f = [...document.querySelectorAll('iframe')].find((el) => el.src === ${JSON.stringify(outer)}); f.contentWindow.frames[0].location = ${JSON.stringify(via)}; })()`),
       [host, crossHopOuter, crossHopVia] as const,
     );
     await expect
@@ -956,10 +973,14 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     // Superseding about:blank on a shown frame and racing a leaving blank page: private echo.js never runs (Opus B1).
     const b1AboutOuter = `${ext}/warhost-named.html?name=b1-about`;
     await app.evaluate(
+      ({ webContents }, [u, outer]) =>
+        webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(`(() => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(outer)}; document.body.append(f); })()`),
+      [host, b1AboutOuter] as const,
+    );
+    await waitInnerPlain(b1AboutOuter);
+    await app.evaluate(
       ({ webContents }, [u, outer, priv]) =>
-        webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(
-          `new Promise((done) => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(outer)}; document.body.append(f); const t = () => { try { if (f.contentWindow.frames[0]?.location?.href?.endsWith('/plain.html')) { const inner = f.contentWindow.frames[0]; inner.location = 'about:blank'; inner.location = ${JSON.stringify(priv)}; return done(true); } } catch {} setTimeout(t, 20); }; t(); })`,
-        ),
+        webContents.getAllWebContents().find((w) => w.getURL() === u)!.executeJavaScript(`(() => { const f = [...document.querySelectorAll('iframe')].find((el) => el.src === ${JSON.stringify(outer)}); const inner = f.contentWindow.frames[0]; inner.location = 'about:blank'; inner.location = ${JSON.stringify(priv)}; })()`),
       [host, b1AboutOuter, `${ext}/echo.html?never-about`] as const,
     );
     for (const d of [0, 1, 3]) {
