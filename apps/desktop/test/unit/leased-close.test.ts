@@ -473,12 +473,14 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     tab['close'] = () => ((goingAtItsClose = pageGoing(tab)), (plainlyAtItsClose = pageClosingPlainly(tab)), close());
     tab.once('destroyed', () => (kidGoneFirst = kid.isDestroyed()));
     const tabClosed = closeLeasedPage(tab as unknown as WebContents, 2000);
+    // Asked again while it waits: the same close.
+    expect(closeLeasedPage(tab as unknown as WebContents, 2000)).toBe(tabClosed);
     // Waiting: going (nothing opens, asks or downloads from it) and acted in no more; its processes left to its own close.
     expect(pageGoing(tab)).toBe(true);
     expect(log).toContain('plainly tab');
     await Promise.all([window, tabClosed]);
     expect(kidGoneFirst).toBe(true);
-    // Its own close as any unheld page's: no longer going by then (its leave card asks as ever).
+    // Its own close as decided before it waited: no longer going by then.
     expect(goingAtItsClose).toBe(false);
     // Decided before it waited: its page isn't asked again (leave-guard's keeps lets it go).
     expect(plainlyAtItsClose).toBe(true);

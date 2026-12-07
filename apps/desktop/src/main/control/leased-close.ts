@@ -70,6 +70,8 @@ const goingPages = new Map<WebContents, Going>();
  * (nothing opens, asks or downloads from them), though their processes are theirs till their own close.
  */
 const waitingHosts = new WeakSet<WebContents>();
+/** Each host's plain close under way, from its wait to its end: asked again meanwhile, the same one. */
+const hostCloses = new WeakMap<WebContents, Promise<void>>();
 
 /** Hosts in their own plain close, after the wait: decided before it (your *Leave*, or Chord's own close), so let go. */
 const plainCloses = new WeakSet<WebContents>();
@@ -373,6 +375,8 @@ const ANSWER_MS = 250;
 export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<void> {
   const already = goingPages.get(contents);
   if (already) return already.done;
+  const hostClose = hostCloses.get(contents);
+  if (hostClose) return hostClose;
   if (contents.isDestroyed()) return Promise.resolve();
   const closing = userTabClosing(contents);
   if (!closing || !sendsGoing(closing.host, closing.pageSession, closing.sessions)) {
@@ -385,7 +389,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     }
     waitingHosts.add(contents);
     const kept = userTabClosingPlainly(contents);
-    return Promise.allSettled(hosted).then(async () => {
+    const done = Promise.allSettled(hosted).then(async () => {
       // Its own close now, as decided before it waited: no card asks again (leave-guard.ts' keeps lets it go).
       waitingHosts.delete(contents);
       if (contents.isDestroyed()) return;
@@ -395,7 +399,10 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
       plainCloses.delete(contents);
       // Still there all the same (its close refused some other way): a tab as any other again, the assistant's to act in.
       if (!contents.isDestroyed()) kept();
+      hostCloses.delete(contents);
     });
+    hostCloses.set(contents, done);
+    return done;
   }
   const deadline = performance.now() + cap;
   const host = closing.host;
