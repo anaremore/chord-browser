@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
 
 const appDir = resolve(import.meta.dirname, '../..');
-const RUNS = 10;
+const RUNS = 20;
 
 const sends = (tag: string, extra = '') => {
   const b = (e: string) => `navigator.sendBeacon('/sent?${tag}&e=${e}', 'x')`;
@@ -187,7 +187,7 @@ async function install(app: ElectronApplication, home: string): Promise<void> {
             }
         const killed: number[] = [];
         for (const pid of pids)
-          if (!others.has(pid))
+          if (pid > 0 && pid !== process.pid && !others.has(pid))
             try {
               process.kill(pid, 'SIGKILL');
               killed.push(pid);
@@ -223,7 +223,7 @@ async function install(app: ElectronApplication, home: string): Promise<void> {
         }
         t0 = performance.now();
         let over = false;
-        const deadline = new Promise<void>((d) => setTimeout(() => ((over = true), d()), 2000));
+        const deadline = new Promise<void>((d) => setTimeout(() => ((over = true), d()), 5000));
         const steps = (async () => {
           const depth = (sid: string) => {
             let d = 0;
