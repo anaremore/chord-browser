@@ -1505,17 +1505,7 @@ export class Browser {
     });
     this.options.windowMade?.(w);
     this.lastWindowId ??= windowId;
-    w.window.on('focus', () => {
-      // A click that brings the window to the front isn't its card's (#712), nor an extension's card that asks for more's (#732).
-      this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
-      this.extensions.asks.moved(windowId);
-      this.lastWindowId = windowId;
-      if (!w.isPrivate) this.agentWindowFocused?.(windowId);
-      // An update that asks for more, which nobody was there to be told of.
-      this.extensions.held.tell();
-      this.settingsWindow?.update(this.settingsSnapshot());
-      this.options.windowFocused?.();
-    });
+    w.window.on('focus', () => this.windowFocused(w));
     w.window.on('blur', () => this.options.windowBlurred?.());
     // A link's card waits while its window is minimized (syncAppLinks).
     w.window.on('minimize', () => this.syncPopover(w));
@@ -2314,6 +2304,19 @@ export class Browser {
   answerExtensionAsk(sender: WebContents, id: number, allow: boolean): void {
     const windowId = this.popoverWindow(sender, 'cards');
     if (windowId) this.extensions.asks.respond(windowId, id, allow);
+  }
+
+  /** A window comes to the front. */
+  private windowFocused(w: AppWindow): void {
+    // A click that brings the window to the front isn't its card's (#712), nor an extension's card that asks for more's (#732).
+    this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
+    this.extensions.asks.moved(w.id);
+    this.lastWindowId = w.id;
+    if (!w.isPrivate) this.agentWindowFocused?.(w.id);
+    // An update that asks for more, which nobody was there to be told of.
+    this.extensions.held.tell();
+    this.settingsWindow?.update(this.settingsSnapshot());
+    this.options.windowFocused?.();
   }
 
   extensionAskSeen(sender: WebContents, id: number): void {

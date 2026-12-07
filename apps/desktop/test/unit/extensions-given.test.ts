@@ -1249,13 +1249,15 @@ describe('asking for more as it’s used (#732)', () => {
 
   it('a load of it under way, its pages still coming back: no card', async () => {
     const a = await asking();
-    let back = () => undefined as void;
+    let back: (() => void) | undefined;
     pages.back = () => new Promise<void>((resolve) => (back = resolve));
     const giving = a.t.extensions.give('default', ID, A);
     await vi.waitFor(() => expect(a.t.log).toContain('load 1.0'));
     a.clicks();
     expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
-    back();
+    // Its pages are told to come back a moment after the load: only then can that end.
+    await vi.waitFor(() => expect(back).toBeDefined());
+    back!();
     await giving;
   });
 
@@ -1488,6 +1490,20 @@ describe('asking for more as it’s used (#732)', () => {
     expect([await answer, a.card(), a.t.record()!.access!.given]).toEqual([false, null, undefined]);
   });
 
+  it.each(['closed', 'hide', 'minimize'])('one elsewhere, %s: its buttons wait again (Fable’s r2 S4 on #877)', async (event) => {
+    const a = await asking();
+    const win = await ownWindow(AWAY);
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    win.emit(event);
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(a.card()).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 560));
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, false);
+    expect(await answer).toBe(false);
+  });
+
   it('one hidden over Chord’s: its card comes, and Allow gives it', async () => {
     const a = await asking();
     const win = await ownWindow();
@@ -1497,6 +1513,69 @@ describe('asking for more as it’s used (#732)', () => {
     await a.shown();
     a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
     expect(await answer).toBe(true);
+  });
+
+  it('gone out by itself, to come back (chrome.runtime.reload()): no card', async () => {
+    const a = await asking();
+    const comesBack = a.t.reloads();
+    a.clicks();
+    expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
+    comesBack();
+  });
+
+  it.each<[string, (s: { gone: boolean }) => () => void]>([
+    ['its window closed', () => {
+      const was = FRONT.isDestroyed;
+      FRONT.isDestroyed = () => true;
+      return () => void (FRONT.isDestroyed = was);
+    }],
+    ['its window gone from Chord’s', (s) => {
+      s.gone = true;
+      return () => void (s.gone = false);
+    }],
+  ])('a worker’s card, %s: it goes, as a no (Fable’s r2 S2 on #877)', async (_what, happens) => {
+    const s = { gone: false };
+    const a = await asking(undefined, { windowById: (id: string) => (s.gone ? undefined : id === 'w1' ? SHOWN : id === 'w2' ? PRIVATE : undefined) });
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    const undo = happens(s);
+    a.t.extensions.asks.look();
+    expect([await answer, a.card()]).toEqual([false, null]);
+    undo();
+  });
+
+  it('a page’s card: stays while you’re in another window, goes once another tab is shown there (Fable’s r2 S2 on #877)', async () => {
+    const a = await asking();
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    SHOWN.activeTabContents = page;
+    a.clicks();
+    const answer = pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame });
+    await vi.waitFor(() => expect(a.card()).not.toBeNull());
+    pages.front = null;
+    a.t.extensions.asks.look();
+    expect(a.card()).not.toBeNull();
+    pages.front = FRONT;
+    SHOWN.activeTabContents = tab('https://a.example/', a.t.session);
+    a.t.extensions.asks.look();
+    expect([await answer, a.card()]).toEqual([false, null]);
+    SHOWN.activeTabContents = null;
+  });
+
+  it('a card from its popup goes once that popup is another window’s (Fable’s r2 S2 on #877)', async () => {
+    const a = await asking();
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    pages.popupPage = page;
+    pages.lib!.openActionPopup({ extensionId: ID, tab: page, window: FRONT, url: `chrome-extension://${ID}/p.html` });
+    a.clicks();
+    const answer = pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame });
+    await vi.waitFor(() => expect(a.card()).not.toBeNull());
+    const popups = (a.t.extensions as unknown as { popups: Map<string, unknown> }).popups;
+    popups.set('w3', popups.get('w1'));
+    popups.delete('w1');
+    a.t.extensions.asks.look();
+    expect([await answer, a.card()]).toEqual([false, null]);
+    pages.popupPage = null;
   });
 
   it('taken out: its toast’s Reload does nothing (Opus’s r2 N on #877)', async () => {

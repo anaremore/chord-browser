@@ -393,7 +393,8 @@ export class Extensions {
     const e = this.deps.state().extensions[key];
     const host = this.host(profileId, false);
     if (!e || e.source !== 'store' || !host || this.usedBy(e.path, key) !== null) return null;
-    if ([...this.turns.keys()].includes(key) || this.loading.has(key) || this.comingBack.has(key)) return null;
+    // A load or a removal of Chord's (Undo's load again too) is a turn. One out by itself, to come back, isn't loaded (`host.get`, below).
+    if ([...this.turns.keys()].includes(key)) return null;
     const ext = host.get(id);
     const load = host.loadOf(id);
     if (!ext || !load) return null;
@@ -413,7 +414,7 @@ export class Extensions {
     return false;
   }
 
-  /** A window of an extension's own is shown, moved or resized: a card it now covers goes, as a no; any other's buttons wait a moment again. */
+  /** A window of an extension's own is shown, moved, resized, hidden or closed: a card it now covers goes, as a no; any other's buttons wait a moment again. */
   private ownWindowChanged(): void {
     this.asks.look();
     for (const w of this.deps.windows()) this.asks.moved(w.id);
@@ -729,10 +730,14 @@ export class Extensions {
     this.deps.ownWindowMade(win);
     // As Chrome does: there, with the keyboard left where it was. One nobody sees could wait for an answer for ever.
     if (details.focused === false) win.showInactive();
-    win.on('closed', () => this.popupWindows.delete(win));
-    // Shown, moved or resized (by it, too: window.moveTo): over an extension's card, the card goes (#732).
+    // Shown, moved or resized (by it, too: window.moveTo): over an extension's card, the card goes (#732). Gone from over one (closed, hidden,
+    // minimized): what was under it is seen from then, so its buttons wait a moment again.
     const changed = (): void => this.ownWindowChanged();
-    win.on('show', changed).on('restore', changed).on('move', changed).on('resize', changed);
+    win.on('show', changed).on('restore', changed).on('move', changed).on('resize', changed).on('hide', changed).on('minimize', changed);
+    win.on('closed', () => {
+      this.popupWindows.delete(win);
+      changed();
+    });
     this.ownWindowChanged();
     win.webContents.setWindowOpenHandler(({ url: link }) => {
       const w = this.deps.lastWindow();
