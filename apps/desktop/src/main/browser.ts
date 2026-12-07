@@ -133,6 +133,7 @@ import { HistorySaver } from './history-saver';
 import { SiteZoom, zoomHost } from './site-zoom';
 import { spellcheckLanguages } from './spellcheck';
 import { elsewhere, type OtherKind, type OtherWindow } from './other-windows';
+import { DIALOG_WORLD, runInWorld } from './page-world';
 import { platform, setUiScale, systemInfo, uiScale } from './platform';
 import { SettingsWindow } from './settings-window';
 import { Store, type Change } from './store';
@@ -144,14 +145,8 @@ import { AppWindow, createUiView, hwndOf } from './window';
 const MAX_REMEMBERED_HISTORIES = 100;
 /** The command bar connects to the same server ahead of Enter at most this often (`preconnect`). */
 const PRECONNECT_EVERY_MS = 10_000;
-/** The world of a page's that Chord lets it go on in, after a question whose frame went (page-dialogs.ts). */
-const DIALOG_WORLD = 4460;
-/**
- * Electron's own step under executeJavaScriptInIsolatedWorld (45.6, private): that one first waits for the page to stop
- * loading, and a page whose frames wait on this never does (page-dialogs.spec.ts, the crashed tab).
- */
-const inDialogWorld = (contents: WebContents, code: string): Promise<unknown> =>
-  (contents as unknown as { _executeJavaScript(world: number, scripts: { code: string }[], gesture: boolean): Promise<unknown> })._executeJavaScript(DIALOG_WORLD, [{ code }], false);
+/** In the world page dialogs and leaving a page go on in, at once, loaded or not (page-world.ts). */
+const inDialogWorld = (contents: WebContents, code: string): Promise<unknown> => runInWorld(contents, DIALOG_WORLD, code);
 /** How long the installer, or the last window, takes to quit Chord once you've said it may. */
 const QUITS_WITHIN_MS = 10_000;
 /** What closes an open Peek, or shows another tab in its place. */
@@ -611,6 +606,7 @@ export class Browser {
     this.tabs = new TabManager({
       quitting: () => this.quitting,
       moving: (contents, again, yours) => this.leaveGuard.moving(contents, again, yours),
+      gaveClick: (contents) => this.leaveGuard.gaveClick(contents),
       state: () => this.store.state,
       dispatch: (command) => this.store.dispatch(command),
       sessionFor: (node) => options.profileSession(this.store.state.chords[node.chordId]?.profileId ?? 'default'),
