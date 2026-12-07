@@ -37,7 +37,7 @@ import { delimiter, join } from 'node:path';
 import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
 import { failHeldForTests } from './control/sends';
 import { userLeaseLost, userTabHeld } from './control/user-watch';
-import { leasedClosesForTests } from './control/leased-close';
+import { closeLeasedPagesAtQuit, leasedClosesForTests } from './control/leased-close';
 import { frameSessionsOf } from './agents/pickers';
 import { answerAgentTabAsks } from './agents/agent-tab-ask';
 import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
@@ -1055,6 +1055,8 @@ if (!app.requestSingleInstanceLock()) {
       // goes. Sync writes what's waiting to its folder. One limit for all of them, then chord-data's close (quit.ts).
       return {
         parts: {
+          // First, before the assistant's own end: a tab it's working in closes with nothing from its page sent (#939).
+          'assistant tabs': () => closeLeasedPagesAtQuit(),
           assistant: () => assistant?.quit(),
           'ad blocking': () => adBlocking.stop(),
           agents: () => agents?.quit(),

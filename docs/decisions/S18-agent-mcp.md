@@ -375,10 +375,12 @@ Three stacked PRs: #147 (M2e-2a), #150 (M2e-2b), and #151 (M2e-2c, which turns `
 - **Let go of gently first.** Main stops the page's loads, then sends each of its frames in other processes, deepest first, to an empty page of main's own on that frame's site, which main answers itself; then the top to `about:blank`. Each level gets a short quiet moment. If every frame and the top commit main's pages, the page is closed.
 - **Otherwise, its processes are ended.** If a step is refused or something goes that main didn't send away (a renderer gone, a frame moved), or the deadline (2.5 s) passes, main waits for the requests already made to be answered, ends the page's renderer processes so none of its script runs again, waits a quiet moment, and closes it.
 - **Nothing the page does as it goes opens anything.** A window it opens, a download it starts, or a permission it asks for while going is refused. A page that asks before it's left isn't asked: no card comes up, and the tab closes.
+- **Quitting closes it the same way, first.** Quit's first part closes every page the assistant is working in as above, before anything else ends, each within quit's own cap (2.2 s); at the cap, any still going have their processes ended there and then. Its tab isn't remade while Chord quits, and comes back at the next launch as it was.
 - **Only processes every page of which is going are ended.** One the page shares with a page that isn't going (a tab you haven't handed over, a running service worker) is left alone. Each process is checked before it's ended: one of Chord's renderers now, never Chord's own.
 - **Stated limits:**
   - a page whose process is shared with a tab you haven't handed over is closed once its requests are answered, and what it sends after that, as it goes, may reach the network;
   - a deferred fetch (`fetchLater`) a page scheduled before the assistant took hold of it is sent when the page goes.
+  - Chord ending without quitting (Windows ending the session, a crash, a forced end) closes the page as any page is closed.
 
 ## M2a: as built (2026-11-22)
 

@@ -102,6 +102,7 @@ import { extensionAmong, leavingPages, PageDialogs, startsAfresh, type DialogCar
 import { lastGestureIn, watchGestures } from './popup-cap';
 import { noteUserTab, userTabCatching } from './control/user-watch';
 import { yourLoadStarting } from './control/frame-sends';
+import { pageGoing } from './control/leased-close';
 import { attachShortcuts, takenByChord, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
 import { IdleKeeper, keptAwake, type IdleTiming } from './idle';
@@ -608,6 +609,7 @@ export class Browser {
       stayed: (contents) => this.stayedOn(contents),
     });
     this.tabs = new TabManager({
+      quitting: () => this.quitting,
       moving: (contents, again, yours) => this.leaveGuard.moving(contents, again, yours),
       state: () => this.store.state,
       dispatch: (command) => this.store.dispatch(command),
@@ -707,7 +709,8 @@ export class Browser {
         });
         contents.on('did-navigate', (_event, url) => {
           this.pageDialogs.arrived(contents);
-          this.histories.touch(nodeId, true);
+          // #939: not the blank page Chord sends one it's closing to; its history is saved as it was.
+          if (!pageGoing(contents)) this.histories.touch(nodeId, true);
           // The tab left its service: it shows its own page again (the player plays on, still on the card).
           if (nodeId === this.player.nodeId && !drmServiceFor(url)) this.player.release(nodeId);
         });

@@ -465,6 +465,8 @@ export interface TabManagerDeps {
   navigationQueued?(contents: WebContents): void;
   /** Chord calls this load now; `again` is the same once more, should the page have unsaved changes (#144, leave-guard.ts). */
   moving?(contents: WebContents, again: () => void, yours: boolean): void;
+  /** Chord is quitting: no tab is made a page again (#939: a tab closed at quit stays closed). */
+  quitting?(): boolean;
 }
 
 /** What an agent's tab held or refused: a page dialog, a file picker, a popup or new tab, a download. */
@@ -879,6 +881,7 @@ export class TabManager {
   ensure(nodeId: NodeId): WebContentsView | undefined {
     const existing = this.views.get(nodeId);
     if (existing) return existing;
+    if (this.deps.quitting?.()) return undefined;
     const node = nodeOf(this.deps.state(), nodeId);
     if (node?.kind !== 'tab') return undefined;
     // A warning is up (Safe Browsing): nothing makes the tab a page till you've answered it.
@@ -1343,8 +1346,9 @@ export class TabManager {
     contents.on('did-navigate', (_event, url, code) => {
       // Another document at the top: its copy report is heard again (#560 round 1, B1).
       userTabNewDocument(contents);
-      // An agent's tab's blank first page (createView), or one nobody asked for (own-loads.ts): never its address.
-      if (this.priming.has(contents) || blankedOut(contents)) return;
+      // An agent's tab's blank first page (createView), or one nobody asked for (own-loads.ts): never its address. Nor
+      // the blank page Chord sends one it's closing to (#939: at quit, the tab comes back as it was).
+      if (this.priming.has(contents) || blankedOut(contents) || pageGoing(contents)) return;
       this.stoppedWorking.delete(contents);
       // A new page: the last one's count goes with it.
       const had = this.badges.delete(nodeId);
@@ -1378,7 +1382,7 @@ export class TabManager {
       if (code > 0) visit(url);
     });
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (!isMainFrame) return;
+      if (!isMainFrame || pageGoing(contents)) return;
       dispatch({ t: 'tab.updated', nodeId, url });
       live(history());
       visit(url);
@@ -1520,8 +1524,9 @@ export class TabManager {
    */
   private closeTabWithPage(nodeId: NodeId, tabView: WebContentsView, contents: WebContents): void {
     (contents as unknown as NodeJS.EventEmitter).once('close', () => {
-      // Still this tab's view as its page asked: nothing of Chord's took it off first.
-      if (this.views.get(nodeId) !== tabView) return;
+      // Still this tab's view as its page asked: nothing of Chord's took it off first. Not one Chord is closing (#939: at
+      // quit, it's on its tab still, which comes back next launch).
+      if (this.views.get(nodeId) !== tabView || pageGoing(contents)) return;
       // The window that shows the tab, or one that can show its chord (#605 r2): tab.close lands that window elsewhere.
       const state = this.deps.state();
       const node = nodeOf(state, nodeId);

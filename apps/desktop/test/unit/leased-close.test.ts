@@ -20,10 +20,13 @@ vi.mock('electron', () => ({
 
 let held = true;
 let settled = true;
+/** The answers never come in (a close that stalls). */
+let stalls = false;
 /** Whether the top's empty page commits (the graceful part's end); false: the steps fail, and the kill follows. */
 let commits = false;
 let current: ReturnType<typeof page> | null = null;
 vi.mock('../../src/main/control/user-watch', () => ({
+  userTabHeld: () => held,
   userTabClosing: () =>
     held
       ? {
@@ -43,7 +46,7 @@ vi.mock('../../src/main/control/user-watch', () => ({
 }));
 vi.mock('../../src/main/control/sends', () => ({
   sendsGoing: () => (log.push('going'), true),
-  sendsSettled: async () => (log.push('settled'), settled),
+  sendsSettled: async () => (log.push('settled'), stalls ? new Promise<boolean>(() => undefined) : settled),
   sendsQuiet: async () => (log.push('quiet'), true),
   sendsServe: () => undefined,
   sendsServed: () => true,
@@ -74,6 +77,7 @@ beforeEach(() => {
   log.length = 0;
   held = true;
   settled = true;
+  stalls = false;
   commits = false;
   metrics = [];
   all = [];
@@ -154,6 +158,33 @@ describe('a held page’s close (#939)', () => {
     p.emit('did-frame-navigate', {}, 'https://x.example/', 200, 'OK', false, 3, 7);
     await done;
     expect(log).toEqual(expect.arrayContaining(['kill 101', 'kill 103']));
+  });
+
+  it('at quit: listed first, so each lease is pinned before any other part ends; at its cap, killed there and then, before quit stops waiting', async () => {
+    stalls = true;
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    const { closeLeasedPagesAtQuit } = await import('../../src/main/control/leased-close');
+    const { quitInOrder } = await import('../../src/main/quit');
+    await quitInOrder({
+      parts: { 'assistant tabs': () => closeLeasedPagesAtQuit(40), assistant: () => void log.push('assistant ends') },
+      close: async () => void log.push('data closes'),
+      quit: () => log.push('quit'),
+      limitMs: 200,
+    });
+    expect(log.indexOf('going')).toBeLessThan(log.indexOf('assistant ends'));
+    expect(log.indexOf('kill 101')).toBeGreaterThan(-1);
+    expect(log.indexOf('kill 101')).toBeLessThan(log.indexOf('data closes'));
+  });
+
+  it('at quit, nothing held: nothing to do', async () => {
+    held = false;
+    all = [page([[1, 101]])];
+    renderers(101);
+    const { closeLeasedPagesAtQuit } = await import('../../src/main/control/leased-close');
+    await closeLeasedPagesAtQuit(40);
+    expect(log).toEqual([]);
   });
 
   // What isn't killed: one row each beside the control above (killed).

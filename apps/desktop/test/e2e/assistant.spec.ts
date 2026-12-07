@@ -1661,7 +1661,7 @@ for (const appearance of ['light', 'dark'] as const) {
  * or its processes ended) as the row expects. A request on the tab's session after it's gone marks when to look. Linux
  * container or CI.
  */
-const CLOSES: { name: string; graceful: boolean | null; host: (o: { frame: (path: string, site?: number) => string; sends: (tag: string) => string }) => { html: string; headers?: Record<string, string> } }[] = [
+const CLOSES: { name: string; graceful: boolean | null; quit?: true; host: (o: { frame: (path: string, site?: number) => string; sends: (tag: string) => string }) => { html: string; headers?: Record<string, string> } }[] = [
   { name: 'a frame of another site', graceful: true, host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}</script>` }) },
   {
     name: 'frames three deep, of three sites',
@@ -1697,6 +1697,18 @@ const CLOSES: { name: string; graceful: boolean | null; host: (o: { frame: (path
     host: ({ frame, sends }) => ({
       html: `${frame('/frame?frame')}<script>${sends('host')}; addEventListener('visibilitychange', () => { document.querySelector('iframe').src = '${'${THIRD}'}/frame?third'; });</script>`,
     }),
+  },
+  {
+    name: 'at quit: a frame of another site',
+    graceful: null,
+    quit: true,
+    host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}</script>` }),
+  },
+  {
+    name: 'at quit: a page that keeps busy as it goes, past quit’s own cap',
+    graceful: null,
+    quit: true,
+    host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}; addEventListener('pagehide', () => { const end = performance.now() + 4000; while (performance.now() < end); });</script>` }),
   },
   {
     name: 'a page that keeps busy as it goes',
@@ -1744,7 +1756,7 @@ for (const kind of CLOSES) {
     port = (server.address() as AddressInfo).port;
     const O = at(0);
     const setup = fresh();
-    const app = await launch(setup, '/', { CHORD_HOME_URL: `${O}/host`, CHORD_E2E_HOOKS: '1' });
+    let app = await launch(setup, '/', { CHORD_HOME_URL: `${O}/host`, CHORD_E2E_HOOKS: '1' });
     try {
       const shell = await shellOf(app);
       const panel = await openAssistant(shell);
@@ -1772,6 +1784,17 @@ for (const kind of CLOSES) {
           { timeout: 60_000 },
         )
         .toBe(true);
+      if (kind.quit) {
+        // You quit Chord as the step goes on: nothing is sent once it's gone, and the tab comes back next time.
+        const child = app.process();
+        const ended = new Promise<void>((done) => child.once('exit', () => done()));
+        await app.evaluate(({ app: electronApp }) => void setTimeout(() => electronApp.quit(), 0));
+        await ended;
+        expect(arrived).toEqual([]);
+        app = await launch(setup, '/', { CHORD_HOME_URL: `${O}/blank` });
+        await expect.poll(() => app.evaluate(({ webContents }, url) => webContents.getAllWebContents().some((w) => w.getURL() === url), `${O}/host`), { timeout: 20_000 }).toBe(true);
+        return;
+      }
       // You close it as the step goes on.
       await runAction(shell, 'tab.close');
       await expect.poll(() => host('alive'), { timeout: 15_000 }).toBe(false);

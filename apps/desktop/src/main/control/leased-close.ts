@@ -17,10 +17,13 @@
 import { randomBytes } from 'node:crypto';
 import { app, webContents as allContents, webFrameMain, type WebContents } from 'electron';
 import { sendsGoing, sendsQuiet, sendsServe, sendsServed, sendsSettled } from './sends';
-import { userTabClosing, type UserTabClosing } from './user-watch';
+import { QUIT_LIMIT_MS } from '../quit';
+import { userTabClosing, userTabHeld, type UserTabClosing } from './user-watch';
 
 /** How long a going page's close takes at most, from its start, before its processes are killed anyway. */
 export const CLOSE_MS = 2500;
+/** At quit, the part's own cap: under quit's limit for all the parts, so its kill comes before the parts stop being waited for. */
+export const QUIT_CLOSE_MS = QUIT_LIMIT_MS - 300;
 /** No new pause for this long: what an old document sent as it went has reached main. */
 const QUIET_MS = 50;
 /** How long killed processes are waited out, and how often checked. */
@@ -233,7 +236,7 @@ async function letGoOfFrames(contents: WebContents, closing: UserTabClosing, dea
  * The page closed by main, as the rule says (above). A page no lease holds is closed as ever. Its close under way:
  * the same one. Resolves once it's gone.
  */
-export function closeLeasedPage(contents: WebContents): Promise<void> {
+export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<void> {
   const already = goingPages.get(contents);
   if (already) return already.done;
   if (contents.isDestroyed()) return Promise.resolve();
@@ -244,7 +247,7 @@ export function closeLeasedPage(contents: WebContents): Promise<void> {
     return destroyed(contents);
   }
   const start = performance.now();
-  const until = start + CLOSE_MS;
+  const until = start + cap;
   const going: Going = { done: Promise.resolve(), processes: new Map() };
   goingPages.set(contents, going);
   recordFrames(contents, going.processes);
@@ -316,4 +319,26 @@ export function closeLeasedPage(contents: WebContents): Promise<void> {
     }
   })();
   return going.done;
+}
+
+/**
+ * Quit's part (quit.ts, listed first): every page held now is closed as above, each within `cap`. Called before any
+ * other part's end, so each lease is pinned before the assistant's own quit could end it. At the cap, any still going
+ * have their processes ended there and then, as quit stops waiting for its parts.
+ */
+export async function closeLeasedPagesAtQuit(cap = QUIT_CLOSE_MS): Promise<void> {
+  const pages = allContents.getAllWebContents().filter((c) => !c.isDestroyed() && (goingPages.has(c) || userTabHeld(c)));
+  if (pages.length === 0) return;
+  const closes = Promise.all(pages.map((c) => closeLeasedPage(c, cap)));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const capped = await Promise.race([closes.then(() => false), new Promise<boolean>((done) => (timer = setTimeout(() => done(true), cap)))]);
+  clearTimeout(timer);
+  if (!capped) return;
+  for (const c of pages) {
+    const going = goingPages.get(c);
+    if (going && !c.isDestroyed()) {
+      recordFrames(c, going.processes);
+      kill(going);
+    }
+  }
 }
