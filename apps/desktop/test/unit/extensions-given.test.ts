@@ -1093,7 +1093,17 @@ describe('asking for more as it’s used (#732)', () => {
       t.extensions.asks.seen('w1' as never, card()!.id);
       await new Promise((resolve) => setTimeout(resolve, 560));
     };
-    return { t, toasts, reloaded, live, cards: () => cards, ask, card, shown, clicks: () => void pages.emitter!.emit('extension-clicked', ID) };
+    /**
+     * What it was told, and its card: a no, with none, is `[false, null]`. One that waits on a card instead is told so, at once, as a failed assertion rather
+     * than a test that times out (Fable's r4 N2 on #877); that card is then answered no, as far as it can be yet.
+     */
+    const refused = async (asked: Promise<unknown>): Promise<[unknown, unknown]> => {
+      const said = await Promise.race([asked, new Promise((resolve) => setTimeout(() => resolve('waits on its card'), 500))]);
+      const shownCard = card();
+      if (said === 'waits on its card' && shownCard) t.extensions.asks.respond('w1' as never, shownCard.id, false);
+      return [said, shownCard];
+    };
+    return { t, toasts, reloaded, live, cards: () => cards, ask, card, shown, refused, clicks: () => void pages.emitter!.emit('extension-clicked', ID) };
   };
 
   it('without a click in it first, Chrome’s error, and no card', async () => {
@@ -1187,7 +1197,7 @@ describe('asking for more as it’s used (#732)', () => {
     const a = await asking();
     pages.front = null;
     a.clicks();
-    expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
     // A private window in front: its worker, its page shown there, its popup there.
     pages.front = FRONT_PRIVATE;
     a.clicks();
@@ -1209,14 +1219,14 @@ describe('asking for more as it’s used (#732)', () => {
     a.t.state.windows = { w1: { activeChordId: 'c' } } as never;
     a.t.state.chords = { c: { profileId: 'other', name: 'Work' } } as never;
     a.clicks();
-    expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
     a.t.state.windows = {} as never;
     a.clicks();
     const answer = a.ask({ origins: ['https://b.example/*'] });
     await vi.waitFor(() => expect(a.card()).not.toBeNull());
     a.t.state.windows = { w1: { activeChordId: 'c' } } as never;
     a.t.extensions.asks.look();
-    expect([await answer, a.card()]).toEqual([false, null]);
+    expect(await a.refused(answer)).toEqual([false, null]);
     a.t.state.windows = {} as never;
     a.t.state.chords = {} as never;
   });
@@ -1240,16 +1250,17 @@ describe('asking for more as it’s used (#732)', () => {
     ['another extension is being added there', (t) => void ((t.extensions.adding as unknown as { cardFor: () => object }).cardFor = () => ({}))],
     ['an update waits there', (t) => void ((t.extensions.held as unknown as { cardFor: () => object }).cardFor = () => ({}))],
     ['it’s a folder of yours (development)', (t) => void (t.state.extensions = { [KEY]: { ...t.record()!, source: 'unpacked' } })],
-    ['something of Chord’s is under way with it', (t) => t.extensions.give('default', ID, A)],
   ])('%s: no card', async (_what, happens) => {
     const a = await asking();
     const under = happens(a.t);
     a.clicks();
-    expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
     // Over before the next test: nothing of this one's is left to call what that one sets up.
     await under;
   });
 
+  // Something of Chord's under way with it: the turn it's in is what refuses, once it's loaded again (Fable's r4 N3 on #877: a row that asked as the give
+  // began was refused by the unload alone).
   it.each(['give', 'take back'] as const)('a load of it under way (a %s), its pages still coming back: no card', async (how) => {
     const a = await asking();
     if (how === 'take back') {
@@ -1263,7 +1274,7 @@ describe('asking for more as it’s used (#732)', () => {
     const turn = how === 'give' ? a.t.extensions.give('default', ID, A) : a.t.extensions.takeBack('default', ID, A);
     await vi.waitFor(() => expect(a.t.log).toContain('load 1.0'));
     a.clicks();
-    expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
     letGo();
     // Over (a take back says no here: its scripts require that site).
     expect(await turn).toBe(how === 'give');
@@ -1276,7 +1287,7 @@ describe('asking for more as it’s used (#732)', () => {
     pages.lib!.openActionPopup({ extensionId: ID, tab: page, window: FRONT, url: `chrome-extension://${ID}/p.html` });
     pages.front = null;
     a.clicks();
-    expect([await pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }), a.card()]).toEqual([false, null]);
+    expect(await a.refused(pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }))).toEqual([false, null]);
     pages.popupPage = null;
     pages.front = FRONT;
     a.clicks();
@@ -1378,7 +1389,7 @@ describe('asking for more as it’s used (#732)', () => {
     SHOWN.activeTabContents = page;
     pages.front = null;
     a.clicks();
-    expect([await pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }), a.card()]).toEqual([false, null]);
+    expect(await a.refused(pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }))).toEqual([false, null]);
     SHOWN.activeTabContents = null;
     pages.front = FRONT;
     a.clicks();
@@ -1429,7 +1440,7 @@ describe('asking for more as it’s used (#732)', () => {
     await vi.waitFor(() => expect(a.card()).not.toBeNull());
     // Another document comes in its place: the card goes, as a no.
     page.emit('did-navigate');
-    expect([await answer, a.card()]).toEqual([false, null]);
+    expect(await a.refused(answer)).toEqual([false, null]);
     SHOWN.activeTabContents = null;
   });
 
@@ -1454,12 +1465,12 @@ describe('asking for more as it’s used (#732)', () => {
     const a = await asking();
     a.clicks();
     await ownWindow();
-    expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
     // Asked from its page at the top of the tab you're looking at, likewise.
     const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
     SHOWN.activeTabContents = page;
     a.clicks();
-    expect([await pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }), a.card()]).toEqual([false, null]);
+    expect(await a.refused(pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }))).toEqual([false, null]);
     SHOWN.activeTabContents = null;
   });
 
@@ -1475,7 +1486,7 @@ describe('asking for more as it’s used (#732)', () => {
     expect(a.card()).not.toBeNull();
     // By window.moveTo, say.
     win.setBounds({ x: 900 });
-    expect([await answer, a.card()]).toEqual([false, null]);
+    expect(await a.refused(answer)).toEqual([false, null]);
     // Away again, and another card; then nothing of its moves, but Chord's window is under it by your answer.
     win.setBounds(AWAY);
     await new Promise((resolve) => setTimeout(resolve, 560));
@@ -1528,8 +1539,11 @@ describe('asking for more as it’s used (#732)', () => {
     const ext = (a.t.electron as unknown as { getExtension(id: string): unknown }).getExtension(ID);
     a.t.electron.emit('extension-unloaded', {}, ext);
     a.clicks();
-    expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
+    // It comes back, and Chord loads it again as it came: over before the next test (Fable's r4 N1 on #877).
     a.t.electron.emit('extension-loaded', {}, ext);
+    await vi.waitFor(() => expect(a.t.log).toEqual(['out', 'load 1.0']));
+    await vi.waitFor(() => expect([...(a.t.extensions as unknown as { turns: { keys(): Iterable<string> } }).turns.keys()]).not.toContain(KEY));
   });
 
   it.each<[string, { x: number; y: number; width: number; height: number }]>([
@@ -1566,7 +1580,7 @@ describe('asking for more as it’s used (#732)', () => {
     const asks = () => pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame });
     const win = await ownWindow();
     a.clicks();
-    expect([await asks(), a.card()]).toEqual([false, null]);
+    expect(await a.refused(asks())).toEqual([false, null]);
     win.minimized = true;
     a.clicks();
     const answer = asks();
@@ -1596,7 +1610,7 @@ describe('asking for more as it’s used (#732)', () => {
     await a.shown();
     const undo = happens(s);
     a.t.extensions.asks.look();
-    expect([await answer, a.card()]).toEqual([false, null]);
+    expect(await a.refused(answer)).toEqual([false, null]);
     undo();
   });
 
@@ -1613,7 +1627,7 @@ describe('asking for more as it’s used (#732)', () => {
     pages.front = FRONT;
     SHOWN.activeTabContents = tab('https://a.example/', a.t.session);
     a.t.extensions.asks.look();
-    expect([await answer, a.card()]).toEqual([false, null]);
+    expect(await a.refused(answer)).toEqual([false, null]);
     SHOWN.activeTabContents = null;
   });
 
@@ -1629,7 +1643,7 @@ describe('asking for more as it’s used (#732)', () => {
     popups.set('w3', popups.get('w1'));
     popups.delete('w1');
     a.t.extensions.asks.look();
-    expect([await answer, a.card()]).toEqual([false, null]);
+    expect(await a.refused(answer)).toEqual([false, null]);
     pages.popupPage = null;
   });
 
