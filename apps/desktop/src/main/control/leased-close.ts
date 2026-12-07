@@ -161,11 +161,12 @@ function inUseElsewhere(going: Going): { ids: Set<number>; sites: Set<string> } 
     if (goingPages.has(other)) continue;
     const theirs = new Map<number, Process>();
     recordFrames(other, theirs, new Map());
-    let same = false;
+    // Its session unknown, or theirs: counted as the same (sparing, as an unknown browser context is below).
+    let same = true;
     try {
-      same = other.session === going.session;
+      same = going.session === null || other.session === going.session;
     } catch {
-      // No session to read: not its.
+      // No session to read.
     }
     for (const [id, process] of theirs) {
       ids.add(id);

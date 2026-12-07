@@ -37,9 +37,11 @@ const unheld = new Set<Page>();
 let settled = true;
 /** The answers never come in (a close that stalls). */
 let stalls = false;
-/** Shared workers running: an address (in the page's own browser context), or its target info as given. */
+/** The page's own browser context, as its target says (null: it can't be read). */
+let ownContext: string | null = 'ctx-page';
 /** Other pages about, for a row of the killed table. */
 let others: Page[] = [];
+/** Shared workers running: an address (in the page's own browser context), or its target info as given. */
 let sharedWorkers: (string | { url: string; browserContextId: string })[] = [];
 let served = new Set<string>();
 /** For each settle: how long it was given, from when it was asked. */
@@ -63,7 +65,7 @@ vi.mock('../../src/main/control/user-watch', () => ({
       pageSession: () => true,
       frames: () => Object.entries(frames).map(([s, f]) => [s, f.parent] as [string, string | undefined]),
       send: async (method: string, params: { url?: string }, session?: string) => {
-        if (method === 'Target.getTargetInfo') return { targetInfo: { browserContextId: 'ctx-page' } };
+        if (method === 'Target.getTargetInfo') return ownContext === null ? Promise.reject(new Error('no answer')) : { targetInfo: { browserContextId: ownContext } };
         if (method === 'Target.getTargets') return { targetInfos: sharedWorkers.map((w) => (typeof w === 'string' ? { url: w, browserContextId: 'ctx-page' } : w)) };
         if (method === 'Page.getFrameTree') {
           const f = session ? frames[session] : { url: 'https://top.example/', origin: 'https://top.example' };
@@ -142,6 +144,7 @@ beforeEach(() => {
   sharedWorkers = [];
   served = new Set();
   settleLeft.length = 0;
+  ownContext = 'ctx-page';
   hosts.clear();
   onNavigate = null;
   metrics = [];
@@ -506,6 +509,40 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
         sharedWorkers = ['https://top.example/w.js'];
         const p = page([[1, 101]], [], theSession);
         all = [p, page([[9, 109]], [], theSession)];
+        renderers(101, 109);
+        return p;
+      },
+    ],
+    [
+      'a shared worker of its site in another browser context, its own context unknown (every worker counts)',
+      () => {
+        ownContext = null;
+        sharedWorkers = [{ url: 'https://top.example/w.js', browserContextId: 'ctx-other' }];
+        const p = page([[1, 101]], [], theSession);
+        all = [p, page([[9, 109]], [], theSession)];
+        renderers(101, 109);
+        return p;
+      },
+    ],
+    [
+      'a shared worker of its site, with another page of that site about, its own session unknown (every page counts)',
+      () => {
+        sharedWorkers = ['https://top.example/w.js'];
+        const p = page([[1, 101]]);
+        Object.defineProperty(p, 'session', { get: () => { throw new Error('gone'); } });
+        all = [p, page([[9, 109]])];
+        renderers(101, 109);
+        return p;
+      },
+    ],
+    [
+      'a shared worker of its site, with another page of that site about whose session can’t be read (counted as its)',
+      () => {
+        sharedWorkers = ['https://top.example/w.js'];
+        const p = page([[1, 101]], [], theSession);
+        const other = page([[9, 109]]);
+        Object.defineProperty(other, 'session', { get: () => { throw new Error('gone'); } });
+        all = [p, other];
         renderers(101, 109);
         return p;
       },
