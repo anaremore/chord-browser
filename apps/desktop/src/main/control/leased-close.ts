@@ -19,7 +19,7 @@ import { app, webContents as allContents, webFrameMain, type WebContents } from 
 import { sendsGoing, sendsGone, sendsQuiet, sendsServe, sendsServed, sendsSettled } from './sends';
 import { QUIT_LIMIT_MS } from '../quit';
 import { reachSiteOf } from './reach';
-import { userTabClosing, userTabHeld, type UserTabClosing } from './user-watch';
+import { userTabClosing, userTabClosingPlainly, userTabHeld, type UserTabClosing } from './user-watch';
 
 /** How long a going page's close takes at most, from its start, before its processes are killed anyway. */
 export const CLOSE_MS = 2500;
@@ -65,10 +65,15 @@ interface Going {
   closingNow: boolean;
 }
 const goingPages = new Map<WebContents, Going>();
+/**
+ * Tabs closing plainly (not held themselves) that wait for the windows of their group closing through them: going too
+ * (nothing opens, asks or downloads from them), though their processes are theirs till their own close.
+ */
+const waitingHosts = new WeakSet<WebContents>();
 
 /** Whether main is closing this page now (#939). */
 export function pageGoing(contents: object): boolean {
-  return goingPages.has(contents as WebContents);
+  return goingPages.has(contents as WebContents) || waitingHosts.has(contents as WebContents);
 }
 
 /** Whether main's own navigation of a going page is under way (its beforeunload asks no one then; never the page's own close). */
@@ -346,7 +351,11 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
       contents.close();
       return destroyed(contents);
     }
+    waitingHosts.add(contents);
+    userTabClosingPlainly(contents);
     return Promise.all(hosted).then(() => {
+      // Its own close now, as any unheld page's (its leave card asks as ever).
+      waitingHosts.delete(contents);
       if (contents.isDestroyed()) return;
       contents.close();
       return destroyed(contents);

@@ -234,6 +234,7 @@ describe('the lease as its page goes (#939)', () => {
   it.each([
     ['your input meanwhile: nothing is pressed once it’s unpinned', (watch: typeof UserWatch, t: ReturnType<typeof tab>) => watch.endUserLease(t.contents), 'no'],
     ['its chat ending meanwhile: the same', (watch: typeof UserWatch, t: ReturnType<typeof tab>) => watch.endUserLease(t.contents, 'chat:1'), 'no'],
+    ['its tab closed meanwhile (its own lease over, closing once the window is gone): refused as it’s unpinned', (watch: typeof UserWatch, t: ReturnType<typeof tab>) => watch.userTabClosingPlainly(t.contents), 'no'],
     ['the control: nothing meanwhile, it goes on once unpinned', () => undefined, 'on'],
   ] as const)('a begin on a pinned tab: %s', async (_name, meanwhile, begun) => {
     const { watch, t } = await leased();

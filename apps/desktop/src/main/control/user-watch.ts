@@ -403,6 +403,14 @@ export function userTabClosing(contents: WebContents): UserTabClosing | null {
   };
 }
 
+/**
+ * #939: a tab closing plainly (its own lease over) once the windows of its group closing through it are gone: acted in
+ * no more from now (a begin waiting on its pin is refused as it's unpinned).
+ */
+export function userTabClosingPlainly(contents: WebContents): void {
+  closing.add(contents);
+}
+
 /** #939: an end that came while the tab's lease is pinned: kept for the close's end. True if it was kept. */
 function keptForClose(contents: WebContents, end: () => void): boolean {
   const at = pins.get(contents);
