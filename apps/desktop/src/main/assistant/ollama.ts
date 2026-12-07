@@ -12,7 +12,7 @@
  * Ollama itself refuses for any other (`:local`).
  */
 import { request as httpRequest, type IncomingMessage } from 'node:http';
-import { afterPage, afterTabs, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRef, attachedRefs, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, namesCloud, plantedText, plantedWith, restOfPage, restOfSelection, withoutLinks, type AssistantToolSpec } from '@chord/core';
+import { afterPage, afterTabs, asksAboutTabs, ASSISTANT_MODEL_MAX, ASSISTANT_READ_MAX, attachedRef, attachedRefs, earlierPart, LOCAL_PAGE_MAX, LOCAL_TOOLS, localInstructions, namesCloud, plantedText, plantedWith, restOfPage, restOfSelection, withoutLinks, type AssistantToolSpec } from '@chord/core';
 import type { AssistantSession, ProviderError, SessionEvents, SessionImage, ToolOutput } from './adapter';
 
 /** Where Ollama listens unless it's told otherwise. */
@@ -79,7 +79,7 @@ export interface OllamaMessage {
   images?: string[];
   tool_calls?: OllamaToolCall[];
   tool_name?: string;
-  /** Chord gave it this page itself (a model that can't call tools): gives way as a tool's result does. Never sent. */
+  /** Chord gave it this page itself (an attached tab): gives way as a tool's result does. Never sent. */
   page?: true;
   /** Chord's own words to the model, in the user's place: not what's being asked. Never sent. */
   note?: true;
@@ -359,6 +359,7 @@ interface PagePart {
   page_id?: string;
   range: { start: number; end: number; total: number };
   content: string;
+  cut?: boolean;
 }
 
 /** A read_tab result with part of a page in it (core's pageResult), or null for anything else. */
@@ -373,6 +374,9 @@ function pagePart(out: ToolOutput): PagePart | null {
   }
 }
 
+/** Two reads of one page: the same document when both say which, else the same tab at the same address. */
+const samePage = (a: PagePart, b: PagePart): boolean => (a.page_id && b.page_id ? a.page_id === b.page_id : Boolean(a.tab_id && a.url && a.tab_id === b.tab_id && a.url === b.url));
+
 /** The titles in a list_tabs result; none when it can't be read, which is treated as a list all the same. */
 function tabTitles(text: string): string[] {
   try {
@@ -384,7 +388,7 @@ function tabTitles(text: string): string[] {
 }
 
 /** A page as the model gets it: the read's own JSON, its addresses taken out, then Chord's words. */
-const pageMessage = (page: PagePart, asked: string, rest = ''): string => [JSON.stringify({ ...page, content: withoutLinks(page.content) }), afterPage(asked), rest].filter(Boolean).join('\n\n');
+const pageMessage = ({ cut: _, ...page }: PagePart, asked: string, rest = ''): string => [JSON.stringify({ ...page, content: withoutLinks(page.content) }), afterPage(asked), rest].filter(Boolean).join('\n\n');
 
 /* ---------- Fitting the context ---------- */
 
@@ -423,13 +427,31 @@ const copyOf = (m: OllamaMessage, content = m.content): OllamaMessage => {
  * The messages in `budget` bytes, as far as that goes, when Ollama has said that they're too long. These give way, in this order:
  * 1. messages that were never answered: one that was stopped, or was itself too long;
  * 2. older results, the oldest first, but none of this question's while they may all still go whole (`others`);
- * 3. the turns before the one `page` is in, the oldest first, and that's all while the page may still go `whole`;
+ * 3. the turns before the one `page` is in, the oldest first, and that's all while the page may still go `whole`; then (with `others`
+ *    no longer) the `earlier` parts of the same page this question read, from their ends and the last read first, as far as they have to;
  * 4. the oldest turns, while those before the last exchange have more than a quarter of the room, and then the end of the page:
  *    `part` gives what's sent of it in so many;
  * 5. a page from an earlier turn altogether, and the other turns, the last one last. Of this turn's page `part` gives at least its least.
  * The instructions, and what this turn asked and was told, always stay.
  */
-export function fit(messages: readonly OllamaMessage[], budget: number, { page, part, whole = false, others = false }: { page?: OllamaMessage | undefined; part?: (room: number, least: boolean) => string | null; whole?: boolean; others?: boolean } = {}): OllamaMessage[] {
+export function fit(
+  messages: readonly OllamaMessage[],
+  budget: number,
+  {
+    page,
+    part,
+    whole = false,
+    others = false,
+    earlier = [],
+  }: {
+    page?: OllamaMessage | undefined;
+    part?: (room: number, least: boolean) => string | null;
+    whole?: boolean;
+    others?: boolean;
+    /** Parts of `page`'s page that this question read before it (#886), each with what's sent of it in so many bytes, or null. */
+    earlier?: readonly { message: OllamaMessage; part: (room: number) => string | null }[];
+  } = {},
+): OllamaMessage[] {
   const kept = messages.map((m) => copyOf(m));
   const first = kept[0]?.role === 'system' ? 1 : 0;
   const now = Math.max(first, kept.findLastIndex(asks));
@@ -461,16 +483,30 @@ export function fit(messages: readonly OllamaMessage[], budget: number, { page, 
   const makeRoom = (m: OllamaMessage): void => {
     if (Buffer.byteLength(m.content) > Buffer.byteLength(MADE_ROOM)) say(m, MADE_ROOM);
   };
+  // This question's earlier parts of the same page: while the page goes whole they give way after the older turns, and only from their ends.
+  const parts = earlier.flatMap(({ message, part: less }) => {
+    const m = kept[messages.indexOf(message)];
+    return m && m !== newest && kept.indexOf(m) > now ? [{ m, less }] : [];
+  });
+  const isPart = (m: OllamaMessage): boolean => parts.some((p) => p.m === m);
   for (const m of results) {
     // (What came after the newest is only Chord's own words.)
     if (over <= 0 || m === newest) break;
     // What else this question read stays as well, while it may (`others`): older turns go first.
-    if (!(whole && others && kept.indexOf(m) > now)) makeRoom(m);
+    if (!(whole && (others || isPart(m)) && kept.indexOf(m) > now)) makeRoom(m);
   }
   const about = turns.findIndex((t) => newest && t.includes(newest));
   const before = about < 0 ? turns : turns.slice(0, about);
-  if (whole) drop(before);
-  else {
+  if (whole) {
+    drop(before);
+    if (!others)
+      for (const { m, less } of parts.toReversed()) {
+        if (over <= 0) break;
+        const shorter = less(Buffer.byteLength(m.content) - over - budget * SPARE);
+        if (shorter !== null && Buffer.byteLength(shorter) < Buffer.byteLength(m.content)) say(m, shorter);
+        else makeRoom(m);
+      }
+  } else {
     const old = about >= 0;
     const shorten = (least: boolean): void => {
       if (!newest) return;
@@ -498,13 +534,87 @@ export function fit(messages: readonly OllamaMessage[], budget: number, { page, 
 interface PageRead {
   page: PagePart;
   says: (page: PagePart) => string;
+  /** A read of the page itself (not a selection): how it's said once it was read on from and has to be shorter (#886). */
+  before?: (page: PagePart) => string;
+  /** The model may read on with read_tab. */
+  more?: boolean;
 }
 
-/** What's sent of a page in `room` bytes. Null when that's less than `shortest` characters of it, or just that much for `least`. */
-function partOf({ page, says }: PageRead, shortest: number, room: number, least: boolean): string | null {
+/** Where a text may be cut: never in half of a character that's two. */
+const atChar = (text: string, at: number): number => (at > 0 && /[\ud800-\udbff]/.test(text[at - 1] ?? '') ? at - 1 : at);
+
+/** A heading as a page's text has it (extract.ts): `#` to `######` at the start of a line. */
+const HEADING = /^#{1,6}[ \t]+\S/gm;
+
+/** A text's sections: what's before its first heading, then each heading with what follows it. `body` is where its line ends. */
+interface Section {
+  from: number;
+  body: number;
+  to: number;
+}
+
+/** Null with fewer than two headings, or nothing under them to cut. */
+function sectionsOf(text: string): Section[] | null {
+  const starts = [...text.matchAll(HEADING)].map((m) => m.index);
+  if (starts.length < 2) return null;
+  const out: Section[] = starts[0]! > 0 ? [{ from: 0, body: 0, to: starts[0]! }] : [];
+  starts.forEach((from, n) => {
+    const to = starts[n + 1] ?? text.length;
+    const line = text.indexOf('\n', from);
+    out.push({ from, body: line < 0 || line >= to ? to : line + 1, to });
+  });
+  return out.some((x) => x.to > x.body) ? out : null;
+}
+
+/**
+ * A page cut to its outline (#886): every heading, in order, with the same share of what each section says after it, from its
+ * start. Where something is left out it says how much, and (`more`) where in the page to read it: `start` is the place in the
+ * whole page, as read_tab takes it. `share` is how many characters of the bodies are kept, of `sections`' all.
+ */
+function outlineOf(page: { tab_id?: string; content: string; range: { start: number } }, sections: readonly Section[], share: number, more: boolean): { text: string; kept: number } {
+  const text = page.content;
+  const all = sections.reduce((n, x) => n + x.to - x.body, 0);
+  let out = '';
+  let kept = 0;
+  for (const x of sections) {
+    let end = atChar(text, x.body + Math.floor(((x.to - x.body) * share) / Math.max(1, all)));
+    const omitted = x.to - end;
+    const mark = more ? `\n[… ${omitted} characters omitted — call read_tab with tab_id ${page.tab_id ?? 't1'} and start: ${page.range.start + end} …]\n` : `\n[… ${omitted} characters omitted …]\n`;
+    // Never a mark that's longer than what it stands for.
+    if (mark.length >= omitted) end = x.to;
+    out += text.slice(x.from, end) + (end < x.to ? mark : '');
+    kept += end - x.from;
+  }
+  return { text: out, kept };
+}
+
+/**
+ * What's sent of a page in `room` bytes. Null when that's less than `shortest` characters of it, or just that much for `least`.
+ * A page with headings keeps all of them, with as much of each section as fits; any other keeps its start (#886).
+ */
+export function partOf({ page, says }: { page: PagePart; says: (page: PagePart) => string }, shortest: number, room: number, least: boolean, more = false): string | null {
+  const sections = sectionsOf(page.content);
+  if (sections) {
+    const all = sections.reduce((n, x) => n + x.to - x.body, 0);
+    const outline = (share: number): { sent: string; kept: number } => {
+      const { text, kept } = outlineOf(page, sections, share, more);
+      return { sent: says({ ...page, content: text, ...(kept < page.content.length ? { cut: true } : {}) }), kept };
+    };
+    const fits = (share: number): boolean => Buffer.byteLength(outline(share).sent) <= room;
+    if (fits(0)) {
+      let [from, to] = [0, all];
+      if (fits(to)) from = to;
+      while (to - from > 50) {
+        const middle = Math.ceil((from + to) / 2);
+        if (fits(middle)) from = middle;
+        else to = middle - 1;
+      }
+      const best = outline(from);
+      if (best.kept >= shortest) return best.sent;
+    }
+  }
   const cut = (length: number): string => {
-    // Never half of a character that's two.
-    const end = /[\ud800-\udbff]/.test(page.content[length - 1] ?? '') ? length - 1 : length;
+    const end = atChar(page.content, length);
     return says({ ...page, content: page.content.slice(0, end), range: { ...page.range, end: page.range.start + end } });
   };
   // What's sent is less than what was read: its addresses are out. So the longest is looked for, with what's said of the rest.
@@ -672,7 +782,8 @@ export class OllamaSession implements AssistantSession {
     }
     await this.load(model.context, signal);
     if (this.planted.length > 0) this.events.onPlanted?.(this.planted);
-    if (this.options.readsPages && !model.tools) await this.giveAttached(asked, signal);
+    // With tools too (#817): asked about the page it's on, a model would list the tabs first now and then.
+    if (this.options.readsPages) await this.giveAttached(asked, model.tools, signal);
     const tools = this.options.readsPages && model.tools ? LOCAL_TOOLS : [];
     let bad = 0;
     let parts = 0;
@@ -793,27 +904,29 @@ export class OllamaSession implements AssistantSession {
   private pageRead(read: PagePart | ToolOutput, asked: string, more: boolean, signal: AbortSignal): void {
     signal.throwIfAborted();
     if ('range' in read || !read.isError) this.pageSeen = true;
-    if ('range' in read) this.pageIs(read, (page) => pageMessage(page, asked, restOfPage(page, more)), { role: 'tool', tool_name: 'read_tab' });
-    else this.messages.push({ role: 'tool', tool_name: 'read_tab', content: read.isError ? (read.text ?? '') : [read.text ?? '', afterPage(asked)].join('\n\n') });
+    if ('range' in read) this.pageIs(read, (page) => pageMessage(page, asked, restOfPage(page, more)), { role: 'tool', tool_name: 'read_tab' }, { before: (page) => pageMessage(page, asked, earlierPart(page)), more });
+    else this.messages.push({ role: 'tool', tool_name: 'read_tab', content: read.isError ? (read.text ?? '') : [withoutLinks(read.text ?? ''), afterPage(asked)].join('\n\n') });
   }
 
   /** A page is in what the model is told. */
-  private pageIs(page: PagePart, says: (page: PagePart) => string, as: Omit<OllamaMessage, 'content'>): void {
+  private pageIs(page: PagePart, says: (page: PagePart) => string, as: Omit<OllamaMessage, 'content'>, read: Omit<PageRead, 'page' | 'says'> = {}): void {
     const message = { ...as, content: says(page) };
     this.messages.push(message);
-    this.reads.set(message, { page, says });
+    this.reads.set(message, { page, says, ...read });
   }
 
   /**
-   * For a model that can't call tools: the tabs attached to the message, read by Chord as the model would have, each
-   * read the chat's own tool call with its scope and cards.
+   * The tabs attached to the message, read by Chord as the model would have, each read the chat's own tool call with its
+   * scope and cards. For any model (#817): one with tools reads on from there with read_tab (`more`).
    */
-  private async giveAttached(asked: string, signal: AbortSignal): Promise<void> {
+  private async giveAttached(asked: string, more: boolean, signal: AbortSignal): Promise<void> {
     for (const ref of attachedRefs(asked)) {
       const read = await this.readOn({ tab_id: ref }, signal);
       signal.throwIfAborted();
-      if ('range' in read) this.pageIs(read, (page) => pageMessage(page, asked, restOfPage(page, false)), { role: 'user', page: true });
-      else this.messages.push({ role: 'user', page: true, content: `(Chord couldn't read tab ${ref}: ${read.text ?? ''})` });
+      // A page's text is in what the model is told from here on: it may not have the tabs listed (hostile-pages.md, 1).
+      if ('range' in read || !read.isError) this.pageSeen = true;
+      if ('range' in read) this.pageIs(read, (page) => pageMessage(page, asked, restOfPage(page, more)), { role: 'user', page: true }, { before: (page) => pageMessage(page, asked, earlierPart(page)), more });
+      else this.messages.push({ role: 'user', page: true, content: read.isError ? `(Chord couldn't read tab ${ref}: ${read.text ?? ''})` : [withoutLinks(read.text ?? ''), afterPage(asked)].join('\n\n') });
     }
   }
 
@@ -826,11 +939,19 @@ export class OllamaSession implements AssistantSession {
     const own = JSON.stringify(tools);
     const limit = model.context - REPLY_TOKENS;
     const page = this.messages.findLast((m) => this.reads.has(m));
+    const read = page && this.reads.get(page);
+    // What this question read of the same page before it, as it's said when it has to be shorter (#886).
+    const earlier = this.messages.slice(this.asked + 1).flatMap((m) => {
+      const it = this.reads.get(m);
+      if (!read?.before || !it?.before || m === page || !samePage(it.page, read.page)) return [];
+      const before = { page: it.page, says: it.before };
+      return [{ message: m, part: (n: number) => partOf(before, limit / 8, n, false, read.more) }];
+    });
     // Till that's no shorter than what's too long: nothing is left before the page.
     let whole = page !== undefined;
     // And so may all this question read, till that's too long too: then only the page, and then that's cut.
     let others = whole;
-    const inRoom = (room: number): OllamaMessage[] => fit(this.messages, room - own.length, { page, whole, others, part: (n, least) => partOf(this.reads.get(page!)!, limit / 8, n, least) });
+    const inRoom = (room: number): OllamaMessage[] => fit(this.messages, room - own.length, { page, whole, others, earlier, part: (n, least) => partOf(read!, limit / 8, n, least, read!.more) });
     let messages = this.messages.flatMap((m) => {
       const content = this.given.get(m);
       return content === null ? [] : [copyOf(m, content)];
