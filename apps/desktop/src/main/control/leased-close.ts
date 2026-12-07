@@ -430,7 +430,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   const stepped = new Promise<void>((done) => (steppedNow = done));
   const going: Going = { done: Promise.resolve(), host, session, processes: new Map(), navigating: 0, stepping: true, stepped, steppedNow, killed: 0, sharedWorkers: new Set(), closingNow: false };
   recordFrames(contents, going.processes);
-  // Never failing the steps: the kill counts every shared worker when its read fails.
+  // Never failing the steps: a read that fails leaves none known, so the kill spares none.
   const workersRead = readSharedWorkers(closing, going).catch(() => undefined);
   // Every process a frame of it comes to have, too (one it moves to keeps its old document going in the old one).
   const onNavigate = (_e: unknown, _url: string, _code: number, _status: string, _main: boolean, processId: number, routingId: number) => {
@@ -491,7 +491,8 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   goingPages.set(contents, going);
   going.done = (async () => {
     let graceful = false;
-    let ended = false;
+    /** The kill's own path reached: the fallback below never runs it again. */
+    let killPath = false;
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<boolean>((done) => (timer = setTimeout(() => done(false), Math.max(0, deadline - performance.now()))));
@@ -505,16 +506,19 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
         await Promise.race([workersRead, new Promise((done) => setTimeout(done, ANSWER_MS))]);
         if (!contents.isDestroyed()) recordFrames(contents, going.processes);
         // Gone already (its own close, a crash): what it had is ended all the same.
+        killPath = true;
         const killed = kill(going);
         if (killed.length) await goneAll(killed);
         // Fetch still on: what was on its way as they went fails too.
         await sendsQuiet(host, QUIET_MS, Math.max(deadline, performance.now() + QUIET_MS));
       }
-      ended = true;
     } finally {
-      // A step that threw, not let go of gently: what it had is ended before any page waiting on its steps goes on.
-      if (!ended && !graceful) {
+      // A step that threw before the kill, not let go of gently: what it had is ended, as the kill's path would, before
+      // any page waiting on its steps goes on.
+      if (!killPath && !graceful) {
         try {
+          await Promise.race([workersRead, new Promise((done) => setTimeout(done, ANSWER_MS))]);
+          if (!contents.isDestroyed()) recordFrames(contents, going.processes);
           const killed = kill(going);
           if (killed.length) await goneAll(killed);
         } catch {

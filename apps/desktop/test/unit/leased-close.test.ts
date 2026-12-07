@@ -551,16 +551,35 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     const kid = page([[2, 102]]);
     hosts.set(kid, tab);
     hosts.set(tab, kid);
+    lingers = 30;
     renderers(101, 102);
     all = [tab, kid];
     topHow = 'never';
     throws = 'settle';
     const { closeLeasedPage } = await import('../../src/main/control/leased-close');
-    const closes = [tab, kid].map((p) => closeLeasedPage(p as unknown as WebContents, 100));
+    // Read as the first of them is closed: both kills waited out by then.
+    let atFirst: { kills: string[]; pids: number[] } | undefined;
+    for (const p of [tab, kid]) {
+      const close = p['close'] as () => void;
+      p['close'] = () => ((atFirst ??= { kills: kills(), pids: metrics.map((m) => m.pid) }), close());
+    }
+    const closes = [closeLeasedPage(tab as unknown as WebContents, 100), closeLeasedPage(kid as unknown as WebContents, 300)];
     for (const close of closes) await expect(close).rejects.toThrow('no settle');
-    expect(kills().sort()).toEqual(['kill 101', 'kill 102']);
+    expect(atFirst?.kills.sort()).toEqual(['kill 101', 'kill 102']);
+    expect(atFirst?.pids).not.toContain(101);
+    expect(atFirst?.pids).not.toContain(102);
     expect(tab.isDestroyed() && kid.isDestroyed()).toBe(true);
   }, 10_000);
+
+  it('let go of gently, then a step that throws (#965): nothing killed', async () => {
+    renderers(101);
+    throws = 'settle';
+    const p = page([[1, 101]]);
+    all = [p];
+    await expect(closeIt(p, 2000)).rejects.toThrow('no settle');
+    expect(kills()).toEqual([]);
+    expect(p.isDestroyed()).toBe(true);
+  });
 
   it('a close whose setting up throws (#965): a page closing through it doesn’t wait on it', async () => {
     const tab = page([[1, 101]]);
