@@ -40,17 +40,30 @@ function page({ origin = EXT, sandboxPages, webAccessible, listed = [ID], type =
   let loading = false;
   /** While set, main's scripts haven't run until `release()`. */
   let slow = false;
-  const waiting: (() => void)[] = [];
+  const waiting: { done: () => void; fail: () => void }[] = [];
+  /** What main ran in its parent (the extension's document, unless `parent.at` says otherwise), with a frame before it. */
+  const parentRan: string[] = [];
+  /** While set, what main runs in its parent hasn't run until `releaseParent()`. */
+  let parentSlow = false;
+  const parentWaiting: (() => void)[] = [];
+  const parent = {
+    at: EXT as string,
+    frames: [] as object[],
+    executeJavaScript: (code: string) => (parentRan.push(code), parentSlow ? new Promise<void>((done) => parentWaiting.push(done)) : Promise.resolve()),
+  };
+  Object.defineProperty(parent, 'origin', { get: () => parent.at });
   const frame = {
     at: origin,
     url: '',
     detached: false,
     frameTreeNodeId: 7,
+    parent,
     get origin() {
       return typeof frame.at === 'function' ? frame.at() : frame.at;
     },
-    executeJavaScript: (code: string) => (ran.push(code), slow ? new Promise<void>((done) => waiting.push(done)) : Promise.resolve()),
+    executeJavaScript: (code: string) => (ran.push(code), slow ? new Promise<void>((done, fail) => waiting.push({ done, fail: () => fail(new Error('Its document went.')) })) : Promise.resolve()),
   };
+  parent.frames.push({ frameTreeNodeId: 6 }, frame);
   frames.clear();
   frames.set('1:2', frame);
   freshExtensionFrames(contents as never);
@@ -91,16 +104,24 @@ function page({ origin = EXT, sandboxPages, webAccessible, listed = [ID], type =
     return event.returnValue;
   };
   const setSlow = (on: boolean) => void (slow = on);
-  const release = () => waiting.splice(0).forEach((done) => done());
+  const release = () => waiting.splice(0).forEach(({ done }) => done());
+  /** Main's scripts waiting fail (their document went). */
+  const reject = (first = waiting.length) => waiting.splice(0, first).forEach(({ fail }) => fail());
+  /** The page stops loading, and nothing else: its wait runs on fake timers, which the test moves on. */
+  const stop = () => contents.emit('did-stop-loading');
   const setLoading = (on: boolean) => void (loading = on);
-  return { go, committed, failed, loaded, stopped, holds, allowedSync, blank, ran, frame, setSlow, release, setLoading };
+  const setParentSlow = (on: boolean) => void (parentSlow = on);
+  const releaseParent = () => parentWaiting.splice(0).forEach((done) => done());
+  return { go, committed, failed, loaded, stopped, stop, holds, allowedSync, blank, ran, frame, parent, parentRan, setSlow, release, reject, setLoading, setParentSlow, releaseParent };
 }
 
 const tick = () => new Promise((done) => setTimeout(done, 0));
 const isHold = (code: string) => code.includes(HELD_EVENT) && /location\.replace\("about:blank\?chord-fresh-frame#[0-9a-f-]{36}"\)/.test(code);
 const isStays = (code: string) => code.includes(STAYS_EVENT) && !code.includes('location');
-/** What main ran in the frame: held (its blank page), told it stays, or something else. */
-const kinds = (ran: string[]) => ran.map((code) => (isHold(code) ? 'hold' : isStays(code) ? 'stays' : 'other'));
+/** Its parent told it's held again (a hold given up, held again). */
+const isHeld = (code: string) => code.includes(HELD_EVENT) && !code.includes('location');
+/** What main ran in the frame: held (its blank page), told it stays, told it's held again, or something else. */
+const kinds = (ran: string[]) => ran.map((code) => (isHold(code) ? 'hold' : isStays(code) ? 'stays' : isHeld(code) ? 'held' : 'other'));
 
 /** The onward script, run as the blank page would: what it navigated to, if anything, and whether it said it stays. */
 function runOnward(code: string, href: string): { to: string | null; stays: boolean } {
@@ -112,6 +133,26 @@ function runOnward(code: string, href: string): { to: string | null; stays: bool
   } as never;
   new Function('location', 'navigation', 'frameElement', code)({ href, replace: (u: string) => void (to = u) }, undefined, frameElement);
   return { to, stays };
+}
+
+/** What main runs in its parent to send it again: frame `at` of `count`, to `to`. */
+const sentAgain = (at: number, count: number, to: string) =>
+  `(() => { if (frames.length !== ${count}) return; const w = frames[${at}]; try { void w.location.href; return; } catch {} w.location.replace(${JSON.stringify(to)}); })()`;
+
+/** That script, run in a parent whose frames are `frames` (each readable from there, or not): where each was sent. */
+function runSentAgain(code: string, frames: { readable: boolean }[]): (string | null)[] {
+  const to: (string | null)[] = frames.map(() => null);
+  const windows = frames.map((f, i) => ({
+    location: {
+      get href() {
+        if (!f.readable) throw new Error('SecurityError');
+        return 'x';
+      },
+      replace: (u: string) => void (to[i] = u),
+    },
+  }));
+  new Function('frames', code)(Object.assign(windows, { length: windows.length }));
+  return to;
 }
 
 describe('a frame sent to an extension’s own document', () => {
@@ -473,8 +514,10 @@ describe('a frame sent to an extension’s own document', () => {
       p.committed(p.blank());
       expect(p.holds()).toBe(true);
       p.loaded();
-      expect(kinds(p.ran)).toEqual(['hold', 'stays', 'other']);
-      expect(runOnward(p.ran[2]!, p.blank()).to).toBe(`${EXT}/a.html`);
+      // Its parent hears it's held again as its blank page starts (an embed's next load is its blank page's). Not once that page has come: its load may
+      // have been heard, and the next is the document it goes on to (Opus's S1 on #955).
+      expect(kinds(p.ran)).toEqual(starts ? ['hold', 'stays', 'held', 'other'] : ['hold', 'stays', 'other']);
+      expect(runOnward(p.ran.at(-1)!, p.blank()).to).toBe(`${EXT}/a.html`);
     }
     // Its blank page started after all: from then on nothing in it is stopped, as with any hold.
     const r = page();
@@ -493,6 +536,272 @@ describe('a frame sent to an extension’s own document', () => {
     q.committed(blank);
     q.loaded();
     expect([kinds(q.ran).filter((k) => k !== 'stays'), q.holds()]).toEqual([['hold'], false]);
+  });
+
+  it('held again as its blank page comes: a stop of the page seen before then doesn’t give it up again; given up again, told it stays again (#950)', async () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    await tick();
+    vi.useFakeTimers();
+    try {
+      // The page stops twice, a moment apart: the first gives it up.
+      p.stop();
+      vi.advanceTimersByTime(50);
+      p.stop();
+      vi.advanceTimersByTime(60);
+      expect(p.holds()).toBe(false);
+      // Its blank page comes after all (its start unseen): held again, and the second stop's wait doesn't give it up.
+      p.committed(p.blank());
+      vi.advanceTimersByTime(1_000);
+      expect(p.holds()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    // Its blank page stopped once more: given up, and told it stays again.
+    p.stopped();
+    expect([kinds(p.ran).filter((k) => k === 'stays').length, p.holds()]).toEqual([2, false]);
+    // Held again as its blank page starts, and that stops too, nothing come: told it stays again.
+    const q = page();
+    q.go('will-frame-navigate', `${EXT}/a.html`);
+    await tick();
+    q.stopped();
+    q.go('did-start-navigation', q.blank());
+    expect(q.holds()).toBe(true);
+    q.stopped();
+    expect([kinds(q.ran).filter((k) => k === 'stays').length, q.holds()]).toEqual([2, false]);
+  });
+
+  it('a hold given up, sent elsewhere by its extension, whose blank page comes after all: on to where it was sent last (#950)', async () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    await tick();
+    p.stopped();
+    p.go('did-start-navigation', `${SITE}/x`);
+    p.committed(p.blank());
+    p.loaded();
+    expect(runOnward(p.ran.at(-1)!, p.blank()).to).toBe(`${SITE}/x`);
+  });
+
+  it('held anew after a hold was given up, whose old blank page comes late: the new hold goes on; once it’s over, that old page stays (#950)', async () => {
+    const p = page();
+    p.setSlow(true);
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', p.blank());
+    // Its blank page started and stopped: given up (its step hasn't come back).
+    p.stopped();
+    expect(p.holds()).toBe(false);
+    const old = p.blank();
+    expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(true);
+    const fresh = /"(about:blank\?chord-fresh-frame#[^"]+)"/.exec(p.ran.filter(isHold).at(-1)!)![1]!;
+    expect(fresh).not.toBe(old);
+    p.go('did-start-navigation', fresh);
+    p.committed(old);
+    expect(p.holds()).toBe(true);
+    p.committed(fresh);
+    p.loaded();
+    expect(runOnward(p.ran.at(-1)!, fresh).to).toBe(`${EXT}/b.html`);
+  });
+
+  it('held, and a site’s page whose navigation began before comes first: sent again from its parent, the extension’s, to where it was sent last', async () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('will-frame-navigate', `${EXT}/b.html`);
+    p.frame.at = SITE;
+    p.committed(`${SITE}/slow`);
+    expect([p.holds(), p.parentRan]).toEqual([false, [sentAgain(1, 2, `${EXT}/b.html`)]]);
+  });
+
+  it('held anew after one was given up, and a site’s page that began between the two comes first: sent again, to the new hold’s address', async () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    await tick();
+    p.stopped();
+    p.go('did-start-navigation', `${SITE}/slow`, { initiator: { origin: SITE } });
+    p.go('will-frame-navigate', `${EXT}/b.html`);
+    p.frame.at = SITE;
+    p.committed(`${SITE}/slow`);
+    expect(p.parentRan).toEqual([sentAgain(1, 2, `${EXT}/b.html`)]);
+  });
+
+  it('held, and a site’s page whose navigation began before, redirected after the hold, comes first: sent again (Opus’s N2 on #957)', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('will-redirect', `${SITE}/landed`, { initiator: { origin: SITE } });
+    p.frame.at = SITE;
+    p.committed(`${SITE}/landed`);
+    expect(p.parentRan).toEqual([sentAgain(1, 2, `${EXT}/a.html`)]);
+  });
+
+  it('held, asked again while held, and a site’s page that began between the two comes first: sent again, to the second address (Fable’s N1 on #957)', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', `${SITE}/slow`, { initiator: { origin: SITE } });
+    expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(true);
+    p.frame.at = SITE;
+    p.committed(`${SITE}/slow`);
+    expect(p.parentRan).toEqual([sentAgain(1, 2, `${EXT}/b.html`)]);
+  });
+
+  it('held, and a blank page that isn’t its own comes from another origin: not sent again (Fable’s N3 on #957)', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.frame.at = SITE;
+    p.committed('about:blank?chord-fresh-frame#00000000-0000-4000-8000-000000000000');
+    expect(p.parentRan).toEqual([]);
+  });
+
+  it('sent again from its parent: not told it stays while that hasn’t run (Opus’s N3 on #957)', async () => {
+    const p = page();
+    p.setParentSlow(true);
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.frame.at = SITE;
+    p.committed(`${SITE}/slow`);
+    expect(p.parentRan).toEqual([sentAgain(1, 2, `${EXT}/a.html`)]);
+    p.stopped();
+    expect(kinds(p.ran)).not.toContain('stays');
+    // Once it has run, and nothing came of it: told.
+    p.releaseParent();
+    await tick();
+    p.stopped();
+    expect(kinds(p.ran)).toContain('stays');
+  });
+
+  it('sent again: only the frame main counted, of another origin than its parent, among as many frames as main counted', () => {
+    const code = sentAgain(1, 2, `${EXT}/b.html`);
+    expect(runSentAgain(code, [{ readable: true }, { readable: false }])).toEqual([null, `${EXT}/b.html`]);
+    // A frame more or less by then: nothing.
+    expect(runSentAgain(code, [{ readable: true }, { readable: false }, { readable: false }])).toEqual([null, null, null]);
+    expect(runSentAgain(code, [{ readable: false }])).toEqual([null]);
+    // That one is its parent's origin by then (another took its place): nothing.
+    expect(runSentAgain(code, [{ readable: false }, { readable: true }])).toEqual([null, null]);
+  });
+
+  it.each<[string, (p: ReturnType<typeof page>) => void]>([
+    ['a site sent it there after it was held', (p) => p.go('did-start-navigation', `${SITE}/slow`, { initiator: { origin: SITE } })],
+    // The newer one, still loading, comes after (Opus's N1 on #957).
+    ['a site sent it elsewhere after it was held', (p) => p.go('did-start-navigation', `${SITE}/newer`, { initiator: { origin: SITE } })],
+    ['its own document sent it elsewhere after it was held', (p) => p.go('did-start-navigation', `${SITE}/newer`, { initiator: p.frame })],
+    // Fable's probes on #957: its own extension document (a form, say), or its extension, sends it to that site page after the hold.
+    ['its own document sent it there after it was held', (p) => p.go('did-start-navigation', `${SITE}/slow`, { initiator: p.frame })],
+    ['its extension sent it there after it was held', (p) => p.go('did-start-navigation', `${SITE}/slow`)],
+    ['its parent isn’t its extension’s', (p) => void (p.parent.at = SITE)],
+    ['it isn’t among its parent’s frames (gone)', (p) => void p.parent.frames.splice(1)],
+  ])('held, and a site’s page comes first, but %s: not sent again', async (_what, happens) => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    happens(p);
+    p.frame.at = SITE;
+    p.committed(`${SITE}/slow`);
+    expect([p.holds(), p.parentRan]).toEqual([false, []]);
+  });
+
+  it('held anew, whose old blank page comes before the new one starts: the new hold’s step won’t run there, so that page is its own, sent on as it loads (Opus’s N1 on #955)', async () => {
+    const p = page();
+    p.setSlow(true);
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', p.blank());
+    p.stopped();
+    const old = p.blank();
+    expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(true);
+    p.committed(old);
+    expect(p.holds()).toBe(true);
+    p.loaded();
+    expect(runOnward(p.ran.at(-1)!, old).to).toBe(`${EXT}/b.html`);
+    // On there from that page, as from its own: not held again (Fable's S1 on #955).
+    const holdsSoFar = p.ran.filter(isHold).length;
+    expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(false);
+    p.go('did-start-navigation', `${EXT}/b.html`);
+    expect(p.ran.filter(isHold).length).toBe(holdsSoFar);
+    // Its new blank page never comes: the onward document ends the hold.
+    p.committed(`${EXT}/b.html`);
+    expect(p.holds()).toBe(false);
+  });
+
+  it('held anew twice, each after a hold given up: either old blank page coming late ends nothing (Fable’s N2 on #955)', async () => {
+    for (const which of [0, 1]) {
+      const p = page();
+      p.setSlow(true);
+      const olds: string[] = [];
+      for (const to of ['a', 'b']) {
+        p.go('will-frame-navigate', `${EXT}/${to}.html`);
+        const blank = /"(about:blank\?chord-fresh-frame#[^"]+)"/.exec(p.ran.filter(isHold).at(-1)!)![1]!;
+        p.go('did-start-navigation', blank);
+        p.stopped();
+        olds.push(blank);
+      }
+      p.go('will-frame-navigate', `${EXT}/c.html`);
+      const fresh = /"(about:blank\?chord-fresh-frame#[^"]+)"/.exec(p.ran.filter(isHold).at(-1)!)![1]!;
+      p.go('did-start-navigation', fresh);
+      p.committed(olds[which]!);
+      expect([which, p.holds()]).toEqual([which, true]);
+      // The one given up later can still come after it (Fable's r2 N on #955).
+      if (which === 0) {
+        p.committed(olds[1]!);
+        expect(p.holds()).toBe(true);
+      }
+      p.committed(fresh);
+      p.loaded();
+      expect(runOnward(p.ran.at(-1)!, fresh).to).toBe(`${EXT}/c.html`);
+    }
+  });
+
+  it('held anew, whose old blank page comes from another origin: not its own; its new one is (Opus’s N1 on #955)', async () => {
+    const p = page();
+    p.setSlow(true);
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', p.blank());
+    p.stopped();
+    const old = p.blank();
+    p.go('will-frame-navigate', `${EXT}/b.html`);
+    const fresh = /"(about:blank\?chord-fresh-frame#[^"]+)"/.exec(p.ran.filter(isHold).at(-1)!)![1]!;
+    p.frame.at = SITE;
+    p.committed(old);
+    p.frame.at = EXT;
+    p.committed(fresh);
+    p.loaded();
+    expect(runOnward(p.ran.at(-1)!, fresh).to).toBe(`${EXT}/b.html`);
+  });
+
+  it('a hold given up whose blank page starts or comes only as itself: the same address, from its extension’s origin (#950)', async () => {
+    for (const how of ['another blank page starts', 'its blank page comes from another origin'] as const) {
+      const p = page();
+      p.go('will-frame-navigate', `${EXT}/a.html`);
+      await tick();
+      p.stopped();
+      if (how === 'another blank page starts') p.go('did-start-navigation', `${FRESH_FRAME}#another`);
+      else {
+        p.frame.at = SITE;
+        p.committed(p.blank());
+      }
+      // Not held again: its parent isn't told so.
+      expect([how, p.holds(), kinds(p.ran).includes('held')]).toEqual([how, false, false]);
+    }
+  });
+
+  it('its started blank page stopped before its step came back: given up, and held again if that page comes after all (#950)', async () => {
+    const p = page();
+    p.setSlow(true);
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', p.blank());
+    p.stopped();
+    expect(p.holds()).toBe(false);
+    p.committed(p.blank());
+    expect(p.holds()).toBe(true);
+    p.loaded();
+    expect(runOnward(p.ran.at(-1)!, p.blank()).to).toBe(`${EXT}/a.html`);
+  });
+
+  it('an old hold’s step that fails once a new hold took its place: the new hold goes on (#950)', async () => {
+    const p = page();
+    p.setSlow(true);
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', p.blank());
+    p.stopped();
+    p.go('will-frame-navigate', `${EXT}/b.html`);
+    // The old step fails; the new one hasn't come back yet.
+    p.reject(1);
+    await tick();
+    expect(p.holds()).toBe(true);
   });
 
   it('a navigation main stops (refused, or held) isn’t where it went last: what comes after it still goes on to where its extension sent it', () => {

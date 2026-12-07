@@ -36,7 +36,8 @@ import { hostname } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
 import { failHeldForTests } from './control/sends';
-import { userLeaseLost } from './control/user-watch';
+import { userLeaseLost, userTabHeld } from './control/user-watch';
+import { closeLeasedPagesAtQuit, leasedClosesForTests } from './control/leased-close';
 import { frameSessionsOf } from './agents/pickers';
 import { answerAgentTabAsks } from './agents/agent-tab-ask';
 import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
@@ -717,6 +718,9 @@ function registerIpc(): void {
   handle('extensionUpdate:respond', ({ id, update }, sender) => browser!.answerExtensionUpdate(sender, id, update));
   handle('appLink:respond', ({ id, open, always }, sender) => browser!.answerAppLink(sender, id, open, always));
   handle('appLink:toast', ({ token }) => browser!.appLinks.toastAct(token));
+  handle('extensionAsk:respond', ({ id, allow }, sender) => browser!.answerExtensionAsk(sender, id, allow));
+  handle('extensionAsk:seen', ({ id }, sender) => browser!.extensionAskSeen(sender, id));
+  handle('extensions:reloadFromToast', ({ token }) => browser!.extensions.reloadFromToast(token));
   handle('assistant:view', (_request, sender) => assistant!.view(senderWindow(sender).id, true));
   handle('assistant:ask', ({ text, image }, sender) => assistant!.askAboutImage(senderWindow(sender).id, text, { mime: 'image/jpeg', ...image }));
   handle('assistant:do', (action, sender) => assistant!.act(senderWindow(sender).id, action));
@@ -986,6 +990,8 @@ if (!app.requestSingleInstanceLock()) {
   // An extension's document in a frame of its own document always gets a window of its own, so its frame preloads run.
   // Only the user's extensions: Chromium's PDF viewer goes on as it is.
   app.on('web-contents-created', (_event, contents) => freshExtensionFrames(contents));
+  // Your clicks and keys: in an extension's own page, it may ask for more then; in any window, its card's buttons wait a moment longer (#732).
+  app.on('web-contents-created', (_event, contents) => browser?.extensions.watchClicks(contents));
   // A site or proxy asking for a username and password: Chord's own box over the tab, or cancelled.
   app.on('login', (event, contents, details, info, callback) => {
     if (httpAuth.login(contents, details, info, callback)) event.preventDefault();
@@ -1049,6 +1055,8 @@ if (!app.requestSingleInstanceLock()) {
       // goes. Sync writes what's waiting to its folder. One limit for all of them, then chord-data's close (quit.ts).
       return {
         parts: {
+          // First, before the assistant's own end: a tab it's working in closes with nothing from its page sent (#939).
+          'assistant tabs': () => closeLeasedPagesAtQuit(),
           assistant: () => assistant?.quit(),
           'ad blocking': () => adBlocking.stop(),
           agents: () => agents?.quit(),
@@ -1805,10 +1813,12 @@ if (!app.requestSingleInstanceLock()) {
         },
         /** Stop for every agent, as Ctrl+. will (M1c). */
         agentsStopAll: () => agents?.service?.stopAll(),
-        /** A tab's send hold, for a failure's diagnostic (#542): whether its lease was lost, and failHeld's calls there. */
+        /** #939: how each close of a page the assistant held ended (graceful, or how many processes it ended), newest last. */
+        leasedCloses: () => leasedClosesForTests(),
+        /** A tab's send hold, for a failure's diagnostic (#542): whether its lease was lost, whether it holds what the page sends now (#939), and failHeld's calls there. */
         sendHold: (contentsId: number) => {
           const contents = webContents.fromId(contentsId);
-          return { leaseLost: contents ? userLeaseLost(contents) : null, failHeld: failHeldForTests().filter((f) => f.contents === contentsId) };
+          return { leaseLost: contents ? userLeaseLost(contents) : null, held: contents ? userTabHeld(contents) : null, failHeld: failHeldForTests().filter((f) => f.contents === contentsId) };
         },
         /**
          * S18 M2a's spike: input sent for the agent to its tab at `url` (and `text` inserted), inside one of its calls so the

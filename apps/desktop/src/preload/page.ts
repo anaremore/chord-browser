@@ -32,6 +32,7 @@ import { holdForAgent } from './agent-hold';
 import { keepListening } from './keep-listening';
 import { ELECTRON_REFUSES, chromiumsPrompt, mendPrompt } from './page-prompt';
 import { shareHook, watchShares } from './share-hook';
+import { UNLOAD_HELD, UNLOADING, installUnloadWait } from './unload-wait';
 
 /** The page's globals this touches (the preload's project has no DOM types; this runs in the page's own world). */
 interface Signal {
@@ -226,6 +227,17 @@ if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
       unheardSaid = true;
       ipcRenderer.send('page:copyUnheard');
     },
+  );
+}
+// #633: while the assistant's lease holds this tab (or a window of its group), each frame's unload waits on main a
+// moment, after the page's own listeners, so what they sent is held before the page goes (unload-wait.ts). Nothing is
+// added to the frame until main first says so.
+if (!agentTab && protocol !== 'devtools:' && protocol !== 'chrome:' && protocol !== 'chrome-extension:') {
+  installUnloadWait(
+    globalThis as unknown as Parameters<typeof installUnloadWait>[0],
+    (listener) => ipcRenderer.on(UNLOAD_HELD, (_event, up: unknown) => listener(up === true)),
+    () => void ipcRenderer.sendSync(UNLOADING),
+    (add) => keepListening(globalThis as unknown as Parameters<typeof keepListening>[0], (globalThis as unknown as { document: unknown }).document, add),
   );
 }
 // Sharing's watch (#510, share-hook.ts): the page's shared tracks, followed from this world, so main can tell when its

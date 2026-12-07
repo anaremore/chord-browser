@@ -39,6 +39,13 @@ export interface HostCallbacks {
   actionsChanged(): void;
   /** The extension went out, or came in, and it wasn't Chord's doing: it loaded itself again (`chrome.runtime.reload()`). */
   outside(extensionId: string, what: 'loaded' | 'unloaded'): void;
+  /**
+   * `permissions.request` (#732): true once it has all of it. `page` is the top page of the frame that asked (with that frame), or null for its worker.
+   * It throws what the extension is to hear.
+   */
+  askPermissions(extensionId: string, page: { contents: WebContents; frame: WebFrameMain } | null, called: unknown): Promise<boolean>;
+  /** You clicked its button, or an item of its on a menu. */
+  clicked(extensionId: string): void;
 }
 
 /** An extension's toolbar action, for one tab. */
@@ -256,13 +263,16 @@ export class ExtensionHost {
       removeWindow: (window) => {
         if (!window.isDestroyed()) callbacks.closeWindow(window);
       },
-      // Optional permissions (`permissions.request`) are refused until Chord can ask you first.
-      requestPermissions: async () => false,
+      // Optional permissions (`permissions.request`): Chord asks you first (asking.ts).
+      requestPermissions: (extension, permissions, asker) => callbacks.askPermissions(extension.id, asker.type === 'frame' ? { contents: asker.sender, frame: asker.frame } : null, permissions),
       openActionPopup: ({ extensionId, tab, window, url }) => callbacks.openPopup({ extensionId, tab, window, url }),
     });
     this.lib.on('browser-action-updated', () => callbacks.actionsChanged());
+    this.lib.on('extension-clicked', (id: string) => callbacks.clicked(id));
     // Acted on a turn later, never inside these: an extension taken out in the middle of Chromium saying so ends the whole browser.
     session.extensions.on('extension-loaded', (_event, ext) => {
+      // Each load is another: what was asked of the one before isn't this one's (asking.ts).
+      this.marks.set(ext.id, {});
       // In over one that's running: its own reload took longer than Chord waits, and Chord has loaded it meanwhile. Its files were read before that, and it
       // doesn't wait for the route. Chord's own load says so too, and then takes it back (electronLoads).
       if ((!this.outByItself.delete(ext.id) || this.wentNow.has(ext.id)) && this.mine.has(ext.id)) this.again.add(ext.id);
@@ -270,6 +280,7 @@ export class ExtensionHost {
       setImmediate(() => this.whoseCame());
     });
     session.extensions.on('extension-unloaded', (_event, ext) => {
+      this.marks.delete(ext.id);
       // Its own only: Chord's ad blocking is an extension in this session too, and it's loaded elsewhere.
       if (this.unloading === ext.id || !this.mine.has(ext.id)) return;
       this.outByItself.add(ext.id);
@@ -287,6 +298,8 @@ export class ExtensionHost {
   private unloading: string | null = null;
   /** Extensions this host has loaded. The session can have others. */
   private readonly mine = new Set<string>();
+  /** A mark of each load of an extension, while it's in: Electron's object for it is a new one at every ask. */
+  private readonly marks = new Map<string, object>();
   /**
    * Those that went out by themselves and aren't in again. Electron's `getExtension` still answers for one, and goes on doing so
    * if it never comes back (its folder can't be read), though nothing of it runs.
@@ -567,6 +580,11 @@ export class ExtensionHost {
   unload(id: string): void {
     this.went(id);
     if (this.session.extensions.getExtension(id)) this.electronUnloads(id);
+  }
+
+  /** This load of it, while it runs: another object once it's loaded again, however that came. */
+  loadOf(id: string): object | null {
+    return this.get(id) ? (this.marks.get(id) ?? null) : null;
   }
 
   get(id: string): Electron.Extension | null {

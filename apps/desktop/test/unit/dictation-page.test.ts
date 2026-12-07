@@ -42,7 +42,10 @@ describe('the engine page’s session', () => {
 
   it('is the only one with compiled code and isolation', () => {
     expect(having('wasm-unsafe-eval')).toEqual(['dictation/page.ts']);
-    expect(having('cross-origin-opener-policy', 'cross-origin-embedder-policy')).toEqual(['dictation/page.ts']);
+    expect(having('cross-origin-opener-policy')).toEqual(['dictation/page.ts']);
+    // #939: main's own empty page for a frame of a page it's closing says COEP too, so it embeds under a parent that
+    // requires it (an empty document: no script, nothing isolated by it).
+    expect(having('cross-origin-embedder-policy')).toEqual(['control/sends.ts', 'dictation/page.ts']);
     expect(ENGINE_POLICY.split('; ')).toEqual(["default-src 'none'", "script-src 'self' 'wasm-unsafe-eval'", "worker-src 'self'", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"]);
   });
 });

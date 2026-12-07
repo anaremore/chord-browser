@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { accessLines, accessOf, agreedNow, agreementsChecked, agreedTo, cleaned, extensionName, heldLines, heldUpdate, isALot, isNews, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, savedAgreement, together, toldOf, writePattern, type ExtensionAccess, type ExtensionAgreement } from '../src/extension-access';
+import { describe, expect, it, vi } from 'vitest';
+import { accessLines, accessOf, agreedNow, agreementsChecked, agreedTo, cleaned, extensionName, heldLines, heldUpdate, isALot, isNews, isNothing, moreThan, parsePattern, requiredAccess, savedAccess, savedAgreement, scriptsMatch, together, toldOf, writePattern, type ExtensionAccess, type ExtensionAgreement, type SitePattern } from '../src/extension-access';
 import { NAMES } from '../src/extension-permissions';
 import { hasOthersUnder } from '../src/public-suffix';
 import listed from '../src/extension-permission-names.json';
@@ -118,6 +118,48 @@ describe('what’s new (F2, F3, F6)', () => {
   ])('%s', (_what, agreed, asked, more) => {
     expect(moreThan(agreed, asked)).toEqual({ sites: [], unread: [], permissions: [], devtools: false, ...more });
   });
+  it('any lists at all: the same as looking at each against each', () => {
+    const covers = (a: SitePattern, b: SitePattern) =>
+      (a.scheme === '*' || a.scheme === b.scheme) && (a.port === '*' || a.port === b.port) && (a.host === '' || (a.subdomains ? a.host === b.host || b.host.endsWith(`.${a.host}`) : !b.subdomains && a.host === b.host));
+    let state = 11;
+    const next = (n: number) => (state = (state * 48271) % 2147483647) % n;
+    const of = <T>(from: readonly T[]) => from[next(from.length)]!;
+    const some = () => Array.from({ length: 1 + next(5) }, () => `${of(['*', 'http', 'https'])}://${of(['*', 'a.example', '*.a.example', 'x.a.example', '*.x.a.example', 'nota.example', '*.example', '127.0.0.1', '*.0.0.1', '[::1]'])}${of(['', '', ':80', ':81'])}/*`);
+    const read = (texts: string[]) => texts.map((text) => parsePattern(text) as SitePattern);
+    const counts = { covered: 0, named: 0 };
+    for (let i = 0; i < 5_000; i++) {
+      const [had, asked] = [sites(...some()), sites(...some())];
+      const left = asked.sites.filter((text) => {
+        const [p] = read([text]);
+        return !(p!.scheme === '*' ? (['http', 'https'] as const) : [p!.scheme]).every((scheme) => read(had.sites).some((a) => covers(a, { ...p!, scheme })));
+      });
+      expect(moreThan(had, asked).sites, `${had.sites.join(' ')} | ${asked.sites.join(' ')}`).toEqual(left);
+      counts.covered += asked.sites.length - left.length;
+      // Named: those that no other one has in it.
+      const all = read(asked.sites);
+      if (all.some((p) => p.host === '')) continue;
+      const said = new Set(all.filter((p) => !all.some((other) => other !== p && covers(other, p))).map((p) => writePattern({ ...p, scheme: '*' })));
+      const names = (text: string) => text.replace('Read and change ', '').replaceAll(' and its subdomains', '').split(/, | and /).length;
+      expect(accessLines(asked).reduce((sum, line) => sum + line.rest.length + (line.lot ? 1 : names(line.text)), 0), asked.sites.join(' ')).toBe(said.size);
+      counts.named++;
+    }
+    expect([counts.covered > 1_000, counts.named > 1_000]).toEqual([true, true]);
+  });
+  it('a host longer than any there can be can’t be read, however it’s written (S3 on #877)', () => {
+    const host = (length: number) => `${'a.'.repeat(120)}${'b'.repeat(length - 240)}`;
+    expect([sites(`https://${host(253)}/*`).sites.length, sites(`https://${host(254)}/*`).unread.length, sites(`https://${'ü'.repeat(250)}/*`).unread.length]).toEqual([1, 1, 1]);
+    const read = vi.fn();
+    const { URL: real } = globalThis as unknown as { URL: new (url: string) => object };
+    vi.stubGlobal('URL', class extends real {
+      constructor(url: string) {
+        super(url);
+        read(url.length);
+      }
+    });
+    sites(`https://${'a'.repeat(1_000_000)}/*`);
+    vi.unstubAllGlobals();
+    expect(read).not.toHaveBeenCalled();
+  });
   it('one that isn’t as Chord writes it is never passed over', () => {
     for (const site of ['*://*.．/*', 'file:///*']) expect(() => moreThan(may(), { ...may(), sites: [site] }), site).toThrow('Not a site');
   });
@@ -152,7 +194,9 @@ describe('the words', () => {
     ['an ending, on two ports', sites('https://*.com:8443/*', '*://*.com:81/*'), ['! Read and change every site ending in .com, on port 81 (Also over connections that aren’t secure)', '! Read and change every site ending in .com, on port 8443']],
     ['every site, and on one port of it', sites('<all_urls>', 'https://*:8443/*'), ['! Read and change everything on every site (Including what you type there)']],
     ['every site', sites('<all_urls>'), ['! Read and change everything on every site (Including what you type there)']],
-    ['every secure one, and others by name', sites('https://*/*', 'http://a.example/*'), ['! Read and change everything on every site (Including what you type there)']],
+    ['every secure one, and an open one by name, which isn’t in that (Fable on #877)', sites('https://*/*', 'http://bank.example/*', 'https://a.example/*'), ['! Read and change everything on every site (Including what you type there)', 'Read and change bank.example (Only over connections that aren’t secure)']],
+    ['…and a whole ending, both ways', sites('https://*/*', '*://*.com/*'), ['! Read and change everything on every site (Including what you type there)', '! Read and change every site ending in .com (Also over connections that aren’t secure)']],
+    ['every one, from two, and an open one by name', sites('https://*/*', 'http://*/*', 'http://a.example/*', '*://b.example/*'), ['! Read and change everything on every site (Including what you type there)']],
     ['a path hides nothing (C2)', sites('*://*/wp-admin/*'), ['! Read and change everything on every site (Including what you type there)']],
     ['every open one', sites('http://*/*'), ['! Read and change everything on every site (Only over connections that aren’t secure)']],
     ['every open one, and a secure one by name', sites('http://*/*', 'https://bank.example/*', 'http://a.example/*'), ['! Read and change everything on every site (Only over connections that aren’t secure)', 'Read and change bank.example']],
@@ -355,4 +399,28 @@ describe('the names', () => {
     // Those that aren't in the list are for apps or Chromium's own parts, kept as nothing.
     expect(Object.keys(NAMES).filter((name) => !listed.names.includes(name) && NAMES[name] !== 'nothing')).toEqual([]);
   });
+});
+
+describe('scriptsMatch: a content script’s pattern, and a tab’s address', () => {
+  it.each<[string, string, boolean]>([
+    ['<all_urls>', 'https://charts.example/a?b', true],
+    ['<all_urls>', 'chrome-extension://abc/page.html', false],
+    ['*://*/*', 'http://charts.example/', true],
+    ['https://*/*', 'http://charts.example/', false],
+    ['https://charts.example/*', 'https://charts.example/x', true],
+    ['https://charts.example/*', 'https://www.charts.example/x', false],
+    ['https://*.charts.example/*', 'https://www.charts.example/x', true],
+    ['https://*.charts.example/*', 'https://charts.example/x', true],
+    ['https://*.charts.example/*', 'https://notcharts.example/x', false],
+    ['https://charts.example:8443/*', 'https://charts.example:8443/', true],
+    ['https://charts.example:8443/*', 'https://charts.example/', false],
+    ['https://charts.example:443/*', 'https://charts.example/', true],
+    ['https://charts.example/docs/*', 'https://charts.example/docs/a', true],
+    ['https://charts.example/docs/*', 'https://charts.example/other', false],
+    ['https://charts.example/*?q=*', 'https://charts.example/a?q=1', true],
+    ['https://charts.example/a.html', 'https://charts.example/aXhtml', false],
+    ['file:///*', 'file:///home/a.txt', false],
+    ['not a pattern', 'https://charts.example/', false],
+    ['https://charts.example/*', 'not an address', false],
+  ])('%s, %s: %s', (pattern, url, matches) => expect(scriptsMatch(pattern, url)).toBe(matches));
 });

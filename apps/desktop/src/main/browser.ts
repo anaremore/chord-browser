@@ -100,8 +100,9 @@ import { closedBy, type UsedPage } from './closed-by';
 import { LeaveGuard } from './leave-guard';
 import { extensionAmong, leavingPages, PageDialogs, startsAfresh, type DialogCard } from './page-dialogs';
 import { lastGestureIn, watchGestures } from './popup-cap';
-import { noteUserTab, userTabCatching } from './control/user-watch';
+import { noteUserTab, userTabCatching, userTabHeld } from './control/user-watch';
 import { yourLoadStarting } from './control/frame-sends';
+import { closeLeasedPage, pageGoing, pageGoingClosed } from './control/leased-close';
 import { attachShortcuts, takenByChord, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
 import { IdleKeeper, keptAwake, type IdleTiming } from './idle';
@@ -608,6 +609,7 @@ export class Browser {
       stayed: (contents) => this.stayedOn(contents),
     });
     this.tabs = new TabManager({
+      quitting: () => this.quitting,
       moving: (contents, again, yours) => this.leaveGuard.moving(contents, again, yours),
       state: () => this.store.state,
       dispatch: (command) => this.store.dispatch(command),
@@ -707,7 +709,8 @@ export class Browser {
         });
         contents.on('did-navigate', (_event, url) => {
           this.pageDialogs.arrived(contents);
-          this.histories.touch(nodeId, true);
+          // #939: not the blank page Chord sends one it's closing to; its history is saved as it was.
+          if (!pageGoing(contents)) this.histories.touch(nodeId, true);
           // The tab left its service: it shows its own page again (the player plays on, still on the card).
           if (nodeId === this.player.nodeId && !drmServiceFor(url)) this.player.release(nodeId);
         });
@@ -1064,6 +1067,8 @@ export class Browser {
       windowOfNode: (nodeId) => this.windowShowing(nodeId),
       nodeFor: (contents) => this.tabs.nodeFor(contents),
       liveTabs: () => this.tabs.entries(),
+      windowOf: (contents) => this.windowFor(contents)?.id,
+      reloadTab: (nodeId) => this.reloadTab(nodeId),
       ensureTab: (nodeId) => this.tabs.ensure(nodeId)?.webContents,
       toast: (windowId, message, action, id) => this.windows.get(windowId)?.toast({ id: id ?? `extension:${Date.now()}`, message, ...(action ? { action } : {}) }) ?? false,
       cardsChanged: () => this.syncPopovers(),
@@ -1459,6 +1464,8 @@ export class Browser {
       queueMicrotask(() => {
         if (this.windows.get(windowId) !== w || w.window.isDestroyed()) return;
         this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
+        // An extension's card that asks for more, moved under your pointer: its buttons wait a moment again (#732).
+        this.extensions.asks.moved(w.id);
         this.syncPopover(w);
       });
     this.finders.set(windowId, new FindInPage(() => this.syncPopover(w)));
@@ -1501,16 +1508,7 @@ export class Browser {
     });
     this.options.windowMade?.(w);
     this.lastWindowId ??= windowId;
-    w.window.on('focus', () => {
-      // A click that brings the window to the front isn't its card's (#712).
-      this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
-      this.lastWindowId = windowId;
-      if (!w.isPrivate) this.agentWindowFocused?.(windowId);
-      // An update that asks for more, which nobody was there to be told of.
-      this.extensions.held.tell();
-      this.settingsWindow?.update(this.settingsSnapshot());
-      this.options.windowFocused?.();
-    });
+    w.window.on('focus', () => this.windowFocused(w));
     w.window.on('blur', () => this.options.windowBlurred?.());
     // A link's card waits while its window is minimized (syncAppLinks).
     w.window.on('minimize', () => this.syncPopover(w));
@@ -2014,6 +2012,7 @@ export class Browser {
       // Only in a window that isn't private: extensions don't run there.
       extensionAdd: w.isPrivate ? null : this.extensions.adding.cardFor(w.id),
       extensionUpdate: w.isPrivate ? null : this.extensions.held.cardFor(w.id),
+      extensionAsk: w.isPrivate ? null : this.extensions.asks.cardFor(w.id),
       share: this.options.screenShare.promptFor(activeTabId(state, w.id)),
       // Peek's page is in front while it's open: its sign-in box first.
       auth: this.options.httpAuth.promptFor(this.peeks.nodeOf(w) ?? activeTabId(state, w.id)),
@@ -2305,6 +2304,29 @@ export class Browser {
     if (windowId) await this.extensions.held.answer(windowId, id, update);
   }
 
+  answerExtensionAsk(sender: WebContents, id: number, allow: boolean): void {
+    const windowId = this.popoverWindow(sender, 'cards');
+    if (windowId) this.extensions.asks.respond(windowId, id, allow);
+  }
+
+  /** A window comes to the front. */
+  private windowFocused(w: AppWindow): void {
+    // A click that brings the window to the front isn't its card's (#712), nor an extension's card that asks for more's (#732).
+    this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
+    this.extensions.asks.moved(w.id);
+    this.lastWindowId = w.id;
+    if (!w.isPrivate) this.agentWindowFocused?.(w.id);
+    // An update that asks for more, which nobody was there to be told of.
+    this.extensions.held.tell();
+    this.settingsWindow?.update(this.settingsSnapshot());
+    this.options.windowFocused?.();
+  }
+
+  extensionAskSeen(sender: WebContents, id: number): void {
+    const windowId = this.popoverWindow(sender, 'cards');
+    if (windowId) this.extensions.asks.seen(windowId, id);
+  }
+
   private syncPopovers(): void {
     this.syncAppLinks();
     for (const w of this.windows.values()) if (!w.window.isDestroyed()) this.drawPopover(w);
@@ -2354,8 +2376,10 @@ export class Browser {
       }
     }
     const popover = this.popoverState(w);
-    // A box that takes a secret or a yes of yours goes over a page's card, and the card waits (#797).
-    w.setPopoverOver(Boolean(popover.auth || popover.passkey || popover.passwordsUnlock || popover.passwordSave));
+    // A box that takes a secret or a yes of yours goes over a page's card, and the card waits (#797). An extension's card that asks for more also goes over
+    // its popup (#732): nothing the extension or a site draws in the window lies over its words. A window any extension made over this one ends its
+    // card (extensions/index.ts, `ownWindowOver`).
+    w.setPopoverOver(Boolean(popover.auth || popover.passkey || popover.passwordsUnlock || popover.passwordSave || popover.extensionAsk), Boolean(popover.extensionAsk));
     // Centered only while the connect card is all it shows: find and the page's prompts keep their corner.
     // The password menu counts as something else it shows (it hangs from its field, not the page's top).
     const { agentCard, moves: _moves, covered: _covered, theme: _theme, interface: _interface, ...others } = popover;
@@ -2573,7 +2597,23 @@ export class Browser {
     if (!window) return;
     this.ownWindows.set(contents, window);
     // It asks its page as it closes, by itself (Electron's, not Chord's, as a tab's is).
-    window.on('close', () => this.leaveGuard.windowCloses(contents, () => void (window.isDestroyed() || window.close())));
+    window.on('close', (event) => {
+      if (contents.isDestroyed()) return;
+      // #939: its page Chord is closing now: the window stays (out of sight) until that close's own last step.
+      if (pageGoing(contents)) {
+        if (!pageGoingClosed(contents)) event.preventDefault();
+        return;
+      }
+      // A window of a group the assistant is acting in: Chord closes its page first, so nothing it sends as it goes is
+      // sent; the window, out of sight meanwhile, goes with it.
+      if (userTabHeld(contents)) {
+        event.preventDefault();
+        window.hide();
+        void closeLeasedPage(contents).finally(() => void (window.isDestroyed() || window.destroy()));
+        return;
+      }
+      this.leaveGuard.windowCloses(contents, () => void (window.isDestroyed() || window.close()));
+    });
   }
 
   /** A tab whose page waits for your answer, or doesn't any more: its row says so, it's kept awake, and the assistant is told. */
@@ -2910,6 +2950,7 @@ export class Browser {
       appLink: null,
       extensionAdd: null,
       extensionUpdate: null,
+      extensionAsk: null,
       share: null,
       auth: null,
       passkey: null,
@@ -3692,8 +3733,12 @@ export class Browser {
       const shown = this.windowShowing(nodeId) ?? peeking;
       const other = !shown && this.minis.has(nodeId) ? this.normalWindowForLinks() : undefined;
       const windowId = shown ?? other?.id;
-      // Closed whatever its page says.
-      BrowserWindow.fromWebContents(contents)?.destroy();
+      // Closed whatever its page says; one of a group the assistant is acting in, its page by Chord first (#939).
+      const window = BrowserWindow.fromWebContents(contents);
+      if (userTabHeld(contents)) {
+        window?.hide();
+        void closeLeasedPage(contents).finally(() => void (window?.isDestroyed() || window?.destroy()));
+      } else window?.destroy();
       if (windowId) this.store.dispatch({ t: 'tab.open', windowId, url });
       // You weren't in that window: there it is, with the warning.
       if (other) this.comeForward(other);

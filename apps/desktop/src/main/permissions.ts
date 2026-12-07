@@ -11,6 +11,7 @@
  */
 import type { Command, NodeId, PermissionDecision, SitePermission, SitePermissions, State } from '@chord/core';
 import { noteUserTab, userTabCatching } from './control/user-watch';
+import { pageGoing } from './control/leased-close';
 import { grantThroughPicker, type Asker } from './display-capture';
 import type { PermissionPrompt } from '@chord/ipc';
 import type { Session, WebContents } from 'electron';
@@ -129,6 +130,8 @@ export class PermissionBroker {
   /** `scope`: a private window's profile, whose answers stay in memory and apart from your saved ones. */
   attach(ses: Session, scope: string | null = null): void {
     ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+      // #939: a page Chord is closing is given nothing.
+      if (contents && pageGoing(contents)) return callback(false);
       // The clipboard, while the assistant's click is setting things off in a tab of yours (S18 M2e-2b, A6): no.
       if (CLIPBOARD.has(permission) && contents && userTabCatching(contents)) {
         noteUserTab(contents, 'clipboard', permission);
@@ -170,6 +173,7 @@ export class PermissionBroker {
       this.deps.onChange();
     });
     ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+      if (contents && pageGoing(contents)) return false;
       if (CLIPBOARD.has(permission) && contents && userTabCatching(contents)) return false;
       if (NOT_WHILE_ACTING.has(permission) && contents && userTabCatching(contents)) return false;
       if (permission === 'fullscreen' && contents && this.deps?.noFullscreen?.(contents)) return false;

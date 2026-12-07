@@ -369,6 +369,20 @@ Three stacked PRs: #147 (M2e-2a), #150 (M2e-2b), and #151 (M2e-2c, which turns `
   - a debugger detaching mid-lease (your DevTools) lets Chromium resume requests it paused: the lease is lost at once and the action says so;
   - a passkey pending at the lease's end runs to its own timeout; `window.print()` blocks until you close its dialog; a page's own `alert`, `confirm` and `prompt` are answered by Electron at once in a tab of yours (filed separately).
 
+## Closing a tab the assistant is working in (#939, as built)
+
+- **Its close is Chord's to run.** While what the tab sends is held (an action, its 1.5 s tail, or a revoke's drain), closing its page, whoever closes it (you, its window, sleep, Chord itself), goes through `closeLeasedPage` (`apps/desktop/src/main/control/leased-close.ts`), from the tab's one close (`tabs.ts`' `destroy`). Its step stops, and your input or Stop meanwhile ends the assistant's hold on the tab at once, as ever; but `Fetch` and the debugger stay on until the page is gone, and the assistant doesn't act there again. Every request the page makes from then on fails, its own and its frames' in other processes; a document it loads gets an empty answer. Nothing it sends as it goes reaches the network, within the limits below.
+- **Let go of gently first.** Main stops the page's loads, then sends each of its frames in other processes, deepest first, to an empty page of main's own on that frame's site, which main answers itself; then the top to `about:blank`. Each level gets a short quiet moment. If every frame and the top commit main's pages, the page is closed.
+- **Otherwise, its processes are ended.** If a step is refused or something goes that main didn't send away (a renderer gone, a frame moved), or its deadline passes, main waits for the requests already made to be answered, ends the page's renderer processes so none of its script runs again, waits a quiet moment, and closes it.
+- **Nothing the page does as it goes opens anything.** A window it opens, a download it starts, a dialog, or a permission it asks for while going is refused. A page that asks before it's left isn't asked: no card comes up, and the tab closes.
+- **A window of its group, too.** A popup of the tab's group, closed by you or by Chord while what the tab sends is held, is closed the same way, through the tab's hold and on its debugger; its window is out of sight meanwhile and goes once its page is gone.
+- **Quitting closes it the same way, first.** Quit's first part closes every page the assistant is working in as above, before anything else ends, each within quit's own cap; at the cap, any still going have their processes ended there and then. Its tab isn't remade while Chord quits, and comes back at the next launch as it was.
+- **Only processes nothing else uses are ended.** One that a page that isn't going uses is left alone. Each process is checked before it's ended: one of Chord's renderers now, the same one that was recorded, never Chord's own.
+- **Stated limits:**
+  - in some cases, what a page sends as it closes may still reach the network, for example a page that shares a process with a page that isn't going, a page whose site runs a shared worker another open page uses, or a frame that moved to another site before the close;
+  - a deferred fetch (`fetchLater`) a page scheduled before the assistant took hold of it is sent when the page goes;
+  - Chord ending without quitting (Windows ending the session, a crash, a forced end) closes the page as any page is closed.
+
 ## M2a: as built (2026-11-22)
 
 The first slice of M2: who's calling, and your hands, not a script's. Behind `AGENT_ACTIONS_RELEASED`, a packaged build keeps M1's *Started by*, from the hello's word, until M2 is on.

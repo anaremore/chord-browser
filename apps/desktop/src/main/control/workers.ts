@@ -87,6 +87,8 @@ export interface WorkerHoldDeps {
   closeNow(): number;
   /** A member's own close held (its binding): said, naming that window (S3, S4). */
   closeHeld(page: WebContents): void;
+  /** #633: a member fully held (true) or let go of (false): its unload waits on what it sent while it's held. */
+  unloads?(page: WebContents, held: boolean): void;
 }
 
 /** #635: a window of the group, held (its session, its close hold's token and last deadline script). */
@@ -239,6 +241,8 @@ export class WorkerHold {
   private readonly members = new Map<string, string>();
   /** S6: each member page, its session, and its close listener. */
   private readonly memberPages = new Map<WebContents, MemberEntry>();
+  /** #939: windows of the group main is closing (control/leased-close.ts): a frame of one waiting for the debugger isn't run. */
+  private readonly goingMembers = new Set<WebContents>();
   /** The tab's browser context, once known. */
   private context: string | null = null;
   private discovering = false;
@@ -286,6 +290,23 @@ export class WorkerHold {
     if (root === undefined) return undefined;
     for (const [page, { session, frames }] of this.memberPages) if (session === root) return { page, frames };
     return undefined;
+  }
+
+  /**
+   * #939: a window of the group fully held now: its own session, and every session of it (its frames', its workers').
+   * None for one that isn't (not of the group, or not held yet).
+   */
+  member(page: WebContents): { session: string; frames: FrameSessions; sessions: () => Set<string> } | undefined {
+    const entry = this.memberPages.get(page);
+    if (!entry?.ready) return undefined;
+    const root = entry.session;
+    return { session: root, frames: entry.frames, sessions: () => new Set([...this.members].filter(([, r]) => r === root).map(([id]) => id)) };
+  }
+
+  /** #939: main is closing this window of the group (true), or is done (false). */
+  memberClosing(page: WebContents, going: boolean): void {
+    if (going) this.goingMembers.add(page);
+    else this.goingMembers.delete(page);
   }
 
   /** Whether to say now that a frame of this window was stopped because the window was loading: once an action. */
@@ -543,7 +564,7 @@ export class WorkerHold {
     this.members.clear();
     this.memberPages.clear();
     this.targets.clear();
-    for (const [page, entry] of pages) unlisten(page, entry);
+    for (const [page, entry] of pages) this.letGo(page, entry);
     const c = counts(this.deps.key);
     // The page's own session's: never waited for (a hung page costs the lease's end nothing more: #370).
     if (this.discoverCounted && --c.discover === 0) void this.deps.send('Target.setDiscoverTargets', { discover: false }).catch(() => undefined);
@@ -585,7 +606,7 @@ export class WorkerHold {
   forget(): void {
     this.discovering = false;
     this.closeStop();
-    for (const [page, entry] of this.memberPages) unlisten(page, entry);
+    for (const [page, entry] of this.memberPages) this.letGo(page, entry);
     this.held.clear();
     this.members.clear();
     this.memberPages.clear();
@@ -702,7 +723,10 @@ export class WorkerHold {
       }
       // Fully held only now (S2: never "held" while its Fetch or close hold is still being turned on).
       const entry = this.memberPages.get(member);
-      if (entry) entry.ready = true;
+      if (entry) {
+        entry.ready = true;
+        this.deps.unloads?.(member, true);
+      }
     })().finally(() => this.joining.delete(member));
     this.joining.set(member, doing);
     return doing;
@@ -717,7 +741,7 @@ export class WorkerHold {
     const entry = this.memberPages.get(member);
     if (!entry) return;
     this.memberPages.delete(member);
-    unlisten(member, entry);
+    this.letGo(member, entry);
     for (const [id, root] of [...this.members]) if (root === entry.session) this.members.delete(id);
     if (entry.targetId) this.targets.delete(entry.targetId);
     if (!teardown) return;
@@ -728,6 +752,12 @@ export class WorkerHold {
       ['Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, session],
       ['Target.detachFromTarget', { sessionId: session }],
     ]);
+  }
+
+  /** A member's listeners off, and (#633) its unload no longer waits. */
+  private letGo(page: WebContents, entry: MemberEntry): void {
+    unlisten(page, entry);
+    if (entry.ready) this.deps.unloads?.(page, false);
   }
 
   /** #652 (B1): whether the group has a window not fully held now (read at once: the handout follows in this tick). */
@@ -877,7 +907,9 @@ export class WorkerHold {
       if (!this.deps.ended() && this.members.has(sessionId)) this.childFailed = true;
       return;
     }
-    if (waiting) await this.deps.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined);
+    // #939: never in a window main is closing.
+    const page = this.memberOf(root)?.page;
+    if (waiting && !(page && this.goingMembers.has(page))) await this.deps.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined);
   }
 
   /** Whether a worker is the tab's sites' (or its group's), in its context, a web one. */

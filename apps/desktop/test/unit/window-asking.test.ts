@@ -499,6 +499,28 @@ describe('where the keyboard is as things come and go over a card', () => {
     expect(card.waits()).toBe(true);
   });
 
+  it('an extension’s card that asks for more, over its popup, is a box (#732): over the popup and a page’s card, which waits; the popup keeps the keyboard, and stays open', () => {
+    const s = world();
+    s.tab.page.focus();
+    const popup = popupIn(s);
+    popup.view.page.focus();
+    const card = s.ask(s.tab);
+    s.w.setPopoverOver(true, true);
+    s.cardsOfSize();
+    vi.advanceTimersByTime(400);
+    expect(s.above(s.own.popover, popup.view, card.view, s.tab)).toBe(true);
+    expect(card.waits()).toBe(true);
+    expect(card.mayAnswer()).toBe(false);
+    expect(keys.now).toBe(popup.view.page);
+    expect(popup.floating.close).not.toHaveBeenCalled();
+    // Clicked, it's the box's: a press there gets through, and none on the page's card does.
+    expect(reaches(s.own.popover.page, 'mouse')).toBe(true);
+    expect(reaches(card.view.page, { key: 'Enter' })).toBe(false);
+    // Answered: the popup is over the page's card again.
+    s.w.setPopoverOver(false);
+    expect(s.above(popup.view, card.view, s.tab)).toBe(true);
+  });
+
   it('nor from a popup that’s clear of your page’s card: the card doesn’t wait, and still takes nothing', () => {
     const s = world({ split: true });
     s.tab.page.focus();

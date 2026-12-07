@@ -322,10 +322,11 @@ const isLeaseKey = (key: string): boolean => /^[0-9a-f]{8,32}$/.test(key);
  * a download link fires `navigate` and never beforeunload), not intercepted or cancelled by the page: held.
  *
  * Not held (stated limits): a page that has never had a user gesture (Chromium keeps no cancel then; the assistant's
- * click and type give one); a close that runs no beforeunload in the top: a sandboxed frame the page writes itself
- * calling `top.close()` (measured: it escapes, #633), a cross-site frame's if it closes, an opener's `close()`; and a
- * page's own capture beforeunload listener added before the lease that calls `stopImmediatePropagation()`: this pair
- * then never runs (measured, Sonnet on #634 r2; the page owns listener order).
+ * click and type give one); a close that runs no beforeunload in the top (a sandboxed frame's `top.close()`, a cross-site
+ * frame's, an opener's `close()`); and a page's own capture beforeunload listener added before the lease that calls
+ * `stopImmediatePropagation()`: this pair then never runs (measured, Sonnet on #634 r2; the page owns listener order).
+ * Such a page closes; what it sends as it goes is held as far as Chord's own close reaches (control/leased-close.ts,
+ * control/unload-wait.ts), within their stated limits.
  */
 export const closeHold = (token: string): string => {
   if (!isToken(token)) throw new Error('not a close token');

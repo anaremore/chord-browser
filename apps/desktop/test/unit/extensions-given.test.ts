@@ -11,12 +11,37 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class {}, BrowserWindow: class {}, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
+vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class { static getFocusedWindow = () => pages.front }, BrowserWindow: class extends EventEmitter {
+    // A window an extension makes, where it's put (`pages.place`); shown as it says.
+    bounds = { ...pages.place };
+    shown: boolean;
+    webContents = Object.assign(new EventEmitter(), { session: {}, isDestroyed: () => false, getURL: () => '', setWindowOpenHandler: () => undefined, loadURL: async () => undefined });
+    constructor(options: { show?: boolean }) {
+      super();
+      this.shown = options.show !== false;
+      pages.made.push(this);
+    }
+    isDestroyed = () => false;
+    isVisible = () => this.shown;
+    minimized = false;
+    isMinimized = () => this.minimized;
+    loadURL = async () => undefined;
+    getBounds = () => this.bounds;
+    showInactive() {
+      this.shown = true;
+      this.emit('show');
+    }
+    setBounds(b: object) {
+      this.bounds = { ...this.bounds, ...b };
+      this.emit('move');
+    }
+  }, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
 /** Its open pages: what happens as they come back, and what they're told. What its worker's start waits for. */
-const pages = vi.hoisted(() => ({ back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined, refused: false }));
-vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { getActionState = () => ({ actions: [] }); loadAgain = async (id: string, load: () => Promise<unknown>) => { if (pages.refused) throw new Error(`${id} is being loaded again already`); return { loaded: await load(), bringBack: async () => (await pages.back(), []) }; }; permissionsChanged = (_id: string, how: string, what: object) => void pages.told.push(`${how} ${JSON.stringify(what)}`); dispatchRuntimeInstalled = async () => true; } }));
+const pages = vi.hoisted(() => ({ made: [] as { setBounds(b: object): void; emit(event: string): boolean; shown: boolean; minimized: boolean }[], place: { x: 100, y: 100, width: 400, height: 300 }, back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined, refused: false, front: null as object | null, popupPage: null as unknown, popup: null as { options: { cardHasKeys(): boolean } } | null, lib: null as { requestPermissions(extension: { id: string }, permissions: object, asker: object): Promise<boolean>; openActionPopup(details: object): void } | null, emitter: null as { emit(event: string, ...args: unknown[]): boolean } | null }));
+vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { constructor(options: never) { super(); pages.lib = options; pages.emitter = this; } getActionState = () => ({ actions: [] }); loadAgain = async (id: string, load: () => Promise<unknown>) => { if (pages.refused) throw new Error(`${id} is being loaded again already`); return { loaded: await load(), bringBack: async () => (await pages.back(), []) }; }; permissionsChanged = (_id: string, how: string, what: object) => void pages.told.push(`${how} ${JSON.stringify(what)}`); dispatchRuntimeInstalled = async () => true; } }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
-vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class {} }));
+vi.mock('../../src/main/own-loads', () => ({ onlyOwnLoads: () => undefined }));
+vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class { view: { webContents: unknown }; constructor(_w: unknown, readonly options: { cardHasKeys(): boolean; page?: unknown }) { this.view = { webContents: pages.popupPage }; pages.popup = this; } close() {} } }));
 const proxy = vi.hoisted(() => ({ taking: null as Promise<void> | null }));
 vi.mock('../../src/main/proxy', () => ({ proxies: { takenOrHeld: () => proxy.taking } }));
 vi.mock('../../src/main/extensions/unpack', () => ({
@@ -35,7 +60,7 @@ const OWN = { manifest_version: 3, name: 'Page Helper', version: '1.0', permissi
 const WITH_WORKER = { ...OWN, background: { service_worker: 'sw.js' } };
 const A: Given = { sites: ['https://a.example/*'], permissions: [] };
 const AB: Given = { sites: ['https://a.example/*'], permissions: ['tabs'] };
-const WINDOW = { id: 'w1', isPrivate: false, window: { isFocused: () => false } };
+const WINDOW = { id: 'w1', isPrivate: false, window: { isFocused: () => false, isDestroyed: () => false } };
 const ALL: Given = { sites: ['https://a.example/*', 'https://b.example/*'], permissions: ['tabs'] };
 
 const root = mkdtempSync(join(tmpdir(), 'chord-given-'));
@@ -52,7 +77,7 @@ beforeEach(() => {
 afterEach(() => said.mockRestore());
 
 /** One extension, installed and loaded unless `given` and `file` say it was left otherwise. */
-async function chord({ given, file = OWN, launch = true }: { given?: Given; file?: Manifest; launch?: boolean } = {}) {
+async function chord({ given, file = OWN, launch = true, deps = {} }: { given?: Given; file?: Manifest; launch?: boolean; deps?: object } = {}) {
   const dir = join(root, String(++n));
   const path = join(dir, 'default', ID, '1.0_0');
   mkdirSync(path, { recursive: true });
@@ -145,6 +170,7 @@ async function chord({ given, file = OWN, launch = true }: { given?: Given; file
       t.saving();
       return t.saves;
     },
+    ...deps,
   } as never);
   if (launch) {
     await t.extensions.start();
@@ -397,6 +423,25 @@ describe('giving', () => {
       await settled();
       expect(pages.told).toEqual([`onAdded ${JSON.stringify({ origins: A.sites, permissions: [] })}`]);
       expect(errors.mock.calls.some(([said]) => String(said).includes('its pages couldn’t be brought back'))).toBe(true);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('…and it’s removed and back meanwhile, all of it: the same, and nothing is told (#867 r4)', async () => {
+    const t = await chord();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      pages.back = async () => {
+        pages.back = async () => undefined;
+        const back = t.reloads();
+        t.extensions.remove('default', ID);
+        t.state.extensions = { [KEY]: t.forgot! };
+        t.extensions.reconcile();
+        back();
+        throw new Error('Its pages didn’t answer.');
+      };
+      expect([await t.extensions.give('default', ID, A), t.has(), t.record()!.access!.given, pages.told]).toEqual([false, OWN_HAS, undefined, []]);
     } finally {
       errors.mockRestore();
     }
@@ -1018,5 +1063,600 @@ describe('several at once, as a page asks again before the first is answered (#7
     t.wontLoad = (manifest) => (manifest['host_permissions'] as string[]).includes('https://a.example/*');
     const done = await Promise.all([t.extensions.give('default', ID, A), t.extensions.give('default', ID, TABS)]);
     expect([done, t.record()!.access!.given, t.has()]).toEqual([[false, true], TABS, ['storage', 'tabs', 'https://have.example/*']]);
+  });
+});
+
+describe('asking for more as it’s used (#732)', () => {
+  const FRONT = { isDestroyed: () => false, getBounds: () => ({ x: 0, y: 0, width: 1000, height: 800 }) };
+  const SHOWN = { id: 'w1', isPrivate: false, window: FRONT, activeTabContents: null as unknown, shell: { webContents: {} } };
+  const FRONT_PRIVATE = { isDestroyed: () => false };
+  const PRIVATE = { id: 'w2', isPrivate: true, window: FRONT_PRIVATE, activeTabContents: null as unknown, shell: { webContents: {} } };
+  const SCRIPTS = { ...WITH_WORKER, content_scripts: [{ matches: ['https://a.example/*'], js: ['c.js'] }] };
+  const tab = (url: string, session: unknown) => Object.assign(new EventEmitter(), { getURL: () => url, isDestroyed: () => false, session });
+  const asking = async (tabs: [string, string][] = [['n1', 'https://a.example/x']], extra: Record<string, unknown> = {}) => {
+    const toasts: unknown[][] = [];
+    const reloaded: string[] = [];
+    let cards = 0;
+    const live: [string, unknown][] = [];
+    const t = await chord({
+      file: SCRIPTS,
+      deps: { windows: () => [SHOWN, PRIVATE], windowById: (id: string) => (id === 'w1' ? SHOWN : id === 'w2' ? PRIVATE : undefined), liveTabs: () => live, toast: (...args: unknown[]) => void toasts.push(args), cardsChanged: () => void cards++, reloadTab: (nodeId: string) => void reloaded.push(nodeId), cardHasKeys: () => false, nodeFor: () => undefined, ownWindowMade: () => undefined, ...extra },
+    });
+    for (const [nodeId, url] of tabs) live.push([nodeId, tab(url, t.session)]);
+    pages.front = FRONT;
+    const worker = { type: 'service-worker' };
+    const ask = (permissions: object) => pages.lib!.requestPermissions({ id: ID }, permissions, worker);
+    const card = () => t.extensions.asks.cardFor('w1' as never);
+    /** On screen, and its buttons answer from a moment later. */
+    const shown = async () => {
+      await vi.waitFor(() => expect(card()).not.toBeNull());
+      t.extensions.asks.seen('w1' as never, card()!.id);
+      await new Promise((resolve) => setTimeout(resolve, 560));
+    };
+    /**
+     * What it was told, and its card: a no, with none, is `[false, null]`. One that waits on a card instead is told so, at once, as a failed assertion rather
+     * than a test that times out (Fable's r4 N2 on #877); that card is then answered no, as far as it can be yet.
+     */
+    const refused = async (asked: Promise<unknown>): Promise<[unknown, unknown]> => {
+      const said = await Promise.race([asked, new Promise((resolve) => setTimeout(() => resolve('waits on its card'), 500))]);
+      const shownCard = card();
+      if (said === 'waits on its card' && shownCard) t.extensions.asks.respond('w1' as never, shownCard.id, false);
+      return [said, shownCard];
+    };
+    return { t, toasts, reloaded, live, cards: () => cards, ask, card, shown, refused, clicks: () => void pages.emitter!.emit('extension-clicked', ID) };
+  };
+
+  it('without a click in it first, Chrome’s error, and no card', async () => {
+    const a = await asking();
+    await expect(a.ask({ origins: ['https://b.example/*'] })).rejects.toThrow('This function must be called during a user gesture');
+    expect(a.card()).toBeNull();
+  });
+
+  it('after one: its card, and Allow gives it; its one open tab its scripts ran in says so, with Reload, once', async () => {
+    const a = await asking();
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    expect(a.card()).toMatchObject({ name: 'Page Helper', lot: false });
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(await answer).toBe(true);
+    expect(a.t.record()!.access!.given).toEqual({ sites: ['https://b.example/*'], permissions: [] });
+    expect(a.toasts).toEqual([['w1', 'Page Helper works on a.example after a reload', { label: 'Reload', extensionReload: expect.any(String) }, `extension-reload:${KEY}`]]);
+    const { extensionReload: token } = a.toasts[0]![2] as { extensionReload: string };
+    a.t.extensions.reloadFromToast(token);
+    a.t.extensions.reloadFromToast(token);
+    a.t.extensions.reloadFromToast('another');
+    expect(a.reloaded).toEqual(['n1']);
+  });
+
+  it.each<[string, [string, string][]]>([
+    ['no open tab its scripts run in', [['n1', 'https://b.example/']]],
+    ['several: nothing said of them yet', [['n1', 'https://a.example/'], ['n2', 'https://a.example/y']]],
+  ])('given, with %s: no toast', async (_what, tabs) => {
+    const a = await asking(tabs);
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect([await answer, a.toasts]).toEqual([true, []]);
+  });
+
+  it('Not now: nothing given, nothing said', async () => {
+    const a = await asking();
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, false);
+    expect([await answer, a.t.record()!.access!.given, a.toasts, a.t.log]).toEqual([false, undefined, [], []]);
+  });
+
+  it('while its card is up, its update waits', async () => {
+    const a = await asking();
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    expect(a.t.extensions.asks.holds('default', ID)).toBe(true);
+    a.t.next = { ...SCRIPTS, version: '2.0' };
+    await a.t.extensions.checkForUpdates();
+    await settled();
+    expect(a.t.log.filter((line) => line.startsWith('load'))).toEqual([]);
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, false);
+    await answer;
+  });
+
+  it.each<[string, [string, object], boolean]>([
+    ['a press of the mouse', ['before-mouse-event', { type: 'mouseDown' }], true],
+    ['Enter', ['before-input-event', { type: 'keyDown', key: 'Enter', isAutoRepeat: false }], true],
+    ['Space', ['before-input-event', { type: 'keyDown', key: ' ', isAutoRepeat: false }], true],
+    ['Enter, held', ['before-input-event', { type: 'keyDown', key: 'Enter', isAutoRepeat: true }], false],
+    ['another key', ['before-input-event', { type: 'keyDown', key: 'a', isAutoRepeat: false }], false],
+    ['the mouse let go', ['before-mouse-event', { type: 'mouseUp' }], false],
+  ])('in a page of its own, %s: a click or not', async (_what, [event, input], counts) => {
+    const a = await asking();
+    const page = tab(`chrome-extension://${ID}/p.html`, a.t.session);
+    a.t.extensions.watchClicks(page as never);
+    page.emit(event, {}, input);
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    if (!counts) return void (await expect(answer).rejects.toThrow('user gesture'));
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, false);
+    expect(await answer).toBe(false);
+  });
+
+  it('in a site’s page, or another extension’s: none', async () => {
+    const a = await asking();
+    for (const url of ['https://a.example/', `chrome-extension://${'b'.repeat(32)}/p.html`]) {
+      const page = tab(url, a.t.session);
+      a.t.extensions.watchClicks(page as never);
+      page.emit('before-mouse-event', {}, { type: 'mouseDown' });
+    }
+    await expect(a.ask({ origins: ['https://b.example/*'] })).rejects.toThrow('user gesture');
+  });
+
+  it('in a window you’re not in, or a private one: no card', async () => {
+    const a = await asking();
+    pages.front = null;
+    a.clicks();
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
+    // A private window in front: its worker, its page shown there, its popup there.
+    pages.front = FRONT_PRIVATE;
+    a.clicks();
+    expect([await a.ask({ origins: ['https://b.example/*'] }), a.card(), a.t.extensions.asks.cardFor('w2' as never)]).toEqual([false, null, null]);
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    PRIVATE.activeTabContents = page;
+    a.clicks();
+    expect(await pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame })).toBe(false);
+    PRIVATE.activeTabContents = null;
+    pages.popupPage = page;
+    pages.lib!.openActionPopup({ extensionId: ID, tab: page, window: FRONT_PRIVATE, url: `chrome-extension://${ID}/p.html` });
+    a.clicks();
+    expect([await pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }), a.t.extensions.asks.cardFor('w2' as never)]).toEqual([false, null]);
+    pages.popupPage = null;
+  });
+
+  it('its worker, with a window of another profile in front: no card; its card goes if its window comes to show another profile', async () => {
+    const a = await asking();
+    a.t.state.windows = { w1: { activeChordId: 'c' } } as never;
+    a.t.state.chords = { c: { profileId: 'other', name: 'Work' } } as never;
+    a.clicks();
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
+    a.t.state.windows = {} as never;
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await vi.waitFor(() => expect(a.card()).not.toBeNull());
+    a.t.state.windows = { w1: { activeChordId: 'c' } } as never;
+    a.t.extensions.asks.look();
+    expect(await a.refused(answer)).toEqual([false, null]);
+    a.t.state.windows = {} as never;
+    a.t.state.chords = {} as never;
+  });
+
+  it('an agent’s page: its clicks don’t count, and what it asks is refused as without one', async () => {
+    const agentPages = new Set<unknown>();
+    const a = await asking(undefined, { agentPage: (contents: unknown) => agentPages.has(contents) });
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    agentPages.add(page);
+    a.t.extensions.watchClicks(page as never);
+    page.emit('before-mouse-event', {}, { type: 'mouseDown' });
+    await expect(a.ask({ origins: ['https://b.example/*'] })).rejects.toThrow('user gesture');
+    // A click of yours elsewhere, then its page asks: refused all the same.
+    SHOWN.activeTabContents = page;
+    a.clicks();
+    await expect(pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame })).rejects.toThrow('user gesture');
+    SHOWN.activeTabContents = null;
+  });
+
+  it.each<[string, (t: Awaited<ReturnType<typeof chord>>) => unknown]>([
+    ['another extension is being added there', (t) => void ((t.extensions.adding as unknown as { cardFor: () => object }).cardFor = () => ({}))],
+    ['an update waits there', (t) => void ((t.extensions.held as unknown as { cardFor: () => object }).cardFor = () => ({}))],
+    ['it’s a folder of yours (development)', (t) => void (t.state.extensions = { [KEY]: { ...t.record()!, source: 'unpacked' } })],
+  ])('%s: no card', async (_what, happens) => {
+    const a = await asking();
+    const under = happens(a.t);
+    a.clicks();
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
+    // Over before the next test: nothing of this one's is left to call what that one sets up.
+    await under;
+  });
+
+  // Something of Chord's under way with it: the turn it's in is what refuses, once it's loaded again (Fable's r4 N3 on #877: a row that asked as the give
+  // began was refused by the unload alone).
+  it.each(['give', 'take back'] as const)('a load of it under way (a %s), its pages still coming back: no card', async (how) => {
+    const a = await asking();
+    if (how === 'take back') {
+      expect(await a.t.extensions.give('default', ID, A)).toBe(true);
+      a.t.log.length = 0;
+    }
+    // Its pages come back only once this is let go: every call waits for it, whoever's.
+    let letGo!: () => void;
+    const gate = new Promise<void>((resolve) => (letGo = resolve));
+    pages.back = () => gate;
+    const turn = how === 'give' ? a.t.extensions.give('default', ID, A) : a.t.extensions.takeBack('default', ID, A);
+    await vi.waitFor(() => expect(a.t.log).toContain('load 1.0'));
+    a.clicks();
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
+    letGo();
+    // Over (a take back says no here: its scripts require that site).
+    expect(await turn).toBe(how === 'give');
+  });
+
+  it('its popup in a window you’re not in: no card; its card’s window gone private (never as such): the card goes', async () => {
+    const a = await asking();
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    pages.popupPage = page;
+    pages.lib!.openActionPopup({ extensionId: ID, tab: page, window: FRONT, url: `chrome-extension://${ID}/p.html` });
+    pages.front = null;
+    a.clicks();
+    expect(await a.refused(pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }))).toEqual([false, null]);
+    pages.popupPage = null;
+    pages.front = FRONT;
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await vi.waitFor(() => expect(a.card()).not.toBeNull());
+    SHOWN.isPrivate = true;
+    a.t.extensions.asks.look();
+    const left = a.card();
+    SHOWN.isPrivate = false;
+    expect(left).toBeNull();
+    expect(await answer).toBe(false);
+  });
+
+  it('given as another load than the one that asked: nothing given', async () => {
+    const a = await asking();
+    const give = (a.t.extensions as unknown as { giveAsked(asker: object, more: Given, load: unknown): Promise<boolean> }).giveAsked.bind(a.t.extensions);
+    expect([await give({ profileId: 'default', id: ID, page: null }, { sites: ['https://b.example/*'], permissions: [] }, {}), a.t.log]).toEqual([false, []]);
+  });
+
+  it('its popup stays open while its card is up in that window', async () => {
+    const a = await asking();
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    pages.popupPage = page;
+    pages.lib!.openActionPopup({ extensionId: ID, tab: page, window: FRONT, url: `chrome-extension://${ID}/p.html` });
+    const popup = pages.popup!;
+    expect(popup.options.cardHasKeys()).toBe(false);
+    a.clicks();
+    const answer = pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame });
+    await a.shown();
+    expect(popup.options.cardHasKeys()).toBe(true);
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, false);
+    expect([await answer, popup.options.cardHasKeys()]).toEqual([false, false]);
+    pages.popupPage = null;
+  });
+
+  it.each<[string, (a: Awaited<ReturnType<typeof asking>>) => void]>([
+    ['its one tab is in another profile’s session', (a) => void (a.live[0]![1] = tab('https://a.example/x', {}))],
+    ['it isn’t loaded again (nothing in its scripts stopped)', (a) => void ((a.t.extensions as unknown as { give: () => Promise<boolean> }).give = async () => true)],
+  ])('given, and %s: no toast', async (_what, happens) => {
+    const a = await asking();
+    happens(a);
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect([await answer, a.toasts]).toEqual([true, []]);
+  });
+
+  it('given, and its one tab is an agent’s: no toast', async () => {
+    const a = await asking(undefined, { agentPage: () => true });
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect([await answer, a.toasts]).toEqual([true, []]);
+  });
+
+  it('given while you’ve gone to a private window: no toast there', async () => {
+    const a = await asking(undefined, { lastWindow: () => PRIVATE });
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    pages.front = FRONT_PRIVATE;
+    expect([await answer, a.toasts]).toEqual([true, []]);
+  });
+
+  it('a click or key of yours anywhere in its window: its card’s buttons wait a moment again', async () => {
+    const a = await asking(undefined, { windowOf: () => 'w1' });
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await vi.waitFor(() => expect(a.card()).not.toBeNull());
+    a.t.extensions.asks.seen('w1' as never, a.card()!.id);
+    const site = tab('https://a.example/', a.t.session);
+    a.t.extensions.watchClicks(site as never);
+    // While its buttons wait: they wait 500 ms from this click.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    site.emit('before-mouse-event', {}, { type: 'mouseDown' });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(a.card()).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 560));
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, false);
+    expect(await answer).toBe(false);
+  });
+
+  it('a toast that can’t be said: it has what you allowed all the same', async () => {
+    const a = await asking(undefined, { toast: () => { throw new Error('No window.'); } });
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect([await answer, a.t.record()!.access!.given]).toEqual([true, { sites: ['https://b.example/*'], permissions: [] }]);
+  });
+
+  it('a page of it asks in a window you’re not in: no card; its worker’s card stays as you leave Chord, its buttons waiting for you to be back (Opus’s S1, N1 on #877)', async () => {
+    const a = await asking();
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    SHOWN.activeTabContents = page;
+    pages.front = null;
+    a.clicks();
+    expect(await a.refused(pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }))).toEqual([false, null]);
+    SHOWN.activeTabContents = null;
+    pages.front = FRONT;
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    pages.front = null;
+    a.t.extensions.asks.look();
+    expect(a.card()).not.toBeNull();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(a.card()).not.toBeNull();
+    // Back in front: once its wait, begun anew, is over.
+    pages.front = FRONT;
+    await new Promise((resolve) => setTimeout(resolve, 560));
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, false);
+    expect(await answer).toBe(false);
+  });
+
+  it('a toast’s Reload: only its extension’s last one works (Opus’s N2 on #877)', async () => {
+    const a = await asking();
+    for (const site of ['https://b.example/*', 'https://c.example/*']) {
+      a.clicks();
+      const answer = a.ask({ origins: [site] });
+      await a.shown();
+      a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+      expect(await answer).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 560));
+    }
+    const [first, last] = a.toasts.map((toast) => (toast[2] as { extensionReload: string }).extensionReload);
+    a.t.extensions.reloadFromToast(first!);
+    expect(a.reloaded).toEqual([]);
+    a.t.extensions.reloadFromToast(last!);
+    expect(a.reloaded).toEqual(['n1']);
+  });
+
+  it('a page of it asks: only at the top of the tab you’re looking at, as that document', async () => {
+    const a = await asking();
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    const site = Object.assign(tab('https://a.example/', a.t.session), { mainFrame: {} });
+    const frameOf = (contents: typeof page) => ({ type: 'frame', sender: contents, frame: contents.mainFrame });
+    // A frame of it in a site's page.
+    SHOWN.activeTabContents = site;
+    a.clicks();
+    expect(await pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, frameOf(site))).toBe(false);
+    // Its own page, at the top of the tab in front.
+    SHOWN.activeTabContents = page;
+    a.clicks();
+    const answer = pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, frameOf(page));
+    await vi.waitFor(() => expect(a.card()).not.toBeNull());
+    // Another document comes in its place: the card goes, as a no.
+    page.emit('did-navigate');
+    expect(await a.refused(answer)).toEqual([false, null]);
+    SHOWN.activeTabContents = null;
+  });
+
+  /** `windows.create({type: 'popup'})` from it, at `place` (over Chord's window, unless said), shown without the keyboard. */
+  const ownWindow = async (place = { x: 100, y: 100, width: 400, height: 300 }, url = `chrome-extension://${ID}/out.html`) => {
+    pages.place = place;
+    await (pages.lib as unknown as { createWindow(details: object): Promise<unknown> }).createWindow({ type: 'popup', url, focused: false });
+    return pages.made.at(-1)!;
+  };
+  const AWAY = { x: 1200, y: 0, width: 400, height: 300 };
+
+  it('a window of its own shown over Chord’s while its card is up: the card goes, as a no (Opus’s r2 S1 on #877)', async () => {
+    const a = await asking();
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    await ownWindow();
+    expect([await answer, a.card(), a.t.record()!.access!.given]).toEqual([false, null, undefined]);
+  });
+
+  it('one shown before it asks (in that same click, say): no card', async () => {
+    const a = await asking();
+    a.clicks();
+    await ownWindow();
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
+    // Asked from its page at the top of the tab you're looking at, likewise.
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    SHOWN.activeTabContents = page;
+    a.clicks();
+    expect(await a.refused(pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }))).toEqual([false, null]);
+    SHOWN.activeTabContents = null;
+  });
+
+  it('one shown elsewhere: the card stays, its buttons wait again; moved over Chord’s, the card goes; and one Chord’s window is moved under, at your answer', async () => {
+    const a = await asking();
+    a.clicks();
+    let answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    const win = await ownWindow(AWAY);
+    expect(a.card()).not.toBeNull();
+    // Shown just now: Allow waits a moment again.
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(a.card()).not.toBeNull();
+    // By window.moveTo, say.
+    win.setBounds({ x: 900 });
+    expect(await a.refused(answer)).toEqual([false, null]);
+    // Away again, and another card; then nothing of its moves, but Chord's window is under it by your answer.
+    win.setBounds(AWAY);
+    await new Promise((resolve) => setTimeout(resolve, 560));
+    a.clicks();
+    answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    const was = FRONT.getBounds;
+    FRONT.getBounds = () => ({ x: 0, y: 0, width: 1300, height: 800 });
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    FRONT.getBounds = was;
+    expect([await answer, a.card(), a.t.record()!.access!.given]).toEqual([false, null, undefined]);
+  });
+
+  it('another extension’s window over Chord’s ends its card too: two of one author’s could cover each other’s', async () => {
+    const a = await asking();
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    await ownWindow(undefined, `chrome-extension://${'b'.repeat(32)}/out.html`);
+    expect([await answer, a.card(), a.t.record()!.access!.given]).toEqual([false, null, undefined]);
+  });
+
+  it.each(['closed', 'hide', 'minimize', 'show', 'restore', 'resize'])('one elsewhere, %s: its buttons wait again (Fable’s r2 S4, r3 on #877)', async (event) => {
+    const a = await asking();
+    const win = await ownWindow(AWAY);
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    win.emit(event);
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(a.card()).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 560));
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, false);
+    expect(await answer).toBe(false);
+  });
+
+  it('one hidden over Chord’s: its card comes, and Allow gives it', async () => {
+    const a = await asking();
+    const win = await ownWindow();
+    win.shown = false;
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(await answer).toBe(true);
+  });
+
+  it('gone out by itself, to come back (chrome.runtime.reload()): no card, though Electron still lists it a moment (Fable’s r3 N on #877)', async () => {
+    const a = await asking();
+    const ext = (a.t.electron as unknown as { getExtension(id: string): unknown }).getExtension(ID);
+    a.t.electron.emit('extension-unloaded', {}, ext);
+    a.clicks();
+    expect(await a.refused(a.ask({ origins: ['https://b.example/*'] }))).toEqual([false, null]);
+    // It comes back, and Chord loads it again as it came: over before the next test (Fable's r4 N1 on #877).
+    a.t.electron.emit('extension-loaded', {}, ext);
+    await vi.waitFor(() => expect(a.t.log).toEqual(['out', 'load 1.0']));
+    await vi.waitFor(() => expect([...(a.t.extensions as unknown as { turns: { keys(): Iterable<string> } }).turns.keys()]).not.toContain(KEY));
+  });
+
+  it.each<[string, { x: number; y: number; width: number; height: number }]>([
+    ['to its right', { x: 1000, y: 100, width: 400, height: 300 }],
+    ['to its left', { x: -400, y: 100, width: 400, height: 300 }],
+    ['below it', { x: 100, y: 800, width: 400, height: 300 }],
+    ['above it', { x: 100, y: -300, width: 400, height: 300 }],
+  ])('a window of its own just %s, touching: its card comes, and Allow gives it (Fable’s r3 on #877)', async (_where, place) => {
+    const a = await asking();
+    await ownWindow(place);
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(await answer).toBe(true);
+  });
+
+  it('one minimized over Chord’s: its card comes, and Allow gives it (Fable’s r3 on #877)', async () => {
+    const a = await asking();
+    const win = await ownWindow();
+    win.minimized = true;
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(await answer).toBe(true);
+  });
+
+  it('a card from its popup: none with a window of its own over Chord’s; one that comes stays while that popup is there (Fable’s r3 on #877)', async () => {
+    const a = await asking();
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    pages.popupPage = page;
+    pages.lib!.openActionPopup({ extensionId: ID, tab: page, window: FRONT, url: `chrome-extension://${ID}/p.html` });
+    const asks = () => pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame });
+    const win = await ownWindow();
+    a.clicks();
+    expect(await a.refused(asks())).toEqual([false, null]);
+    win.minimized = true;
+    a.clicks();
+    const answer = asks();
+    await a.shown();
+    a.t.extensions.asks.look();
+    expect(a.card()).not.toBeNull();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(await answer).toBe(true);
+    pages.popupPage = null;
+  });
+
+  it.each<[string, (s: { gone: boolean }) => () => void]>([
+    ['its window closed', () => {
+      const was = FRONT.isDestroyed;
+      FRONT.isDestroyed = () => true;
+      return () => void (FRONT.isDestroyed = was);
+    }],
+    ['its window gone from Chord’s', (s) => {
+      s.gone = true;
+      return () => void (s.gone = false);
+    }],
+  ])('a worker’s card, %s: it goes, as a no (Fable’s r2 S2 on #877)', async (_what, happens) => {
+    const s = { gone: false };
+    const a = await asking(undefined, { windowById: (id: string) => (s.gone ? undefined : id === 'w1' ? SHOWN : id === 'w2' ? PRIVATE : undefined) });
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    const undo = happens(s);
+    a.t.extensions.asks.look();
+    expect(await a.refused(answer)).toEqual([false, null]);
+    undo();
+  });
+
+  it('a page’s card: stays while you’re in another window, goes once another tab is shown there (Fable’s r2 S2 on #877)', async () => {
+    const a = await asking();
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    SHOWN.activeTabContents = page;
+    a.clicks();
+    const answer = pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame });
+    await vi.waitFor(() => expect(a.card()).not.toBeNull());
+    pages.front = null;
+    a.t.extensions.asks.look();
+    expect(a.card()).not.toBeNull();
+    pages.front = FRONT;
+    SHOWN.activeTabContents = tab('https://a.example/', a.t.session);
+    a.t.extensions.asks.look();
+    expect(await a.refused(answer)).toEqual([false, null]);
+    SHOWN.activeTabContents = null;
+  });
+
+  it('a card from its popup goes once that popup is another window’s (Fable’s r2 S2 on #877)', async () => {
+    const a = await asking();
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    pages.popupPage = page;
+    pages.lib!.openActionPopup({ extensionId: ID, tab: page, window: FRONT, url: `chrome-extension://${ID}/p.html` });
+    a.clicks();
+    const answer = pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame });
+    await vi.waitFor(() => expect(a.card()).not.toBeNull());
+    const popups = (a.t.extensions as unknown as { popups: Map<string, unknown> }).popups;
+    popups.set('w3', popups.get('w1'));
+    popups.delete('w1');
+    a.t.extensions.asks.look();
+    expect(await a.refused(answer)).toEqual([false, null]);
+    pages.popupPage = null;
+  });
+
+  it('taken out: its toast’s Reload does nothing (Opus’s r2 N on #877)', async () => {
+    const a = await asking();
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(await answer).toBe(true);
+    const { extensionReload: token } = a.toasts[0]![2] as { extensionReload: string };
+    a.t.extensions.remove('default', ID);
+    a.t.extensions.reloadFromToast(token);
+    expect(a.reloaded).toEqual([]);
   });
 });

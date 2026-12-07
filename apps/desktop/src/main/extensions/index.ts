@@ -21,16 +21,19 @@ import {
   type State,
   type WindowId,
 } from '@chord/core';
-import { agreedNow, agreedTo, asWritten, canGive, givenTogether, givenWithout, heldUpdate, isNotGiven, keepsAny, NONE, NOT_GIVEN, ownManifest, requiredAccess, stillGiven, waiting as waitingUpdate, type ExtensionAccess, type Given } from '@chord/core/extension-access';
+import { agreedNow, agreedTo, asWritten, canGive, extensionName, givenTogether, givenWithout, heldUpdate, isNotGiven, keepsAny, NONE, NOT_GIVEN, ownManifest, requiredAccess, scriptsMatch, stillGiven, waiting as waitingUpdate, type ExtensionAccess, type Given } from '@chord/core/extension-access';
 import type { ExtensionAction, ExtensionInfo, ExtensionsBarState, InstallResult, Rect, Toast } from '@chord/ipc';
 import { BaseWindow, BrowserWindow, Menu, nativeImage, type ContextMenuParams, type MenuItemConstructorOptions, type Session, type WebContents } from 'electron';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, readdir, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { send } from '../ipc';
 import { onlyOwnLoads } from '../own-loads';
 import type { AppWindow } from '../window';
+import { isAgentInput } from '../control/input';
 import { AddCards } from './adding';
+import { ExtensionAsks, type Asker, type Running } from './asking';
 import { extensionIdFrom } from './crx';
 import { manifestFile, putGiven, stageGiven } from './given';
 import { HeldUpdates, type UpdateOutcome } from './held';
@@ -127,6 +130,10 @@ export interface ExtensionsDeps {
   toast(windowId: WindowId, message: string, action?: Toast['action'], id?: string): boolean;
   /** The windows' cards may have changed (a held update's). */
   cardsChanged(): void;
+  /** The Chord window a page or one of Chord's own views is in, if any. */
+  windowOf?(contents: WebContents): WindowId | undefined;
+  /** Load this tab again (a toast's *Reload*). */
+  reloadTab?(nodeId: NodeId): void;
   /** This window in front, if you're in Chord. `keyboard`: and that in its cards. */
   showCard(windowId: WindowId, keyboard: boolean): void;
   openSettings(section: string): void;
@@ -157,6 +164,13 @@ const storeSaid = (status: string | undefined): string =>
 
 /** Of `all`, what isn't in `rest`. */
 const givenBut = (all: Given, rest: Given): Given => ({ sites: all.sites.filter((s) => !rest.sites.includes(s)), permissions: all.permissions.filter((p) => !rest.permissions.includes(p)) });
+
+/** A page that asked for more: its document (counted), and whether it's at the top, the extension's own. */
+interface AskingPage {
+  contents: WebContents;
+  doc: number;
+  top: boolean;
+}
 
 /** Whether the store's answer is a version newer than the one that's installed. */
 const newerThan = (e: InstalledExtension, info: UpdateInfo | undefined): info is UpdateInfo & { version: string } => info?.status === 'ok' && Boolean(info.version) && isNewerVersion(info.version!, e.version);
@@ -272,6 +286,8 @@ export class Extensions {
   readonly held: HeldUpdates;
   /** Ones you're adding, until you've said yes (#591). */
   readonly adding: AddCards;
+  /** What an extension asks for while you use it (#732). */
+  readonly asks: ExtensionAsks;
 
   /** When each session's extensions have their content scripts: what its pages wait for (#714). */
   private readonly scripts: ScriptsReady;
@@ -305,6 +321,33 @@ export class Extensions {
       show: (windowId) => deps.showCard(windowId, false),
       openStore: (windowId, id) => deps.dispatch({ t: 'tab.open', windowId, url: `https://chromewebstore.google.com/detail/${id}` }),
     });
+    this.asks = new ExtensionAsks({
+      running: (asker) => this.running(asker),
+      windowFor: (asker) => this.askWindow(asker),
+      // A worker's card stays in its window while that's open and shows its profile, in front or not (its buttons wait for it to be: inFront). A page's, while that
+      // page is still the one there, at the top: in front or not, likewise.
+      stays: (asker, windowId) => {
+        const w = deps.windowById(windowId);
+        if (!w || w.isPrivate || w.window.isDestroyed()) return false;
+        // Nor while a window of an extension's own is over that one: what it shows could cover the card's words, and leave its Allow.
+        if (this.ownWindowOver(w.window)) return false;
+        if (asker.page === null) return this.profileOfWindow(w) === asker.profileId;
+        const page = asker.page as AskingPage;
+        return this.pageThere(page) && (w.activeTabContents === page.contents || this.popupOf(page.contents)?.windowId === windowId);
+      },
+      isThere: (asker) => asker.page === null || this.pageThere(asker.page as AskingPage),
+      hasOtherCard: (windowId) => this.adding.cardFor(windowId) !== null || this.held.cardFor(windowId) !== null,
+      inFront: (windowId) => {
+        const w = deps.windowById(windowId);
+        return w !== undefined && !w.window.isDestroyed() && BaseWindow.getFocusedWindow() === w.window;
+      },
+      agentActs: (asker) => asker.page !== null && this.agentHas((asker.page as AskingPage).contents),
+      give: (asker, more, load) => this.giveAsked(asker, more, load),
+      giveLimitMs: () => deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS,
+      // What a toast would say of it waits for the owner's yes to its words (S24's mock.html): said in the log alone for now.
+      failed: (asker) => console.error(`What you allowed ${asker.id} couldn’t be given.`),
+      cardsChanged: () => deps.cardsChanged(),
+    });
   }
 
   /** What a session's pages wait for, for its extensions' content scripts to be in them; null once they are, or with none. */
@@ -316,6 +359,161 @@ export class Extensions {
   private holdForScripts(host: ExtensionHost, loaded?: Promise<void>): void {
     if (!Object.values(this.deps.state().extensions).some((e) => putsScriptsInPages(host.get(e.id)?.manifest))) return;
     void this.scripts.hold(host.session, loaded);
+  }
+
+  /* ---------- Asking for more (#732) ---------- */
+
+  /** Each page's documents, counted: an ask from one, and a card for it, aren't another's that comes in its place. */
+  private readonly docs = new WeakMap<WebContents, { n: number }>();
+  private docOf(contents: WebContents): { n: number } {
+    let doc = this.docs.get(contents);
+    if (!doc) {
+      const counted = { n: 0 };
+      doc = counted;
+      this.docs.set(contents, counted);
+      contents.on('did-navigate', () => {
+        counted.n++;
+        this.sync();
+      });
+      contents.once('destroyed', () => this.sync());
+    }
+    return doc;
+  }
+
+  private pageThere(page: AskingPage): boolean {
+    return !page.contents.isDestroyed() && this.docOf(page.contents).n === page.doc;
+  }
+
+  /** The assistant or an agent is at work in this page, or it's an agent's tab. */
+  private agentHas(contents: WebContents): boolean {
+    return isAgentInput(contents) || Boolean(this.deps.agentPage?.(contents));
+  }
+
+  /** It's loaded, from the store, and nothing of Chord's is under way with it: an add, an update, a load, a removal (asking.ts' `running`). */
+  private running({ profileId, id }: Asker): Running | null {
+    const key = extensionKey(profileId, id);
+    const e = this.deps.state().extensions[key];
+    const host = this.host(profileId, false);
+    if (!e || e.source !== 'store' || !host || this.usedBy(e.path, key) !== null) return null;
+    // A load or a removal of Chord's (Undo's load again too) is a turn. One out by itself, to come back, isn't loaded (`host.get`, below).
+    if ([...this.turns.keys()].includes(key)) return null;
+    const ext = host.get(id);
+    const load = host.loadOf(id);
+    if (!ext || !load) return null;
+    return { load, name: e.name, icon: this.infoIcon(e), manifest: ext.manifest as Record<string, unknown> };
+  }
+
+  /**
+   * A window any extension made (`windows.create`), in any profile, shown and over any part of `under`, wherever it has gone since: it's above Chord's
+   * windows without the keyboard. Any extension's, as two of one author's could cover each other's card.
+   */
+  private ownWindowOver(under: BaseWindow): boolean {
+    for (const win of this.popupWindows.keys()) {
+      if (win.isDestroyed() || !win.isVisible() || win.isMinimized() || under.isDestroyed()) continue;
+      const [b, below] = [win.getBounds(), under.getBounds()];
+      if (b.x < below.x + below.width && below.x < b.x + b.width && b.y < below.y + below.height && below.y < b.y + b.height) return true;
+    }
+    return false;
+  }
+
+  /** A window of an extension's own is shown, moved, resized, hidden or closed: a card it now covers goes, as a no; any other's buttons wait a moment again. */
+  private ownWindowChanged(): void {
+    this.asks.look();
+    for (const w of this.deps.windows()) this.asks.moved(w.id);
+  }
+
+  /** The window you're in, if it shows this profile and isn't private: where a worker's card goes. */
+  private workerWindow(profileId: string): WindowId | undefined {
+    const front = BaseWindow.getFocusedWindow();
+    const w = [...this.deps.windows()].find((w) => w.window === front);
+    return w && !w.isPrivate && this.profileOfWindow(w) === profileId && !this.ownWindowOver(w.window) ? w.id : undefined;
+  }
+
+  /** Where its card goes: the window whose shown tab, or whose popup, is the page that asked, at the top and still that document; or, for its worker, the window you're in. */
+  private askWindow(asker: Asker): WindowId | undefined {
+    if (asker.page === null) return this.workerWindow(asker.profileId);
+    const page = asker.page as AskingPage;
+    if (!page.top || !this.pageThere(page)) return undefined;
+    // The window you're in: a card in one behind would be answered by the click that brings it forward.
+    const front = BaseWindow.getFocusedWindow();
+    // And no extension's own window over it (one it showed in that same click, say).
+    const clear = (w: AppWindow): boolean => !w.isPrivate && w.window === front && !this.ownWindowOver(w.window);
+    for (const w of this.deps.windows()) if (clear(w) && w.activeTabContents === page.contents) return w.id;
+    const popup = this.popupOf(page.contents);
+    const w = popup && this.deps.windowById(popup.windowId);
+    return w && clear(w) ? w.id : undefined;
+  }
+
+  /** You clicked, or pressed Enter or Space, in a page of an extension's own at the top (a tab, its popup, a window of its own): it may ask for more. And any click or key in a Chord window keeps its card's buttons from answering too soon. */
+  watchClicks(contents: WebContents): void {
+    const yours = () => {
+      if (this.agentHas(contents)) return;
+      const windowId = this.deps.windowOf?.(contents) ?? this.popupOf(contents)?.windowId;
+      if (windowId !== undefined) this.asks.touched(windowId);
+      const id = /^chrome-extension:\/\/([a-p]{32})\//.exec(contents.getURL())?.[1];
+      const host = id ? this.hostForSession(contents.session) : undefined;
+      if (id && host) this.asks.clicked(host.profileId, id);
+    };
+    contents.on('before-input-event', (_event, input) => {
+      if (isAgentInput(contents)) return;
+      if (input.type === 'keyDown' && !input.isAutoRepeat && (input.key === 'Enter' || input.key === ' ')) yours();
+    });
+    contents.on('before-mouse-event', (_event, mouse) => {
+      if (isAgentInput(contents)) return;
+      if (mouse.type === 'mouseDown') yours();
+    });
+  }
+
+  /** Given what you said yes to, as the load that asked: and if that loaded it again, its scripts in open tabs come back as each reloads, which a toast says. */
+  private async giveAsked(asker: Asker, more: Given, load: unknown): Promise<boolean> {
+    const host = this.host(asker.profileId, false);
+    if (!host || host.loadOf(asker.id) !== load) return false;
+    const given = await this.give(asker.profileId, asker.id, more);
+    if (given && host.loadOf(asker.id) !== load) {
+      // It has it whatever the toast does: a toast that can't be said is said in the log.
+      try {
+        this.sayReload(asker, host);
+      } catch (error) {
+        console.error(`Saying ${asker.id} works after a reload failed:`, error);
+      }
+    }
+    return given;
+  }
+
+  /** Each extension's last toast's *Reload* (by extensionKey): its token, and the tab it reloads. One toast of each is shown, so one token is kept. */
+  private readonly reloads = new Map<string, { token: string; nodeId: NodeId }>();
+
+  /**
+   * Its content scripts in open tabs stop at its load again, until each reloads (plan.md, *What a yes does*). With one such tab, a toast says so, with
+   * *Reload*. With more, nothing is said yet: those words wait for the owner's yes (S24's mock.html).
+   */
+  private sayReload(asker: Asker, host: ExtensionHost): void {
+    const ext = host.get(asker.id);
+    const e = this.deps.state().extensions[extensionKey(asker.profileId, asker.id)];
+    const scripts = ((ext?.manifest as { content_scripts?: { matches?: unknown }[] } | undefined)?.content_scripts ?? []).flatMap((s) => (Array.isArray(s.matches) ? s.matches.filter((m): m is string => typeof m === 'string') : []));
+    if (!ext || !e || scripts.length === 0) return;
+    const tabs = [...this.deps.liveTabs()].filter(([, contents]) => !contents.isDestroyed() && contents.session === host.session && !this.deps.agentPage?.(contents) && scripts.some((m) => scriptsMatch(m, contents.getURL())));
+    if (tabs.length !== 1) return;
+    const [nodeId, contents] = tabs[0]!;
+    const windowId = this.askWindow(asker) ?? this.windowOfProfile(asker.profileId);
+    if (windowId === undefined || this.deps.windowById(windowId)?.isPrivate !== false) return;
+    let site: string;
+    try {
+      site = new URL(contents.getURL()).hostname;
+    } catch {
+      return;
+    }
+    const token = randomUUID();
+    this.reloads.set(extensionKey(asker.profileId, asker.id), { token, nodeId });
+    this.deps.toast(windowId, `${extensionName(e.name)} works on ${site} after a reload`, { label: 'Reload', extensionReload: token }, `extension-reload:${extensionKey(asker.profileId, asker.id)}`);
+  }
+
+  /** A toast's *Reload*: once. */
+  reloadFromToast(token: string): void {
+    const found = [...this.reloads].find(([, reload]) => reload.token === token);
+    if (!found) return;
+    this.reloads.delete(found[0]);
+    this.deps.reloadTab?.(found[1].nodeId);
   }
 
   /* ---------- Hosts ---------- */
@@ -489,7 +687,8 @@ export class Extensions {
             ? { adoptTab: (link: string, guest: WebContents) => this.deps.tabMoves.adoptWindowOpen!(w.id, link, guest) }
             : {}),
           made: (contents) => this.deps.popupMade(contents),
-          cardHasKeys: () => this.deps.cardHasKeys(popup.view.webContents),
+          // Or its extension's card that asks for more: the popup stays open while you answer it (#732).
+          cardHasKeys: () => this.deps.cardHasKeys(popup.view.webContents) || this.asks.showsIn(w.id, profileId, extensionId),
           onClosed: (reason) => {
             if (this.popups.get(w.id) === popup) this.popups.delete(w.id);
             if (reason === 'blur') this.lastBlurClose = { windowId: w.id, extensionId, at: Date.now() };
@@ -499,6 +698,18 @@ export class Extensions {
       },
       actionsChanged: () => this.sync(),
       outside: (id, what) => this.loadedItself(profileId, id, what),
+      askPermissions: (id, page, called) => {
+        let asking: AskingPage | null = null;
+        if (page) {
+          const { contents } = page;
+          // Its own page at the top of a tab, its popup or a window of its own: its frame in a site's page, or another extension's, asks from no window.
+          // (By its address: Node's URL gives such an address the origin `null`.)
+          const top = !contents.isDestroyed() && contents.getURL().startsWith(`chrome-extension://${id}/`);
+          asking = { contents, doc: this.docOf(contents).n, top };
+        }
+        return this.asks.ask({ profileId, id, page: asking }, called);
+      },
+      clicked: (id) => this.asks.clicked(profileId, id),
     };
   }
 
@@ -524,7 +735,15 @@ export class Extensions {
     this.deps.ownWindowMade(win);
     // As Chrome does: there, with the keyboard left where it was. One nobody sees could wait for an answer for ever.
     if (details.focused === false) win.showInactive();
-    win.on('closed', () => this.popupWindows.delete(win));
+    // Shown, moved or resized (by it, too: window.moveTo): over an extension's card, the card goes (#732). Gone from over one (closed, hidden,
+    // minimized): what was under it is seen from then, so its buttons wait a moment again.
+    const changed = (): void => this.ownWindowChanged();
+    win.on('show', changed).on('restore', changed).on('move', changed).on('resize', changed).on('hide', changed).on('minimize', changed);
+    win.on('closed', () => {
+      this.popupWindows.delete(win);
+      changed();
+    });
+    this.ownWindowChanged();
     win.webContents.setWindowOpenHandler(({ url: link }) => {
       const windowId = this.windowOfProfile(profileId);
       const openable = openableFrom(win.webContents, link);
@@ -618,6 +837,8 @@ export class Extensions {
     this.syncQueued = true;
     queueMicrotask(() => {
       this.syncQueued = false;
+      // A tab shown, a window, an extension in or out: a card whose page isn't there as it was goes (asking.ts).
+      this.asks.look();
       for (const w of this.deps.windows()) {
         const state = this.barState(w);
         const json = JSON.stringify(state);
@@ -1055,8 +1276,11 @@ export class Extensions {
           if (ran) {
             // Its load ran (and said why it failed, its own files put or undone): only its pages weren't brought back. What it answered
             // stands, and it's told and looked at again as below.
-            console.error(`${e.name} (${e.id}) was given what you allowed, and its pages couldn’t be brought back:`, error);
-            loaded = await ran.catch(() => false);
+            loaded = await ran.catch((failed: unknown) => {
+              console.error(`Giving ${e.name} (${e.id}) what you allowed failed:`, failed);
+              return false;
+            });
+            console.error(`${e.name} (${e.id}) ${loaded ? 'was' : 'wasn’t'} given what you allowed, and its pages couldn’t be brought back:`, error);
           } else {
             console.error(`Giving ${e.name} (${e.id}) what you allowed with its pages kept was refused; given without:`, error);
             loaded = await load();
@@ -1717,6 +1941,8 @@ export class Extensions {
 
   /** Update one extension. */
   private async updateFromStore(e: InstalledExtension, version: string, crx: Buffer, sha256: string | null, allowed: ExtensionAccess | null = null): Promise<UpdateOutcome> {
+    // Its card that asks for more is up, or it's being given what you said yes to: not now (asking.ts).
+    if (this.asks.holds(e.profileId, e.id)) return 'later';
     const path = await this.unpackFromStore(e.profileId, e.id, version, crx, sha256);
     const came = await this.turns.run(extensionKey(e.profileId, e.id), () => this.putUpdateIn(e, version, path, allowed));
     if (typeof came === 'string') return came;
@@ -1852,6 +2078,8 @@ export class Extensions {
   remove(profileId: string, id: string, windowId?: WindowId): void {
     this.forgetUnsaved(extensionKey(profileId, id));
     this.untold.delete(extensionKey(profileId, id));
+    // Its toast's Reload is for a tab its scripts ran in: they don't now.
+    this.reloads.delete(extensionKey(profileId, id));
     const record = this.deps.state().extensions[extensionKey(profileId, id)];
     for (const [w, popup] of this.popups) {
       if (popup.extensionId === id) {

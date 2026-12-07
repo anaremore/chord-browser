@@ -165,7 +165,11 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   const came = new Map<number, { frame: WebFrameMain; ready: boolean }>();
   // Holds given up as the page stopped loading with nothing started in them, until another document commits or it's held again: if its blank page starts
   // or comes after all (late), it's held again, and sent on from there.
+  // (A frame is never in both this and `owed`: holding it again takes it from here.)
   const dropped = new Map<number, { to: string; origin: string; blank: string }>();
+  // The blank pages of holds given up that a new hold took the place of, in the order given up, until another document comes: if one comes after all, it
+  // ends nothing.
+  const stale = new Map<number, Set<string>>();
   // How many navigations have started in each frame followed (to tell whether one has since the page stopped loading).
   const starts = new Map<number, number>();
   const isLoading = (): boolean => {
@@ -178,6 +182,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // Of the frames followed, the address of the navigation that started last (after its redirects): one that comes there
   // is where it was sent last, and goes nowhere else.
   const latest = new Map<number, string>();
+  /** Frames where a navigation (any but main's held one, from anyone, its own document too) has started since the hold: no longer sent again. */
+  const moved = new Set<number>();
   holds.set(contents, (id) => owed.has(id) || sent.has(id));
   // Where an unshown frame of an extension's origin was sent by its extension, until that commits or fails: a redirect goes
   // on from there.
@@ -211,7 +217,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       } catch {
         gone = true;
       }
-      if (gone) for (const kept of [shown, owed, sent, endedBlank, started, since, leaving, replaced, told, latest, starts, began, startedBy, lastUrl, hopOrigins, disallowed, blockedCommitted, blockedBlanking, onwardAbout, otherInFlight, allowedInFlight, followed, came, dropped]) kept.delete(known);
+      if (gone) for (const kept of [shown, owed, sent, endedBlank, started, since, leaving, replaced, told, latest, moved, starts, began, startedBy, lastUrl, hopOrigins, disallowed, blockedCommitted, blockedBlanking, onwardAbout, otherInFlight, allowedInFlight, followed, came, dropped, stale]) kept.delete(known);
     }
   };
   const shouldFollow = (id: number, frame: WebFrameMain, url: string): boolean =>
@@ -252,7 +258,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const target = installedExtension(url);
     if (target === undefined) return true;
     const live = originOf(initiator);
-    const recorded = id !== undefined && startedBy.has(id) ? (startedBy.get(id) ?? undefined) : live;
+    const recorded = checkHops && id !== undefined && startedBy.has(id) ? (startedBy.get(id) ?? undefined) : live;
     if (recorded === undefined) return false;
     if (recorded !== target && !isFrameReachable(contents.session, url, recorded)) return false;
     if (live !== undefined && live !== recorded && live !== target && !isFrameReachable(contents.session, url, live)) return false;
@@ -299,6 +305,49 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     }
     void frame.executeJavaScript(tell(STAYS_EVENT)).catch(() => undefined);
   };
+  /**
+   * A hold given up, held again (its blank page starts or comes after all): a stop of the page seen before now doesn't give it up again, and it can be told it
+   * stays again. As its blank page starts, its parent hears again that it's held (an embed's next load is its blank page's). Once that page has come, it
+   * isn't told: its load may have been heard already, and the next one would be the document it goes on to.
+   */
+  const heldAgain = (id: number, frame: WebFrameMain, late: { to: string; origin: string; blank: string }, beforeItComes: boolean): void => {
+    dropped.delete(id);
+    owed.set(id, late);
+    starts.set(id, (starts.get(id) ?? 0) + 1);
+    told.delete(id);
+    if (beforeItComes) void frame.executeJavaScript(tell(HELD_EVENT)).catch(() => undefined);
+  };
+  /**
+   * From its parent, if that's its extension's document: on to `to`. A parent of another origin can't be asked: it stays where it is. Its parent's `frames`
+   * are in the order main's are; if they've changed by the time it runs (as many, and that one still of another origin than the parent), it does nothing.
+   * A frame inside a shadow root is among main's frames but not its parent's `frames`: the counts differ, and it isn't sent again.
+   */
+  const sendAgain = (frame: WebFrameMain, id: number, held: { to: string; origin: string }): void => {
+    let parent: WebFrameMain | null;
+    let at: number;
+    let count: number;
+    try {
+      parent = frame.parent;
+      const siblings = parent?.frames ?? [];
+      at = siblings.findIndex((f) => f.frameTreeNodeId === id);
+      count = siblings.length;
+    } catch {
+      return;
+    }
+    if (!parent || at < 0 || originOf(parent) !== held.origin) return;
+    const code = `(() => { if (frames.length !== ${count}) return; const w = frames[${at}]; try { void w.location.href; return; } catch {} w.location.replace(${JSON.stringify(held.to)}); })()`;
+    // Not told it stays until that has run (as goOn's).
+    const entry = came.get(id);
+    if (entry) entry.ready = false;
+    void parent
+      .executeJavaScript(code)
+      .catch(() => undefined)
+      .finally(() => {
+        if (!entry || came.get(id) !== entry) return;
+        entry.ready = true;
+        if (!isLoading()) quiet();
+      });
+  };
   const frameOf = (processId: number, routingId: number): WebFrameMain | undefined => {
     try {
       return webFrameMain.fromId(processId, routingId) ?? undefined;
@@ -313,12 +362,29 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const id = frame.frameTreeNodeId;
     const blockedSet = disallowed.get(id);
     const blocked = blockedSet?.has(_url) === true;
+    // The blank page of a hold given up, come after a new hold took its place: the new hold goes on. If the new one's blank page hasn't started, its step
+    // won't run in a document that has come (it stops on one with an entry): this one is its blank page, and goes on as its own would, sent on as it loads.
+    const olds = stale.get(id);
+    const wasStale = olds?.has(_url) === true;
+    // One of them came: it, and those given up before it, can't come after it; those given up later still can. Another document came: none can.
+    if (wasStale)
+      for (const old of olds!) {
+        olds!.delete(old);
+        if (old === _url) break;
+      }
+    if (!wasStale || olds!.size === 0) stale.delete(id);
+    if (wasStale) {
+      const now = owed.get(id);
+      if (now && !leaving.has(id) && originOf(frame) === now.origin) owed.set(id, { ...now, blank: _url, blankStarted: true });
+      else if (now) return;
+    }
     const out = sent.get(id);
     const ended = endedBlank.get(id);
     const onwardCame = out?.to === _url;
     const blankedFor = blockedBlanking.get(id);
     const then = since.get(id);
     const last = latest.get(id);
+    const movedSince = moved.has(id);
     if (!lastUrl.has(id) || lastUrl.get(id) === _url) {
       for (const kept of [began, startedBy, lastUrl, hopOrigins, otherInFlight, allowedInFlight]) kept.delete(id);
     }
@@ -362,7 +428,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     // A hold given up as the page stopped loading, whose blank page came after all: held again.
     const late = dropped.get(id);
     dropped.delete(id);
-    if (late && !owed.has(id) && late.blank === _url && origin === late.origin) owed.set(id, late);
+    // (Of another origin, it isn't its blank page: the hold ends below.)
+    if (late && late.blank === _url) heldAgain(id, frame, late, false);
     // Another document than its blank page came first (its extension, or a site, sent it there; or a site's page at that
     // address): it's no longer held. One of its extension's that isn't where its extension sent it last (one it sent
     // there before): on to there.
@@ -375,6 +442,10 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
         endedBlank.set(id, { to: held.to, origin: held.origin, blank: held.blank });
         goOn(held.to);
       }
+      // Another origin's document, whose navigation began before it was held (none has started in it since): its extension's navigation came later, and
+      // goes on, as it would have without the hold. Sent again from its parent, the extension's own document, as that can send it anywhere.
+      // (Where it was sent is never where it came: any start that sets that also counts as one since the hold.)
+      else if (origin !== held.origin && !movedSince && held.to !== _url && !isFresh(_url)) sendAgain(frame, id, held);
     }
     // A blank page of a hold that's over (another document came first): nothing sends it on, so it stays there.
     if (!itsBlank && isFresh(_url)) stays(frame);
@@ -507,10 +578,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       if (id !== undefined && isFresh(details.url)) {
         // A hold given up as the page stopped loading, whose blank page starts after all: held again.
         const late = dropped.get(id);
-        if (late?.blank === details.url && !owed.has(id)) {
-          dropped.delete(id);
-          owed.set(id, late);
-        }
+        if (late?.blank === details.url && details.frame && !owed.has(id)) heldAgain(id, details.frame, late, true);
         const held = owed.get(id);
         if (held?.blank === details.url) {
           held.blankStarted = true;
@@ -565,8 +633,10 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       allowedInFlight.set(id, details.url);
     }
     // The latest navigation in it, of those not stopped or disallowed (not main's own step there, from the frame's own document).
-    if (!stopped && id !== undefined && followed.has(id) && !sameFrame(details.initiator, id)) {
-      latest.set(id, details.url);
+    if (!stopped && id !== undefined && followed.has(id)) {
+      if (!sameFrame(details.initiator, id)) latest.set(id, details.url);
+      // Any, from its own document too; a redirect isn't one (it may be of a navigation that began before the hold).
+      moved.add(id);
     }
     if (!details.frame || id === undefined) return;
     try {
@@ -575,9 +645,9 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
         if (mayReach) since.delete(id);
         if (mayReach && target !== undefined && looksAfter(details.url)) {
           otherInFlight.delete(id);
-          const held = owed.get(id);
+          const held = owed.get(id) ?? dropped.get(id);
           if (held && held.origin === target) held.to = details.url;
-          else if (held) otherInFlight.add(id);
+          else if (owed.has(id)) otherInFlight.add(id);
           const out = sent.get(id);
           if (out && out.origin === target) since.set(id, details.url);
         } else if (mayReach && !details.url.startsWith('about:') && target === undefined && owed.has(id)) {
@@ -586,8 +656,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
         return;
       }
       otherInFlight.delete(id);
-      // On its way, its blank page shown or not yet: where it goes on to.
-      const held = owed.get(id);
+      // On its way, its blank page shown or not yet: where it goes on to. Also for a hold given up, if it's held again.
+      const held = owed.get(id) ?? dropped.get(id);
       if (held) held.to = details.url;
       // (Asked for that same address again, it goes nowhere else once there: that's the latest, below.)
       const out = sent.get(id);
@@ -666,6 +736,9 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const origin = originOf(frame);
     if (origin === undefined) return; // Gone as it's asked: refused.
     otherInFlight.delete(id);
+    // What's started in it from now on: one that began before, coming, is sent on from (sendAgain). Asked again while held, too.
+    latest.delete(id);
+    moved.delete(id);
     // Held already (its script on its way): where it goes on to, by the same blank page.
     const already = owed.get(id);
     if (already) return void (already.to = to);
@@ -674,6 +747,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     endedBlank.delete(id);
     told.delete(id);
     came.delete(id);
+    const given = dropped.get(id);
+    if (given) stale.set(id, (stale.get(id) ?? new Set()).add(given.blank));
     dropped.delete(id);
     follow(id, frame);
     // Only in its first document, still there (the Navigation API has no entries there), not one that came meanwhile.

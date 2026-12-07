@@ -17,6 +17,7 @@ import { rename, rm, writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { Command, Download, DownloadAction, State, ThreatKind, WindowId } from '@chord/core';
 import { askUserTabDownload } from './control/user-watch';
+import { pageGoing } from './control/leased-close';
 import { app, shell, type DownloadItem, type Session, type WebContents } from 'electron';
 import { safeFilename, uniquePath } from './files';
 import { proxies } from './proxy';
@@ -142,6 +143,11 @@ export class DownloadManager {
   /** `privateWindow`: the session is that private window's, so its downloads are listed only there and never saved. */
   attach(session: Session, privateWindow: WindowId | null = null): void {
     session.on('will-download', (event, item, contents) => {
+      // #939: a page Chord is closing starts nothing.
+      if (contents && pageGoing(contents)) {
+        event.preventDefault();
+        return;
+      }
       if (contents && this.deps.refuse?.(contents, item.getURL(), item.getFilename())) {
         event.preventDefault();
         return;
