@@ -8,7 +8,7 @@ import { isExtensionAddress } from './extensions/opened-by';
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
-import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabCopyUnheard, userTabGroupJoined, userTabMemberGoing, userTabNewDocument, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
+import { anyUserLease, noteUserTab, userTabCatching, userTabHeld, userTabCopied, userTabCopyUnheard, userTabGroupJoined, userTabMemberGoing, userTabNewDocument, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
 import { navigationCame, navigationStarted, reachAddress, reachPending, reachSettled, setReachGroup } from './control/reach';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
@@ -19,6 +19,7 @@ import { trimNavState } from './nav';
 import { platform } from './platform';
 import { pageCall } from './page-call';
 import { failHeld } from './control/sends';
+import { closeLeasedPage } from './control/leased-close';
 import { yourLoadStarts } from './control/frame-sends';
 import { pickFavicon } from './favicon-pick';
 import type * as PasswordSites from '@chord/core/password-sites';
@@ -385,6 +386,15 @@ const SANDBOX_LOOK = `(() => {
 const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
 /** Chromium's answer for a sandboxed page (#601 PR 2: a remade page must give this one, word for word). */
 const SANDBOXED_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
+/**
+ * A page's close: one whose sends the assistant holds is main's to run (#939, control/leased-close.ts); any other's,
+ * closed at once.
+ */
+function closePage(contents: WebContents): void {
+  if (!contents.isDestroyed() && userTabHeld(contents)) void closeLeasedPage(contents);
+  else contents.close();
+}
+
 const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
 const LINK_GESTURE_MS = 1500;
@@ -1150,7 +1160,7 @@ export class TabManager {
     const contents = pageOf(page?.view);
     // A page's close takes a moment: a load waiting for its session never starts in it (Neon's SF2, round 1 of #292).
     if (contents) this.stopWaiting(contents);
-    contents?.close();
+    if (contents) closePage(contents);
   }
 
   navigate(nodeId: NodeId, url: string, yours = false): void {
@@ -1267,7 +1277,7 @@ export class TabManager {
     this.restoring.delete(nodeId);
     this.internal.delete(nodeId);
     // removeChildView alone keeps the renderer alive; close() frees it (ARCHITECTURE.md §5).
-    contents?.close();
+    if (contents) closePage(contents);
   }
 
   destroyAll(): void {

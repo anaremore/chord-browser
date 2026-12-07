@@ -174,6 +174,11 @@ interface Hold {
   drop(p: Paused): void;
   /** Stops answering the tab's requests (unholdSends: a lease on a tab of yours ending, S18 M2e-2a). */
   stop(): void;
+  /**
+   * #939: the page is going (control/leased-close.ts): which of its sessions' pauses are the page's (every one of them
+   * fails as it comes, ahead of everything else), and the answers to them not yet answered, and how many came.
+   */
+  going: { from: (sessionId: string | undefined) => boolean; answers: Set<Promise<unknown>>; came: number } | null;
 }
 
 const holds = new WeakMap<object, Hold>();
@@ -204,10 +209,15 @@ const NO_REQUEST = 'none';
 export function holdSends(contents: WebContents): void {
   if (holds.has(contents) || contents.isDestroyed()) return;
   const debug = contents.debugger;
-  /** An answer nothing waits on (most requests: every read): no timer of its own. */
+  /** An answer nothing waits on (most requests: every read): no timer of its own. A going page's are kept until answered (#939). */
   const answer = (method: string, params: object, sessionId?: string) => {
     if (contents.isDestroyed() || !debug.isAttached()) return;
-    debug.sendCommand(method, params, sessionId).catch(() => undefined);
+    const sent = debug.sendCommand(method, params, sessionId).catch(() => undefined);
+    const going = holds.get(contents)?.going;
+    if (going) {
+      going.answers.add(sent);
+      void sent.finally(() => going.answers.delete(sent));
+    }
   };
   const hold: Hold = {
     contents,
@@ -217,6 +227,7 @@ export function holdSends(contents: WebContents): void {
     card: null,
     until: new Set(),
     once: new Set(),
+    going: null,
     stop: () => undefined,
     go: (p) => answer('Fetch.continueRequest', { requestId: p.requestId }, p.sessionId),
     drop: (p) => {
@@ -242,6 +253,13 @@ export function holdSends(contents: WebContents): void {
       responseErrorReason?: string;
     };
     if (!at.requestId) return;
+    // #939: the page is going: whatever it sends fails, before anything else is asked (whose() among it). A document
+    // gets the hold's empty answer, never a failure (an error page may commit in another process).
+    if (hold.going?.from(sessionId || undefined)) {
+      hold.going.came++;
+      countDropped(contents, 1);
+      return hold.drop({ requestId: at.requestId, sessionId: sessionId || undefined, url: String(at.request?.url ?? ''), type: String(at.resourceType ?? ''), why: null, by: null });
+    }
     // A document's response that failed (a network error): let go at once, to fail as it would (never a request again).
     if (at.responseErrorReason !== undefined) return answer('Fetch.continueRequest', { requestId: at.requestId }, sessionId || undefined);
     // A document's response: on, with the agent's policy in place of the page's (AGENT_POLICY).
@@ -326,6 +344,50 @@ export function holdSends(contents: WebContents): void {
     contents.off('destroyed', gone);
     gone();
   };
+}
+
+/**
+ * #939: the tab's page is going (control/leased-close.ts): from now on every pause from its sessions (`from`: the page's,
+ * never a background worker's or a window of its group's) fails as it comes. What's held already fails now. False if
+ * the tab has no hold (nothing is held there).
+ */
+export function sendsGoing(contents: object, from: (sessionId: string | undefined) => boolean): boolean {
+  const hold = holds.get(contents);
+  if (!hold) return false;
+  hold.going ??= { from, answers: new Set(), came: 0 };
+  failHeld(contents);
+  return true;
+}
+
+/**
+ * #939: a going page's answers all in, those to pauses that came while they were awaited too (each joins as it's sent);
+ * or `until` (main's performance.now()) came first. True when settled.
+ */
+export async function sendsSettled(contents: object, until: number): Promise<boolean> {
+  const going = holds.get(contents)?.going;
+  if (!going) return true;
+  while (going.answers.size) {
+    const left = until - performance.now();
+    if (left <= 0) return false;
+    await Promise.race([Promise.all([...going.answers]), new Promise((done) => setTimeout(done, left))]);
+  }
+  return true;
+}
+
+/**
+ * #939: a going page quiet: `ms` with no new pause from it (what an old document sends as it unloads reaches main a
+ * moment after its new one commits), its answers in; or `until` first. True when quiet.
+ */
+export async function sendsQuiet(contents: object, ms: number, until: number): Promise<boolean> {
+  const going = holds.get(contents)?.going;
+  if (!going) return true;
+  for (;;) {
+    const came = going.came;
+    const wait = Math.min(ms, until - performance.now());
+    if (wait <= 0) return false;
+    await new Promise((done) => setTimeout(done, wait));
+    if (going.came === came) return sendsSettled(contents, until);
+  }
 }
 
 /**

@@ -1655,6 +1655,77 @@ for (const appearance of ['light', 'dark'] as const) {
 }
 
 /**
+ * #939: a tab the assistant is acting in, closed by you (Chord's close) while its step is under way: nothing its page
+ * sends as it goes reaches the site, from its own document or from a frame of another site (its own process). A request
+ * on the tab's session after it's gone marks when to look. Linux container or CI.
+ */
+test('the assistant acting: closing its tab sends nothing from the page as it goes, a frame of another site included (#939)', async () => {
+  test.setTimeout(240_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+  const arrived: string[] = [];
+  const sends = (tag: string) =>
+    `addEventListener('pagehide', () => { fetch('/sent?${tag}-pagehide', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); navigator.sendBeacon('/sent?${tag}-beacon', 'x'); });` +
+    `addEventListener('visibilitychange', () => void navigator.sendBeacon('/sent?${tag}-hidden', 'x'));` +
+    `addEventListener('unload', () => void navigator.sendBeacon('/sent?${tag}-unload', 'x'));`;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (req.method === 'POST') {
+      arrived.push(`${url.pathname}${url.search}`);
+      req.resume();
+      res.writeHead(200, { 'access-control-allow-origin': '*' });
+      return void res.end('ok');
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    if (url.pathname === '/frame') return void res.end(`<p>frame</p><script>${sends('frame')}</script>`);
+    res.end(`<title>Host</title><main><button>Plain</button></main><iframe src="${O.replace('localhost', '127.0.0.1')}/frame"></iframe><script>${sends('host')}</script>`);
+  });
+  await new Promise<void>((done) => server.listen(0, '0.0.0.0', done));
+  const O = `http://localhost:${(server.address() as AddressInfo).port}`;
+  const setup = fresh();
+  const app = await launch(setup, '/', { CHORD_HOME_URL: `${O}/host`, CHORD_E2E_HOOKS: '1' });
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await setUp(panel);
+    const host = (what: 'alive' | 'held') =>
+      app.evaluate(({ webContents }, [url, what]) => {
+        const page = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === url);
+        if (!page) return false;
+        // Its session kept, for the request after it's gone.
+        (globalThis as Record<string, unknown>)['hostSession'] = page.session;
+        const hooks = (globalThis as Record<string, unknown>)['chordTestHooks'] as { sendHold(id: number): { held: boolean | null } };
+        return what === 'alive' || hooks.sendHold(page.id).held === true;
+      }, [`${O}/host`, what] as const);
+    await expect.poll(() => host('alive'), { timeout: 20_000 }).toBe(true);
+    // The frame of another site loaded (its own process).
+    await expect.poll(() => app.evaluate(({ webContents }, url) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.mainFrame.framesInSubtree.some((f) => f.url === url)), `${O.replace('localhost', '127.0.0.1')}/frame`), { timeout: 20_000 }).toBe(true);
+    // A step that stays under way a while: its click, then a wait.
+    await send(panel, `Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: 'Plain' } }, { tool: 'click', name: 'Plain' }, { sleep: 8000 }])}`);
+    await expect
+      .poll(
+        async () => {
+          const allow = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
+          if (await allow.isVisible().catch(() => false)) await allow.click({ timeout: 2000 }).catch(() => undefined);
+          return host('held');
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+    // You close it as the step goes on.
+    await runAction(shell, 'tab.close');
+    await expect.poll(() => host('alive'), { timeout: 10_000 }).toBe(false);
+    await app.evaluate(async (_e, url) => void (await ((globalThis as Record<string, unknown>)['hostSession'] as Electron.Session).fetch(url, { method: 'POST', body: 'x' })), `${O}/after`);
+    await expect.poll(() => arrived.includes('/after'), { timeout: 10_000 }).toBe(true);
+    expect(arrived).toEqual(['/after']);
+  } finally {
+    await app.close();
+    server.close();
+    rmSync(setup.profile, { recursive: true, force: true });
+    rmSync(setup.config, { recursive: true, force: true });
+  }
+});
+
+/**
  * #633: while the assistant acts in a tab, a page of its group that's closed with no beforeunload (a popup window its
  * opener closes, from another process; the tab itself, by a sandboxed frame's top.close()) sends nothing as it goes:
  * what its pagehide and unload send is held, and fails with the page. Linux container or CI.

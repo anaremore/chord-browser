@@ -36,7 +36,7 @@ import { hostname } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
 import { failHeldForTests } from './control/sends';
-import { userLeaseLost } from './control/user-watch';
+import { userLeaseLost, userTabHeld } from './control/user-watch';
 import { frameSessionsOf } from './agents/pickers';
 import { answerAgentTabAsks } from './agents/agent-tab-ask';
 import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
@@ -1810,10 +1810,10 @@ if (!app.requestSingleInstanceLock()) {
         },
         /** Stop for every agent, as Ctrl+. will (M1c). */
         agentsStopAll: () => agents?.service?.stopAll(),
-        /** A tab's send hold, for a failure's diagnostic (#542): whether its lease was lost, and failHeld's calls there. */
+        /** A tab's send hold, for a failure's diagnostic (#542): whether its lease was lost, whether it holds what the page sends now (#939), and failHeld's calls there. */
         sendHold: (contentsId: number) => {
           const contents = webContents.fromId(contentsId);
-          return { leaseLost: contents ? userLeaseLost(contents) : null, failHeld: failHeldForTests().filter((f) => f.contents === contentsId) };
+          return { leaseLost: contents ? userLeaseLost(contents) : null, held: contents ? userTabHeld(contents) : null, failHeld: failHeldForTests().filter((f) => f.contents === contentsId) };
         },
         /**
          * S18 M2a's spike: input sent for the agent to its tab at `url` (and `text` inserted), inside one of its calls so the

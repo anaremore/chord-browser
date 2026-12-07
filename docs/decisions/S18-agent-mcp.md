@@ -369,6 +369,14 @@ Three stacked PRs: #147 (M2e-2a), #150 (M2e-2b), and #151 (M2e-2c, which turns `
   - a debugger detaching mid-lease (your DevTools) lets Chromium resume requests it paused: the lease is lost at once and the action says so;
   - a passkey pending at the lease's end runs to its own timeout; `window.print()` blocks until you close its dialog; a page's own `alert`, `confirm` and `prompt` are answered by Electron at once in a tab of yours (filed separately).
 
+## Closing a tab the assistant is working in (#939, as built)
+
+- **Its close is Chord's to run.** While what the tab sends is held (an action, its 1.5 s tail, or a revoke's drain), closing its page, whoever closes it (you, its window, sleep, Chord itself), goes through `closeLeasedPage` (`apps/desktop/src/main/control/leased-close.ts`), from the tab's one close (`tabs.ts`' `destroy`). Its lease stays on until the page is gone: nothing that would end it meanwhile (your input, the chat ending, the assistant quitting, a lost debugger) turns `Fetch` off before then. Every request the page makes from then on fails, its own and its frames' in other processes. Once those are answered, its renderer processes are ended (no script of it runs again), and only then is it closed. Nothing it sends as it goes reaches the network.
+- **Only processes every page of which is going are ended.** One the page shares with a page that isn't going (a tab you haven't handed over, a running service worker) is left alone. Each process is checked before it's ended: one of Chord's renderers now, never Chord's own.
+- **Stated limits:**
+  - a page whose process is shared with a tab you haven't handed over is closed once its requests are answered, and what it sends after that, as it goes, may reach the network;
+  - a deferred fetch (`fetchLater`) a page scheduled before the assistant took hold of it is sent when the page goes.
+
 ## M2a: as built (2026-11-22)
 
 The first slice of M2: who's calling, and your hands, not a script's. Behind `AGENT_ACTIONS_RELEASED`, a packaged build keeps M1's *Started by*, from the hello's word, until M2 is on.

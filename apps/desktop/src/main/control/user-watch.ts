@@ -252,6 +252,11 @@ let puttingNow = 0;
 const leftovers = new WeakMap<WebContents, Map<string, boolean>>();
 /** Tabs whose lease was lost (the debugger let go, the renderer gone): an action there checks this before any input. */
 const lost = new WeakSet<WebContents>();
+/**
+ * #939: tabs whose page main is closing (control/leased-close.ts), and what would have ended their lease meanwhile: run
+ * once the page is gone. While here, nothing turns the lease off (its Fetch and its debugger stay till the close is over).
+ */
+const closing = new WeakMap<WebContents, (() => void)[]>();
 /** Begins under way (queued, or setting up), per tab: an end meanwhile cancels its owner's (or, from your hands, all). */
 const starting = new WeakMap<WebContents, Set<{ owner: string; cancelled: boolean }>>();
 
@@ -272,6 +277,46 @@ export function anyUserLease(): boolean {
     else any = true;
   }
   return any;
+}
+
+/**
+ * #939: whether what this tab's page sends now is held for the assistant (an action, its tail, or a revoke's drain), so
+ * its close is main's to run (control/leased-close.ts). The catch's AFTER_MS alone isn't: what the page sends is yours then.
+ */
+export function userTabHeld(contents: object): boolean {
+  const lease = leases.get(contents as WebContents);
+  if (!lease || lease.ended || !handedOutLeases.has(lease)) return false;
+  const now = Date.now();
+  return lease.actions > 0 || now < lease.sendsUntil || (lease.revoked !== undefined && now < lease.revoked.drainUntil);
+}
+
+/**
+ * #939: the tab's page is going, its close run by main: its lease pinned until `unpin` (nothing ends it meanwhile: an end
+ * is kept and runs then); no frame waiting for the debugger is run; and which debugger sessions are the page's own (never
+ * a background worker's or a window of its group's), for the send hold. Null when no lease is on.
+ */
+export function userTabClosing(contents: WebContents): { pageSession: (sessionId: string | undefined) => boolean; unpin: () => void } | null {
+  const lease = leases.get(contents);
+  if (!lease || lease.ended) return null;
+  if (!closing.has(contents)) closing.set(contents, []);
+  // A step under way stops (its page is going).
+  if (lease.actions > 0) lost.add(contents);
+  return {
+    pageSession: (sessionId) => !sessionId || !lease.workers.by(sessionId),
+    unpin: () => {
+      const ends = closing.get(contents) ?? [];
+      closing.delete(contents);
+      for (const end of ends) end();
+    },
+  };
+}
+
+/** #939: an end that came while the page is going: kept for its close's end. True if it was kept. */
+function keptForClose(contents: WebContents, end: () => void): boolean {
+  const ends = closing.get(contents);
+  if (!ends) return false;
+  ends.push(end);
+  return true;
 }
 
 /** Whether what this tab's page does now was set off by the assistant: an action, or its AFTER_MS after (A6). */
@@ -813,7 +858,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       // GHSA-282j: a frame that left in a way Chord can't follow, with what it sends the assistant's. Fail closed: the
       // action stops, it's said, and the tab isn't acted in until its page is loaded anew.
       const how = frames.detached(p.sessionId);
-      if (how && !lease.ended && handedOut && (lease.actions > 0 || Date.now() < lease.sendsUntil)) {
+      // #939: not as its page goes (main's close takes its frames).
+      if (how && !lease.ended && handedOut && !closing.has(contents) && (lease.actions > 0 || Date.now() < lease.sendsUntil)) {
         onTrip(frames, how, () => {
           tripTab(contents);
           // Said even when the lease has ended meanwhile: the next ask is refused, never unexplained.
@@ -837,7 +883,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     // feature until a reload: Claude's B1, round 2 of #150). What it sends is paused in its page's own Fetch session
     // (Electron 45.5: the final check of #150; a worker's session has no Fetch at all), so it's held as the page's is.
     if ((params as { targetInfo?: { type?: string } }).targetInfo?.type === 'worker') {
-      if (p.waitingForDebugger) void command(debug, 'Runtime.runIfWaitingForDebugger', {}, frame).catch(() => undefined);
+      // #939: never once the page is going (it waits for good).
+      if (p.waitingForDebugger && !closing.has(contents)) void command(debug, 'Runtime.runIfWaitingForDebugger', {}, frame).catch(() => undefined);
       return;
     }
     // #620: known for the tab, whichever lease holds it (an ended one's frames are the next lease's leftovers).
@@ -883,7 +930,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
         if (!handedOut && lease.sessions.has(frame)) lease.frameFailed = true;
         return;
       }
-      if (waiting && !lease.ended) {
+      // #939: never once the page is going (it waits for good).
+      if (waiting && !lease.ended && !closing.has(contents)) {
         lease.paused.delete(frame);
         await command(debug, 'Runtime.runIfWaitingForDebugger', {}, frame).catch(() => undefined);
       }
@@ -899,8 +947,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   lease.onDetach = () => {
     // Its frame sessions went with it: none left for a later lease, on a new attachment (Neon's SF-1 on #366).
     leftovers.delete(contents);
-    // #627 r2 (both reviewers' N): and from the tab's frame record.
-    frames.clear();
+    // #627 r2 (both reviewers' N): and from the tab's frame record. Not while the page is going (#939: its close reads it).
+    if (!closing.has(contents)) frames.clear();
     if (handedOut) lose(contents, lease);
     else lease.ended = true;
   };
@@ -1396,6 +1444,11 @@ export function endUserLease(contents: WebContents, owner?: string): void {
 /** Lost (the debugger let go, the renderer gone): what was held fails at once, and the action hears it. */
 function lose(contents: WebContents, lease: Lease): void {
   if (lease.ended) return;
+  // #939: the page going (its close kills its renderer, among others): lost once it's gone, never before.
+  if (keptForClose(contents, () => lose(contents, lease))) {
+    lost.add(contents);
+    return;
+  }
   lease.ended = true;
   if (lease.timer) clearTimeout(lease.timer);
   lease.timer = null;
@@ -1631,6 +1684,8 @@ async function turnOffAttached(contents: WebContents, lease: Lease, debug: Elect
 /** `putBack`: the clipboard too (every end but your own input's). */
 async function release(contents: WebContents, lease: Lease, putBack: boolean): Promise<void> {
   if (lease.ended) return;
+  // #939: the page going: let go of once it's gone, never before (Fetch and the debugger stay on till then).
+  if (keptForClose(contents, () => void release(contents, lease, putBack))) return;
   // Ended first: from here what the tab sends is yours (whose() says 'user'), and what was held for the assistant
   // fails now. The hold keeps answering until Fetch is off, so nothing of yours waits (Neon's B4 on #147).
   lease.ended = true;
