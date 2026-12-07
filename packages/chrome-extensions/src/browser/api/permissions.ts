@@ -200,6 +200,7 @@ export class PermissionsAPI {
 
   constructor(private ctx: Omit<ExtensionContext, 'permissions'>) {
     const handle = this.ctx.router.apiHandler()
+    this.ctx.router.apiEvents()(['permissions.onAdded', 'permissions.onRemoved'], { permission: 'none' })
     handle('permissions.contains', this.contains, { permission: 'none' })
     handle('permissions.getAll', this.getAll, { permission: 'none' })
     handle('permissions.remove', this.remove, { permission: 'none' })
@@ -221,6 +222,16 @@ export class PermissionsAPI {
   private processExtension(extension: Electron.Extension) {
     const manifest: chrome.runtime.Manifest = extension.manifest
     this.permissionMap.set(extension.id, getManifestPermissions(manifest))
+    for (const changed of this.changedCallbacks) changed(extension.id)
+  }
+
+  private changedCallbacks: ((extensionId: string) => void)[] = []
+  /**
+   * Chord (#732): told as what an extension has is read again. What it set is kept as it's loaded again in one go (`router.keepThrough`), so an API that
+   * keeps something set with a permission drops it here, once that's gone.
+   */
+  onChanged(callback: (extensionId: string) => void) {
+    this.changedCallbacks.push(callback)
   }
 
   /** Chord: whether an extension has an API permission: its manifest's, or an optional one it was given. */

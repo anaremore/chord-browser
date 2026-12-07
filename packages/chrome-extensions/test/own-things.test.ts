@@ -31,7 +31,7 @@ const { PermissionsAPI } = await import('../src/browser/api/permissions')
 const A = 'a'.repeat(32)
 const B = 'b'.repeat(32)
 const extension = (id: string, more: object = {}) => ({ id, name: id[0]!.toUpperCase(), url: `chrome-extension://${id}/`, path: '/x', manifest: { manifest_version: 3, action: { default_popup: 'own.html' }, ...more } })
-const extensions: Record<string, ReturnType<typeof extension>> = { [A]: extension(A, { host_permissions: ['https://a.test/*'] }), [B]: extension(B, { content_scripts: [{ matches: ['<all_urls>'] }] }) }
+const extensions: Record<string, ReturnType<typeof extension>> = { [A]: extension(A, { permissions: ['contextMenus'], host_permissions: ['https://a.test/*'] }), [B]: extension(B, { permissions: ['contextMenus'], content_scripts: [{ matches: ['<all_urls>'] }] }) }
 
 let handlers: Record<string, (...args: never[]) => unknown>
 let sent: unknown[][]
@@ -63,6 +63,7 @@ beforeEach(() => {
     emit: () => true,
     router: {
       apiHandler: () => (name: string, run: never) => void (handlers[name] = run),
+      onGone: () => undefined,
       apiEvents: () => () => undefined,
       sendEvent: (...args: unknown[]) => void sent.push(args),
       broadcastEvent: (...args: unknown[]) => void sent.push(args),
@@ -90,6 +91,21 @@ describe('context menus', () => {
       [B, 'contextMenus.onClicked', 'child'],
     ])
   })
+})
+
+it('items of an extension without `contextMenus` are in no menu, however they came to be there', () => {
+  const menus = new ContextMenusAPI(ctx)
+  const { manifest } = extensions[A]!
+  try {
+    extensions[A]!.manifest = { ...manifest, permissions: [] } as never
+    ;(ctx as { session: { extensions: EventEmitter } }).session.extensions.emit('extension-loaded', {}, extensions[A])
+    call(A, 'contextMenus.create', { id: 'm', title: 'M', contexts: ['all'] })
+    call(B, 'contextMenus.create', { id: 'm', title: 'B', contexts: ['all'] })
+    const inMenus = (id: string) => (store['buildMenuItems'] as (id: string, type: string) => unknown[])(id, 'action').length
+    expect([menus.buildMenuItemsForParams(tab as never, { mediaType: 'none' } as never).length, inMenus(A), inMenus(B)]).toEqual([1, 0, 1])
+  } finally {
+    extensions[A]!.manifest = manifest
+  }
 })
 
 describe('an action’s popup', () => {

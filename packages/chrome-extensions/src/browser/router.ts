@@ -222,6 +222,42 @@ export class ExtensionRouter {
   /** Chord: what each extension was given. Nothing, until it's there. */
   permissions?: { has(extensionId: string, permission: chrome.runtime.ManifestPermissions): boolean }
 
+  /** Chord (#732): extensions taken out and loaded again in one go, as they're given more or have it taken back. */
+  private loadingAgain = new Set<string>()
+  /** Of those, the ones that are out now. One that went by itself is still among Electron's for a while. */
+  private outNow = new Set<string>()
+  private goneCallbacks: ((extensionId: string) => void)[] = []
+
+  /** Chord: told as an extension is gone, for what it had set to go with it. Not as it's only being loaded again. */
+  onGone(callback: (extensionId: string) => void) {
+    this.goneCallbacks.push(callback)
+  }
+
+  isLoadingAgain(extensionId: string) {
+    return this.loadingAgain.has(extensionId)
+  }
+
+  /**
+   * Chord (#732): `load` takes an extension out and loads it again. What it set (its menus, its button, `storage.session`, what its open pages listen
+   * for) is kept through that, for this one load: if the extension isn't there at the end, all of it goes.
+   */
+  async keepThrough<T>(extensionId: string, load: () => Promise<T>): Promise<T> {
+    if (this.loadingAgain.has(extensionId)) throw new Error(`${extensionId} is being loaded again already`)
+    this.loadingAgain.add(extensionId)
+    try {
+      return await load()
+    } finally {
+      this.loadingAgain.delete(extensionId)
+      const sessionExtensions = this.session.extensions || this.session
+      if (this.outNow.delete(extensionId) || !sessionExtensions.getExtension(extensionId)) this.gone(extensionId)
+    }
+  }
+
+  private gone(extensionId: string) {
+    this.filterListeners((listener) => listener.extensionId !== extensionId)
+    for (const callback of this.goneCallbacks) callback(extensionId)
+  }
+
   /**
    * Collection of all extension hosts in the session.
    *
@@ -243,10 +279,20 @@ export class ExtensionRouter {
 
     const sessionExtensions = session.extensions || session
     sessionExtensions.on('extension-unloaded', (event, extension) => {
-      this.filterListeners((listener) => listener.extensionId !== extension.id)
+      // Chord (#732): its open pages stay, and go on listening. Its worker's and its content scripts' listeners are over.
+      if (this.loadingAgain.has(extension.id)) this.outNow.add(extension.id)
+      if (this.loadingAgain.has(extension.id))
+        this.filterListeners(
+          (listener) =>
+            listener.extensionId !== extension.id ||
+            (listener.type === 'frame' && listener.context === 'extension'),
+        )
+      else this.gone(extension.id)
       // Chord (#564): its events still waiting for a listener go with it, never to a later load of the same ID.
       this.dropWaiting(extension.id)
     })
+
+    sessionExtensions.on('extension-loaded', (_event, extension) => void this.outNow.delete(extension.id))
 
     app.on('web-contents-created', (event, webContents) => {
       if (webContents.session === this.session && webContents.getType() === 'backgroundPage') {
@@ -483,6 +529,21 @@ export class ExtensionRouter {
     for (const wait of waits) wait.abort()
   }
 
+  /**
+   * Whether the extension loaded now has a service worker (by its manifest); one that's out has none, and one whose manifest can't
+   * be read counts as having one.
+   */
+  private hasWorker(extensionId: string): boolean {
+    try {
+      const extension = (this.session.extensions || this.session).getExtension(extensionId)
+      if (!extension) return false
+      const manifest = extension.manifest as { background?: { service_worker?: unknown } } | undefined
+      return !manifest || typeof manifest.background?.service_worker === 'string'
+    } catch {
+      return true
+    }
+  }
+
   async queueAndSendEvent(
     targetExtensionId: string | undefined,
     eventName: string,
@@ -491,10 +552,15 @@ export class ExtensionRouter {
     const { listeners } = this
     // Chord: wait for the target extension's own listener. Another extension's listener for
     // the same event used to end the wait, and the event was then sent to no one.
+    // Chord (#867): an extension with a worker hears onInstalled once its worker listens. A page of its kept through its
+    // load again (#732) still listens, and hears it too, but doesn't end the wait for the new worker.
+    const workerOnly = eventName === 'runtime.onInstalled' && targetExtensionId !== undefined && this.hasWorker(targetExtensionId)
     const hasTargetListener = () =>
       (listeners.get(eventName) ?? []).some(
         (listener) =>
-          (targetExtensionId === undefined || listener.extensionId === targetExtensionId) && isThere(listener),
+          (targetExtensionId === undefined || listener.extensionId === targetExtensionId) &&
+          (!workerOnly || listener.type === 'service-worker') &&
+          isThere(listener),
       )
 
     if (!hasTargetListener()) {
