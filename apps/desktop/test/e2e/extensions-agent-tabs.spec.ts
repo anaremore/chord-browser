@@ -16,7 +16,7 @@ test.beforeAll(async () => {
 test.afterAll(() => site.server.close());
 
 test('extensions can’t run scripts in an agent’s tab, nor act on it by its ID, from their pages, frames and workers (#920, #922; S24 checklist G4)', async () => {
-  test.setTimeout(150_000);
+  test.setTimeout(300_000);
   const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
   // The test extension with `scripting`, and the site among its host permissions, as one you allowed there. Its worker
   // runs what it's sent, so the call is made there too.
@@ -137,12 +137,14 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     join(folder, 'dlp.js'),
     `const f = document.createElement('iframe'); f.src = URL.createObjectURL(new Blob(['x'], { type: 'application/octet-stream' })); document.body.append(f); const t0 = performance.now(); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { within: performance.now() - t0 < 5000 } }, '*'));`,
   );
-  // A page with a frame of its own page in its markup that sends that frame elsewhere, as it loads, after `?d` ms (or at
-  // DOMContentLoaded), and the frame's page, which says whether it has the window its parent touched and its APIs.
+  // A page with a frame of its own page in its markup that, as it loads, after `?d` ms (or at DOMContentLoaded), does `?m`:
+  // sends that frame elsewhere (`second`), elsewhere and straight back (`back`), to a download (`download`), reloads it
+  // (`reload`) or stops loading (`stop`); and says how long its load took. The frame's page says whether it has the window its parent touched, and its
+  // APIs.
   writeFileSync(join(folder, 'rsp.html'), '<!doctype html><html><body><iframe id="f" src="rsf.html?first"></iframe><script src="rsp.js"></script></body></html>');
   writeFileSync(
     join(folder, 'rsp.js'),
-    `frames[0].mark = 'first'; const d = new URLSearchParams(location.search).get('d'); const go = () => (document.getElementById('f').src = 'rsf.html?second'); if (d === 'dcl') addEventListener('DOMContentLoaded', go); else setTimeout(go, Number(d));`,
+    `frames[0].mark = 'first'; const q = new URLSearchParams(location.search); const d = q.get('d'); const f = document.getElementById('f'); const t0 = performance.now(); addEventListener('load', () => void (window.loadedIn = performance.now() - t0)); const go = { second: () => (f.src = 'rsf.html?second'), back: () => ((f.src = 'rsf.html?second'), setTimeout(() => (f.src = 'rsf.html?first'))), reload: () => frames[0].location.reload(), stop: () => stop(), download: () => (f.src = URL.createObjectURL(new Blob(['x'], { type: 'application/octet-stream' }))) }[q.get('m')]; if (d === 'dcl') addEventListener('DOMContentLoaded', go); else setTimeout(go, Number(d));`,
   );
   writeFileSync(join(folder, 'rsf.html'), '<!doctype html><html><head><script src="rsf.js"></script></head><body>rsf</body></html>');
   writeFileSync(join(folder, 'rsf.js'), `window.state = (window.mark === 'first' ? 'its parent’s first window' : 'a window of its own') + ', ' + typeof chrome.runtime?.id;`);
@@ -724,34 +726,53 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     const navs = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript('navs') as Promise<string[]>, inTab);
     await expect.poll(async () => (await navs()).some((n) => n.startsWith('commit ') && n.endsWith('/fn.html'))).toBe(true);
     expect((await navs()).filter((n) => /\/fn\.html$|chord-fresh-frame/.test(n)).map((n) => n.replace(/chrome-extension:\/\/[a-p]+/, '')), 'webNavigation, of its frame').toEqual(['start /fn.html', 'commit /fn.html']);
-    // A page that sends its frame of its own page elsewhere as it loads, in a later task, at several moments (the frame on
-    // its way through its blank page, or there, or past it), each 4 times, in a window made as tabs are: the frame ends
-    // where it was sent last, in a window of its own, with its APIs; and Chord runs on.
-    const resent: Record<string, number> = {};
-    for (const d of ['dcl', '0', '1', '2', '3', '5', '8', '15']) {
-      for (let i = 0; i < 4; i++) {
-        const said = await app.evaluate(async ({ BrowserWindow, webContents }, [from, u]) => {
-          const session = webContents.getAllWebContents().find((c) => c.getURL() === from)!.session;
-          const win = new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true } });
-          try {
-            await win.loadURL(u);
-            for (let n = 0; n < 250; n++) {
-              const f = win.webContents.mainFrame.frames[0];
-              if (f?.url.endsWith('/rsf.html?second') && !win.webContents.isLoading()) {
-                const state = await f.executeJavaScript('window.state').catch(() => undefined);
-                if (state) return `second, ${state}`;
+    // A page that, as it loads, in a later task, at several moments (its frame on its way through its blank page, or
+    // there, or past it), each 3 times, in a window made as tabs are: sends its frame of its own page elsewhere; elsewhere
+    // and back; reloads it; sends it to a download; or stops loading. The frame ends where it was sent last, in a window of
+    // its own, with its APIs; the page's load comes in time; and Chord runs on. (A page that stops loading at
+    // DOMContentLoaded, or as it starts, gets no load from Chromium at all: measured without Chord's module too.)
+    const resent: Record<string, Record<string, number>> = {};
+    for (const m of ['second', 'back', 'reload', 'download', 'stop']) {
+      resent[m] = {};
+      for (const d of m === 'stop' ? ['1', '2', '3', '5', '8', '15'] : ['dcl', '0', '1', '2', '3', '5', '8', '15']) {
+        for (let i = 0; i < 3; i++) {
+          const said = await app.evaluate(async ({ BrowserWindow, webContents }, [from, u, stopped]) => {
+            const session = webContents.getAllWebContents().find((c) => c.getURL() === from)!.session;
+            const win = new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true } });
+            try {
+              // (A page that stops loading rejects this.)
+              await win.loadURL(u).catch(() => undefined);
+              for (let n = 0; n < 600; n++) {
+                const loadedIn = (await win.webContents.executeJavaScript('window.loadedIn')) as number | undefined;
+                const f = win.webContents.mainFrame.frames[0];
+                if (loadedIn !== undefined && f && !win.webContents.isLoading()) {
+                  const load = loadedIn < 5000 ? 'its load in time' : 'its load late';
+                  if (stopped) return load;
+                  const state = (await f.executeJavaScript('window.state').catch(() => undefined)) as string | undefined;
+                  if (state) return `${f.url.replace(/^.*\?/, '')}, ${state}, ${load}`;
+                }
+                await new Promise((done) => setTimeout(done, 20));
               }
-              await new Promise((done) => setTimeout(done, 20));
+              // Stopped before anything came in the frame: the page hears no load at all (as with no frame held).
+              if (stopped && !win.webContents.isLoading() && (await win.webContents.executeJavaScript('window.loadedIn')) === undefined) return 'no load';
+              return `still ${win.webContents.mainFrame.frames[0]?.url.replace(/^chrome-extension:\/\/[a-p]+/, '')}`;
+            } finally {
+              win.destroy();
             }
-            return `still ${win.webContents.mainFrame.frames[0]?.url.replace(/^chrome-extension:\/\/[a-p]+/, '')}`;
-          } finally {
-            win.destroy();
-          }
-        }, [inTab, `${/^chrome-extension:\/\/[a-p]{32}/.exec(inTab)![0]}/rsp.html?d=${d}`] as const);
-        resent[said] = (resent[said] ?? 0) + 1;
+          }, [inTab, `${/^chrome-extension:\/\/[a-p]{32}/.exec(inTab)![0]}/rsp.html?m=${m}&d=${d}`, m === 'stop' || m === 'download'] as const);
+          // Stopped: in time, or (stopped before anything came) no load at all; never late.
+          const as = m === 'stop' && (said === 'its load in time' || said === 'no load') ? 'its load in time, or none' : said;
+          resent[m][as] = (resent[m][as] ?? 0) + 1;
+        }
       }
     }
-    expect(resent, 'a frame its page sends elsewhere as it loads').toEqual({ 'second, a window of its own, string': 32 });
+    expect(resent, 'a frame its page sends elsewhere, and back; reloads; or stops, as it loads').toEqual({
+      second: { 'second, a window of its own, string, its load in time': 24 },
+      back: { 'first, a window of its own, string, its load in time': 24 },
+      reload: { 'first, a window of its own, string, its load in time': 24 },
+      download: { 'its load in time': 24 },
+      stop: { 'its load in time, or none': 18 },
+    });
     // A site's page with a page of the extension it may show, whose frame of the extension's own page the site sends, as
     // that frame appears, to a page the extension doesn't let sites show: Chord never sends it there for the site. What
     // starts there in that page's frames, and by whom, as main hears it.
