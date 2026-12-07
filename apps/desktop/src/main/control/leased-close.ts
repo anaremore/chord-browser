@@ -55,6 +55,10 @@ interface Going {
   session: Electron.Session | null;
   processes: Map<number, Process>;
   navigating: number;
+  /** Main's steps under way: none once one failed or they're over (its beforeunload is passed over only meanwhile). */
+  stepping: boolean;
+  /** Killed so far, by a foreign detach or its own end. */
+  killed: number;
   /** The sites of the shared workers running now, as last read. */
   sharedWorkers: Set<string>;
   /** Its close's own last step: its window may go now. */
@@ -69,7 +73,8 @@ export function pageGoing(contents: object): boolean {
 
 /** Whether main's own navigation of a going page is under way (its beforeunload asks no one then; never the page's own close). */
 export function pageGoingByMain(contents: object): boolean {
-  return (goingPages.get(contents as WebContents)?.navigating ?? 0) > 0;
+  const going = goingPages.get(contents as WebContents);
+  return Boolean(going && going.stepping && going.navigating > 0);
 }
 
 /** Whether a going page's close is at its own last step: its window may go (#939). */
@@ -107,6 +112,8 @@ function recordFrames(contents: WebContents, into: Map<number, Process>, metrics
 function recordProcess(into: Map<number, Process>, id: number, pid: number, origin: string, metrics: Map<number, { type: string; created: number }>): void {
   const was = into.get(id);
   const process = was && was.pid === pid ? was : { pid, created: metrics.get(pid)?.created, sites: new Set<string>() };
+  // Not among Chord's processes when first seen (just begun): when it began, read now, while the frame still says it's in it.
+  process.created ??= metrics.get(pid)?.created;
   const site = siteOfOrigin(origin);
   if (site) process.sites.add(site);
   into.set(id, process);
@@ -164,8 +171,6 @@ function kill(going: Going): number[] {
     if ([...sites].some((site) => going.sharedWorkers.has(site) && elsewhere.sites.has(site))) continue;
     const now = metrics.get(pid);
     if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || now?.type !== 'Tab' || created === undefined || now.created !== created) continue;
-    // Every Chromium id with this pid has to be the going page's own and unshared.
-    if ([...going.processes].some(([other, p]) => p.pid === pid && elsewhere.ids.has(other))) continue;
     done.add(pid);
     try {
       process.kill(pid, 'SIGKILL');
@@ -174,6 +179,7 @@ function kill(going: Going): number[] {
       // Gone already.
     }
   }
+  going.killed += killed.length;
   return killed;
 }
 
@@ -335,7 +341,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   } catch {
     // None to read.
   }
-  const going: Going = { done: Promise.resolve(), host, session, processes: new Map(), navigating: 0, sharedWorkers: new Set(), closingNow: false };
+  const going: Going = { done: Promise.resolve(), host, session, processes: new Map(), navigating: 0, stepping: true, killed: 0, sharedWorkers: new Set(), closingNow: false };
   goingPages.set(contents, going);
   recordFrames(contents, going.processes);
   const workersRead = readSharedWorkers(closing, going);
@@ -363,9 +369,9 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   const failure = new Promise<false>((done) => (fail = () => done(false)));
   const failNow = () => {
     failed = true;
+    going.stepping = false;
     fail();
   };
-  let stepping = true;
   const onMessage = (_e: unknown, method: string, params: unknown, on?: string) => {
     // Only the page's own (a window of a group: on its acted tab's debugger, its top on its own session).
     if (!closing.pageSession(on)) return;
@@ -376,7 +382,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
       if (sessionId || p.frame.parentId === undefined) commits.set(sessionId || undefined, p.frame.url);
     }
     // A frame of the page that left while main was sending them away, not by main's doing: fail closed.
-    if (method === 'Target.detachedFromTarget' && stepping && typeof p.sessionId === 'string' && startFrames.has(p.sessionId) && !sent.has(p.sessionId)) failNow();
+    if (method === 'Target.detachedFromTarget' && going.stepping && typeof p.sessionId === 'string' && startFrames.has(p.sessionId) && !sent.has(p.sessionId)) failNow();
   };
   const onGone = () => failNow();
   // The debugger let go by another (its Fetch with it): nothing holds what the page sends now, so it's ended at once.
@@ -385,9 +391,10 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     if (!contents.isDestroyed()) recordFrames(contents, going.processes);
     kill(going);
   };
-  // Its beforeunload asks no one while main's own navigation is under way; never otherwise (its own close stays held).
+  // Its beforeunload asks no one while main's own navigation is under way; never otherwise (its own close stays held),
+  // nor once a step failed or they're over (one still answering then is no longer main's to go on with).
   const letGo = (event: Electron.Event) => {
-    if (going.navigating > 0) event.preventDefault();
+    if (pageGoingByMain(contents)) event.preventDefault();
   };
   host.debugger.on('message', onMessage);
   host.debugger.on('detach', onDetach);
@@ -395,7 +402,6 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   contents.prependListener('will-prevent-unload', letGo);
   going.done = (async () => {
     let graceful = false;
-    let killed: number[] = [];
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<boolean>((done) => (timer = setTimeout(() => done(false), Math.max(0, deadline - performance.now()))));
@@ -403,19 +409,19 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
       clearTimeout(timer);
       // Past the deadline, or done: no step of main's goes on.
       if (!graceful) failed = true;
-      stepping = false;
+      going.stepping = false;
       await sendsSettled(host, Math.max(deadline, performance.now() + (graceful ? QUIET_MS : ANSWER_MS)));
       if (!graceful) {
         await Promise.race([workersRead, new Promise((done) => setTimeout(done, ANSWER_MS))]);
         if (!contents.isDestroyed()) recordFrames(contents, going.processes);
         // Gone already (its own close, a crash): what it had is ended all the same.
-        killed = kill(going);
+        const killed = kill(going);
         if (killed.length) await goneAll(killed);
         // Fetch still on: what was on its way as they went fails too.
         await sendsQuiet(host, QUIET_MS, Math.max(deadline, performance.now() + QUIET_MS));
       }
     } finally {
-      outcomes.push({ graceful, killed: killed.length });
+      outcomes.push({ graceful, killed: going.killed });
       if (outcomes.length > 20) outcomes.shift();
       // The pages closing through this one (windows of its group) first: its hold is theirs.
       await Promise.all([...goingPages].filter(([other, theirs]) => other !== contents && theirs.host === contents).map(([, theirs]) => theirs.done));

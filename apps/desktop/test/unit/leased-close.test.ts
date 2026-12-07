@@ -37,6 +37,8 @@ let settled = true;
 let stalls = false;
 let sharedWorkers: string[] = [];
 let served = new Set<string>();
+/** For each settle: how long it was given, from when it was asked. */
+const settleLeft: number[] = [];
 /** Each page's host (a window of a group: the acted tab), when it isn't the page itself. */
 const hosts = new Map<Page, Page>();
 /** Run as a navigation of main's is sent (a pid begun again meanwhile, say). */
@@ -82,7 +84,7 @@ vi.mock('../../src/main/control/user-watch', () => ({
 }));
 vi.mock('../../src/main/control/sends', () => ({
   sendsGoing: () => (log.push('going'), true),
-  sendsSettled: async () => (log.push('settled'), stalls ? new Promise<boolean>(() => undefined) : settled),
+  sendsSettled: async (_host: unknown, until: number) => (log.push('settled'), settleLeft.push(until - performance.now()), stalls ? new Promise<boolean>(() => undefined) : settled),
   sendsQuiet: async () => (log.push('quiet'), true),
   sendsServe: () => undefined,
   sendsServed: (_host: unknown, session: string) => served.has(session),
@@ -126,6 +128,7 @@ beforeEach(() => {
   stalls = false;
   sharedWorkers = [];
   served = new Set();
+  settleLeft.length = 0;
   hosts.clear();
   onNavigate = null;
   metrics = [];
@@ -264,6 +267,45 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     expect(await closeIt(p, 100)).toEqual({ graceful: false, killed: 1 });
   });
 
+  it('past the deadline, the answers already asked for still get their own moment before the kill', async () => {
+    frames = { a: { url: 'https://a.example/', origin: 'https://a.example', how: 'never' } };
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    await closeIt(p, 50);
+    // Given ANSWER_MS (250) from then, not the deadline that's gone already.
+    expect(settleLeft[0]).toBeGreaterThan(200);
+    expect(kills()).toEqual(['kill 101']);
+  });
+
+  it('a step failed while main’s navigation still waits for its answer: the page’s own close is no longer passed over', async () => {
+    topHow = 'never';
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    const { closeLeasedPage, pageGoingByMain } = await import('../../src/main/control/leased-close');
+    const done = closeLeasedPage(p as unknown as WebContents, 2000);
+    await new Promise((r) => setTimeout(r, 10));
+    // The control: under way, it is.
+    expect(pageGoingByMain(p)).toBe(true);
+    p.emit('render-process-gone', {}, { reason: 'crashed' });
+    const own = { prevented: false, preventDefault: () => void (own.prevented = true) };
+    p.emit('will-prevent-unload', own);
+    expect(own.prevented).toBe(false);
+    expect(pageGoingByMain(p)).toBe(false);
+    await done;
+  });
+
+  it('a process not yet among Chord’s when first seen: when it began is read again before the kill, and it’s killed', async () => {
+    topHow = 'refused';
+    const p = page([[1, 101]]);
+    all = [p];
+    metrics = [];
+    onNavigate = () => renderers(101);
+    expect(await closeIt(p)).toEqual({ graceful: false, killed: 1 });
+    expect(kills()).toEqual(['kill 101']);
+  });
+
   it('its debugger let go by another: killed at once, before the steps end', async () => {
     topHow = 'never';
     const p = page([[1, 101]]);
@@ -275,6 +317,9 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     p.debugger.emit('detach', {}, 'canceled_by_user');
     expect(kills()).toEqual(['kill 101']);
     await done;
+    // Counted in how it ended.
+    const { leasedClosesForTests } = await import('../../src/main/control/leased-close');
+    expect(leasedClosesForTests().at(-1)).toEqual({ graceful: false, killed: 1 });
   });
 
   it('closed by itself meanwhile (gone before the kill): what it had is killed all the same', async () => {

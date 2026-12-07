@@ -224,6 +224,23 @@ describe('the lease as its page goes (#939)', () => {
     closing.unpin();
   });
 
+  // A tab pinned by a window of its group closing: a begin waits; your input meanwhile cancels it, as it would any begin.
+  it.each([
+    ['your input meanwhile: nothing is pressed once it’s unpinned', (watch: typeof UserWatch, t: ReturnType<typeof tab>) => watch.endUserLease(t.contents), 'no'],
+    ['its chat ending meanwhile: the same', (watch: typeof UserWatch, t: ReturnType<typeof tab>) => watch.endUserLease(t.contents, 'chat:1'), 'no'],
+    ['the control: nothing meanwhile, it goes on once unpinned', () => undefined, 'on'],
+  ] as const)('a begin on a pinned tab: %s', async (_name, meanwhile, begun) => {
+    const { watch, t } = await leased();
+    const unpin = watch.userTabPinForTests(t.contents);
+    let settled = false;
+    const next = watch.beginUserAction(t.contents, 'chat:1', deps).finally(() => void (settled = true));
+    await new Promise((done) => setTimeout(done, 10));
+    expect(settled).toBe(false);
+    meanwhile(watch, t);
+    unpin();
+    expect((await next).begun).toBe(begun);
+  });
+
   it('the control: unpinned, the same end ends it at once', async () => {
     const { watch, t } = await leased();
     watch.endUserLease(t.contents);

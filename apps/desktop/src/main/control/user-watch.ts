@@ -281,6 +281,10 @@ function pin(contents: WebContents): () => void {
     mine.release();
   };
 }
+/** For tests only: the tab pinned, as a window of its group closing pins it; the unpin. */
+export function userTabPinForTests(contents: WebContents): () => void {
+  return pin(contents);
+}
 /** Begins under way (queued, or setting up), per tab: an end meanwhile cancels its owner's (or, from your hands, all). */
 const starting = new WeakMap<WebContents, Set<{ owner: string; cancelled: boolean }>>();
 
@@ -666,9 +670,22 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
   // #939: a page main is closing is acted in no more; a tab pinned by a window of its group closing waits until it's
   // gone (its last lease's Fetch and debugger are let go of then), bounded by that close.
   if (closing.has(contents)) return NOT_ON('no');
-  const pinned = pins.get(contents);
-  if (pinned) await pinned.released;
-  if (contents.isDestroyed() || closing.has(contents)) return NOT_ON('no');
+  // Known as under way from here, its wait included: an end meanwhile (your input, its chat's end) cancels it.
+  const me = { owner, cancelled: false };
+  let mine = starting.get(contents);
+  if (!mine) starting.set(contents, (mine = new Set()));
+  mine.add(me);
+  try {
+    const pinned = pins.get(contents);
+    if (pinned) await pinned.released;
+    if (contents.isDestroyed() || closing.has(contents) || me.cancelled) return NOT_ON('no');
+    return await begin(contents, owner, deps, me, going);
+  } finally {
+    mine.delete(me);
+  }
+}
+
+async function begin(contents: WebContents, owner: string, deps: UserTabDeps, me: { owner: string; cancelled: boolean }, going: string | undefined): Promise<UserAction> {
   // GHSA-282j: a tab tripped (a frame moved on unfollowed while acting): nothing until its page is loaded anew.
   if (tabTripped(contents)) return NOT_ON('no');
   // #607: a tab that can reach another window sharing a site with it acts nowhere: what its script would send through
@@ -716,26 +733,18 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
   };
   const was = leases.get(contents);
   if (was && !was.ended) return reached() ?? join(was);
-  const me = { owner, cancelled: false };
-  let mine = starting.get(contents);
-  if (!mine) starting.set(contents, (mine = new Set()));
-  mine.add(me);
-  try {
-    // The sites' list first (never loaded at launch), this begin already known as under way: an end meanwhile ends it.
-    await reachReady();
-    if (contents.isDestroyed() || me.cancelled) return NOT_ON('no');
-    const refused = reached();
-    if (refused) return refused;
-    const action = await withDebugger(contents, () => setUp(contents, owner, deps, me, join));
-    // Asked again once the lease is on (#610 r1, Opus's B2): a window that joined the group while it was set up came
-    // before any gate held (userTabReachOpen, the navigation gates see a lease only from here). Refused, and let go of.
-    const late = action.begun === 'on' ? reached() : null;
-    if (!late) return action;
-    endUserLease(contents, owner);
-    return late;
-  } finally {
-    mine.delete(me);
-  }
+  // The sites' list first (never loaded at launch), this begin already known as under way: an end meanwhile ends it.
+  await reachReady();
+  if (contents.isDestroyed() || me.cancelled) return NOT_ON('no');
+  const refused = reached();
+  if (refused) return refused;
+  const action = await withDebugger(contents, () => setUp(contents, owner, deps, me, join));
+  // Asked again once the lease is on (#610 r1, Opus's B2): a window that joined the group while it was set up came
+  // before any gate held (userTabReachOpen, the navigation gates see a lease only from here). Refused, and let go of.
+  const late = action.begun === 'on' ? reached() : null;
+  if (!late) return action;
+  endUserLease(contents, owner);
+  return late;
 }
 
 async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me: { cancelled: boolean }, join: (lease: Lease) => Promise<UserAction>): Promise<UserAction> {
