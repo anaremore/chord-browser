@@ -36,7 +36,8 @@ import { hostname } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { guardOps, type GuardOps, type GuardSend } from './control/guard-world';
 import { failHeldForTests } from './control/sends';
-import { userLeaseLost } from './control/user-watch';
+import { userLeaseLost, userTabHeld } from './control/user-watch';
+import { closeLeasedPagesAtQuit, leasedClosesForTests } from './control/leased-close';
 import { frameSessionsOf } from './agents/pickers';
 import { answerAgentTabAsks } from './agents/agent-tab-ask';
 import { app, BaseWindow, clipboard, nativeTheme, net, powerMonitor, session, shell, webContents, type ContextMenuParams, type Session, type WebContents, webFrameMain } from 'electron';
@@ -1054,6 +1055,8 @@ if (!app.requestSingleInstanceLock()) {
       // goes. Sync writes what's waiting to its folder. One limit for all of them, then chord-data's close (quit.ts).
       return {
         parts: {
+          // First, before the assistant's own end: a tab it's working in closes with nothing from its page sent (#939).
+          'assistant tabs': () => closeLeasedPagesAtQuit(),
           assistant: () => assistant?.quit(),
           'ad blocking': () => adBlocking.stop(),
           agents: () => agents?.quit(),
@@ -1810,10 +1813,12 @@ if (!app.requestSingleInstanceLock()) {
         },
         /** Stop for every agent, as Ctrl+. will (M1c). */
         agentsStopAll: () => agents?.service?.stopAll(),
-        /** A tab's send hold, for a failure's diagnostic (#542): whether its lease was lost, and failHeld's calls there. */
+        /** #939: how each close of a page the assistant held ended (graceful, or how many processes it ended), newest last. */
+        leasedCloses: () => leasedClosesForTests(),
+        /** A tab's send hold, for a failure's diagnostic (#542): whether its lease was lost, whether it holds what the page sends now (#939), and failHeld's calls there. */
         sendHold: (contentsId: number) => {
           const contents = webContents.fromId(contentsId);
-          return { leaseLost: contents ? userLeaseLost(contents) : null, failHeld: failHeldForTests().filter((f) => f.contents === contentsId) };
+          return { leaseLost: contents ? userLeaseLost(contents) : null, held: contents ? userTabHeld(contents) : null, failHeld: failHeldForTests().filter((f) => f.contents === contentsId) };
         },
         /**
          * S18 M2a's spike: input sent for the agent to its tab at `url` (and `text` inserted), inside one of its calls so the

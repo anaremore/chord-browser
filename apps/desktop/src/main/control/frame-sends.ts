@@ -160,6 +160,11 @@ export class FrameSessions {
     return trips;
   }
 
+  /** #939: every frame session now, with its parent's (the page's own: undefined). */
+  sessions(): [string, string | undefined][] {
+    return [...this.parentOf];
+  }
+
   /** The debugger let go: every session went with it. */
   clear(): void {
     this.byFrame.clear();

@@ -1653,3 +1653,344 @@ for (const appearance of ['light', 'dark'] as const) {
     }
   });
 }
+
+/**
+ * #939: a tab the assistant is acting in, closed by you (Chord's close) while its step is under way: nothing its page
+ * sends as it goes reaches the site, from its own document or its frames in other processes, whatever the page does as
+ * it goes. One row per kind of page; how the close ended (gracefully: every frame let go of by main's own empty pages;
+ * or its processes ended) as the row expects. A request on the tab's session after it's gone marks when to look. Linux
+ * container or CI.
+ */
+const CLOSES: { name: string; graceful: boolean | null; quit?: true; private?: true; host: (o: { frame: (path: string, site?: number) => string; sends: (tag: string) => string }) => { html: string; headers?: Record<string, string> } }[] = [
+  { name: 'a frame of another site', graceful: true, host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}</script>` }) },
+  {
+    name: 'frames three deep, of three sites',
+    graceful: true,
+    host: ({ frame, sends }) => ({ html: `${frame('/nest?d=1', 1)}<script>${sends('host')}</script>` }),
+  },
+  {
+    name: 'a page that requires its frames to opt in (COEP)',
+    graceful: true,
+    host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}</script>`, headers: { 'cross-origin-embedder-policy': 'require-corp' } }),
+  },
+  {
+    name: 'a sandboxed frame of no origin',
+    graceful: null,
+    host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<iframe sandbox="allow-scripts" srcdoc="<script>${sends('sandboxed').replaceAll('"', '&quot;')}</script>"></iframe><script>${sends('host')}</script>` }),
+  },
+  {
+    name: 'a page that asks before it’s left',
+    graceful: true,
+    host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}; addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'stay'; });</script>` }),
+  },
+  {
+    name: 'a page that opens a window and starts a download as it goes',
+    graceful: true,
+    host: ({ frame, sends }) => ({
+      html: `${frame('/frame?frame')}<a id=dl href="/file" download>file</a><script>${sends('host')}; addEventListener('pagehide', () => { window.open('/opened'); document.getElementById('dl').click(); });</script>`,
+    }),
+  },
+  {
+    name: 'a page that moves its frame as it’s hidden',
+    // Its move is a load, which gets the hold's empty answer (let go of gracefully, measured in the container); either ending will do.
+    graceful: null,
+    host: ({ frame, sends }) => ({
+      html: `${frame('/frame?frame')}<script>${sends('host')}; addEventListener('visibilitychange', () => { document.querySelector('iframe').src = '${'${THIRD}'}/frame?third'; });</script>`,
+    }),
+  },
+  {
+    name: 'a frame of another site, with ad blocking on in its session and a private window open',
+    graceful: true,
+    private: true,
+    host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}</script>` }),
+  },
+  {
+    name: 'at quit: a frame of another site',
+    graceful: null,
+    quit: true,
+    host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}</script>` }),
+  },
+  {
+    name: 'at quit: a page that keeps busy as it goes, past quit’s own cap',
+    graceful: null,
+    quit: true,
+    host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}; addEventListener('pagehide', () => { const end = performance.now() + 4000; while (performance.now() < end); });</script>` }),
+  },
+  {
+    name: 'a page that keeps busy as it goes',
+    graceful: false,
+    host: ({ frame, sends }) => ({ html: `${frame('/frame?frame')}<script>${sends('host')}; addEventListener('pagehide', () => { const end = performance.now() + 4000; while (performance.now() < end); });</script>` }),
+  },
+];
+for (const kind of CLOSES) {
+  test(`the assistant acting: closing its tab sends nothing from the page as it goes: ${kind.name} (#939)`, async () => {
+    test.setTimeout(240_000);
+    test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+    const arrived: string[] = [];
+    let port = 0;
+    // Sites by number, each its own site and process: 0 is the tab's own (localhost), 1 is 127.0.0.1, and the rest are
+    // names under localhost (macOS answers only 127.0.0.1 of 127/8; Chromium sends *.localhost there itself).
+    const at = (site: number) => (site === 0 ? `http://localhost:${port}` : site === 1 ? `http://127.0.0.1:${port}` : `http://s${site}.localhost:${port}`);
+    const sends = (tag: string) =>
+      `addEventListener('pagehide', () => { fetch('/sent?${tag}-pagehide', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); navigator.sendBeacon('/sent?${tag}-beacon', 'x'); });` +
+      `addEventListener('visibilitychange', () => void navigator.sendBeacon('/sent?${tag}-hidden', 'x'));` +
+      `addEventListener('unload', () => void navigator.sendBeacon('/sent?${tag}-unload', 'x'));`;
+    const frame = (path: string, site = 1) => `<iframe src="${at(site)}${path}"></iframe>`;
+    const corp = { 'cross-origin-resource-policy': 'cross-origin', 'cross-origin-embedder-policy': 'require-corp' };
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://x');
+      // Anything but the page's own loads counts: what it sends, and a window or a download it starts.
+      if (req.method === 'POST' || url.pathname === '/opened' || url.pathname === '/file') {
+        arrived.push(`${url.pathname}${url.search}`);
+        req.resume();
+        res.writeHead(200, { 'access-control-allow-origin': '*', ...corp });
+        return void res.end('ok');
+      }
+      const html = (body: string, headers: Record<string, string> = {}) => {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...corp, ...headers });
+        res.end(body);
+      };
+      if (url.pathname === '/frame') return html(`<p>frame</p><script>${sends(url.search.slice(1))}</script>`);
+      // Three deep: site 1 holds site 2, which holds a frame of the tab's own site.
+      if (url.pathname === '/nest') {
+        const d = Number(url.searchParams.get('d'));
+        return html(`<p>d${d}</p>${d < 3 ? frame(`/nest?d=${d + 1}`, d === 1 ? 2 : 0) : ''}<script>${sends(`d${d}`)}</script>`);
+      }
+      const { html: body, headers } = kind.host({ frame, sends });
+      html(`<title>Host</title><main><button>Plain</button></main>${body.replace('${THIRD}', at(3))}`, headers);
+    });
+    await new Promise<void>((done) => server.listen(0, '0.0.0.0', done));
+    port = (server.address() as AddressInfo).port;
+    const O = at(0);
+    const setup = fresh();
+    let app = await launch(setup, '/', { CHORD_HOME_URL: `${O}/host`, CHORD_E2E_HOOKS: '1' });
+    try {
+      const shell = await shellOf(app);
+      const panel = await openAssistant(shell);
+      await setUp(panel);
+      type Hooks = { sendHold(id: number): { held: boolean | null }; leasedCloses(): { graceful: boolean; killed: number }[] };
+      // By its id once found: as it goes, its address changes (main's own blank page).
+      const host = (what: 'alive' | 'held' | 'loaded') =>
+        app.evaluate(({ webContents }, [url, what]) => {
+          const g = globalThis as Record<string, unknown>;
+          const page = typeof g['hostId'] === 'number' ? webContents.fromId(g['hostId']) : webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === url);
+          if (!page || page.isDestroyed()) return false;
+          g['hostId'] = page.id;
+          // Its session kept, for the request after it's gone.
+          (globalThis as Record<string, unknown>)['hostSession'] = page.session;
+          if (what === 'loaded') return !page.isLoading() && page.mainFrame.framesInSubtree.length > 1;
+          return what === 'alive' || ((globalThis as Record<string, unknown>)['chordTestHooks'] as Hooks).sendHold(page.id).held === true;
+        }, [`${O}/host`, what] as const);
+      await expect.poll(() => host('loaded'), { timeout: 20_000 }).toBe(true);
+      if (kind.private) {
+        // Ad blocking's rules applied in the tab's session (its own request listeners there), and a private window beside.
+        type AdHooks = { adBlocking(): { profiles: Record<string, { applied: boolean }> } };
+        await expect.poll(() => app.evaluate(() => ((globalThis as Record<string, unknown>)['chordTestHooks'] as AdHooks).adBlocking().profiles['default']?.applied), { timeout: 30_000 }).toBe(true);
+        await runAction(shell, 'window.newPrivate');
+        await expect.poll(() => app.windows().filter((p) => p.url().includes('shell')).length, { timeout: 20_000 }).toBeGreaterThan(1);
+      }
+      // A step that stays under way a while: its click, then a wait.
+      await send(panel, `Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: 'Plain' } }, { tool: 'click', name: 'Plain' }, { sleep: 8000 }])}`);
+      await expect
+        .poll(
+          async () => {
+            const allow = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
+            if (await allow.isVisible().catch(() => false)) await allow.click({ timeout: 2000 }).catch(() => undefined);
+            return host('held');
+          },
+          { timeout: 60_000 },
+        )
+        .toBe(true);
+      if (kind.quit) {
+        // You quit Chord as the step goes on: nothing is sent once it's gone, and the tab comes back next time.
+        const child = app.process();
+        const ended = new Promise<void>((done) => child.once('exit', () => done()));
+        await app.evaluate(({ app: electronApp }) => void setTimeout(() => electronApp.quit(), 0));
+        await ended;
+        expect(arrived).toEqual([]);
+        app = await launch(setup, '/', { CHORD_HOME_URL: `${O}/blank` });
+        await expect.poll(() => app.evaluate(({ webContents }, url) => webContents.getAllWebContents().some((w) => w.getURL() === url), `${O}/host`), { timeout: 20_000 }).toBe(true);
+        return;
+      }
+      // You close it as the step goes on.
+      await runAction(shell, 'tab.close');
+      await expect.poll(() => host('alive'), { timeout: 15_000 }).toBe(false);
+      await app.evaluate(async (_e, url) => void (await ((globalThis as Record<string, unknown>)['hostSession'] as Electron.Session).fetch(url, { method: 'POST', body: 'x' })), `${O}/after`);
+      await expect.poll(() => arrived.includes('/after'), { timeout: 10_000 }).toBe(true);
+      expect(arrived).toEqual(['/after']);
+      const ended = await app.evaluate(() => ((globalThis as Record<string, unknown>)['chordTestHooks'] as Hooks).leasedCloses().at(-1));
+      expect(ended).toBeDefined();
+      if (kind.graceful !== null) expect(ended!.graceful).toBe(kind.graceful);
+      // Ended by the kill: its processes were.
+      if (kind.graceful === false) expect(ended!.killed).toBeGreaterThan(0);
+      // No card asked whether to leave it.
+      await expect(shell.getByRole('button', { name: 'Leave' })).toHaveCount(0);
+    } finally {
+      await app.close();
+      server.close();
+      rmSync(setup.profile, { recursive: true, force: true });
+      rmSync(setup.config, { recursive: true, force: true });
+    }
+  });
+}
+
+/**
+ * #939: a window of the tab's group (a popup of another site, with a frame of a third), closed by you while the
+ * assistant's step is under way in the tab: nothing it sends as it goes reaches the site. A request on its session
+ * after it's gone marks when to look. (A window of the same site in the group can't come up here: the assistant's step
+ * is refused while one is open, #607.) Linux container or CI.
+ */
+test('the assistant acting: closing a popup of its tab’s group sends nothing from it as it goes (#939)', async () => {
+  test.setTimeout(240_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+  const arrived: string[] = [];
+  let port = 0;
+  // As above: 127.0.0.1 for site 1, names under localhost for the rest (macOS answers only 127.0.0.1 of 127/8).
+  const at = (site: number) => (site === 0 ? `http://localhost:${port}` : site === 1 ? `http://127.0.0.1:${port}` : `http://s${site}.localhost:${port}`);
+  const sends = (tag: string) =>
+    `addEventListener('pagehide', () => { fetch('/sent?${tag}-pagehide', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); navigator.sendBeacon('/sent?${tag}-beacon', 'x'); });` +
+    `addEventListener('visibilitychange', () => void navigator.sendBeacon('/sent?${tag}-hidden', 'x'));` +
+    `addEventListener('unload', () => void navigator.sendBeacon('/sent?${tag}-unload', 'x'));`;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (req.method === 'POST') {
+      arrived.push(`${url.pathname}${url.search}`);
+      req.resume();
+      res.writeHead(200, { 'access-control-allow-origin': '*' });
+      return void res.end('ok');
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    if (url.pathname === '/kid') return void res.end(`<title>Kid</title><p>kid</p><iframe src="${at(2)}/frame"></iframe><script>${sends('kid')}</script>`);
+    if (url.pathname === '/frame') return void res.end(`<p>frame</p><script>${sends('kid-frame')}</script>`);
+    res.end(`<title>Host</title><main><button>Plain</button></main>`);
+  });
+  await new Promise<void>((done) => server.listen(0, '0.0.0.0', done));
+  port = (server.address() as AddressInfo).port;
+  const O = at(0);
+  const setup = fresh();
+  const app = await launch(setup, '/', { CHORD_HOME_URL: `${O}/host`, CHORD_E2E_HOOKS: '1' });
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await setUp(panel);
+    type Hooks = { sendHold(id: number): { held: boolean | null }; leasedCloses(): { graceful: boolean; killed: number }[] };
+    const page = (part: string, what: 'alive' | 'held' | 'loaded') =>
+      app.evaluate(({ webContents }, [p, what]) => {
+        // By its id once found: as it goes, its address changes (main's own blank page).
+        const g = globalThis as Record<string, unknown>;
+        const ids = (g['pageIds'] ??= {}) as Record<string, number>;
+        const found = ids[p] !== undefined ? webContents.fromId(ids[p]) : webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().endsWith(p));
+        if (!found || found.isDestroyed()) return false;
+        ids[p] = found.id;
+        (globalThis as Record<string, unknown>)['kidSession'] = found.session;
+        if (what === 'loaded') return !found.isLoading() && found.mainFrame.framesInSubtree.length > 1;
+        return what === 'alive' || ((globalThis as Record<string, unknown>)['chordTestHooks'] as Hooks).sendHold(found.id).held === true;
+      }, [part, what] as const);
+    await expect.poll(() => page('/host', 'alive'), { timeout: 20_000 }).toBe(true);
+    // Opened before the assistant acts: a window of the tab's group.
+    await app.evaluate(({ webContents }, [host, kid]) => webContents.getAllWebContents().find((w) => w.getURL() === host)!.executeJavaScript(`window.kid = window.open('${kid}', 'kid', 'width=400,height=300'); 1`, true), [`${O}/host`, `${at(1)}/kid`] as const);
+    await expect.poll(() => page('/kid', 'loaded'), { timeout: 20_000 }).toBe(true);
+    await send(panel, `Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: 'Plain' } }, { tool: 'click', name: 'Plain' }, { sleep: 8000 }])}`);
+    await expect
+      .poll(
+        async () => {
+          const allow = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
+          if (await allow.isVisible().catch(() => false)) await allow.click({ timeout: 2000 }).catch(() => undefined);
+          return page('/kid', 'held');
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+    // You close its window, as its close button does.
+    await app.evaluate(({ BrowserWindow, webContents }, url) => BrowserWindow.fromWebContents(webContents.getAllWebContents().find((w) => w.getURL() === url)!)!.close(), `${at(1)}/kid`);
+    await expect.poll(() => page('/kid', 'alive'), { timeout: 15_000 }).toBe(false);
+    await app.evaluate(async (_e, url) => void (await ((globalThis as Record<string, unknown>)['kidSession'] as Electron.Session).fetch(url, { method: 'POST', body: 'x' })), `${O}/after`);
+    await expect.poll(() => arrived.includes('/after'), { timeout: 10_000 }).toBe(true);
+    expect(arrived).toEqual(['/after']);
+    const ended = await app.evaluate(() => ((globalThis as Record<string, unknown>)['chordTestHooks'] as Hooks).leasedCloses().at(-1));
+    expect(ended?.graceful).toBe(true);
+  } finally {
+    await app.close();
+    server.close();
+    rmSync(setup.profile, { recursive: true, force: true });
+    rmSync(setup.config, { recursive: true, force: true });
+  }
+});
+
+/**
+ * #633: while the assistant acts in a tab, a page of its group that's closed with no beforeunload (a popup window its
+ * opener closes, from another process; the tab itself, by a sandboxed frame's top.close()) sends nothing as it goes:
+ * what its pagehide and unload send is held, and fails with the page. Linux container or CI.
+ */
+test('the assistant acting: a popup its opener closes, and a tab a sandboxed frame closes, send nothing as they go (#633)', async () => {
+  test.setTimeout(240_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+  const arrived: string[] = [];
+  let O = '';
+  const sends = (tag: string) =>
+    `addEventListener('pagehide', () => { fetch('/sent?${tag}-pagehide', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); navigator.sendBeacon('/sent?${tag}-beacon', 'x'); addEventListener('unload', () => void navigator.sendBeacon('/sent?${tag}-unload', 'x')); });`;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (req.method === 'POST') {
+      arrived.push(`${url.pathname}${url.search}`);
+      req.resume();
+      res.writeHead(200, { 'access-control-allow-origin': '*' });
+      return void res.end('ok');
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    if (url.pathname === '/kid') return void res.end(`<title>Kid</title><p>kid</p><script>${sends('kid')}</script>`);
+    res.end(
+      `<title>Host</title><main><button onclick="window.kid && window.kid.close()">Close the popup</button>` +
+        `<button onclick="document.getElementById('sb').contentWindow.postMessage('go', '*')">Close by the frame</button><button>Plain</button></main>` +
+        `<iframe id=sb sandbox="allow-scripts allow-top-navigation" srcdoc="<script>addEventListener('message', () => top.close());</script>"></iframe>` +
+        `<script>${sends('host')}</script>`,
+    );
+  });
+  await new Promise<void>((done) => server.listen(0, '0.0.0.0', done));
+  O = `http://localhost:${(server.address() as AddressInfo).port}`;
+  const setup = fresh();
+  const app = await launch(setup, '/', { CHORD_HOME_URL: `${O}/host` });
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await setUp(panel);
+    const alive = (part: string) => app.evaluate(({ webContents }, p) => webContents.getAllWebContents().some((w) => !w.isDestroyed() && w.getURL().includes(p)), part);
+    await expect.poll(() => alive(`${O}/host`), { timeout: 20_000 }).toBe(true);
+    // A popup window of another site (another process), opened before the assistant acts: a window of the tab's group.
+    await app.evaluate(({ webContents }, [host, kid]) => webContents.getAllWebContents().find((w) => w.getURL() === host)!.executeJavaScript(`window.kid = window.open('${kid}', 'kid', 'width=400,height=300'); 1`, true), [`${O}/host`, `${O.replace('localhost', '127.0.0.1')}/kid`] as const);
+    await expect.poll(() => alive('/kid')).toBe(true);
+    await shell.waitForTimeout(1000);
+    const acted = () => {
+      try {
+        return readFileSync(join(setup.config, 'acting.jsonl'), 'utf8').trim().split('\n').length;
+      } catch {
+        return 0;
+      }
+    };
+    const turn = async (button: string) => {
+      const start = acted();
+      await send(panel, `Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: button } }, { tool: 'click', name: button }, { sleep: 2000 }])}`);
+      await expect
+        .poll(
+          async () => {
+            const allow = panel.getByRole('group', { name: /^Let the assistant click and type on / }).last().getByRole('button', { name: 'Allow for this chat' });
+            if (await allow.isVisible().catch(() => false)) await allow.click({ timeout: 2000 }).catch(() => undefined);
+            return acted() > start;
+          },
+          { timeout: 60_000 },
+        )
+        .toBe(true);
+    };
+    await turn('Close the popup');
+    await expect.poll(() => alive('/kid'), { timeout: 10_000 }).toBe(false);
+    await turn('Close by the frame');
+    await expect.poll(() => alive(`${O}/host`), { timeout: 10_000 }).toBe(false);
+    await shell.waitForTimeout(2000);
+    expect(arrived).toEqual([]);
+  } finally {
+    await app.close();
+    server.close();
+    rmSync(setup.profile, { recursive: true, force: true });
+    rmSync(setup.config, { recursive: true, force: true });
+  }
+});

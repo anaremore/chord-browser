@@ -19,6 +19,7 @@ import { trimNavState } from './nav';
 import { platform } from './platform';
 import { pageCall } from './page-call';
 import { failHeld } from './control/sends';
+import { closeLeasedPage, closesThroughMain, pageGoing } from './control/leased-close';
 import { yourLoadStarts } from './control/frame-sends';
 import { pickFavicon } from './favicon-pick';
 import type * as PasswordSites from '@chord/core/password-sites';
@@ -385,6 +386,15 @@ const SANDBOX_LOOK = `(() => {
 const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
 /** Chromium's answer for a sandboxed page (#601 PR 2: a remade page must give this one, word for word). */
 const SANDBOXED_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': Assignment is forbidden for sandboxed iframes.";
+/**
+ * A page's close: one whose sends the assistant holds, or that windows of its group are closing through, is main's to
+ * run (#939, control/leased-close.ts); any other's, closed at once.
+ */
+function closePage(contents: WebContents): void {
+  if (closesThroughMain(contents)) void closeLeasedPage(contents);
+  else contents.close();
+}
+
 const MAX_CRASH_RELOADS = 2;
 /** A navigation this soon after a click (or Enter) in the page counts as you following a link, not the page redirecting itself. */
 const LINK_GESTURE_MS = 1500;
@@ -455,6 +465,8 @@ export interface TabManagerDeps {
   navigationQueued?(contents: WebContents): void;
   /** Chord calls this load now; `again` is the same once more, should the page have unsaved changes (#144, leave-guard.ts). */
   moving?(contents: WebContents, again: () => void, yours: boolean): void;
+  /** Chord is quitting: no tab is made a page again (#939: a tab closed at quit stays closed). */
+  quitting?(): boolean;
 }
 
 /** What an agent's tab held or refused: a page dialog, a file picker, a popup or new tab, a download. */
@@ -869,6 +881,7 @@ export class TabManager {
   ensure(nodeId: NodeId): WebContentsView | undefined {
     const existing = this.views.get(nodeId);
     if (existing) return existing;
+    if (this.deps.quitting?.()) return undefined;
     const node = nodeOf(this.deps.state(), nodeId);
     if (node?.kind !== 'tab') return undefined;
     // A warning is up (Safe Browsing): nothing makes the tab a page till you've answered it.
@@ -1150,7 +1163,7 @@ export class TabManager {
     const contents = pageOf(page?.view);
     // A page's close takes a moment: a load waiting for its session never starts in it (Neon's SF2, round 1 of #292).
     if (contents) this.stopWaiting(contents);
-    contents?.close();
+    if (contents) closePage(contents);
   }
 
   navigate(nodeId: NodeId, url: string, yours = false): void {
@@ -1267,7 +1280,7 @@ export class TabManager {
     this.restoring.delete(nodeId);
     this.internal.delete(nodeId);
     // removeChildView alone keeps the renderer alive; close() frees it (ARCHITECTURE.md §5).
-    contents?.close();
+    if (contents) closePage(contents);
   }
 
   destroyAll(): void {
@@ -1304,8 +1317,9 @@ export class TabManager {
     // A load still waiting for the session keeps the tab loading (a navigation stopped for it: Opus's L1 on #323).
     contents.on('did-stop-loading', () => {
       live({ loading: this.waiting.has(contents), ...history() });
-      // Loaded with no title of its own: none (its host shows), as for any page (#529).
-      if (savedHeld && !contents.isDestroyed()) {
+      // Loaded with no title of its own: none (its host shows), as for any page (#529). Not Chord's blank page as it
+      // closes one (#939).
+      if (savedHeld && !contents.isDestroyed() && !pageGoing(contents)) {
         savedHeld = false;
         dispatch({ t: 'tab.updated', nodeId, title: committedTitle(contents.getTitle(), contents.getURL()) });
       }
@@ -1333,8 +1347,9 @@ export class TabManager {
     contents.on('did-navigate', (_event, url, code) => {
       // Another document at the top: its copy report is heard again (#560 round 1, B1).
       userTabNewDocument(contents);
-      // An agent's tab's blank first page (createView), or one nobody asked for (own-loads.ts): never its address.
-      if (this.priming.has(contents) || blankedOut(contents)) return;
+      // An agent's tab's blank first page (createView), or one nobody asked for (own-loads.ts): never its address. Nor
+      // the blank page Chord sends one it's closing to (#939: at quit, the tab comes back as it was).
+      if (this.priming.has(contents) || blankedOut(contents) || pageGoing(contents)) return;
       this.stoppedWorking.delete(contents);
       // A new page: the last one's count goes with it.
       const had = this.badges.delete(nodeId);
@@ -1368,7 +1383,7 @@ export class TabManager {
       if (code > 0) visit(url);
     });
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (!isMainFrame) return;
+      if (!isMainFrame || pageGoing(contents)) return;
       dispatch({ t: 'tab.updated', nodeId, url });
       live(history());
       visit(url);
@@ -1385,6 +1400,8 @@ export class TabManager {
       if (isMainFrame && code !== -3) live({ loading: false, error: { code, url }, ...history() });
     });
     contents.on('page-title-updated', (_event, title) => {
+      // #939: not the blank page Chord sends one it's closing to.
+      if (pageGoing(contents)) return;
       savedHeld = false;
       dispatch({ t: 'tab.updated', nodeId, title });
       if (reportsHistory()) this.deps.onTitle(contents.getURL(), title, nodeId);
@@ -1430,7 +1447,8 @@ export class TabManager {
     });
 
     contents.on('render-process-gone', (_event, details) => {
-      if (details.reason === 'clean-exit' || !current()) return;
+      // #939: one Chord is closing (its processes ended) is never loaded again.
+      if (details.reason === 'clean-exit' || !current() || pageGoing(contents)) return;
       // Reload automatically at most twice, then show "This page stopped" (borrowed from Crest). Never an agent's tab:
       // reloaded at once, it would load before its hold is armed again (round 4 of #112); it shows "This page stopped",
       // and its hold, lost, refuses acting there until it's armed again.
@@ -1456,7 +1474,8 @@ export class TabManager {
     watchGestures(contents);
     // #607: never while another window of its group is being acted in (before #621's cap counts it); then #606's sandbox rules.
     contents.setWindowOpenHandler((details) =>
-      !isMenuIntent(contents, details) && reachOpenRefused(contents, details.url)
+      // #939: a page Chord is closing opens nothing.
+      pageGoing(contents) || (!isMenuIntent(contents, details) && reachOpenRefused(contents, details.url))
         ? { action: 'deny' }
         : this.capped(nodeId, contents, details, agentPage, () => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents)))),
     );
@@ -1509,8 +1528,9 @@ export class TabManager {
    */
   private closeTabWithPage(nodeId: NodeId, tabView: WebContentsView, contents: WebContents): void {
     (contents as unknown as NodeJS.EventEmitter).once('close', () => {
-      // Still this tab's view as its page asked: nothing of Chord's took it off first.
-      if (this.views.get(nodeId) !== tabView) return;
+      // Still this tab's view as its page asked: nothing of Chord's took it off first. Not one Chord is closing (#939: at
+      // quit, it's on its tab still, which comes back next launch).
+      if (this.views.get(nodeId) !== tabView || pageGoing(contents)) return;
       // The window that shows the tab, or one that can show its chord (#605 r2): tab.close lands that window elsewhere.
       const state = this.deps.state();
       const node = nodeOf(state, nodeId);
@@ -2058,7 +2078,8 @@ export class TabManager {
     watchGestures(contents);
     // #607: never while another window of its group is being acted in (before #621's cap counts it); then #606's sandbox rules.
     contents.setWindowOpenHandler((details) =>
-      !isMenuIntent(contents, details) && reachOpenRefused(contents, details.url) ? { action: 'deny' } : this.capped(openerNodeId, contents, details, false, () => scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents))),
+      // #939: a page Chord is closing opens nothing.
+      pageGoing(contents) || (!isMenuIntent(contents, details) && reachOpenRefused(contents, details.url)) ? { action: 'deny' } : this.capped(openerNodeId, contents, details, false, () => scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents))),
     );
     // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1); a `noopener` one has none (#610 r1, S1).
     if (contents.opener) recordOpener(contents, opener);

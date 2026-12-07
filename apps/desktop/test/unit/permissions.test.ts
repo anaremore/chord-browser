@@ -8,6 +8,10 @@ import type { Session, WebContents } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import { PermissionBroker } from '../../src/main/permissions';
 
+/** #939: pages Chord is closing now (control/leased-close.ts). */
+const goingNow = new Set<unknown>();
+vi.mock('../../src/main/control/leased-close', () => ({ pageGoing: (contents: unknown) => goingNow.has(contents) }));
+
 type RequestHandler = (contents: WebContents, permission: string, callback: (granted: boolean) => void, details: Record<string, unknown>) => void;
 type CheckHandler = (contents: WebContents | null, permission: string, origin: string, details: Record<string, unknown>) => boolean;
 
@@ -63,5 +67,20 @@ describe('an outside agent’s tab asks for a permission', () => {
     expect(t.onChange).not.toHaveBeenCalled();
     expect(t.ask('mine', permission)).toBe(mine);
     expect(t.has('mine', permission)).toBe(mine);
+  });
+});
+
+describe('a page Chord is closing (#939)', () => {
+  it('is given nothing it asks for, nor said to have it; the control: the same page, not going, is', () => {
+    const t = setup();
+    expect(t.ask('mine', 'media')).toBe(true);
+    expect(t.has('mine', 'media')).toBe(true);
+    goingNow.add(t.pages.mine);
+    try {
+      expect(t.ask('mine', 'media')).toBe(false);
+      expect(t.has('mine', 'media')).toBe(false);
+    } finally {
+      goingNow.clear();
+    }
   });
 });
