@@ -1,6 +1,7 @@
 // First, so launch timing starts before any other module runs (ARCHITECTURE.md §1).
 import { launchTimings, markLaunch } from './perf';
 import { fenceIfOpenedByExtension } from './extensions/opened-by';
+import { extensionPageLog, pageLogOn, setPageLog } from './extensions/page-log';
 import { fenceBackgroundPage } from './extensions/background-frames';
 import { freshExtensionFrames } from './extensions/fresh-frames';
 import {
@@ -985,6 +986,12 @@ if (!app.requestSingleInstanceLock()) {
   app.on('web-contents-created', (_event, contents) => httpAuth.attachPage(contents));
   // A page an extension's document opened never shows an extension's own document (#921 r5).
   app.on('web-contents-created', (_event, contents) => fenceIfOpenedByExtension(contents));
+  // CI's E2E runs only (#968): each extension page's loading, on main's stderr, for a test whose page never came.
+  if (pageLogOn(process.env, app.isPackaged)) {
+    const pageLog = extensionPageLog((line) => process.stderr.write(`${line}\n`));
+    setPageLog(pageLog);
+    app.on('web-contents-created', (_event, contents) => pageLog.watch(contents));
+  }
   // A Manifest V2 background page never shows an extension's own document in a frame (#923).
   app.on('web-contents-created', (_event, contents) => fenceBackgroundPage(contents));
   // An extension's document in a frame of its own document always gets a window of its own, so its frame preloads run.
