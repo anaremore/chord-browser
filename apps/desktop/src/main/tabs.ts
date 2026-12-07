@@ -19,7 +19,7 @@ import { trimNavState } from './nav';
 import { platform } from './platform';
 import { pageCall } from './page-call';
 import { failHeld } from './control/sends';
-import { closeLeasedPage } from './control/leased-close';
+import { closeLeasedPage, pageGoing } from './control/leased-close';
 import { yourLoadStarts } from './control/frame-sends';
 import { pickFavicon } from './favicon-pick';
 import type * as PasswordSites from '@chord/core/password-sites';
@@ -1466,7 +1466,8 @@ export class TabManager {
     watchGestures(contents);
     // #607: never while another window of its group is being acted in (before #621's cap counts it); then #606's sandbox rules.
     contents.setWindowOpenHandler((details) =>
-      !isMenuIntent(contents, details) && reachOpenRefused(contents, details.url)
+      // #939: a page Chord is closing opens nothing.
+      pageGoing(contents) || (!isMenuIntent(contents, details) && reachOpenRefused(contents, details.url))
         ? { action: 'deny' }
         : this.capped(nodeId, contents, details, agentPage, () => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents)))),
     );
@@ -2068,7 +2069,8 @@ export class TabManager {
     watchGestures(contents);
     // #607: never while another window of its group is being acted in (before #621's cap counts it); then #606's sandbox rules.
     contents.setWindowOpenHandler((details) =>
-      !isMenuIntent(contents, details) && reachOpenRefused(contents, details.url) ? { action: 'deny' } : this.capped(openerNodeId, contents, details, false, () => scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents))),
+      // #939: a page Chord is closing opens nothing.
+      pageGoing(contents) || (!isMenuIntent(contents, details) && reachOpenRefused(contents, details.url)) ? { action: 'deny' } : this.capped(openerNodeId, contents, details, false, () => scriptsOffFor(contents, this.openFrom(openerNodeId, details, undefined, contents))),
     );
     // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1); a `noopener` one has none (#610 r1, S1).
     if (contents.opener) recordOpener(contents, opener);

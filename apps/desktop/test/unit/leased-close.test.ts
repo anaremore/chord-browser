@@ -20,20 +20,41 @@ vi.mock('electron', () => ({
 
 let held = true;
 let settled = true;
+/** Whether the top's empty page commits (the graceful part's end); false: the steps fail, and the kill follows. */
+let commits = false;
+let current: ReturnType<typeof page> | null = null;
 vi.mock('../../src/main/control/user-watch', () => ({
-  userTabClosing: () => (held ? { pageSession: () => true, unpin: () => log.push('unpin') } : null),
+  userTabClosing: () =>
+    held
+      ? {
+          pageSession: () => true,
+          frames: () => [],
+          send: async (method: string, params: { url?: string }) => {
+            if (method === 'Page.navigate') {
+              log.push(`navigate ${params.url}`);
+              if (!commits) throw new Error('refused');
+              queueMicrotask(() => current?.debugger.emit('message', {}, 'Page.frameNavigated', { frame: { url: params.url } }));
+            }
+            return {};
+          },
+          unpin: () => log.push('unpin'),
+        }
+      : null,
 }));
 vi.mock('../../src/main/control/sends', () => ({
   sendsGoing: () => (log.push('going'), true),
   sendsSettled: async () => (log.push('settled'), settled),
   sendsQuiet: async () => (log.push('quiet'), true),
+  sendsServe: () => undefined,
+  sendsServed: () => true,
 }));
 
 /** A page: frames as [Chromium id, OS pid]; `workers` the Chromium ids of its session's running service workers. */
 function page(frames: [number, number][], workers: number[] = []) {
-  const contents = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  const contents = new EventEmitter() as EventEmitter & Record<string, unknown> & { debugger: EventEmitter };
   let destroyed = false;
   Object.assign(contents, {
+    debugger: new EventEmitter(),
     isDestroyed: () => destroyed,
     stop: () => log.push('stop'),
     close: () => {
@@ -44,6 +65,7 @@ function page(frames: [number, number][], workers: number[] = []) {
     mainFrame: { framesInSubtree: frames.map(([processId, osProcessId]) => ({ processId, osProcessId })) },
     session: { serviceWorkers: { getAllRunning: () => Object.fromEntries(workers.map((renderProcessId, i) => [i, { renderProcessId }])) } },
   });
+  current = contents;
   return contents;
 }
 
@@ -52,6 +74,7 @@ beforeEach(() => {
   log.length = 0;
   held = true;
   settled = true;
+  commits = false;
   metrics = [];
   all = [];
   fromId.mockReset();
@@ -75,7 +98,7 @@ async function close(p: ReturnType<typeof page>): Promise<void> {
 }
 
 describe('a held page’s close (#939)', () => {
-  it('answers in, then its processes killed, a quiet moment with Fetch on, then the close; the lease after', async () => {
+  it('the steps failing: answers in, then its processes killed, a quiet moment with Fetch on, then the close; the lease after', async () => {
     const p = page([
       [1, 101],
       [2, 102],
@@ -83,7 +106,16 @@ describe('a held page’s close (#939)', () => {
     renderers(101, 102);
     all = [p];
     await close(p);
-    expect(log).toEqual(['going', 'stop', 'settled', 'kill 101', 'kill 102', 'quiet', 'close', 'unpin']);
+    expect(log).toEqual(['going', 'stop', 'navigate about:blank', 'settled', 'kill 101', 'kill 102', 'quiet', 'close', 'unpin']);
+  });
+
+  it('let go of gracefully (the top committed main’s empty page, quiet): closed, nothing killed', async () => {
+    commits = true;
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    await close(p);
+    expect(log).toEqual(['going', 'stop', 'navigate about:blank', 'quiet', 'settled', 'close', 'unpin']);
   });
 
   it('a page no lease holds: closed at once, nothing killed', async () => {
@@ -175,6 +207,6 @@ describe('a held page’s close (#939)', () => {
   it.each(spared)('not killed when %s; closed after its answers', async (_name, make) => {
     await close(make());
     expect(log.filter((l) => l.startsWith('kill'))).toEqual([]);
-    expect(log).toEqual(['going', 'stop', 'settled', 'quiet', 'close', 'unpin']);
+    expect(log).toEqual(['going', 'stop', 'navigate about:blank', 'settled', 'quiet', 'close', 'unpin']);
   });
 });

@@ -74,6 +74,34 @@ describe('the send hold as its page goes (#939)', () => {
     expect(t.sent.find(([m]) => m === 'Fetch.fulfillRequest')?.[1]).toEqual({ requestId: 'doc', responseCode: 204, responseHeaders: [] });
   });
 
+  it('main’s own empty page for a frame: answered once, only as a plain GET of that document at that exact address', async () => {
+    const sends = await import('../../src/main/control/sends');
+    const t = tab();
+    (t.debug as unknown as { attach(): void }).attach();
+    sends.holdSends(t.contents);
+    sends.sendHoldDeps(t.contents, { ...deps, whose: () => 'user' });
+    sends.sendsGoing(t.contents, () => true);
+    const url = 'https://other.example/f?chord-gone=abc';
+    sends.sendsServe(t.contents, 'frame', url);
+    const doc = (requestId: string, sessionId: string | undefined, how: { url?: string; method?: string; type?: string; body?: boolean } = {}) =>
+      t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: how.method ?? 'GET', url: how.url ?? url, hasPostData: how.body ?? false }, resourceType: how.type ?? 'Document' }, sessionId);
+    // Each beside the one that's answered: another session, another address, a POST, a body, not a document.
+    doc('other-session', 'elsewhere');
+    doc('other-address', 'frame', { url: `${url}x` });
+    doc('post', 'frame', { method: 'POST' });
+    doc('body', 'frame', { body: true });
+    doc('script', 'frame', { type: 'Script' });
+    expect(sends.sendsServed(t.contents, 'frame')).toBe(false);
+    doc('it', 'frame');
+    // Once only.
+    doc('again', 'frame');
+    await new Promise((done) => setTimeout(done, 0));
+    const fulfilled = t.sent.filter(([m]) => m === 'Fetch.fulfillRequest').map(([, p]) => p as { requestId: string; responseCode: number });
+    expect(fulfilled.map((p) => `${p.requestId} ${p.responseCode}`)).toEqual(['other-session 204', 'other-address 204', 'post 204', 'body 204', 'it 200', 'again 204']);
+    expect(t.answers().filter((a) => a.startsWith('failRequest'))).toEqual(['failRequest script @frame']);
+    expect(sends.sendsServed(t.contents, 'frame')).toBe(true);
+  });
+
   it('settled only once every answer is in and none came meanwhile', async () => {
     const sends = await import('../../src/main/control/sends');
     const t = tab(true);

@@ -34,6 +34,8 @@
  */
 import type { WebContents } from 'electron';
 import { clicksTheTab, isAgentInput, usesTheTab } from './control/input';
+import { pageGoing } from './control/leased-close';
+import { userTabHeld } from './control/user-watch';
 import { takenByChord } from './keyboard';
 import { LEAVE_AGAIN, LEAVE_WATCH, leaveTake, type LeaveTaken } from './leave-again';
 
@@ -237,7 +239,8 @@ export class LeaveGuard {
     const now = Date.now();
     const ask = [...new Set(contents)].filter((c) => {
       const page = this.pages.get(c);
-      return page?.touched && !c.isDestroyed() && this.left.get(c) !== page.doc && now >= page.pass && now >= page.letGo;
+      // #939: one the assistant is acting in closes with nothing from it sent: its page isn't asked (that would run it).
+      return page?.touched && !c.isDestroyed() && !userTabHeld(c) && this.left.get(c) !== page.doc && now >= page.pass && now >= page.letGo;
     });
     if (ask.every((c) => this.cleared.get(c) === this.pages.get(c)?.doc)) return true;
     // All of them, those that just said they're fine too: asked in turns, each turn would need the other's answer again.
@@ -331,7 +334,8 @@ export class LeaveGuard {
   /** The page minds being left, and Chromium wants to know now: `preventDefault` lets it go, anything else keeps it. */
   private keeps(contents: WebContents, page: Page, event: Electron.Event): void {
     const now = Date.now();
-    if (this.deps.leavingAll() || now < page.letGo) return event.preventDefault();
+    // #939: a page Chord is closing is let go of: no card.
+    if (this.deps.leavingAll() || now < page.letGo || pageGoing(contents)) return event.preventDefault();
     // Never what the assistant's click set off, on the strength of a *Leave* of yours.
     const quiet = this.deps.quiet(contents);
     if (!quiet && now < page.pass) {

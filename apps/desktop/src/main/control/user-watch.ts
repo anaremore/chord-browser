@@ -295,7 +295,16 @@ export function userTabHeld(contents: object): boolean {
  * is kept and runs then); no frame waiting for the debugger is run; and which debugger sessions are the page's own (never
  * a background worker's or a window of its group's), for the send hold. Null when no lease is on.
  */
-export function userTabClosing(contents: WebContents): { pageSession: (sessionId: string | undefined) => boolean; unpin: () => void } | null {
+export interface UserTabClosing {
+  /** Whether a debugger session is the page's own (never a background worker's or a window of its group's). */
+  pageSession: (sessionId: string | undefined) => boolean;
+  /** The page's frame sessions in other processes now, each with its parent's (the page's own: undefined). */
+  frames: () => [string, string | undefined][];
+  /** A command on the tab's debugger, sent at once (never behind the debugger queue), within COMMAND_MS. */
+  send: (method: string, params?: object, sessionId?: string) => Promise<unknown>;
+  unpin: () => void;
+}
+export function userTabClosing(contents: WebContents): UserTabClosing | null {
   const lease = leases.get(contents);
   if (!lease || lease.ended) return null;
   if (!closing.has(contents)) closing.set(contents, []);
@@ -303,6 +312,8 @@ export function userTabClosing(contents: WebContents): { pageSession: (sessionId
   if (lease.actions > 0) lost.add(contents);
   return {
     pageSession: (sessionId) => !sessionId || !lease.workers.by(sessionId),
+    frames: () => frameSessionsOf(contents).sessions().filter(([session]) => !lease.workers.by(session)),
+    send: (method, params = {}, sessionId) => command(contents.debugger, method, params, sessionId),
     unpin: () => {
       const ends = closing.get(contents) ?? [];
       closing.delete(contents);
@@ -1089,7 +1100,8 @@ function onUnload(this: WebContents): void {
 }
 function unloadKept(contents: WebContents): void {
   const lease = leases.get(contents);
-  if (!lease || lease.ended) return;
+  // #939: a page main is closing is let go of, never said to have stayed.
+  if (!lease || lease.ended || closing.has(contents)) return;
   const at = Date.now();
   setTimeout(() => {
     if (lease.closeHeldAt >= at - UNLOAD_SETTLE_MS) return;

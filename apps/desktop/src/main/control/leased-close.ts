@@ -14,9 +14,10 @@
  * a process shared with one is left, and the page is closed after its answers (the Limits in docs). Each pid is checked
  * before it's killed: a real one, not Chord's own, still one of Chord's renderers.
  */
+import { randomBytes } from 'node:crypto';
 import { app, webContents as allContents, webFrameMain, type WebContents } from 'electron';
-import { sendsGoing, sendsQuiet, sendsSettled } from './sends';
-import { userTabClosing } from './user-watch';
+import { sendsGoing, sendsQuiet, sendsServe, sendsServed, sendsSettled } from './sends';
+import { userTabClosing, type UserTabClosing } from './user-watch';
 
 /** How long a going page's close takes at most, from its start, before its processes are killed anyway. */
 export const CLOSE_MS = 2500;
@@ -27,6 +28,14 @@ const GONE_MS = 1000;
 const GONE_TICK_MS = 10;
 /** How long the closed page's own end is waited for before its lease is let go of anyway. */
 const DESTROYED_MS = 1000;
+/** How often a step's commit is looked for. */
+const STEP_TICK_MS = 5;
+
+/** For tests only: how each close ended (graceful: every frame and the top let go of by main's own pages), newest last. */
+const outcomes: { graceful: boolean; killed: number }[] = [];
+export function leasedClosesForTests(): { graceful: boolean; killed: number }[] {
+  return outcomes.slice();
+}
 
 /** A page going: its close under way, and its renderer processes (Chromium's id → the OS's). */
 interface Going {
@@ -132,6 +141,94 @@ function destroyed(contents: WebContents): Promise<void> {
   });
 }
 
+/** A frame's commit and the like, as the steps wait on them: true once `done`, false at `until` or once it `failed`. */
+async function until(done: () => boolean, deadline: number, failed: () => boolean): Promise<boolean> {
+  while (!done()) {
+    if (failed() || performance.now() >= deadline) return false;
+    await new Promise((resume) => setTimeout(resume, STEP_TICK_MS));
+  }
+  return !failed();
+}
+
+/** A frame's own address and origin, from the browser's record of it (never the page's word), or null. */
+async function frameOf(closing: UserTabClosing, session: string): Promise<{ url: string; origin: string } | null> {
+  const tree = (await closing.send('Page.getFrameTree', {}, session).catch(() => null)) as { frameTree?: { frame?: { url?: unknown; securityOrigin?: unknown } } } | null;
+  const frame = tree?.frameTree?.frame;
+  return typeof frame?.url === 'string' && typeof frame.securityOrigin === 'string' ? { url: frame.url, origin: frame.securityOrigin } : null;
+}
+
+/** A navigation main sends: false if it was refused or failed (CDP's errorText), or the command didn't answer. */
+async function navigated(closing: UserTabClosing, url: string, session?: string): Promise<boolean> {
+  const answer = (await closing.send('Page.navigate', { url }, session).catch(() => null)) as { errorText?: unknown } | null;
+  return answer !== null && !answer.errorText;
+}
+
+/** A web origin, or null for an opaque one (a sandboxed frame's, a data: one's). */
+const webOrigin = (origin: string): string | null => (/^https?:\/\/[^/]+$/i.test(origin) ? origin : null);
+
+/**
+ * Where main sends a frame: an empty page of its own (its origin and path, and an address no one can guess), answered
+ * by main. A frame of no web origin (sandboxed, opaque): its nearest ancestor's with one. Null when none can be had.
+ */
+async function emptyPageFor(contents: WebContents, closing: UserTabClosing, session: string, parentOf: Map<string, string | undefined>): Promise<string | null> {
+  const token = `chord-gone=${randomBytes(12).toString('hex')}`;
+  const own = await frameOf(closing, session);
+  if (!own) return null;
+  const origin = webOrigin(own.origin);
+  if (origin && /^https?:/i.test(own.url)) return `${origin}${new URL(own.url).pathname}?${token}`;
+  for (let up = parentOf.get(session); ; up = parentOf.get(up)) {
+    if (up === undefined) {
+      let top: string | null;
+      try {
+        top = webOrigin(contents.mainFrame.origin);
+      } catch {
+        top = null;
+      }
+      return top ? `${top}/?${token}` : null;
+    }
+    const theirs = await frameOf(closing, up);
+    const at = theirs ? webOrigin(theirs.origin) : null;
+    if (at) return `${at}/?${token}`;
+  }
+}
+
+/**
+ * The graceful part: each of the page's frames in other processes, deepest first, sent to main's own empty page on its
+ * own session (same site, same process: its old document unloads under the page's hold); a quiet moment after each
+ * level; then the top to about:blank, and quiet. True only if every frame committed main's own page, the top
+ * committed, and nothing went that main didn't send away (`failed`).
+ */
+async function letGoOfFrames(contents: WebContents, closing: UserTabClosing, deadline: number, failed: () => boolean, sent: Set<string>, commits: Map<string | undefined, string>): Promise<boolean> {
+  const frames = closing.frames();
+  const parentOf = new Map(frames);
+  const depth = (session: string) => {
+    let d = 0;
+    for (let up = parentOf.get(session); up !== undefined; up = parentOf.get(up)) d++;
+    return d;
+  };
+  for (let level = Math.max(-1, ...frames.map(([s]) => depth(s))); level >= 0; level--) {
+    const these = frames.filter(([s]) => depth(s) === level).map(([s]) => s);
+    const to = new Map<string, string>();
+    for (const session of these) {
+      const url = await emptyPageFor(contents, closing, session, parentOf);
+      if (!url || failed()) return false;
+      to.set(session, url);
+    }
+    for (const [session, url] of to) {
+      sendsServe(contents, session, url);
+      sent.add(session);
+    }
+    if (!(await Promise.all([...to].map(([session, url]) => navigated(closing, url, session)))).every(Boolean)) return false;
+    // Each committed main's own page (it answered it), at its own address.
+    if (!(await until(() => [...to].every(([session, url]) => commits.get(session) === url && sendsServed(contents, session)), deadline, failed))) return false;
+    // What their old documents sent as they went reaches main a moment after.
+    if (!(await sendsQuiet(contents, QUIET_MS, deadline)) || failed()) return false;
+  }
+  if (!(await navigated(closing, 'about:blank'))) return false;
+  if (!(await until(() => commits.get(undefined) === 'about:blank', deadline, failed))) return false;
+  return (await sendsQuiet(contents, QUIET_MS, deadline)) && !failed();
+}
+
 /**
  * The page closed by main, as the rule says (above). A page no lease holds is closed as ever. Its close under way:
  * the same one. Resolves once it's gone.
@@ -166,15 +263,49 @@ export function closeLeasedPage(contents: WebContents): Promise<void> {
   } catch {
     // Going already.
   }
+  // What the steps wait on: each session's commits (the page's own: undefined), and anything main didn't do.
+  const commits = new Map<string | undefined, string>();
+  const sent = new Set<string>();
+  const startFrames = new Set(closing.frames().map(([session]) => session));
+  let failed = false;
+  let stepping = true;
+  const onMessage = (_e: unknown, method: string, params: unknown, sessionId?: string) => {
+    const p = params as { frame?: { url?: unknown; parentId?: unknown }; sessionId?: unknown };
+    if (method === 'Page.frameNavigated' && typeof p.frame?.url === 'string') {
+      // A frame session's own frame (its root), or the page's top.
+      if (sessionId || p.frame.parentId === undefined) commits.set(sessionId || undefined, p.frame.url);
+    }
+    // A frame of the page that left while main was sending them away, not by main's doing: fail closed.
+    if (method === 'Target.detachedFromTarget' && stepping && typeof p.sessionId === 'string' && startFrames.has(p.sessionId) && !sent.has(p.sessionId)) failed = true;
+  };
+  const onGone = () => void (failed = true);
+  contents.debugger.on('message', onMessage);
+  contents.on('render-process-gone', onGone);
+  // Its beforeunload asks no one: it goes (the leave guard passes over a going page too).
+  const letGo = (event: Electron.Event) => event.preventDefault();
+  contents.prependListener('will-prevent-unload', letGo);
   going.done = (async () => {
+    let graceful = false;
+    let killed: number[] = [];
     try {
-      await sendsSettled(contents, until);
-      recordFrames(contents, going.processes);
-      const killed = contents.isDestroyed() ? [] : kill(going);
-      if (killed.length) await goneAll(killed);
-      // Fetch still on: what was on its way as they went fails too.
-      await sendsQuiet(contents, QUIET_MS, Math.max(until, performance.now() + QUIET_MS));
+      graceful = await letGoOfFrames(contents, closing, until, () => failed, sent, commits).catch(() => false);
+      stepping = false;
+      await sendsSettled(contents, graceful ? Math.max(until, performance.now() + QUIET_MS) : until);
+      if (!graceful) {
+        recordFrames(contents, going.processes);
+        killed = contents.isDestroyed() ? [] : kill(going);
+        if (killed.length) await goneAll(killed);
+        // Fetch still on: what was on its way as they went fails too.
+        await sendsQuiet(contents, QUIET_MS, Math.max(until, performance.now() + QUIET_MS));
+      }
     } finally {
+      outcomes.push({ graceful, killed: killed.length });
+      if (outcomes.length > 20) outcomes.shift();
+      if (!contents.isDestroyed()) {
+        contents.debugger.off('message', onMessage);
+        contents.off('render-process-gone', onGone);
+        contents.off('will-prevent-unload', letGo);
+      }
       if (!contents.isDestroyed()) {
         contents.off('did-frame-navigate', onNavigate);
         contents.close();

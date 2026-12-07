@@ -178,7 +178,14 @@ interface Hold {
    * #939: the page is going (control/leased-close.ts): which of its sessions' pauses are the page's (every one of them
    * fails as it comes, ahead of everything else), and the answers to them not yet answered, and how many came.
    */
-  going: { from: (sessionId: string | undefined) => boolean; answers: Set<Promise<unknown>>; came: number } | null;
+  going: {
+    from: (sessionId: string | undefined) => boolean;
+    answers: Set<Promise<unknown>>;
+    came: number;
+    /** Main's own empty page for each session (its exact address), answered once (sendsServe), and those it answered. */
+    serve: Map<string, string>;
+    served: Set<string>;
+  } | null;
 }
 
 const holds = new WeakMap<object, Hold>();
@@ -201,6 +208,16 @@ const siteBy = (hold: Hold, url: string) => hold.deps?.siteOf(url) ?? originOf(u
 
 /** No request has this id. */
 const NO_REQUEST = 'none';
+
+/**
+ * #939: main's own empty page for a going page's frame: a document that embeds anywhere (a parent's COEP, a CORP check)
+ * so it commits where the frame is, never as an error page in another process.
+ */
+const EMPTY_PAGE_HEADERS = [
+  { name: 'content-type', value: 'text/html' },
+  { name: 'cross-origin-embedder-policy', value: 'require-corp' },
+  { name: 'cross-origin-resource-policy', value: 'cross-origin' },
+];
 
 /**
  * Starts the tab's send hold (agents/pickers.ts, as it starts the tab's picker hold): every request it makes from now
@@ -256,7 +273,15 @@ export function holdSends(contents: WebContents): void {
     // #939: the page is going: whatever it sends fails, before anything else is asked (whose() among it). A document
     // gets the hold's empty answer, never a failure (an error page may commit in another process).
     if (hold.going?.from(sessionId || undefined)) {
-      hold.going.came++;
+      const going = hold.going;
+      const key = sessionId || '';
+      // Main's own empty page for that frame, once: its document, its exact address, a plain GET. Nothing reaches the site.
+      if (going.serve.get(key) === at.request?.url && String(at.resourceType) === 'Document' && String(at.request?.method ?? 'GET').toUpperCase() === 'GET' && !at.request?.hasPostData && !at.request?.postData) {
+        going.serve.delete(key);
+        going.served.add(key);
+        return answer('Fetch.fulfillRequest', { requestId: at.requestId, responseCode: 200, responseHeaders: EMPTY_PAGE_HEADERS, body: '' }, sessionId || undefined);
+      }
+      going.came++;
       countDropped(contents, 1);
       return hold.drop({ requestId: at.requestId, sessionId: sessionId || undefined, url: String(at.request?.url ?? ''), type: String(at.resourceType ?? ''), why: null, by: null });
     }
@@ -354,9 +379,22 @@ export function holdSends(contents: WebContents): void {
 export function sendsGoing(contents: object, from: (sessionId: string | undefined) => boolean): boolean {
   const hold = holds.get(contents);
   if (!hold) return false;
-  hold.going ??= { from, answers: new Set(), came: 0 };
+  hold.going ??= { from, answers: new Set(), came: 0, serve: new Map(), served: new Set() };
   failHeld(contents);
   return true;
+}
+
+/**
+ * #939: a going page's frame (its session; the page's own: undefined) about to be sent to main's own empty page at
+ * `url`: that one request is answered by main, once (an empty document, nothing from the site).
+ */
+export function sendsServe(contents: object, sessionId: string | undefined, url: string): void {
+  holds.get(contents)?.going?.serve.set(sessionId ?? '', url);
+}
+
+/** #939: whether main answered that frame's empty page. */
+export function sendsServed(contents: object, sessionId: string | undefined): boolean {
+  return holds.get(contents)?.going?.served.has(sessionId ?? '') ?? false;
 }
 
 /**
