@@ -1728,8 +1728,9 @@ for (const kind of CLOSES) {
     test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
     const arrived: string[] = [];
     let port = 0;
-    // Sites by number: 0 is the tab's own (localhost); others are 127.0.0.n, each its own site and process.
-    const at = (site: number) => (site === 0 ? `http://localhost:${port}` : `http://127.0.0.${site}:${port}`);
+    // Sites by number, each its own site and process: 0 is the tab's own (localhost), 1 is 127.0.0.1, and the rest are
+    // names under localhost (macOS answers only 127.0.0.1 of 127/8; Chromium sends *.localhost there itself).
+    const at = (site: number) => (site === 0 ? `http://localhost:${port}` : site === 1 ? `http://127.0.0.1:${port}` : `http://s${site}.localhost:${port}`);
     const sends = (tag: string) =>
       `addEventListener('pagehide', () => { fetch('/sent?${tag}-pagehide', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); navigator.sendBeacon('/sent?${tag}-beacon', 'x'); });` +
       `addEventListener('visibilitychange', () => void navigator.sendBeacon('/sent?${tag}-hidden', 'x'));` +
@@ -1750,7 +1751,7 @@ for (const kind of CLOSES) {
         res.end(body);
       };
       if (url.pathname === '/frame') return html(`<p>frame</p><script>${sends(url.search.slice(1))}</script>`);
-      // Three deep: 127.0.0.1 holds 127.0.0.2, which holds a frame of the tab's own site.
+      // Three deep: site 1 holds site 2, which holds a frame of the tab's own site.
       if (url.pathname === '/nest') {
         const d = Number(url.searchParams.get('d'));
         return html(`<p>d${d}</p>${d < 3 ? frame(`/nest?d=${d + 1}`, d === 1 ? 2 : 0) : ''}<script>${sends(`d${d}`)}</script>`);
@@ -1844,7 +1845,8 @@ test('the assistant acting: closing a popup of its tab’s group sends nothing f
   test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
   const arrived: string[] = [];
   let port = 0;
-  const at = (site: number) => (site === 0 ? `http://localhost:${port}` : `http://127.0.0.${site}:${port}`);
+  // As above: 127.0.0.1 for site 1, names under localhost for the rest (macOS answers only 127.0.0.1 of 127/8).
+  const at = (site: number) => (site === 0 ? `http://localhost:${port}` : site === 1 ? `http://127.0.0.1:${port}` : `http://s${site}.localhost:${port}`);
   const sends = (tag: string) =>
     `addEventListener('pagehide', () => { fetch('/sent?${tag}-pagehide', { method: 'POST', body: 'x', keepalive: true }).catch(() => {}); navigator.sendBeacon('/sent?${tag}-beacon', 'x'); });` +
     `addEventListener('visibilitychange', () => void navigator.sendBeacon('/sent?${tag}-hidden', 'x'));` +
