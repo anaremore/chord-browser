@@ -386,6 +386,22 @@ describe('giving', () => {
     expect([await t.extensions.give('default', ID, A), t.has(), t.record()!.access!.given, pages.told]).toEqual([false, OWN_HAS, undefined, []]);
   });
 
+  it('its pages can’t be brought back (that throws): it’s given all the same, told so, and looked at again (Fable’s S1 on #867 r3)', async () => {
+    const t = await chord();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      pages.back = async () => {
+        throw new Error('Its pages didn’t answer.');
+      };
+      expect([await t.extensions.give('default', ID, A), t.record()!.access!.given]).toEqual([true, A]);
+      await settled();
+      expect(pages.told).toEqual([`onAdded ${JSON.stringify({ origins: A.sites, permissions: [] })}`]);
+      expect(errors.mock.calls.some(([said]) => String(said).includes('its pages couldn’t be brought back'))).toBe(true);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('…and it loads itself again before that: it’s told as it’s back with its worker up', async () => {
     const t = await chord({ file: WITH_WORKER });
     const ups: (() => void)[] = [];
@@ -404,8 +420,14 @@ describe('giving', () => {
 
   it('…and some of it is taken back before that: it’s never told that it was given that', async () => {
     const t = await chord({ file: WITH_WORKER });
-    let up = () => undefined as void;
-    pages.worker = () => new Promise((resolve) => void (up = resolve));
+    // Its worker comes up once, for every wait for it, those before and after: the give's and the take-back's, in whichever order they come.
+    let isUp = false;
+    const waits: (() => void)[] = [];
+    pages.worker = () => (isUp ? Promise.resolve() : new Promise<void>((resolve) => void waits.push(resolve)));
+    const up = () => {
+      isUp = true;
+      for (const resolve of waits.splice(0)) resolve();
+    };
     await t.extensions.give('default', ID, AB);
     const takes = t.extensions.takeBack('default', ID, A);
     await vi.waitFor(() => expect(t.record()!.access!.given).toEqual({ sites: [], permissions: ['tabs'] }));

@@ -831,7 +831,7 @@ export class Extensions {
       );
     } catch (error) {
       // Its load ran (and said why it failed): only its pages weren't brought back.
-      if (loading) return;
+      if (loading) return void console.error(`${id} was loaded again ${why}, and its pages couldn’t be brought back:`, error);
       console.error(`Loading ${id} again ${why} with its pages kept was refused; loaded again without:`, error);
       await this.loadAgain(host, key, why);
     }
@@ -1030,22 +1030,20 @@ export class Extensions {
       try {
         // Its open pages are brought back either way: they were cut off as it was taken out. If they can't be (a load of it before this one still
         // holds them), it's given all the same, as loadAgainKeeping takes back: what's staged is put or undone, never left beside the manifest (#867 r2, S1).
-        let loading = false;
+        let ran: Promise<boolean> | undefined;
         let loaded: boolean;
         try {
-          loaded = await host.inOneGo(
-            id,
-            () => {
-              loading = true;
-              return load();
-            },
-            () => this.readyAgain(host, id),
-          );
+          loaded = await host.inOneGo(id, () => (ran = load()), () => this.readyAgain(host, id));
         } catch (error) {
-          // Its load ran (and said why it failed, its own files put or undone): only its pages weren't brought back.
-          if (loading) return this.unsaved.get(key) === added;
-          console.error(`Giving ${e.name} (${e.id}) what you allowed with its pages kept was refused; given without:`, error);
-          loaded = await load();
+          if (ran) {
+            // Its load ran (and said why it failed, its own files put or undone): only its pages weren't brought back. What it answered
+            // stands, and it's told and looked at again as below.
+            console.error(`${e.name} (${e.id}) was given what you allowed, and its pages couldn’t be brought back:`, error);
+            loaded = await ran.catch(() => false);
+          } else {
+            console.error(`Giving ${e.name} (${e.id}) what you allowed with its pages kept was refused; given without:`, error);
+            loaded = await load();
+          }
         }
         if (!loaded) return false;
         // The same as its pages came back.

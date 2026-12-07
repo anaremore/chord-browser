@@ -256,6 +256,21 @@ describe('runtime.onInstalled', () => {
     expect(kept.sent).toEqual([['crx-runtime.onInstalled', D, { reason: 'update' }]])
   })
 
+  it('one that’s out has no worker to wait for: its page’s listener ends the wait (Fable’s N2 on #867 r3)', async () => {
+    const kept = extensionPage(D)
+    listen(kept.event, D, 'runtime.onInstalled')
+    const was = extensions[D]
+    delete extensions[D]
+    try {
+      let sent: boolean | undefined
+      void router.queueAndSendEvent(D, 'runtime.onInstalled', { reason: 'update' }).then((r) => (sent = r))
+      await vi.waitFor(() => expect(sent).toBe(true))
+      expect(kept.sent).toEqual([['crx-runtime.onInstalled', D, { reason: 'update' }]])
+    } finally {
+      extensions[D] = was!
+    }
+  })
+
   it('one with no worker: its page’s listener is the one it waits for', async () => {
     const own = extensionPage(C)
     listen(own.event, C, 'runtime.onInstalled')

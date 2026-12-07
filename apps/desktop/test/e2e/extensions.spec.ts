@@ -1059,6 +1059,9 @@ test('an extension’s open page, given `scripting` and having it taken back: an
     const back = await tries(theirs);
     expect(back, 'taken back').toEqual({ ...none, inFrame: back.inFrame });
     expect(back.inFrame, 'taken back, through the frame').toMatch(/^(none|No tab with id: \d+)$/);
+    // Gone, not only refused for the agent's tab: in your tab, where it ran while it had it, it doesn't either.
+    const mine = await tries(yours);
+    expect([mine.scripting, mine.inFrame], 'taken back, in your tab').toEqual(['none', 'none']);
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {

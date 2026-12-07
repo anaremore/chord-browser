@@ -529,12 +529,15 @@ export class ExtensionRouter {
     for (const wait of waits) wait.abort()
   }
 
-  /** Whether the extension loaded now has a service worker (by its manifest); one that can't be read counts as having one. */
+  /**
+   * Whether the extension loaded now has a service worker (by its manifest); one that's out has none, and one whose manifest can't
+   * be read counts as having one.
+   */
   private hasWorker(extensionId: string): boolean {
     try {
-      const manifest = (this.session.extensions || this.session).getExtension(extensionId)?.manifest as
-        | { background?: { service_worker?: unknown } }
-        | undefined
+      const extension = (this.session.extensions || this.session).getExtension(extensionId)
+      if (!extension) return false
+      const manifest = extension.manifest as { background?: { service_worker?: unknown } } | undefined
       return !manifest || typeof manifest.background?.service_worker === 'string'
     } catch {
       return true

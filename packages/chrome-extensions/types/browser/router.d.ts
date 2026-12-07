@@ -132,7 +132,10 @@ export declare class ExtensionRouter {
     /** Chord (#564): each extension's events waiting for its listener, so they can be dropped when it unloads. */
     private waiting;
     private dropWaiting;
-    /** Whether the extension loaded now has a service worker (by its manifest); one that can't be read counts as having one. */
+    /**
+     * Whether the extension loaded now has a service worker (by its manifest); one that's out has none, and one whose manifest can't
+     * be read counts as having one.
+     */
     private hasWorker;
     queueAndSendEvent(targetExtensionId: string | undefined, eventName: string, ...args: any[]): Promise<boolean>;
     /**

@@ -121,6 +121,8 @@ its open pages go on.
 
 - **`src/browser/router.ts`**: `keepThrough()`, around that load: what its open pages listen for stays. `onGone()` tells the APIs as an extension is gone, and
   not as it's only loaded again. Whether it's there at the end is what was heard of it: Electron still has one that went by itself for a while. **`browser-action.ts`, `context-menus.ts`, `storage.ts`** ask that, where they asked `extension-unloaded`.
+- **`src/browser/router.ts`**: `queueAndSendEvent()` sends `runtime.onInstalled` to an extension with a service worker once its worker listens. A page of it kept through its
+  load again hears it then too, but doesn't end that wait. One that's out has no worker to wait for.
 - **`src/browser/api/permissions.ts`**: `onChanged()`, as what an extension has is read again. **`context-menus.ts`** drops the items of one that lost
   `contextMenus`, and asks for it as a menu's built and as an item's clicked: without it, a click says nothing and gives no `activeTab`. **`notifications.ts`**
   shows none whose icon was still being read as the permission went. What else is kept with a permission, each with a row in `test/loaded-again.test.ts`:
