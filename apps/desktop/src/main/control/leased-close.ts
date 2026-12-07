@@ -98,7 +98,9 @@ export function pageGoingByMain(contents: object): boolean {
 
 /** The closes of the pages closing through this one (windows of its group, held on its debugger), other than its own. */
 function hostedCloses(host: WebContents): Promise<void>[] {
-  return [...goingPages].filter(([other, theirs]) => other !== host && theirs.host === host).map(([, theirs]) => theirs.done);
+  // Never the page this one closes through itself (#965): two pages each waiting for the other would wait for good.
+  const own = goingPages.get(host)?.host;
+  return [...goingPages].filter(([other, theirs]) => other !== host && other !== own && theirs.host === host).map(([, theirs]) => theirs.done);
 }
 
 /** Whether pages are closing through this one now (#939): its own close waits for them, held or not. */

@@ -380,6 +380,8 @@ export function userTabClosing(contents: WebContents): UserTabClosing | null {
   if (!member) return null;
   const { tab, lease: theirs, member: window } = member;
   const unpin = pin(tab);
+  // Acted in no more while main closes it, as a tab's own page isn't (#965).
+  closing.add(contents);
   theirs.workers.memberClosing(contents, true);
   // Its sessions as they come, kept: once its window's own close drops them from the group, they're still its.
   const known = new Set<string>();
@@ -397,6 +399,7 @@ export function userTabClosing(contents: WebContents): UserTabClosing | null {
     frames: () => window.frames.sessions(),
     send: (method, params = {}, sessionId) => command(tab.debugger, method, params, sessionId ?? window.session),
     unpin: () => {
+      closing.delete(contents);
       theirs.workers.memberClosing(contents, false);
       unpin();
     },

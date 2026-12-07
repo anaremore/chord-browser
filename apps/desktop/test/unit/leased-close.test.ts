@@ -453,6 +453,18 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     expect(kidGoneFirst).toBe(true);
   });
 
+  it('two pages each closing through the other (#965): neither waits for good', async () => {
+    const tab = page([[1, 101]]);
+    const kid = page([[2, 102]]);
+    hosts.set(kid, tab);
+    hosts.set(tab, kid);
+    renderers(101, 102);
+    all = [tab, kid];
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    await Promise.all([closeLeasedPage(tab as unknown as WebContents, 100), closeLeasedPage(kid as unknown as WebContents, 100)]);
+    expect(tab.isDestroyed() && kid.isDestroyed()).toBe(true);
+  }, 10_000);
+
   it('the same, with the tab’s own lease over: its plain close still waits for the window closing through it', async () => {
     const tab = page([[1, 101]]);
     const kid = page([[2, 102]]);
