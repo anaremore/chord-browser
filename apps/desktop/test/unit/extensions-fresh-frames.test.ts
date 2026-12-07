@@ -38,6 +38,9 @@ function page({ origin = EXT, sandboxPages, webAccessible, listed = [ID], type =
   });
   const ran: string[] = [];
   let loading = false;
+  /** While set, main's scripts haven't run until `release()`. */
+  let slow = false;
+  const waiting: (() => void)[] = [];
   const frame = {
     at: origin,
     url: '',
@@ -46,7 +49,7 @@ function page({ origin = EXT, sandboxPages, webAccessible, listed = [ID], type =
     get origin() {
       return typeof frame.at === 'function' ? frame.at() : frame.at;
     },
-    executeJavaScript: (code: string) => (ran.push(code), Promise.resolve()),
+    executeJavaScript: (code: string) => (ran.push(code), slow ? new Promise<void>((done) => waiting.push(done)) : Promise.resolve()),
   };
   frames.clear();
   frames.set('1:2', frame);
@@ -87,7 +90,10 @@ function page({ origin = EXT, sandboxPages, webAccessible, listed = [ID], type =
     contents.emit('ipc-message-sync', event, FRAME_ALLOWED_ASK);
     return event.returnValue;
   };
-  return { go, committed, failed, loaded, stopped, holds, allowedSync, blank, ran, frame };
+  const setSlow = (on: boolean) => void (slow = on);
+  const release = () => waiting.splice(0).forEach((done) => done());
+  const setLoading = (on: boolean) => void (loading = on);
+  return { go, committed, failed, loaded, stopped, holds, allowedSync, blank, ran, frame, setSlow, release, setLoading };
 }
 
 const tick = () => new Promise((done) => setTimeout(done, 0));
@@ -380,6 +386,93 @@ describe('a frame sent to an extension’s own document', () => {
     r.stopped();
     r.stopped();
     expect(kinds(r.ran)).toEqual(['hold', 'other', 'stays']);
+  });
+
+  it('told it stays once the page stops loading only once main’s step on from what came has run, and nothing has started since', async () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', p.blank());
+    p.committed(p.blank());
+    p.loaded();
+    p.go('did-start-navigation', `${EXT}/a.html`, { initiator: p.frame });
+    // Sent elsewhere by its extension since: on there from what came, by a step not run yet.
+    p.go('did-start-navigation', `${EXT}/b.html`);
+    p.setSlow(true);
+    p.committed(`${EXT}/a.html`);
+    expect(kinds(p.ran)).toEqual(['hold', 'other', 'other']);
+    p.stopped();
+    expect(kinds(p.ran)).toEqual(['hold', 'other', 'other']);
+    // It runs, and goes nowhere (the page loads nothing more): told then.
+    vi.useFakeTimers();
+    try {
+      p.release();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(kinds(p.ran)).toEqual(['hold', 'other', 'other', 'stays']);
+    // It runs and goes on: told once what comes there has, and the page stops loading.
+    const q = page();
+    q.go('will-frame-navigate', `${EXT}/a.html`);
+    q.go('did-start-navigation', q.blank());
+    q.committed(q.blank());
+    q.loaded();
+    q.go('did-start-navigation', `${EXT}/a.html`, { initiator: q.frame });
+    q.go('did-start-navigation', `${EXT}/b.html`);
+    q.setSlow(true);
+    q.committed(`${EXT}/a.html`);
+    q.setLoading(true);
+    q.release();
+    await tick();
+    q.go('did-start-navigation', `${EXT}/b.html`, { initiator: q.frame });
+    q.stopped(undefined, true);
+    expect(kinds(q.ran)).toEqual(['hold', 'other', 'other']);
+    q.committed(`${EXT}/b.html`);
+    q.stopped();
+    expect(kinds(q.ran)).toEqual(['hold', 'other', 'other', 'stays']);
+  });
+
+  it('a navigation main stops (refused, or held) isn’t where it went last: what comes after it still goes on to where its extension sent it', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', `${EXT}/a.html`);
+    p.go('will-frame-navigate', `${EXT}/b.html`);
+    p.go('did-start-navigation', `${EXT}/b.html`);
+    // A site asks for a.html: refused.
+    expect(p.go('will-frame-navigate', `${EXT}/a.html`, { initiator: { origin: SITE } })).toBe(true);
+    p.go('did-start-navigation', `${EXT}/a.html`, { initiator: { origin: SITE } });
+    // A document of its extension's at a.html comes first: on to b.html.
+    p.committed(`${EXT}/a.html`);
+    expect(runOnward(p.ran.at(-1)!, `${EXT}/a.html`).to).toBe(`${EXT}/b.html`);
+    // A site's navigation redirected there: refused, so not that either.
+    const q = page();
+    q.go('will-frame-navigate', `${EXT}/a.html`);
+    q.go('did-start-navigation', `${SITE}/r`, { initiator: { origin: SITE } });
+    expect(q.go('will-redirect', `${EXT}/b.html`, { initiator: { origin: SITE } })).toBe(true);
+    q.committed(`${EXT}/b.html`);
+    expect(runOnward(q.ran.at(-1)!, `${EXT}/b.html`).to).toBe(`${EXT}/a.html`);
+  });
+
+  it('held, its step run, and nothing started in it when the page stops loading (stopped first): it stays, and isn’t held; its step not run yet: still held', async () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    await tick();
+    p.stopped();
+    expect([kinds(p.ran), p.holds()]).toEqual([['hold', 'stays'], false]);
+    const q = page();
+    q.setSlow(true);
+    q.go('will-frame-navigate', `${EXT}/a.html`);
+    q.stopped();
+    expect([kinds(q.ran), q.holds()]).toEqual([['hold'], true]);
+    // Its blank page started (after the page stopped): still held, as before.
+    const r = page();
+    r.go('will-frame-navigate', `${EXT}/a.html`);
+    await tick();
+    r.stopped(() => r.go('did-start-navigation', r.blank()), true);
+    expect([kinds(r.ran), r.holds()]).toEqual([['hold'], true]);
   });
 
   it('another document of its extension’s comes before its blank page (one it sent there before): on to where it sent it last; a site’s: not', () => {
