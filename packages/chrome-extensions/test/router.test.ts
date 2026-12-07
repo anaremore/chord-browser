@@ -26,10 +26,12 @@ const { StorageAPI } = await import('../src/browser/api/storage')
 const A = 'a'.repeat(32)
 const B = 'b'.repeat(32)
 const C = 'c'.repeat(32)
+const D = 'd'.repeat(32)
 const extensions: Record<string, { id: string; manifest: object }> = {
   [A]: { id: A, manifest: { manifest_version: 3, permissions: ['storage', 'tabs'] } },
   [B]: { id: B, manifest: { manifest_version: 3, permissions: ['storage', 'cookies'] } },
   [C]: { id: C, manifest: { manifest_version: 3 } },
+  [D]: { id: D, manifest: { manifest_version: 3, background: { service_worker: 'background.js' } } },
 }
 
 let session: EventEmitter & Record<string, unknown>
@@ -235,6 +237,45 @@ describe('an event', () => {
     listen(worker(`chrome-extension://${B}/`), B, 'plain')
     await vi.waitFor(() => expect(sent).toBe(true))
     expect(workerSent.at(-1)).toEqual([`chrome-extension://${B}/`, 'crx-plain', B, 2])
+  })
+})
+
+describe('runtime.onInstalled', () => {
+  beforeEach(() => router.apiEvents()(['runtime.onInstalled'], { permission: 'none' }))
+
+  it('an extension with a worker: its page listening (one kept through its load again) doesn’t end the wait; once its worker listens, both hear it (#867)', async () => {
+    const kept = extensionPage(D)
+    listen(kept.event, D, 'runtime.onInstalled')
+    let sent: boolean | undefined
+    void router.queueAndSendEvent(D, 'runtime.onInstalled', { reason: 'update' }).then((r) => (sent = r))
+    await new Promise((r) => setTimeout(r, 5))
+    expect([sent, kept.sent]).toEqual([undefined, []])
+    listen(worker(`chrome-extension://${D}/`), D, 'runtime.onInstalled')
+    await vi.waitFor(() => expect(sent).toBe(true))
+    expect(workerSent.at(-1)).toEqual([`chrome-extension://${D}/`, 'crx-runtime.onInstalled', D, { reason: 'update' }])
+    expect(kept.sent).toEqual([['crx-runtime.onInstalled', D, { reason: 'update' }]])
+  })
+
+  it('one that’s out has no worker to wait for: its page’s listener ends the wait (Fable’s N2 on #867 r3)', async () => {
+    const kept = extensionPage(D)
+    listen(kept.event, D, 'runtime.onInstalled')
+    const was = extensions[D]
+    delete extensions[D]
+    try {
+      let sent: boolean | undefined
+      void router.queueAndSendEvent(D, 'runtime.onInstalled', { reason: 'update' }).then((r) => (sent = r))
+      await vi.waitFor(() => expect(sent).toBe(true))
+      expect(kept.sent).toEqual([['crx-runtime.onInstalled', D, { reason: 'update' }]])
+    } finally {
+      extensions[D] = was!
+    }
+  })
+
+  it('one with no worker: its page’s listener is the one it waits for', async () => {
+    const own = extensionPage(C)
+    listen(own.event, C, 'runtime.onInstalled')
+    expect(await router.queueAndSendEvent(C, 'runtime.onInstalled', { reason: 'install' })).toBe(true)
+    expect(own.sent).toEqual([['crx-runtime.onInstalled', C, { reason: 'install' }]])
   })
 })
 

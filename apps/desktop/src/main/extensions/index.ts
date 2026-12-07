@@ -831,6 +831,29 @@ export class Extensions {
    * A turn that takes an extension out and loads it again, so nothing of it runs from before. Whether it's there by this.
    * `forRoute`: for its session's proxy or route, which one that's out by itself now takes once it's back.
    */
+  /**
+   * Loaded again with what its record says now, its open pages kept going (#732). If they can't be (a load of it before this one still
+   * holds them, #867 r1 N3), it's loaded again all the same: what it has must follow the record, which is written already.
+   */
+  private async loadAgainKeeping(host: ExtensionHost, key: string, id: string, why: string): Promise<void> {
+    let loading = false;
+    try {
+      await host.inOneGo(
+        id,
+        () => {
+          loading = true;
+          return this.loadAgain(host, key, why);
+        },
+        () => this.readyAgain(host, id),
+      );
+    } catch (error) {
+      // Its load ran (and said why it failed): only its pages weren't brought back.
+      if (loading) return void console.error(`${id} was loaded again ${why}, and its pages couldn’t be brought back:`, error);
+      console.error(`Loading ${id} again ${why} with its pages kept was refused; loaded again without:`, error);
+      await this.loadAgain(host, key, why);
+    }
+  }
+
   private async loadAgain(host: ExtensionHost, key: string, why: string, forRoute = true): Promise<boolean> {
     // As it is when its turn comes: an install, an update or a removal may have come since (Opus's round 3 on #331).
     const e = this.deps.state().extensions[key];
@@ -924,10 +947,17 @@ export class Extensions {
 
   /** Every load of one that's installed: its folder says what its record does, whatever was left there (given.ts). If it fails, nothing of it runs. */
   private loadRecorded(host: ExtensionHost, e: InstalledExtension): Promise<Electron.Extension> {
-    return this.loadAsRecorded(host, e).catch((error: unknown) => {
-      host.failed(e.id);
-      throw error;
-    });
+    return this.loadAsRecorded(host, e).then(
+      (ext) => {
+        const key = extensionKey(e.profileId, e.id);
+        void this.tellOnceUp(host, key, e.id);
+        return ext;
+      },
+      (error: unknown) => {
+        host.failed(e.id);
+        throw error;
+      },
+    );
   }
   /** Every load there is. One that wouldn't load, and does now, is as any other from here. */
   private async loadFrom(host: ExtensionHost, path: string, id?: string): Promise<Electron.Extension> {
@@ -955,6 +985,7 @@ export class Extensions {
       const runs = host?.get(id);
       if (!host || !runs || e?.source !== 'store' || this.usedBy(e.path, key) !== null) return false;
       let added: Given;
+      let lacks: Given;
       let staged: Awaited<ReturnType<typeof stageGiven>>;
       try {
         const own = readManifest(e.path);
@@ -962,7 +993,8 @@ export class Extensions {
         // What's new: neither given before, nor required. With nothing, it's a yes, and it goes on as it is. Unless it runs with less than its record: the disk
         // was full as it was loaded (given.ts). Then it's loaded again with that.
         added = givenBut(stillGiven(own, more), e.access?.given ?? NOT_GIVEN);
-        if (isNotGiven(added) && isNotGiven(stillGiven(runs.manifest as Record<string, unknown>, more))) return true;
+        lacks = stillGiven(runs.manifest as Record<string, unknown>, more);
+        if (isNotGiven(added) && isNotGiven(lacks)) return true;
         const waiting = host.ready();
         if (waiting) await waiting;
         staged = await stageGiven(e.path, givenTogether(e.access?.given ?? NOT_GIVEN, added));
@@ -975,40 +1007,69 @@ export class Extensions {
         await staged?.drop();
         return false;
       }
-      host.unload(id);
-      try {
-        await staged?.put();
-        // Removed meanwhile: nothing of it runs again.
-        if (!this.stillCurrent(e)) return false;
-        await this.loadFrom(host, e.path, id);
-        if (!this.stillCurrent(e)) {
-          host.unload(id);
-          return false;
-        }
-        // To what it has by now: a turn that took too long isn't waited for (queue.ts).
-        this.unsaved.set(key, added);
-        this.recordGiven(key, (now) => givenTogether(now, added));
-        if (!(await this.deps.saved())) throw new Error('It couldn’t be written down.');
-        await staged?.keep();
-        const now = this.deps.state().extensions[key];
-        // Removed meanwhile, or that and Undo, which hasn't got this. A reload of its own from before that can have brought it in with it.
-        if (this.unsaved.get(key) !== added) {
-          await this.loadAgain(host, key, 'as what you allowed went with it');
-          return false;
-        }
-        if (!now) return false;
-        // An install step its unload cut short is this load's to do (#571).
-        void this.finishInstall(now);
-        return true;
-      } catch (error) {
-        console.error(`Giving ${e.name} (${e.id}) what you allowed failed:`, error);
-        this.forgetUnsaved(key);
+      const load = async () => {
         host.unload(id);
-        // The manifest that was there, which needs no room on a full disk.
-        await staged?.undo().catch(() => undefined);
-        const now = this.deps.state().extensions[key];
-        if (now) await this.loadTakenOut(host, now, 'after what you allowed failed');
-        return false;
+        try {
+          await staged?.put();
+          // Removed meanwhile: nothing of it runs again.
+          if (!this.stillCurrent(e)) return false;
+          await this.loadFrom(host, e.path, id);
+          if (!this.stillCurrent(e)) {
+            host.unload(id);
+            return false;
+          }
+          // To what it has by now: a turn that took too long isn't waited for (queue.ts).
+          this.unsaved.set(key, added);
+          this.recordGiven(key, (now) => givenTogether(now, added));
+          if (!(await this.deps.saved())) throw new Error('It couldn’t be written down.');
+          await staged?.keep();
+          const now = this.deps.state().extensions[key];
+          // Removed meanwhile, or that and Undo, which hasn't got this. A reload of its own from before that can have brought it in with it.
+          if (this.unsaved.get(key) !== added) {
+            await this.loadAgain(host, key, 'as what you allowed went with it');
+            return false;
+          }
+          if (!now) return false;
+          // An install step its unload cut short is this load's to do (#571).
+          void this.finishInstall(now);
+          return true;
+        } catch (error) {
+          console.error(`Giving ${e.name} (${e.id}) what you allowed failed:`, error);
+          this.forgetUnsaved(key);
+          host.unload(id);
+          // The manifest that was there, which needs no room on a full disk.
+          await staged?.undo().catch(() => undefined);
+          const now = this.deps.state().extensions[key];
+          if (now) await this.loadTakenOut(host, now, 'after what you allowed failed');
+          return false;
+        }
+      };
+      try {
+        // Its open pages are brought back either way: they were cut off as it was taken out. If they can't be (a load of it before this one still
+        // holds them), it's given all the same, as loadAgainKeeping takes back: what's staged is put or undone, never left beside the manifest (#867 r2, S1).
+        let ran: Promise<boolean> | undefined;
+        let loaded: boolean;
+        try {
+          loaded = await host.inOneGo(id, () => (ran = load()), () => this.readyAgain(host, id));
+        } catch (error) {
+          if (ran) {
+            // Its load ran (and said why it failed, its own files put or undone): only its pages weren't brought back. What it answered
+            // stands, and it's told and looked at again as below.
+            console.error(`${e.name} (${e.id}) was given what you allowed, and its pages couldn’t be brought back:`, error);
+            loaded = await ran.catch(() => false);
+          } else {
+            console.error(`Giving ${e.name} (${e.id}) what you allowed with its pages kept was refused; given without:`, error);
+            loaded = await load();
+          }
+        }
+        if (!loaded) return false;
+        // The same as its pages came back.
+        if (this.unsaved.get(key) !== added) {
+          await this.loadAgainKeeping(host, key, id, 'as what you allowed went with it');
+          return false;
+        }
+        this.toTell(host, key, id, { onAdded: givenTogether(added, lacks) });
+        return true;
       } finally {
         this.unsaved.delete(key);
       }
@@ -1039,14 +1100,47 @@ export class Extensions {
       const given = e.access?.given ?? NOT_GIVEN;
       // What it requires and what stays given, together (#855 r3).
       const keeps = keepsAny(own, given, less);
+      const goes = givenBut(given, givenWithout(given, less));
       // Not in its record by now, and maybe on the disk still: taken back before, when that couldn't be written down.
-      if (isNotGiven(givenBut(given, givenWithout(given, less)))) return (await this.deps.saved()) && !keeps;
+      if (isNotGiven(goes)) return (await this.deps.saved()) && !keeps;
       this.recordGiven(key, (now) => givenWithout(now, less));
       const saved = await this.deps.saved();
       const host = this.host(profileId, false);
-      if (host) await this.loadAgain(host, key, 'with less given');
+      if (host) {
+        await this.loadAgainKeeping(host, key, id, 'with less given');
+        this.toTell(host, key, id, { onRemoved: goes });
+      }
       return saved && !keeps;
     });
+  }
+
+  /** What an extension was given, or had taken back, and hasn't been told of: its worker wasn't up, or it was loading itself again and nothing of it was there to hear. */
+  private readonly untold = new Map<string, { onAdded: Given; onRemoved: Given }>();
+  private toTell(host: ExtensionHost, key: string, id: string, { onAdded = NOT_GIVEN, onRemoved = NOT_GIVEN }: { onAdded?: Given; onRemoved?: Given }): void {
+    const { onAdded: added, onRemoved: removed } = this.untold.get(key) ?? { onAdded: NOT_GIVEN, onRemoved: NOT_GIVEN };
+    this.untold.set(key, { onAdded: givenTogether(added, onAdded), onRemoved: givenTogether(removed, onRemoved) });
+    void this.tellOnceUp(host, key, id);
+  }
+  /** Its pages and its worker hear it together, once that's up: until it is, it listens for nothing. Out by then, or removed: as it's loaded again, or never. */
+  private async tellOnceUp(host: ExtensionHost, key: string, id: string): Promise<void> {
+    if (!this.untold.has(key)) return;
+    for (let over = () => true; over() && host.get(id); ) {
+      over = host.loadOver(id);
+      await host.workerRan(id);
+    }
+    const untold = this.untold.get(key);
+    if (!untold || !host.get(id)) return;
+    this.untold.delete(key);
+    // As it is by now: not what's been taken back since, nor what it's been given again.
+    const given = this.deps.state().extensions[key]?.access?.given ?? NOT_GIVEN;
+    const told = { onAdded: givenBut(untold.onAdded, givenBut(untold.onAdded, given)), onRemoved: givenBut(untold.onRemoved, given) };
+    for (const how of ['onAdded', 'onRemoved'] as const) if (!isNotGiven(told[how])) host.permissionsChanged(id, how, told[how]);
+  }
+
+  /** Its worker is up, and Chromium has read its scripts in pages (#721): then what's allowed works at once. */
+  private readyAgain(host: ExtensionHost, id: string): Promise<unknown> {
+    this.holdForScripts(host);
+    return Promise.all([host.workerRan(id), this.scripts.pending(host.session)]);
   }
 
   /** What an extension is being given, in its record and not yet answered: it goes from there with a no, and before it's removed, so Undo hasn't got it either. */
@@ -1757,6 +1851,7 @@ export class Extensions {
    */
   remove(profileId: string, id: string, windowId?: WindowId): void {
     this.forgetUnsaved(extensionKey(profileId, id));
+    this.untold.delete(extensionKey(profileId, id));
     const record = this.deps.state().extensions[extensionKey(profileId, id)];
     for (const [w, popup] of this.popups) {
       if (popup.extensionId === id) {
@@ -1865,6 +1960,7 @@ export class Extensions {
       });
       return;
     }
+    if (host) void this.tellOnceUp(host, key, id);
     // An install step its going cut short is this load's to do (#571).
     if (e) void this.finishInstall(e);
     this.settle(key);

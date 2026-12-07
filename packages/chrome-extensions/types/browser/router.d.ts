@@ -77,6 +77,20 @@ export declare class ExtensionRouter {
     permissions?: {
         has(extensionId: string, permission: chrome.runtime.ManifestPermissions): boolean;
     };
+    /** Chord (#732): extensions taken out and loaded again in one go, as they're given more or have it taken back. */
+    private loadingAgain;
+    /** Of those, the ones that are out now. One that went by itself is still among Electron's for a while. */
+    private outNow;
+    private goneCallbacks;
+    /** Chord: told as an extension is gone, for what it had set to go with it. Not as it's only being loaded again. */
+    onGone(callback: (extensionId: string) => void): void;
+    isLoadingAgain(extensionId: string): boolean;
+    /**
+     * Chord (#732): `load` takes an extension out and loads it again. What it set (its menus, its button, `storage.session`, what its open pages listen
+     * for) is kept through that, for this one load: if the extension isn't there at the end, all of it goes.
+     */
+    keepThrough<T>(extensionId: string, load: () => Promise<T>): Promise<T>;
+    private gone;
     /**
      * Collection of all extension hosts in the session.
      *
@@ -118,6 +132,11 @@ export declare class ExtensionRouter {
     /** Chord (#564): each extension's events waiting for its listener, so they can be dropped when it unloads. */
     private waiting;
     private dropWaiting;
+    /**
+     * Whether the extension loaded now has a service worker (by its manifest); one that's out has none, and one whose manifest can't
+     * be read counts as having one.
+     */
+    private hasWorker;
     queueAndSendEvent(targetExtensionId: string | undefined, eventName: string, ...args: any[]): Promise<boolean>;
     /**
      * Sends extension event to the host for the given extension ID if it

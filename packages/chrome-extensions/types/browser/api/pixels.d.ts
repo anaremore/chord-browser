@@ -4,8 +4,6 @@ export interface Pixels {
     height: number;
     data: Uint8Array;
 }
-/** Larger than any toolbar icon needs: a bigger one from an extension isn't drawn (or allocated). */
-export declare const MAX_ICON_SIDE = 512;
 /**
  * The pixels the renderer sent (`{ width, height, rgba }`, the bytes as base64), if their sizes add up
  * within MAX_ICON_SIDE; null for anything else an extension sends.
