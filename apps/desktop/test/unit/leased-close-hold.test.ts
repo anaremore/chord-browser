@@ -210,9 +210,15 @@ describe('the lease as its page goes (#939)', () => {
     const closing = watch.userTabClosing(t.contents)!;
     expect(closing).not.toBeNull();
     end(watch, t);
-    await new Promise((done) => setTimeout(done, 0));
+    // Long enough for a teardown that wasn't kept to have run (it takes a few ms here).
+    await new Promise((done) => setTimeout(done, 50));
     expect(watch.userLeaseOwner(t.contents)).toBeNull();
+    // Kept until the unpin: Fetch on, the debugger attached, the send hold still answering.
     expect(t.sent.some(([m]) => m === 'Fetch.disable')).toBe(false);
+    expect((t.debug as unknown as { isAttached(): boolean }).isAttached()).toBe(true);
+    t.pause('after');
+    await new Promise((done) => setTimeout(done, 0));
+    expect(t.answers().filter((a) => a.endsWith(' after'))).toHaveLength(1);
     closing.unpin();
     await vi.waitFor(() => expect(t.sent.some(([m]) => m === 'Fetch.disable') || !(t.debug as unknown as { isAttached(): boolean }).isAttached()).toBe(true), { timeout: 2000 });
   });
