@@ -237,7 +237,7 @@ describe('a frame sent to an extension’s own document', () => {
     expect(kinds(p.ran)).not.toContain('hold');
   });
 
-  it('its blank page couldn’t be shown: nothing is owed', async () => {
+  it('its blank page couldn’t be shown: nothing is owed, and it stays', async () => {
     const p = page();
     p.frame.executeJavaScript = (code: string) => (p.ran.push(code), Promise.reject(new Error('gone')));
     p.go('will-frame-navigate', `${EXT}/a.html`);
@@ -245,7 +245,7 @@ describe('a frame sent to an extension’s own document', () => {
     await Promise.resolve();
     p.frame.url = p.blank();
     p.loaded();
-    expect(kinds(p.ran)).toEqual(['hold']);
+    expect([kinds(p.ran), p.holds()]).toEqual([['hold', 'stays'], false]);
   });
 
   it.each<[string, (p: ReturnType<typeof page>) => void, boolean]>([
@@ -424,6 +424,66 @@ describe('a frame sent to an extension’s own document', () => {
     q.committed(`${EXT}/b.html`);
     q.stopped();
     expect(kinds(q.ran)).toEqual(['hold', 'other', 'other', 'stays']);
+  });
+
+  it('told it stays once the page stops loading only if nothing has started in it since it stopped; told the document that’s there (Fable’s S1, N4 on #951)', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', p.blank());
+    p.committed(p.blank());
+    p.loaded();
+    p.go('did-start-navigation', `${EXT}/a.html`, { initiator: p.frame });
+    p.committed(`${EXT}/a.html`);
+    // A site sends it elsewhere just as the page stops loading: not yet.
+    p.stopped(() => p.go('did-start-navigation', `${SITE}/x`, { initiator: { origin: SITE } }));
+    expect(kinds(p.ran)).toEqual(['hold', 'other']);
+    // Another document comes, in a frame host of its own: that's the one told.
+    const theirs: string[] = [];
+    frames.set('1:2', { ...p.frame, executeJavaScript: (code: string) => (theirs.push(code), Promise.resolve()) });
+    p.committed(`${EXT}/b.html`);
+    p.stopped();
+    expect([kinds(p.ran), kinds(theirs)]).toEqual([['hold', 'other'], ['stays']]);
+  });
+
+  it('its hold’s step run, and a site’s navigation started in it just as the page stops loading: still held (Fable’s S1 on #951)', async () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    await tick();
+    p.stopped(() => p.go('did-start-navigation', `${SITE}/x`, { initiator: { origin: SITE } }));
+    expect([kinds(p.ran), p.holds()]).toEqual([['hold'], true]);
+  });
+
+  it('a hold given up as the page stopped loading, whose blank page starts or comes after all: held again, and sent on from there (Fable’s S2 on #951)', async () => {
+    for (const starts of [true, false]) {
+      const p = page();
+      p.go('will-frame-navigate', `${EXT}/a.html`);
+      await tick();
+      p.stopped();
+      expect([kinds(p.ran), p.holds()]).toEqual([['hold', 'stays'], false]);
+      if (starts) p.go('did-start-navigation', p.blank());
+      p.committed(p.blank());
+      expect(p.holds()).toBe(true);
+      p.loaded();
+      expect(kinds(p.ran)).toEqual(['hold', 'stays', 'other']);
+      expect(runOnward(p.ran[2]!, p.blank()).to).toBe(`${EXT}/a.html`);
+    }
+    // Its blank page started after all: from then on nothing in it is stopped, as with any hold.
+    const r = page();
+    r.go('will-frame-navigate', `${EXT}/a.html`);
+    await tick();
+    r.stopped();
+    r.go('did-start-navigation', r.blank());
+    expect(r.go('will-frame-navigate', `${EXT}/b.html`)).toBe(false);
+    // Another document came first: forgotten, and that blank page (a site's, say) isn't sent on.
+    const q = page();
+    q.go('will-frame-navigate', `${EXT}/a.html`);
+    await tick();
+    q.stopped();
+    q.committed(`${EXT}/c.html`);
+    const blank = q.blank();
+    q.committed(blank);
+    q.loaded();
+    expect([kinds(q.ran).filter((k) => k !== 'stays'), q.holds()]).toEqual([['hold'], false]);
   });
 
   it('a navigation main stops (refused, or held) isn’t where it went last: what comes after it still goes on to where its extension sent it', () => {

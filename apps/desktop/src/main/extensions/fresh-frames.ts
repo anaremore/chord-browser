@@ -138,6 +138,9 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // element hears no load of that document if it stopped loading (by its parent's stop(), or a navigation that took its
   // place, a download say, before its load).
   const came = new Map<number, { frame: WebFrameMain; ready: boolean }>();
+  // Holds given up as the page stopped loading with nothing started in them, until another document commits or it's held again: if its blank page starts
+  // or comes after all (late), it's held again, and sent on from there.
+  const dropped = new Map<number, { to: string; origin: string; blank: string }>();
   // How many navigations have started in each frame followed (to tell whether one has since the page stopped loading).
   const starts = new Map<number, number>();
   const isLoading = (): boolean => {
@@ -166,7 +169,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       } catch {
         gone = true;
       }
-      if (gone) for (const kept of [shown, owed, sent, started, since, leaving, replaced, told, latest, starts, began, followed, came]) kept.delete(known);
+      if (gone) for (const kept of [shown, owed, sent, started, since, leaving, replaced, told, latest, starts, began, followed, came, dropped]) kept.delete(known);
     }
   };
   /** Its parent's load needn't wait for `frame`: it stays where it is. */
@@ -213,6 +216,10 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
           if (!isLoading()) quiet();
         });
     };
+    // A hold given up as the page stopped loading, whose blank page came after all: held again.
+    const late = dropped.get(id);
+    dropped.delete(id);
+    if (late && !owed.has(id) && late.blank === _url && origin === late.origin) owed.set(id, late);
     // Another document than its blank page came first (its extension, or a site, sent it there; or a site's page at that
     // address): it's no longer held. One of its extension's that isn't where its extension sent it last (one it sent
     // there before): on to there.
@@ -286,8 +293,10 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       if (isLoading()) return;
       // Held, its script run, and nothing started in it (its blank page stopped before it started): it stays, not held.
       for (const id of ran) {
-        if (starts.get(id) !== then.get(id) || !owed.get(id)?.ran || leaving.has(id) || sent.has(id)) continue;
+        const held = owed.get(id);
+        if (starts.get(id) !== then.get(id) || !held?.ran) continue;
         owed.delete(id);
+        dropped.set(id, held);
         const frame = followed.get(id);
         if (frame) stays(frame);
       }
@@ -295,6 +304,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
         if (starts.get(id) !== then.get(id)) continue;
         since.delete(id);
         if (!leaving.has(id) && !started.has(id)) continue;
+        const held = owed.get(id);
+        if (held) dropped.set(id, held);
         for (const kept of [owed, sent, started, leaving, replaced]) kept.delete(id);
         const frame = followed.get(id);
         if (frame) stays(frame);
@@ -315,6 +326,12 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       const id = details.frame?.frameTreeNodeId;
       if (id !== undefined && followed.has(id)) starts.set(id, (starts.get(id) ?? 0) + 1);
       if (id !== undefined && isFresh(details.url)) {
+        // A hold given up as the page stopped loading, whose blank page starts after all: held again.
+        const late = dropped.get(id);
+        if (late?.blank === details.url && !owed.has(id)) {
+          dropped.delete(id);
+          owed.set(id, late);
+        }
         if (owed.get(id)?.blank === details.url) leaving.add(id);
         return;
       }
@@ -407,6 +424,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     owed.set(id, { to, origin, blank });
     told.delete(id);
     came.delete(id);
+    dropped.delete(id);
     follow(id, frame);
     // Only in its first document, still there (the Navigation API has no entries there), not one that came meanwhile.
     // (That document hears no navigateerror if this is stopped: the page stopping loading says so, above.)
@@ -419,7 +437,12 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
         // Nothing loading (it was the page's only load, and the page stopped before this came back): the page has stopped loading already.
         if (!isLoading()) quiet();
       })
-      .catch(() => owed.delete(id));
+      .catch(() => {
+        // Its step couldn't run (the frame is gone, or its document is going): not held, and its parent's load needn't wait for it.
+        if (owed.get(id)?.blank !== blank) return;
+        owed.delete(id);
+        stays(frame);
+      });
   };
   contents.on('will-frame-navigate', (details: FrameNavigation) => {
     if (details.isMainFrame || details.isSameDocument || !looksAfter(details.url)) return;
