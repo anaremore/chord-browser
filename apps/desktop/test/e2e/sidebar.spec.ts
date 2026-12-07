@@ -405,6 +405,13 @@ test('on a scaled screen (125%), collapsing the sidebar glides the page by its p
     }
     expect(width, `no glide: ${(await fallbacks()).join(', ')}`).not.toBeNull();
     expect(Math.abs(width! - page * 1.25)).toBeLessThanOrEqual(1);
+    // resize({ width }) and toPNG() count device pixels on a scaled screen too (extract.ts, previews.ts, player): 320 px, not 320 × 1.25.
+    const pngWidth = await app.evaluate(async ({ webContents }, origin) => {
+      const target = webContents.getAllWebContents().find((c) => c.getURL().startsWith(origin))!;
+      const png = (await target.capturePage()).resize({ width: 320 }).toPNG();
+      return png.readUInt32BE(16);
+    }, site.origin);
+    expect(pngWidth).toBe(320);
   } finally {
     await app.close();
   }

@@ -7,7 +7,7 @@ import { installUnloadWait } from '../../src/preload/unload-wait';
  * 45; 46's websites: not). `visibility`: the document's as it closes. The browser's own events are trusted (`go`, `fire`);
  * one the page makes and dispatches itself isn't (`forge`).
  */
-function frame({ unload = true, visibility = 'visible' }: { unload?: boolean; visibility?: 'visible' | 'hidden' } = {}) {
+function frame({ unload = true, visibility = 'visible', policy = true }: { unload?: boolean; visibility?: 'visible' | 'hidden'; policy?: boolean } = {}) {
   const target = new EventTarget();
   const added: string[] = [];
   const win = {
@@ -15,7 +15,7 @@ function frame({ unload = true, visibility = 'visible' }: { unload?: boolean; vi
       added.push(type);
       target.addEventListener(type, listener as (event: Event) => void, options);
     },
-    document: { visibilityState: visibility, featurePolicy: { allowsFeature: (feature: string) => feature !== 'unload' || unload } },
+    document: policy ? { visibilityState: visibility, featurePolicy: { allowsFeature: (feature: string) => feature !== 'unload' || unload } } : { visibilityState: visibility },
   };
   const order: string[] = [];
   let tell: (up: boolean) => void = () => undefined;
@@ -109,8 +109,8 @@ describe('a frame’s unload, while its page is held', () => {
     expect([f.order, f.added]).toEqual([order, added]);
   });
 
-  // Round 1: the ask's listeners run before a page's own bubble listeners for its pagehide, so a page could dispatch its
-  // own visibilitychange or unload there. That's not the page going: it neither asks early nor uses up the real one's ask.
+  // The ask's listeners run before a page's own bubble listeners for its pagehide, so a page could dispatch its own
+  // visibilitychange or unload there. That's not the page going: it neither asks early nor uses up the real one's ask.
   it.each([
     { name: 'unload runs', unload: true, last: 'unload' },
     { name: 'no unload', unload: false, last: 'visibilitychange' },
@@ -137,5 +137,13 @@ describe('a frame’s unload, while its page is held', () => {
     f.tell(false);
     f.fire('visibilitychange');
     expect(f.order).toEqual([]);
+  });
+
+  it('document without featurePolicy falls back to waiting at unload (runbook guards featurePolicy removal)', () => {
+    const f = frame({ policy: false });
+    f.page('unload', 'page unload');
+    f.tell(true);
+    f.go();
+    expect([f.order, f.added]).toEqual([['page unload', 'ask'], ['pagehide', 'unload']]);
   });
 });

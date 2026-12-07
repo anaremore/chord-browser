@@ -26,6 +26,6 @@ export function pixelSize(image: Pictured, bytes?: number): { width: number; hei
 /** The pixel counts a side of `dip` DIPs may have at `scale`: those whose DIPs, cut down, are `dip` (under dip + 1's). */
 function span(dip: number, scale: number): number[] {
   const out: number[] = [];
-  for (let p = Math.floor(dip * scale); p < Math.ceil((dip + 1) * scale); p++) out.push(p);
+  for (let p = Math.ceil(dip * scale); p < Math.ceil((dip + 1) * scale); p++) out.push(p);
   return out;
 }

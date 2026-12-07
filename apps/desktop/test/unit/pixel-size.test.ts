@@ -31,14 +31,15 @@ describe('a captured picture’s pixels', () => {
     expect(pixelSize(pictured(2, [468, 468]), 4)).toEqual({ width: 936, height: 936 });
   });
 
-  // Round 1: a size is taken from the bitmap only when one pair near the DIPs fills it, and only pairs whose DIPs truncate
-  // back to getSize()'s.
+  // A size is taken from the bitmap only when one pair near the DIPs fills it, and only pairs whose DIPs truncate back
+  // to getSize()'s.
   it('near square, two pairs fill the bitmap (201 × 200 and 200 × 201): no guess, the rounded size', () => {
     expect(pixelSize(pictured(2, [100, 100]), 201 * 200 * 4)).toEqual({ width: 200, height: 200 });
   });
 
-  it('a side DIPs can’t give (938 px is 469 DIPs at 2×, not 468): the rounded size', () => {
+  it('a side DIPs can’t give (938 px is 469 DIPs at 2×, not 468; 966 px is 772 DIPs at 1.25×, not 773): the rounded size', () => {
     expect(pixelSize(pictured(2, [468, 468]), 938 * 936 * 4)).toEqual({ width: 936, height: 936 });
+    expect(pixelSize(pictured(1.25, [773, 775]), 966 * 969 * 4)).toEqual({ width: 966, height: 969 });
   });
 
   it('Chord Player’s copy is the same function (the two apps share no main code)', () => {
