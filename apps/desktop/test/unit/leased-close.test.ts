@@ -484,17 +484,30 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     expect(killsAtFirst).toEqual(expect.arrayContaining(['kill 101', 'kill 102']));
   }, 10_000);
 
-  it('a ring of three, each closing through the next (#965): all go, each unpinned', async () => {
+  it('a ring of three, each closing through the next (#965): all go, each unpinned, none before the steps of one closing through it', async () => {
     const [a, b, c] = [page([[1, 101]]), page([[2, 102]]), page([[3, 103]])];
     hosts.set(a, b);
     hosts.set(b, c);
     hosts.set(c, a);
+    lingers = 30;
     renderers(101, 102, 103);
     all = [a, b, c];
     const { closeLeasedPage } = await import('../../src/main/control/leased-close');
-    await Promise.all([a, b, c].map((p) => closeLeasedPage(p as unknown as WebContents, 100)));
+    // a and b let go gently at once; c's top never answers, so it's killed at its cap. c closes through a.
+    const gentle = [a, b].map((p) => closeLeasedPage(p as unknown as WebContents, 2000));
+    await vi.waitFor(() => expect(log.filter((l) => l.startsWith('navigate top'))).toHaveLength(2));
+    topHow = 'never';
+    const slow = closeLeasedPage(c as unknown as WebContents, 300);
+    let atA: { log: string[]; pids: number[] } | undefined;
+    const close = a['close'] as () => void;
+    a['close'] = () => ((atA = { log: [...log], pids: metrics.map((m) => m.pid) }), close());
+    await Promise.all([...gentle, slow]);
     expect([a, b, c].every((p) => p.isDestroyed())).toBe(true);
     expect(log.filter((l) => l === 'unpin')).toHaveLength(3);
+    // a went only once c's kill was waited out and its quiet moment over.
+    expect(atA?.log).toContain('kill 103');
+    expect(atA?.pids).not.toContain(103);
+    expect(atA!.log.lastIndexOf('quiet')).toBeGreaterThan(atA!.log.indexOf('kill 103'));
   }, 10_000);
 
   it('a pair each closing through the other, the first’s debugger gone with it (#965): the first goes only once the second’s steps are over', async () => {
@@ -533,16 +546,21 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     ]));
   }, 10_000);
 
-  it('a step that throws (#965): what it had is still ended before its close goes on', async () => {
-    renderers(101);
+  it('a pair each closing through the other, whose steps throw (#965): what each had is still ended, and both go', async () => {
+    const tab = page([[1, 101]]);
+    const kid = page([[2, 102]]);
+    hosts.set(kid, tab);
+    hosts.set(tab, kid);
+    renderers(101, 102);
+    all = [tab, kid];
     topHow = 'never';
     throws = 'settle';
-    const p = page([[1, 101]]);
-    all = [p];
-    await expect(closeIt(p, 100)).rejects.toThrow('no settle');
-    expect(kills()).toEqual(['kill 101']);
-    expect(p.isDestroyed()).toBe(true);
-  });
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    const closes = [tab, kid].map((p) => closeLeasedPage(p as unknown as WebContents, 100));
+    for (const close of closes) await expect(close).rejects.toThrow('no settle');
+    expect(kills().sort()).toEqual(['kill 101', 'kill 102']);
+    expect(tab.isDestroyed() && kid.isDestroyed()).toBe(true);
+  }, 10_000);
 
   it('a close whose setting up throws (#965): a page closing through it doesn’t wait on it', async () => {
     const tab = page([[1, 101]]);

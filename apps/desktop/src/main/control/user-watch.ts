@@ -1156,7 +1156,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   // #608: its sites' workers held (and its shared workers blocked for this action), before any input; one that can't
   // be: no action here.
   // Gone or ended while it was set up: never handed out with nothing on (Neon's B1 and B2, round 2).
-  // A window of a group main began closing meanwhile (#965): no action in it either.
+  // A window of a group main began closing meanwhile (#965): no action in it either. These two are early exits only,
+  // sparing workers.begin; the check in the handout's own tick, below, is the one that keeps it out.
   if (lease.ended || lease.frameFailed || me.cancelled || closing.has(contents) || contents.isDestroyed() || !debug.isAttached()) return giveUp();
   if (!(await lease.workers.begin()) && !lease.ended && !me.cancelled) return giveUp('workers');
   if (lease.ended || lease.frameFailed || me.cancelled || closing.has(contents) || contents.isDestroyed() || !debug.isAttached()) return giveUp();
