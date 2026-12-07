@@ -242,6 +242,23 @@ describe('the lease as its page goes (#939)', () => {
     expect(t.sent.filter(([m, , s]) => m === 'Runtime.runIfWaitingForDebugger' && s === 'late')).toEqual([]);
   });
 
+  it('a frame of it leaving as it goes doesn’t trip the tab (main’s close takes its frames); the control: it does', async () => {
+    for (const going of [true, false]) {
+      vi.resetModules();
+      const { watch, t } = await leased();
+      t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f1', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 't-f1' } });
+      await new Promise((done) => setTimeout(done, 10));
+      const closing = going ? watch.userTabClosing(t.contents) : null;
+      // It starts to go somewhere itself, then its session goes: a move Chord can't follow.
+      t.debug.emit('message', {}, 'Page.frameStartedNavigating', { frameId: 't-f1', navigationType: 'differentDocument', loaderId: 'l1' }, 'f1');
+      t.debug.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'f1', targetId: 't-f1' });
+      await new Promise((done) => setTimeout(done, 10));
+      const { tabTripped } = await import('../../src/main/control/frame-sends');
+      expect(tabTripped(t.contents)).toBe(!going);
+      closing?.unpin();
+    }
+  });
+
   it('a step under way as it goes is lost (no input of it lands), and isn’t joined again', async () => {
     const { watch, t } = await leased();
     expect(watch.userLeaseLost(t.contents)).toBe(false);
