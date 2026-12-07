@@ -11,11 +11,35 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class { static getFocusedWindow = () => pages.front }, BrowserWindow: class {}, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
+vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class { static getFocusedWindow = () => pages.front }, BrowserWindow: class extends EventEmitter {
+    // A window an extension makes, where it's put (`pages.place`); shown as it says.
+    bounds = { ...pages.place };
+    shown: boolean;
+    webContents = Object.assign(new EventEmitter(), { session: {}, isDestroyed: () => false, getURL: () => '', setWindowOpenHandler: () => undefined, loadURL: async () => undefined });
+    constructor(options: { show?: boolean }) {
+      super();
+      this.shown = options.show !== false;
+      pages.made.push(this);
+    }
+    isDestroyed = () => false;
+    isVisible = () => this.shown;
+    isMinimized = () => false;
+    loadURL = async () => undefined;
+    getBounds = () => this.bounds;
+    showInactive() {
+      this.shown = true;
+      this.emit('show');
+    }
+    setBounds(b: object) {
+      this.bounds = { ...this.bounds, ...b };
+      this.emit('move');
+    }
+  }, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
 /** Its open pages: what happens as they come back, and what they're told. What its worker's start waits for. */
-const pages = vi.hoisted(() => ({ back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined, refused: false, front: null as object | null, popupPage: null as unknown, popup: null as { options: { cardHasKeys(): boolean } } | null, lib: null as { requestPermissions(extension: { id: string }, permissions: object, asker: object): Promise<boolean>; openActionPopup(details: object): void } | null, emitter: null as { emit(event: string, ...args: unknown[]): boolean } | null }));
+const pages = vi.hoisted(() => ({ made: [] as { setBounds(b: object): void; emit(event: string): boolean }[], place: { x: 100, y: 100, width: 400, height: 300 }, back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined, refused: false, front: null as object | null, popupPage: null as unknown, popup: null as { options: { cardHasKeys(): boolean } } | null, lib: null as { requestPermissions(extension: { id: string }, permissions: object, asker: object): Promise<boolean>; openActionPopup(details: object): void } | null, emitter: null as { emit(event: string, ...args: unknown[]): boolean } | null }));
 vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { constructor(options: never) { super(); pages.lib = options; pages.emitter = this; } getActionState = () => ({ actions: [] }); loadAgain = async (id: string, load: () => Promise<unknown>) => { if (pages.refused) throw new Error(`${id} is being loaded again already`); return { loaded: await load(), bringBack: async () => (await pages.back(), []) }; }; permissionsChanged = (_id: string, how: string, what: object) => void pages.told.push(`${how} ${JSON.stringify(what)}`); dispatchRuntimeInstalled = async () => true; } }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
+vi.mock('../../src/main/own-loads', () => ({ onlyOwnLoads: () => undefined }));
 vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class { view: { webContents: unknown }; constructor(_w: unknown, readonly options: { cardHasKeys(): boolean; page?: unknown }) { this.view = { webContents: pages.popupPage }; pages.popup = this; } close() {} } }));
 const proxy = vi.hoisted(() => ({ taking: null as Promise<void> | null }));
 vi.mock('../../src/main/proxy', () => ({ proxies: { takenOrHeld: () => proxy.taking } }));
@@ -1042,7 +1066,7 @@ describe('several at once, as a page asks again before the first is answered (#7
 });
 
 describe('asking for more as it’s used (#732)', () => {
-  const FRONT = { isDestroyed: () => false };
+  const FRONT = { isDestroyed: () => false, getBounds: () => ({ x: 0, y: 0, width: 1000, height: 800 }) };
   const SHOWN = { id: 'w1', isPrivate: false, window: FRONT, activeTabContents: null as unknown, shell: { webContents: {} } };
   const FRONT_PRIVATE = { isDestroyed: () => false };
   const PRIVATE = { id: 'w2', isPrivate: true, window: FRONT_PRIVATE, activeTabContents: null as unknown, shell: { webContents: {} } };
@@ -1055,7 +1079,7 @@ describe('asking for more as it’s used (#732)', () => {
     const live: [string, unknown][] = [];
     const t = await chord({
       file: SCRIPTS,
-      deps: { windows: () => [SHOWN, PRIVATE], windowById: (id: string) => (id === 'w1' ? SHOWN : id === 'w2' ? PRIVATE : undefined), liveTabs: () => live, toast: (...args: unknown[]) => void toasts.push(args), cardsChanged: () => void cards++, reloadTab: (nodeId: string) => void reloaded.push(nodeId), cardHasKeys: () => false, nodeFor: () => undefined, ...extra },
+      deps: { windows: () => [SHOWN, PRIVATE], windowById: (id: string) => (id === 'w1' ? SHOWN : id === 'w2' ? PRIVATE : undefined), liveTabs: () => live, toast: (...args: unknown[]) => void toasts.push(args), cardsChanged: () => void cards++, reloadTab: (nodeId: string) => void reloaded.push(nodeId), cardHasKeys: () => false, nodeFor: () => undefined, ownWindowMade: () => undefined, ...extra },
     });
     for (const [nodeId, url] of tabs) live.push([nodeId, tab(url, t.session)]);
     pages.front = FRONT;
@@ -1397,5 +1421,85 @@ describe('asking for more as it’s used (#732)', () => {
     page.emit('did-navigate');
     expect([await answer, a.card()]).toEqual([false, null]);
     SHOWN.activeTabContents = null;
+  });
+
+  /** `windows.create({type: 'popup'})` from it, at `place` (over Chord's window, unless said), shown without the keyboard. */
+  const ownWindow = async (place = { x: 100, y: 100, width: 400, height: 300 }, url = `chrome-extension://${ID}/out.html`) => {
+    pages.place = place;
+    await (pages.lib as unknown as { createWindow(details: object): Promise<unknown> }).createWindow({ type: 'popup', url, focused: false });
+    return pages.made.at(-1)!;
+  };
+  const AWAY = { x: 1200, y: 0, width: 400, height: 300 };
+
+  it('a window of its own shown over Chord’s while its card is up: the card goes, as a no (Opus’s r2 S1 on #877)', async () => {
+    const a = await asking();
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    await ownWindow();
+    expect([await answer, a.card(), a.t.record()!.access!.given]).toEqual([false, null, undefined]);
+  });
+
+  it('one shown before it asks (in that same click, say): no card', async () => {
+    const a = await asking();
+    a.clicks();
+    await ownWindow();
+    expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
+    // Asked from its page at the top of the tab you're looking at, likewise.
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    SHOWN.activeTabContents = page;
+    a.clicks();
+    expect([await pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }), a.card()]).toEqual([false, null]);
+    SHOWN.activeTabContents = null;
+  });
+
+  it('one shown elsewhere: the card stays, its buttons wait again; moved over Chord’s, the card goes; and one Chord’s window is moved under, at your answer', async () => {
+    const a = await asking();
+    a.clicks();
+    let answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    const win = await ownWindow(AWAY);
+    expect(a.card()).not.toBeNull();
+    // Shown just now: Allow waits a moment again.
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(a.card()).not.toBeNull();
+    // By window.moveTo, say.
+    win.setBounds({ x: 900 });
+    expect([await answer, a.card()]).toEqual([false, null]);
+    // Away again, and another card; then nothing of its moves, but Chord's window is under it by your answer.
+    win.setBounds(AWAY);
+    await new Promise((resolve) => setTimeout(resolve, 560));
+    a.clicks();
+    answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    const was = FRONT.getBounds;
+    FRONT.getBounds = () => ({ x: 0, y: 0, width: 1300, height: 800 });
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    FRONT.getBounds = was;
+    expect([await answer, a.card(), a.t.record()!.access!.given]).toEqual([false, null, undefined]);
+  });
+
+  it('another extension’s window over Chord’s doesn’t take its card', async () => {
+    const a = await asking();
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    await ownWindow(undefined, `chrome-extension://${'b'.repeat(32)}/out.html`);
+    await new Promise((resolve) => setTimeout(resolve, 560));
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(await answer).toBe(true);
+  });
+
+  it('taken out: its toast’s Reload does nothing (Opus’s r2 N on #877)', async () => {
+    const a = await asking();
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(await answer).toBe(true);
+    const { extensionReload: token } = a.toasts[0]![2] as { extensionReload: string };
+    a.t.extensions.remove('default', ID);
+    a.t.extensions.reloadFromToast(token);
+    expect(a.reloaded).toEqual([]);
   });
 });

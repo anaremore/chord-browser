@@ -327,6 +327,8 @@ export class Extensions {
       stays: (asker, windowId) => {
         const w = deps.windowById(windowId);
         if (!w || w.isPrivate || w.window.isDestroyed()) return false;
+        // Nor while a window of its own is over that one: what it shows could cover the card's words, and leave its Allow.
+        if (this.ownWindowOver(asker.profileId, asker.id, w.window)) return false;
         if (asker.page === null) return this.profileOfWindow(w) === asker.profileId;
         const page = asker.page as AskingPage;
         return this.pageThere(page) && (w.activeTabContents === page.contents || this.popupOf(page.contents)?.windowId === windowId);
@@ -398,24 +400,42 @@ export class Extensions {
     return { load, name: e.name, icon: this.infoIcon(e), manifest: ext.manifest as Record<string, unknown> };
   }
 
+  /** A window this extension made (`windows.create`), shown and over any part of `under`, wherever it has gone since: it's above Chord's windows without the keyboard. */
+  private ownWindowOver(profileId: string, id: string, under: BaseWindow): boolean {
+    for (const [win, opened] of this.popupWindows) {
+      if (win.isDestroyed() || opened.profileId !== profileId || !opened.url.startsWith(`chrome-extension://${id}/`) || !win.isVisible() || win.isMinimized() || under.isDestroyed()) continue;
+      const [b, below] = [win.getBounds(), under.getBounds()];
+      if (b.x < below.x + below.width && below.x < b.x + b.width && b.y < below.y + below.height && below.y < b.y + b.height) return true;
+    }
+    return false;
+  }
+
+  /** A window of an extension's own is shown, moved or resized: a card it now covers goes, as a no; any other's buttons wait a moment again. */
+  private ownWindowChanged(): void {
+    this.asks.look();
+    for (const w of this.deps.windows()) this.asks.moved(w.id);
+  }
+
   /** The window you're in, if it shows this profile and isn't private: where a worker's card goes. */
-  private workerWindow(profileId: string): WindowId | undefined {
+  private workerWindow(profileId: string, id: string): WindowId | undefined {
     const front = BaseWindow.getFocusedWindow();
     const w = [...this.deps.windows()].find((w) => w.window === front);
-    return w && !w.isPrivate && this.profileOfWindow(w) === profileId ? w.id : undefined;
+    return w && !w.isPrivate && this.profileOfWindow(w) === profileId && !this.ownWindowOver(profileId, id, w.window) ? w.id : undefined;
   }
 
   /** Where its card goes: the window whose shown tab, or whose popup, is the page that asked, at the top and still that document; or, for its worker, the window you're in. */
   private askWindow(asker: Asker): WindowId | undefined {
-    if (asker.page === null) return this.workerWindow(asker.profileId);
+    if (asker.page === null) return this.workerWindow(asker.profileId, asker.id);
     const page = asker.page as AskingPage;
     if (!page.top || !this.pageThere(page)) return undefined;
     // The window you're in: a card in one behind would be answered by the click that brings it forward.
     const front = BaseWindow.getFocusedWindow();
-    for (const w of this.deps.windows()) if (!w.isPrivate && w.window === front && w.activeTabContents === page.contents) return w.id;
+    // And none of its own windows over it (one it showed in that same click, say).
+    const clear = (w: AppWindow): boolean => !w.isPrivate && w.window === front && !this.ownWindowOver(asker.profileId, asker.id, w.window);
+    for (const w of this.deps.windows()) if (clear(w) && w.activeTabContents === page.contents) return w.id;
     const popup = this.popupOf(page.contents);
     const w = popup && this.deps.windowById(popup.windowId);
-    return w && !w.isPrivate && w.window === front ? w.id : undefined;
+    return w && clear(w) ? w.id : undefined;
   }
 
   /** You clicked, or pressed Enter or Space, in a page of an extension's own at the top (a tab, its popup, a window of its own): it may ask for more. And any click or key in a Chord window keeps its card's buttons from answering too soon. */
@@ -707,6 +727,10 @@ export class Extensions {
     // As Chrome does: there, with the keyboard left where it was. One nobody sees could wait for an answer for ever.
     if (details.focused === false) win.showInactive();
     win.on('closed', () => this.popupWindows.delete(win));
+    // Shown, moved or resized (by it, too: window.moveTo): over an extension's card, the card goes (#732).
+    const changed = (): void => this.ownWindowChanged();
+    win.on('show', changed).on('restore', changed).on('move', changed).on('resize', changed);
+    this.ownWindowChanged();
     win.webContents.setWindowOpenHandler(({ url: link }) => {
       const w = this.deps.lastWindow();
       const openable = openableFrom(win.webContents, link);
@@ -2029,6 +2053,8 @@ export class Extensions {
   remove(profileId: string, id: string, windowId?: WindowId): void {
     this.forgetUnsaved(extensionKey(profileId, id));
     this.untold.delete(extensionKey(profileId, id));
+    // Its toast's Reload is for a tab its scripts ran in: they don't now.
+    this.reloads.delete(extensionKey(profileId, id));
     const record = this.deps.state().extensions[extensionKey(profileId, id)];
     for (const [w, popup] of this.popups) {
       if (popup.extensionId === id) {
