@@ -613,7 +613,26 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     expect(await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript("chrome.tabs.create({ url: 'sbx-host.html' }).then(() => 'opened', (e) => e.message)"), inTab)).toBe('opened');
     const sbxHost = await pageWhere(app, (u) => u.endsWith('/sbx-host.html'));
     const sbxHostUrl = sbxHost.url();
+    const sbxHostId = await idOf(sbxHostUrl);
     const extOrigin = /^chrome-extension:\/\/[a-p]{32}/.exec(sbxHostUrl)![0];
+    const focusSbxHost = async () => {
+      await app.evaluate(
+        async ({ BaseWindow, webContents }, [from, tabId, u]) => {
+          await webContents.getAllWebContents().find((c) => c.getURL() === from)!.executeJavaScript(`chrome.tabs.update(${tabId}, { active: true })`);
+          BaseWindow.getAllWindows()[0]?.focus();
+          webContents.getAllWebContents().find((c) => c.getURL() === u)?.focus();
+        },
+        [inTab, sbxHostId, sbxHostUrl] as const,
+      );
+    };
+    const closeSbxWin = async (k: string) => {
+      await app.evaluate(({ webContents }, key) => {
+        for (const c of webContents.getAllWebContents()) if (!c.isDestroyed() && c.getURL().endsWith(`/sbx-win.html?k=${key}`)) c.close();
+      }, k);
+      await expect
+        .poll(() => app.evaluate(({ webContents }, key) => webContents.getAllWebContents().some((c) => !c.isDestroyed() && c.getURL().endsWith(`/sbx-win.html?k=${key}`)), k))
+        .toBe(false);
+    };
     for (const [frameId, buttonId, key] of [
       ['#kept', '#b-open', 'kept-open'],
       ['#kept', '#b-sized', 'kept-sized'],
@@ -624,7 +643,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       ['#escaped', '#b-link', 'escaped-link'],
       ['#escaped-form', '#b-form', 'escaped-form'],
     ] as const) {
-      await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)?.focus(), sbxHostUrl);
+      await focusSbxHost();
       await sbxHost.frameLocator(frameId).locator(buttonId).click();
       await expect
         .poll(
@@ -641,9 +660,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
             ? { origin: 'null', scripting: 'undefined', tabs: 'undefined', userScripts: 'undefined', runtime: 'undefined' }
             : { origin: extOrigin, scripting: 'object', tabs: 'object', userScripts: 'undefined', runtime: 'object' },
         );
-      await app.evaluate(({ webContents }, k) => {
-        for (const c of webContents.getAllWebContents()) if (!c.isDestroyed() && c.getURL().endsWith(`/sbx-win.html?k=${k}`)) c.close();
-      }, key);
+      await closeSbxWin(key);
     }
     // Unsandboxed top on a page that also has opaque frames (#946 r2, Opus S5, Neon B4.2): opens become fresh tabs with no opener.
     for (const [buttonId, key] of [
@@ -651,7 +668,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       ['#top-sized', 'top-sized'],
       ['#top-noopener', 'top-noopener'],
     ] as const) {
-      await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)?.focus(), sbxHostUrl);
+      await focusSbxHost();
       await sbxHost.locator(buttonId).click();
       await expect
         .poll(
@@ -666,9 +683,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
           { message: `unsandboxed top open (${key})` },
         )
         .toEqual({ origin: extOrigin, scripting: 'object', tabs: 'object', userScripts: 'undefined', runtime: 'object', noOpener: true });
-      await app.evaluate(({ webContents }, k) => {
-        for (const c of webContents.getAllWebContents()) if (!c.isDestroyed() && c.getURL().endsWith(`/sbx-win.html?k=${k}`)) c.close();
-      }, key);
+      await closeSbxWin(key);
     }
     await app.evaluate(({ webContents }) => {
       for (const c of webContents.getAllWebContents()) if (!c.isDestroyed() && c.getURL().endsWith('/sbx-host.html')) c.close();
@@ -713,9 +728,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
             ? { origin: 'null', scripting: 'undefined', tabs: 'undefined', userScripts: 'undefined', runtime: 'undefined' }
             : { origin: extOrigin, scripting: 'object', tabs: 'object', userScripts: 'undefined', runtime: 'object' },
         );
-      await app.evaluate(({ webContents }, k) => {
-        for (const c of webContents.getAllWebContents()) if (!c.isDestroyed() && c.getURL().endsWith(`/sbx-win.html?k=${k}`)) c.close();
-      }, mode);
+      await closeSbxWin(mode);
       await expect.poll(() => tbPopup.isClosed()).toBe(true);
       await new Promise((r) => setTimeout(r, 450));
     }
