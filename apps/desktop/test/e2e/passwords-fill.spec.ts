@@ -29,7 +29,7 @@ import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { audit, capturesDir, closeSettings, expectClean, isOverlay, isPopover, isSettings, isShell, launch, newPage, pageWhere, pressReal, runAction, type Finding } from './a11y-kit';
+import { audit, capturesDir, closeSettings, expectClean, isOverlay, isPopover, isSettings, isShell, launch, newPage, pageWhere, pressReal, runAction, windowsHaveKeys, type Finding } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -136,6 +136,7 @@ test('passwords: save with the first passphrase, fill by keys and by click, upda
   const findings: Finding[] = [];
   try {
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     let page = await pageWhere(app, (u) => u.startsWith(`${site.origin}/login`));
     const popover = await pageWhere(app, isCards);
     const { events, clear } = hooks(app);
@@ -349,6 +350,7 @@ test('passwords: the unlock card stays up, with what’s typed in it, while the 
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/login`, CHORD_E2E_HOOKS: '1', CHORD_APPEARANCE: 'light', CHORD_E2E_NO_KEYRING: '1' }, { profile });
   try {
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
     // A vault with this site's account, locked.
     await runAction(shell, 'app.settings');
     const settings = await pageWhere(app, isSettings);

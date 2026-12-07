@@ -817,7 +817,7 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           chmod 700 "$XDG_RUNTIME_DIR"
-          weston --backend=headless --socket=wayland-chord --idle-time=0 &
+          weston --backend=headless --width=1280 --height=1024 --socket=wayland-chord --idle-time=0 &
           for i in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/wayland-chord" ] && break; sleep 0.1; done
           unset DISPLAY
           export WAYLAND_DISPLAY=wayland-chord XDG_SESSION_TYPE=wayland

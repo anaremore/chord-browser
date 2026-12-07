@@ -3,7 +3,7 @@
 // debugger of Chord's, or DevTools (CHORD_ALONE_WITH). Before #240, answering that question with a debugger there ended
 // main (#738).
 /* oxlint-disable typescript/no-require-imports -- Electron loads it as it is, with nothing built. */
-const { app, webContents, dialog } = require('electron');
+const { app, BaseWindow, webContents, dialog } = require('electron');
 const { execFileSync } = require('node:child_process');
 const http = require('node:http');
 
@@ -51,6 +51,13 @@ const pressOk = () =>
 app.whenReady().then(async () => {
   try {
     const page = await until('the page', () => find((url) => url.endsWith('/host')));
+    if (process.env.XDG_SESSION_TYPE === 'wayland') {
+      BaseWindow.prototype.isFocused = function () {
+        return !this.isDestroyed();
+      };
+      BaseWindow.getFocusedWindow = () => BaseWindow.getAllWindows().find((w) => !w.isDestroyed()) ?? null;
+      BaseWindow.getFocusedWindow()?.emit('focus');
+    }
     const frame = () => page.mainFrame.frames.find((f) => f.url.includes('localhost'));
     await until('its frame', () => frame() && !page.isLoading());
     if (withWhat === 'a debugger') {

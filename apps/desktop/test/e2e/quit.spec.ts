@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import { appDir, isSettings, isShell, launch, pageWhere, runAction, startSite, type ChordGlobal, type Site } from './a11y-kit';
+import { appDir, isSettings, isShell, launch, pageWhere, runAction, startSite, windowsHaveKeys, type ChordGlobal, type Site } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 
 failOnMainErrors();
@@ -50,6 +50,7 @@ async function open(env: Record<string, string> = {}, profile = mkdtempSync(join
   app.on('window', leave);
   for (const page of app.windows()) leave(page);
   const shell = await pageWhere(app, isShell);
+  await windowsHaveKeys(app);
   const page = await pageWhere(app, (url) => url === `${site.origin}/`);
   await page.waitForLoadState();
   return { app, shell, page, profile };

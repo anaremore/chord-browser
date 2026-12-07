@@ -16,7 +16,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
-import { appDir, audit, clickLink, dispatch, expectClean, fixtureExtension, isMini, isOverlay, isShell, launch, pageWhere, pressReal, runAction, startSite, where, type ChordGlobal, type Site } from './a11y-kit';
+import { appDir, audit, clickLink, dispatch, expectClean, fixtureExtension, isMini, isOverlay, isShell, launch, pageWhere, pressReal, runAction, startSite, where, windowsHaveKeys, type ChordGlobal, type Site } from './a11y-kit';
 import { failOnMainErrors } from './main-errors';
 import { systemPointer, systemPointerAvailable } from './system-pointer';
 
@@ -70,6 +70,7 @@ async function open(path: string, env: Record<string, string> = {}): Promise<{ a
     dialog.showMessageBoxSync = ((...args: unknown[]) => (g.nativeBoxes.push(args.at(-1)), 0)) as never;
   });
   const shell = await pageWhere(app, isShell);
+  await windowsHaveKeys(app);
   const page = await pageWhere(app, (u) => u === url);
   await page.waitForLoadState();
   return { app, shell, page };
