@@ -1114,6 +1114,11 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     if (req.url === '/fav-redirect') return void (res.writeHead(302, { location: `${thirdOrigin}/fav-target.png` }), res.end());
     // #941: a redirect to wherever ?to= says.
     if (req.url?.startsWith('/302?')) return void (res.writeHead(302, { location: new URLSearchParams(req.url.slice(5)).get('to') ?? '/' }), res.end());
+    // #953: a page that answers a moment late, so a frame's navigation there is still on its way.
+    if (req.url?.startsWith('/slow?')) {
+      const ms = Math.min(Number(new URLSearchParams(req.url.slice(6)).get('ms')) || 0, 5_000);
+      return void setTimeout(() => (res.writeHead(200, { 'content-type': 'text/html' }), res.end('<!doctype html><title>Slow</title>')), ms);
+    }
     if (req.url === '/fav-cookie.png') iconCookies.push(String(req.headers.cookie ?? ''));
     if (req.url === '/fav-own.png' || req.url === '/fav-other.png' || req.url === '/fav-target.png' || req.url === '/fav-cookie.png') {
       return void (res.writeHead(200, { 'content-type': 'image/png' }), res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')));

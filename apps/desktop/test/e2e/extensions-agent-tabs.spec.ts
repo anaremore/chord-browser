@@ -392,7 +392,8 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
         ),
         '/echo.html?e',
       );
-      out.replaceAsSiteLoads = await settled(add((f) => (f.src = `${siteOrigin}/notes`), (f) => f.contentWindow!.location.replace('echo.html?f')), '/echo.html?f');
+      // (The site's page answers a moment late: one that comes before main sends the frame on from its blank page wins, a stated limit.)
+      out.replaceAsSiteLoads = await settled(add((f) => (f.src = `${siteOrigin}/slow?ms=1500`), (f) => f.contentWindow!.location.replace('echo.html?f')), '/echo.html?f');
       out.replaceOnFirstLoad = await settled(
         add((f) => {
           f.src = 'plain.html?g';
