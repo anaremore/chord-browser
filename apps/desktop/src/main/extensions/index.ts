@@ -322,9 +322,21 @@ export class Extensions {
     this.asks = new ExtensionAsks({
       running: (asker) => this.running(asker),
       windowFor: (asker) => this.askWindow(asker),
-      stays: (asker, windowId) => (asker.page === null ? this.workerWindow(asker.profileId) !== undefined && deps.windowById(windowId) !== undefined : this.askWindow(asker) === windowId),
+      // A worker's card stays in its window while that's open and shows its profile, in front or not (its buttons wait for it to be: inFront). A page's, while that
+      // page is still the one there, at the top: in front or not, likewise.
+      stays: (asker, windowId) => {
+        const w = deps.windowById(windowId);
+        if (!w || w.isPrivate || w.window.isDestroyed()) return false;
+        if (asker.page === null) return this.profileOfWindow(w) === asker.profileId;
+        const page = asker.page as AskingPage;
+        return this.pageThere(page) && (w.activeTabContents === page.contents || this.popupOf(page.contents)?.windowId === windowId);
+      },
       isThere: (asker) => asker.page === null || this.pageThere(asker.page as AskingPage),
       hasOtherCard: (windowId) => this.adding.cardFor(windowId) !== null || this.held.cardFor(windowId) !== null,
+      inFront: (windowId) => {
+        const w = deps.windowById(windowId);
+        return w !== undefined && !w.window.isDestroyed() && BaseWindow.getFocusedWindow() === w.window;
+      },
       agentActs: (asker) => asker.page !== null && this.agentHas((asker.page as AskingPage).contents),
       give: (asker, more, load) => this.giveAsked(asker, more, load),
       giveLimitMs: () => deps.updateDeadlineMs ?? UPDATE_DEADLINE_MS,
@@ -398,9 +410,12 @@ export class Extensions {
     if (asker.page === null) return this.workerWindow(asker.profileId);
     const page = asker.page as AskingPage;
     if (!page.top || !this.pageThere(page)) return undefined;
-    for (const w of this.deps.windows()) if (!w.isPrivate && w.activeTabContents === page.contents) return w.id;
+    // The window you're in: a card in one behind would be answered by the click that brings it forward.
+    const front = BaseWindow.getFocusedWindow();
+    for (const w of this.deps.windows()) if (!w.isPrivate && w.window === front && w.activeTabContents === page.contents) return w.id;
     const popup = this.popupOf(page.contents);
-    return popup && this.deps.windowById(popup.windowId)?.isPrivate === false ? popup.windowId : undefined;
+    const w = popup && this.deps.windowById(popup.windowId);
+    return w && !w.isPrivate && w.window === front ? w.id : undefined;
   }
 
   /** You clicked, or pressed Enter or Space, in a page of an extension's own at the top (a tab, its popup, a window of its own): it may ask for more. And any click or key in a Chord window keeps its card's buttons from answering too soon. */
@@ -432,8 +447,8 @@ export class Extensions {
     return given;
   }
 
-  /** Toasts' *Reload*, by their token: the tab each reloads. */
-  private readonly reloads = new Map<string, NodeId>();
+  /** Each extension's last toast's *Reload* (by extensionKey): its token, and the tab it reloads. One toast of each is shown, so one token is kept. */
+  private readonly reloads = new Map<string, { token: string; nodeId: NodeId }>();
 
   /**
    * Its content scripts in open tabs stop at its load again, until each reloads (plan.md, *What a yes does*). With one such tab, a toast says so, with
@@ -456,15 +471,16 @@ export class Extensions {
       return;
     }
     const token = randomUUID();
-    this.reloads.set(token, nodeId);
+    this.reloads.set(extensionKey(asker.profileId, asker.id), { token, nodeId });
     this.deps.toast(windowId, `${extensionName(e.name)} works on ${site} after a reload`, { label: 'Reload', extensionReload: token }, `extension-reload:${extensionKey(asker.profileId, asker.id)}`);
   }
 
   /** A toast's *Reload*: once. */
   reloadFromToast(token: string): void {
-    const nodeId = this.reloads.get(token);
-    this.reloads.delete(token);
-    if (nodeId) this.deps.reloadTab?.(nodeId);
+    const found = [...this.reloads].find(([, reload]) => reload.token === token);
+    if (!found) return;
+    this.reloads.delete(found[0]);
+    this.deps.reloadTab?.(found[1].nodeId);
   }
 
   /* ---------- Hosts ---------- */

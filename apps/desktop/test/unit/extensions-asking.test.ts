@@ -23,6 +23,7 @@ function chord(changes: Partial<AskingDeps> = {}, manifest: Record<string, unkno
     stays: () => true,
     isThere: () => true,
     hasOtherCard: () => false,
+    inFront: () => true,
     agentActs: () => false,
     give: (asker, more, load) => (gave.push([asker.id, more, load]), new Promise((resolve) => (done = resolve))),
     giveLimitMs: () => LIMIT,
@@ -314,6 +315,23 @@ describe('its card', () => {
     expect([other.is, same.is, card(W2)]).toEqual([false, false, null]);
     ask(worker(B));
     expect([card(W1)?.id, card(W2)?.id]).toEqual([1, 2]);
+  });
+
+  it('an answer from a window you’re not in is nobody’s, and its wait begins anew: the click that brings it forward isn’t for its card (Opus’s S1 on #877)', async () => {
+    const { asks, ask, card, gave, deps, ready, settled } = chord();
+    ask();
+    await ready();
+    deps.inFront = () => false;
+    asks.respond(W1, card()!.id, true);
+    await settled();
+    deps.inFront = () => true;
+    asks.respond(W1, card()!.id, true);
+    await settled();
+    expect([gave.length, card()?.id]).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(DEAD_MS);
+    asks.respond(W1, card()!.id, true);
+    await settled();
+    expect(gave.length).toBe(1);
   });
 
   it('does nothing until it’s on screen, for 500 ms from then, and again from each click, key or move meanwhile. After that only a move counts, or that it’s there again', async () => {

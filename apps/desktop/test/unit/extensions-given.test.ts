@@ -35,7 +35,7 @@ const OWN = { manifest_version: 3, name: 'Page Helper', version: '1.0', permissi
 const WITH_WORKER = { ...OWN, background: { service_worker: 'sw.js' } };
 const A: Given = { sites: ['https://a.example/*'], permissions: [] };
 const AB: Given = { sites: ['https://a.example/*'], permissions: ['tabs'] };
-const WINDOW = { id: 'w1', isPrivate: false, window: { isFocused: () => false } };
+const WINDOW = { id: 'w1', isPrivate: false, window: { isFocused: () => false, isDestroyed: () => false } };
 const ALL: Given = { sites: ['https://a.example/*', 'https://b.example/*'], permissions: ['tabs'] };
 
 const root = mkdtempSync(join(tmpdir(), 'chord-given-'));
@@ -1042,7 +1042,7 @@ describe('several at once, as a page asks again before the first is answered (#7
 });
 
 describe('asking for more as it’s used (#732)', () => {
-  const FRONT = {};
+  const FRONT = { isDestroyed: () => false };
   const SHOWN = { id: 'w1', isPrivate: false, window: FRONT, activeTabContents: null as unknown, shell: { webContents: {} } };
   const SCRIPTS = { ...WITH_WORKER, content_scripts: [{ matches: ['https://a.example/*'], js: ['c.js'] }] };
   const tab = (url: string, session: unknown) => Object.assign(new EventEmitter(), { getURL: () => url, isDestroyed: () => false, session });
@@ -1161,6 +1161,47 @@ describe('asking for more as it’s used (#732)', () => {
     pages.front = null;
     a.clicks();
     expect([await a.ask({ origins: ['https://b.example/*'] }), a.card()]).toEqual([false, null]);
+  });
+
+  it('a page of it asks in a window you’re not in: no card; its worker’s card stays as you leave Chord, its buttons waiting for you to be back (Opus’s S1, N1 on #877)', async () => {
+    const a = await asking();
+    const page = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    SHOWN.activeTabContents = page;
+    pages.front = null;
+    a.clicks();
+    expect([await pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: page, frame: page.mainFrame }), a.card()]).toEqual([false, null]);
+    SHOWN.activeTabContents = null;
+    pages.front = FRONT;
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
+    pages.front = null;
+    a.t.extensions.asks.look();
+    expect(a.card()).not.toBeNull();
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+    expect(a.card()).not.toBeNull();
+    // Back in front: once its wait, begun anew, is over.
+    pages.front = FRONT;
+    await new Promise((resolve) => setTimeout(resolve, 560));
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, false);
+    expect(await answer).toBe(false);
+  });
+
+  it('a toast’s Reload: only its extension’s last one works (Opus’s N2 on #877)', async () => {
+    const a = await asking();
+    for (const site of ['https://b.example/*', 'https://c.example/*']) {
+      a.clicks();
+      const answer = a.ask({ origins: [site] });
+      await a.shown();
+      a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
+      expect(await answer).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 560));
+    }
+    const [first, last] = a.toasts.map((toast) => (toast[2] as { extensionReload: string }).extensionReload);
+    a.t.extensions.reloadFromToast(first!);
+    expect(a.reloaded).toEqual([]);
+    a.t.extensions.reloadFromToast(last!);
+    expect(a.reloaded).toEqual(['n1']);
   });
 
   it('a page of it asks: only at the top of the tab you’re looking at, as that document', async () => {

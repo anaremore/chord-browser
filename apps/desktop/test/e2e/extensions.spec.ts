@@ -1104,6 +1104,22 @@ test('an extension asks for more as you use it (#732): only after a click in it;
     await expect(card).toContainText('127.0.0.1');
     // One site: *Allow* is the highlighted one.
     expect(await card.getByRole('button').evaluateAll((all) => all.filter((b) => /primary/.test(b.className)).map((b) => b.textContent))).toEqual(['Allow']);
+    // Its popup grows as large as it may, over the card: the card stays over it.
+    await popup.evaluate(() => void document.body.setAttribute('style', 'margin:0;width:800px;height:600px'));
+    const stacked = () =>
+      app.evaluate(({ BaseWindow }, url) => {
+        // In the window that holds the popup, bottom to top.
+        for (const w of BaseWindow.getAllWindows()) {
+          const urls = w.contentView.children.map((v) => (v as Electron.WebContentsView).webContents?.getURL() ?? '');
+          const popup = urls.indexOf(url);
+          if (popup >= 0) return { popup, popover: urls.findIndex((u) => (u.startsWith('chord://popover') || u.includes('/popover/index.html')) && !u.endsWith('#menu')) };
+        }
+        return { popup: -1, popover: -1 };
+      }, `chrome-extension://${store.id}/p.html`);
+    await expect.poll(async () => (await popup.evaluate(() => innerWidth)) >= 700, { timeout: 10_000 }).toBe(true);
+    const order = await stacked();
+    expect(order.popup).toBeGreaterThanOrEqual(0);
+    expect(order.popover).toBeGreaterThan(order.popup);
     for (const appearance of ['light', 'dark'] as const) {
       await app.evaluate(({ nativeTheme }, to) => void (nativeTheme.themeSource = to), appearance);
       expectClean(await audit(await pageWhere(app, isPopover), `an extension asks for more, ${appearance}`, { appearance }));

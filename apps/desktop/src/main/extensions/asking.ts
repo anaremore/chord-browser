@@ -51,6 +51,8 @@ export interface AskingDeps {
   isThere(asker: Asker): boolean;
   /** That window shows another extension's card: one that's being added, or an update's. */
   hasOtherCard(windowId: WindowId): boolean;
+  /** That window is the one you're in. An answer from one that isn't is nobody's: a click that brings it forward isn't meant for its card. */
+  inFront(windowId: WindowId): boolean;
   /** The assistant or an agent is doing something that could have set this off. */
   agentActs(asker: Asker): boolean;
   /** It's given this, as this load of it (`Running.load`): true once it has it. A version wouldn't say whether it was removed and added again meanwhile. */
@@ -179,8 +181,9 @@ export class ExtensionAsks {
   respond(windowId: WindowId, cardId: number, allow: unknown): void {
     this.look();
     const waiting = this.cards.get(windowId);
-    // Pressed too soon: the wait begins anew, so a double click never answers.
+    // Pressed too soon: the wait begins anew, so a double click never answers. And from a window you're not in: the wait begins anew too.
     if (waiting && this.isDead(waiting)) return this.touched(windowId);
+    if (waiting && !this.deps.inFront(windowId)) return this.moved(windowId);
     if (waiting?.card.id !== cardId) return;
     const { key } = waiting;
     this.answered.set(key, this.now());

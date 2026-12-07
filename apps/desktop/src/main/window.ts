@@ -315,6 +315,8 @@ export class AppWindow extends WindowKeyboard {
   private overlayList = false;
   /** A box that takes a secret or a yes of yours is among the popover's cards (Browser): the popover is over a page's card. */
   protected popoverOver = false;
+  /** The popover holds an extension's card that asks for more: over the popup (window-stack.ts). */
+  private askOver = false;
   /** The command bar listens only once it has started; an opening asked for before that waits here. */
   private overlayReady = false;
   /** Toasts wait for the shell to load: one sent earlier (an update found at launch) would be lost. */
@@ -1815,6 +1817,7 @@ export class AppWindow extends WindowKeyboard {
       full: there(this.pageFullScreen ? this.tabView : null),
       cards,
       boxOver: this.popoverOver,
+      askOver: this.askOver,
     });
     applyOrder<View>(
       root,
@@ -1893,9 +1896,10 @@ export class AppWindow extends WindowKeyboard {
   }
 
   /** Browser's word: whether a box that takes a secret or a yes of yours is among the popover's cards. */
-  setPopoverOver(over: boolean): void {
-    if (this.popoverOver === over || this.window.isDestroyed()) return;
+  setPopoverOver(over: boolean, ask = false): void {
+    if ((this.popoverOver === over && this.askOver === ask) || this.window.isDestroyed()) return;
     this.popoverOver = over;
+    this.askOver = ask;
     this.placeCards();
   }
 

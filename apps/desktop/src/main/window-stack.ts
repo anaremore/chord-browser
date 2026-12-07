@@ -29,6 +29,8 @@ export interface Shown<V> {
   cards: readonly { page: V; card: V }[];
   /** The popover holds a box that takes a secret or a yes of yours: it goes over a page's card. */
   boxOver: boolean;
+  /** The popover holds an extension's card that asks for more (#732): it goes over that extension's popup too, and what's over the popup. */
+  askOver?: boolean;
 }
 
 /**
@@ -61,7 +63,17 @@ export function stackOrder<V>(s: Shown<V>): V[] {
         [...bottom, ...small, ...withCard(s.full), ...front, s.overlay]
       : [...bottom, ...around(small), s.overlay];
   const popupCard = s.popup ? (s.popupCard ?? null) : null;
-  return order.flatMap((v) => (v && v === s.popup && popupCard ? [v, popupCard] : [v])).filter((v): v is V => Boolean(v));
+  const out = order.flatMap((v) => (v && v === s.popup && popupCard ? [v, popupCard] : [v])).filter((v): v is V => Boolean(v));
+  // An extension's card that asks for more is never under what that extension draws: just over its popup, and the card over that.
+  if (s.askOver && s.popup) {
+    const at = out.indexOf(s.popover);
+    const last = Math.max(out.indexOf(s.popup), popupCard ? out.indexOf(popupCard) : -1);
+    if (at >= 0 && last > at) {
+      out.splice(at, 1);
+      out.splice(last, 0, s.popover);
+    }
+  }
+  return out;
 }
 
 /** What a view's parent has to offer. */

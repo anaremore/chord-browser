@@ -1506,8 +1506,9 @@ export class Browser {
     this.options.windowMade?.(w);
     this.lastWindowId ??= windowId;
     w.window.on('focus', () => {
-      // A click that brings the window to the front isn't its card's (#712).
+      // A click that brings the window to the front isn't its card's (#712), nor an extension's card that asks for more's (#732).
       this.appLinks.refocused(this.peeks.nodeOf(w) ?? activeTabId(this.store.state, w.id));
+      this.extensions.asks.moved(windowId);
       this.lastWindowId = windowId;
       if (!w.isPrivate) this.agentWindowFocused?.(windowId);
       // An update that asks for more, which nobody was there to be told of.
@@ -2369,8 +2370,9 @@ export class Browser {
       }
     }
     const popover = this.popoverState(w);
-    // A box that takes a secret or a yes of yours goes over a page's card, and the card waits (#797).
-    w.setPopoverOver(Boolean(popover.auth || popover.passkey || popover.passwordsUnlock || popover.passwordSave));
+    // A box that takes a secret or a yes of yours goes over a page's card, and the card waits (#797). An extension's card that asks for more also goes over
+    // its popup (#732): nothing the extension or a site draws lies over its words.
+    w.setPopoverOver(Boolean(popover.auth || popover.passkey || popover.passwordsUnlock || popover.passwordSave || popover.extensionAsk), Boolean(popover.extensionAsk));
     // Centered only while the connect card is all it shows: find and the page's prompts keep their corner.
     // The password menu counts as something else it shows (it hangs from its field, not the page's top).
     const { agentCard, moves: _moves, covered: _covered, theme: _theme, interface: _interface, ...others } = popover;
