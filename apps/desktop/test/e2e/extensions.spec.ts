@@ -1094,7 +1094,7 @@ test('an extension asks for more as you use it (#732): only after a click in it;
       await button.click();
       return await pageWhere(app, (url) => url === `chrome-extension://${store.id}/p.html`);
     };
-    let popup = await opens();
+    const popup = await opens();
     const askNow = () => popup.evaluate(() => (globalThis as unknown as { askNow(): Promise<string> }).askNow());
     // Its button's click counts: its card.
     void askNow();
@@ -1129,13 +1129,11 @@ test('an extension asks for more as you use it (#732): only after a click in it;
     await expect(card).toHaveCount(0);
     await expect(popup).toHaveTitle('answer false');
     expect(await has()).not.toContain('http://127.0.0.1/*');
-    // One click, one ask: Chrome's own error, and no card.
-    if (!popup.isClosed()) {
-      expect(await askNow()).toBe('error This function must be called during a user gesture');
-      await expect(card).toHaveCount(0);
-    }
+    // Its popup stayed open while its card was up, and is still open. One click, one ask: Chrome's own error, and no card.
+    expect(popup.isClosed()).toBe(false);
+    expect(await askNow()).toBe('error This function must be called during a user gesture');
+    await expect(card).toHaveCount(0);
 
-    if (popup.isClosed()) popup = await opens();
     // A click right after an answer isn't another (asking.ts' DEAD_MS): a double click never asks again.
     await popup.waitForTimeout(MEANT_MS);
     // A click as the system gives one, through Chromium's input (main hears it there).
@@ -1149,6 +1147,8 @@ test('an extension asks for more as you use it (#732): only after a click in it;
     await card.getByRole('button', { name: 'Allow' }).click();
     await expect(card).toHaveCount(0);
     await expect.poll(has, { timeout: 20_000 }).toContain('http://127.0.0.1/*');
+    // Its popup's own call answers yes: it goes on through its load again.
+    await expect(popup).toHaveTitle('answer true', { timeout: 20_000 });
   } finally {
     await app.close();
     store.close();

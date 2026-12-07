@@ -107,7 +107,7 @@ Extensions are told apart, and given what they ask for, as in Chrome.
 **Limits.** Chord gives nothing for `activeTab` (Chrome lets an extension at the tab you click it on) but that tab's address (below), and
 `permissions.request` asks you only in the extension's own pages and its worker, after a click (below). So some extensions do less than in Chrome:
 
-- one with `cookies` whose sites are optional, or that has only `activeTab`, can't reach any cookies;
+- one with `cookies` whose sites are optional reaches only the sites you've allowed it, and one that has only `activeTab` can't reach any cookies;
 - a Manifest V2 one with only `activeTab` can't use `tabs.insertCSS`;
 - in a window an extension made or its action's popup (Chord opens those pages' links itself, `apps/desktop/src/main/extensions/links.ts`):
   - a page another extension lists for websites only (`matches`) isn't opened, nor any extension's from a website shown there;

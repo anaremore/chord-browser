@@ -443,7 +443,14 @@ export class Extensions {
     const host = this.host(asker.profileId, false);
     if (!host || host.loadOf(asker.id) !== load) return false;
     const given = await this.give(asker.profileId, asker.id, more);
-    if (given && host.loadOf(asker.id) !== load) this.sayReload(asker, host);
+    if (given && host.loadOf(asker.id) !== load) {
+      // It has it whatever the toast does: a toast that can't be said is said in the log.
+      try {
+        this.sayReload(asker, host);
+      } catch (error) {
+        console.error(`Saying ${asker.id} works after a reload failed:`, error);
+      }
+    }
     return given;
   }
 
