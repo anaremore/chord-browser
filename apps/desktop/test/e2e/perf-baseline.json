@@ -45,7 +45,7 @@
     }
   },
   "linux-x64-x11": {
-    "from": "CI run 40246180234; frame preloads: the highest of CI runs 47688720015, 47688728991 and 47688738059, each number, as the median of 16 passes' own on − off (2026-12-06, #937)",
+    "from": "CI run 40246180234; frame preloads: the highest of CI runs 47688720015, 47688728991 and 47688738059, each number, as the median of 16 passes' own on − off (2026-12-06, #937); own frames: the highest of CI runs 47711485200, 47711491280 and 47711496921, each the median of ten loads (2026-12-06, #942)",
     "date": "2026-10-26",
     "launch": 3.91,
     "memoryMb": {
@@ -62,6 +62,9 @@
       "pageLoadMs": 81.5,
       "firstScriptMs": 149.9,
       "memoryMb": 32.1
+    },
+    "ownFrames": {
+      "loadMs": 133.3
     }
   },
   "linux-x64-x11, container, 4 CPUs": {
@@ -95,7 +98,7 @@
     }
   },
   "win32-x64": {
-    "from": "CI run 40246180234; popover and chord-data: the medians of 39 CI runs on main, 2026-11-25 to 2026-11-26 (#288); frame preloads: the highest of seven CI runs' medians of each pass's own on − off, each number: 47688692289, 47688701595 and 47688710816 at 16 passes, and main's 47688532576, 47688539463, 47688546841 and 47688554544 at 10 (2026-12-06, #937)",
+    "from": "CI run 40246180234; popover and chord-data: the medians of 39 CI runs on main, 2026-11-25 to 2026-11-26 (#288); frame preloads: the highest of seven CI runs' medians of each pass's own on − off, each number: 47688692289, 47688701595 and 47688710816 at 16 passes, and main's 47688532576, 47688539463, 47688546841 and 47688554544 at 10 (2026-12-06, #937); own frames: the highest of CI runs 47711488146, 47711494025 and 47711499673, each the median of ten loads (2026-12-06, #942)",
     "date": "2026-11-26",
     "launch": 3.64,
     "memoryMb": {
@@ -112,6 +115,9 @@
       "pageLoadMs": 97,
       "firstScriptMs": 108.9,
       "memoryMb": 13.4
+    },
+    "ownFrames": {
+      "loadMs": 174.9
     }
   }
 }

@@ -1,3 +1,4 @@
+// Modified by Chord contributors, 2026-12-06: a frame's blank page on its way to an extension's own document (Chord's main, extensions/fresh-frames.ts) is no navigation of its (only a frame main holds), nor is a start Chord's main stops as it starts (#941). See CHORD-CHANGES.md in this package.
 import * as electron from 'electron'
 import { ExtensionContext } from '../context'
 import { ExtensionEvent } from '../router'
@@ -6,6 +7,21 @@ import debug from 'debug'
 const d = debug('electron-chrome-extensions:webNavigation')
 
 type DocumentLifecycle = 'prerender' | 'active' | 'cached' | 'pending_deletion'
+
+/** Chord: the blank page a frame shows on its way to an extension's own document (Chord's main has the same address). */
+const FRESH_FRAME = 'about:blank?chord-fresh-frame'
+// The frames Chord's main holds on that page, by page (fresh-frames.ts has the same key): only their blank page is unheard.
+const HOLDS = Symbol.for('chord.freshFrameHolds')
+const heldBlank = (tab: Electron.WebContents, frame: Electron.WebFrameMain | null | undefined, url: string): boolean => {
+  if (!frame || (url !== FRESH_FRAME && !url.startsWith(`${FRESH_FRAME}#`))) return false
+  try {
+    return ((globalThis as any)[HOLDS] as WeakMap<object, (id: number) => boolean> | undefined)?.get(tab)?.(frame.frameTreeNodeId) === true
+  } catch {
+    return false
+  }
+}
+// A navigation's start Chord's main stops as it starts (holds or refuses): not reported (fresh-frames.ts has the same key).
+const STOPPED_START = Symbol.for('chord.stoppedStart')
 
 const getFrame = (frameProcessId: number, frameRoutingId: number) =>
   electron.webFrameMain.fromId(frameProcessId, frameRoutingId)
@@ -111,7 +127,8 @@ export class WebNavigationAPI {
     return (tab as any).mainFrame.framesInSubtree.map(getFrameDetails)
   }
 
-  private sendNavigationEvent = (eventName: string, details: { url: string }) => {
+  private sendNavigationEvent = (eventName: string, details: { url: string }, tab?: Electron.WebContents, frame?: Electron.WebFrameMain | null) => {
+    if (tab && heldBlank(tab, frame, details.url)) return
     d(`${eventName} [url: ${details.url}]`)
     this.ctx.router.broadcastEvent(`webNavigation.${eventName}`, details)
   }
@@ -135,13 +152,10 @@ export class WebNavigationAPI {
 
   private onBeforeNavigate = (
     tab: Electron.WebContents,
-    {
-      url,
-      isSameDocument,
-      frame,
-    }: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
+    start: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
   ) => {
-    if (isSameDocument) return
+    const { url, isSameDocument, frame } = start
+    if (isSameDocument || (start as unknown as Record<symbol, unknown>)[STOPPED_START]) return
     if (!frame) return
 
     const details: chrome.webNavigation.WebNavigationParentedCallbackDetails = {
@@ -155,7 +169,7 @@ export class WebNavigationAPI {
       url,
     }
 
-    this.sendNavigationEvent('onBeforeNavigate', details)
+    this.sendNavigationEvent('onBeforeNavigate', details, tab, frame)
   }
 
   private onCommitted = (
@@ -186,7 +200,7 @@ export class WebNavigationAPI {
       timeStamp: Date.now(),
       url,
     }
-    this.sendNavigationEvent('onCommitted', details)
+    this.sendNavigationEvent('onCommitted', details, tab, frame)
   }
 
   private onHistoryStateUpdated = (
@@ -214,7 +228,7 @@ export class WebNavigationAPI {
       timeStamp: Date.now(),
       url,
     }
-    this.sendNavigationEvent('onHistoryStateUpdated', details)
+    this.sendNavigationEvent('onHistoryStateUpdated', details, tab, frame)
   }
 
   private onDOMContentLoaded = (tab: Electron.WebContents, frame: Electron.WebFrameMain) => {
@@ -228,10 +242,10 @@ export class WebNavigationAPI {
       timeStamp: Date.now(),
       url: frame.url,
     }
-    this.sendNavigationEvent('onDOMContentLoaded', details)
+    this.sendNavigationEvent('onDOMContentLoaded', details, tab, frame)
 
     if (!tab.isLoadingMainFrame()) {
-      this.sendNavigationEvent('onCompleted', details)
+      this.sendNavigationEvent('onCompleted', details, tab, frame)
     }
   }
 
@@ -243,7 +257,7 @@ export class WebNavigationAPI {
     frameRoutingId: number,
   ) => {
     const frame = getFrame(frameProcessId, frameRoutingId)
-    if (!frame) return
+    if (!frame || heldBlank(tab, frame, frame.url)) return
 
     const url = tab.getURL()
     const details: chrome.webNavigation.WebNavigationParentedCallbackDetails = {

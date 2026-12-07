@@ -136,7 +136,7 @@ test.afterAll(() => {
     enforced: ENFORCE,
     budgets: BUDGET,
     environment,
-    measured: RUNNER && (all.launch !== undefined || all.memoryMb || all.framePreloads) ? { ...all, runner: RUNNER } : null,
+    measured: RUNNER && (all.launch !== undefined || all.memoryMb || all.framePreloads || all.ownFrames) ? { ...all, runner: RUNNER } : null,
     results: rows,
   };
   writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
@@ -552,3 +552,69 @@ test('frame preloads: a page with 60 other sites’ frames, with the preloads in
     await app.close();
   }
 });
+
+/* ---------- An extension's own frames ---------- */
+
+/**
+ * An extension's page with 5 frames of its own pages in its markup (#941): each frame shows a blank page of its own before
+ * its document (Chord's main, extensions/fresh-frames.ts), and the page's load waits for them (the extensions' preload).
+ * Ten loads, after one not counted, in a fresh hidden window on the tabs' session: until the page hears its load, held to
+ * the same runner's baseline (perf-baseline.json, framePreloadsLimit).
+ */
+test('own frames: an extension page with 5 frames of its own pages in its markup', async () => {
+  test.setTimeout(300_000);
+  const folder = mkdtempSync(join(tmpdir(), 'chord-perf-extension-'));
+  writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Chord Perf Frames', version: '1.0' }));
+  writeFileSync(join(folder, 'page.html'), `<!doctype html><script src="page.js"></script>${[1, 2, 3, 4, 5].map((i) => `<iframe src="frame.html?${i}"></iframe>`).join('')}`);
+  writeFileSync(join(folder, 'page.js'), `addEventListener('load', () => { window.heard = performance.now(); });`);
+  writeFileSync(join(folder, 'frame.html'), '<!doctype html><p>frame</p>');
+  const app = await launch({ CHORD_LOAD_EXTENSION: folder });
+  try {
+    await pageWhere(app, (u) => u.startsWith(site.origin));
+    const id = async () =>
+      app.evaluate(({ webContents }, from) => {
+        const session = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
+        (globalThis as unknown as { framesSession: Electron.Session }).framesSession = session;
+        return session.extensions.getAllExtensions().find((e) => e.name === 'Chord Perf Frames')?.id ?? null;
+      }, site.origin);
+    await expect.poll(id).toBeTruthy();
+    const url = `chrome-extension://${await id()}/page.html`;
+    const once = () =>
+      app.evaluate(async ({ BrowserWindow }, u) => {
+        const session = (globalThis as unknown as { framesSession: Electron.Session }).framesSession;
+        // As a tab's page is made (PAGE_PREFERENCES in tabs.ts): the session's preloads in its frames too.
+        const win = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: { session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true } });
+        await win.loadURL(u);
+        let heard: number | null = null;
+        for (let i = 0; i < 250 && heard === null; i++) {
+          heard = (await win.webContents.executeJavaScript('window.heard ?? null')) as number | null;
+          if (heard === null) await new Promise((done) => setTimeout(done, 20));
+        }
+        const frames = win.webContents.mainFrame.framesInSubtree.slice(1).map((f) => f.url.replace(/^chrome-extension:\/\/[a-p]+/, ''));
+        win.destroy();
+        return { heard, frames };
+      }, url);
+    await once();
+    const runs: number[] = [];
+    for (let pass = 0; pass < 10; pass++) {
+      const r = await once();
+      expect(r.frames.sort()).toEqual([1, 2, 3, 4, 5].map((i) => `/frame.html?${i}`));
+      expect(r.heard).not.toBeNull();
+      runs.push(r.heard!);
+    }
+    const loadMs = round(median(runs));
+    measured.ownFrames = { loadMs };
+    record({
+      group: 'preloads',
+      name: 'Extension page with frames of its own',
+      scenario: 'an extension page, 5 frames of its own pages in its markup',
+      motion: null,
+      locked: null,
+      checks: [againstBaseline('until the page hears its load', loadMs, BASELINE?.ownFrames?.loadMs, (b) => framePreloadsLimit(b, 'ms'), 'ms')],
+      detail: { runs: runs.map(round) },
+    });
+  } finally {
+    await app.close();
+  }
+});
+
