@@ -142,8 +142,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // or comes after all (late), it's held again, and sent on from there.
   // (A frame is never in both this and `owed`: holding it again takes it from here.)
   const dropped = new Map<number, { to: string; origin: string; blank: string }>();
-  // The blank page of a hold given up that a new hold took the place of: if it comes after all, it's that old hold's, and ends nothing.
-  const stale = new Map<number, string>();
+  // The blank pages of holds given up that a new hold took the place of, until any document comes: if one comes after all, it ends nothing.
+  const stale = new Map<number, Set<string>>();
   // How many navigations have started in each frame followed (to tell whether one has since the page stopped loading).
   const starts = new Map<number, number>();
   const isLoading = (): boolean => {
@@ -210,17 +210,14 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (!frame) return;
     const id = frame.frameTreeNodeId;
     // The blank page of a hold given up, come after a new hold took its place: the new hold goes on. If the new one's blank page hasn't started, its step
-    // won't run in a document that has come (it stops on one with an entry): this one is its blank page, and is sent on as it loads.
-    const wasStale = stale.get(id) === _url;
-    // Another document came, whichever: the old blank page can't come after it.
+    // won't run in a document that has come (it stops on one with an entry): this one is its blank page, and goes on as its own would, sent on as it loads.
+    const wasStale = stale.get(id)?.has(_url) === true;
+    // Another document came, whichever: the old blank pages can't come after it.
     stale.delete(id);
     if (wasStale) {
       const now = owed.get(id);
-      if (now && !leaving.has(id) && originOf(frame) === now.origin) {
-        owed.set(id, { ...now, blank: _url });
-        return;
-      }
-      if (now) return;
+      if (now && !leaving.has(id) && originOf(frame) === now.origin) owed.set(id, { ...now, blank: _url });
+      else if (now) return;
     }
     const out = sent.get(id);
     const onwardCame = out?.to === _url;
@@ -247,7 +244,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     // A hold given up as the page stopped loading, whose blank page came after all: held again.
     const late = dropped.get(id);
     dropped.delete(id);
-    if (late && late.blank === _url && origin === late.origin) heldAgain(id, frame, late, false);
+    // (Of another origin, it isn't its blank page: the hold ends below.)
+    if (late && late.blank === _url) heldAgain(id, frame, late, false);
     // Another document than its blank page came first (its extension, or a site, sent it there; or a site's page at that
     // address): it's no longer held. One of its extension's that isn't where its extension sent it last (one it sent
     // there before): on to there.
@@ -450,7 +448,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     told.delete(id);
     came.delete(id);
     const given = dropped.get(id);
-    if (given) stale.set(id, given.blank);
+    if (given) stale.set(id, (stale.get(id) ?? new Set()).add(given.blank));
     dropped.delete(id);
     follow(id, frame);
     // Only in its first document, still there (the Navigation API has no entries there), not one that came meanwhile.

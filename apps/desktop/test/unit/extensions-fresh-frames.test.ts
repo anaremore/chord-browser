@@ -570,9 +570,37 @@ describe('a frame sent to an extension’s own document', () => {
     expect(p.holds()).toBe(true);
     p.loaded();
     expect(runOnward(p.ran.at(-1)!, old).to).toBe(`${EXT}/b.html`);
+    // On there from that page, as from its own: not held again (Fable's S1 on #955).
+    const holdsSoFar = p.ran.filter(isHold).length;
+    expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(false);
+    p.go('did-start-navigation', `${EXT}/b.html`);
+    expect(p.ran.filter(isHold).length).toBe(holdsSoFar);
     // Its new blank page never comes: the onward document ends the hold.
     p.committed(`${EXT}/b.html`);
     expect(p.holds()).toBe(false);
+  });
+
+  it('held anew twice, each after a hold given up: either old blank page coming late ends nothing (Fable’s N2 on #955)', async () => {
+    for (const which of [0, 1]) {
+      const p = page();
+      p.setSlow(true);
+      const olds: string[] = [];
+      for (const to of ['a', 'b']) {
+        p.go('will-frame-navigate', `${EXT}/${to}.html`);
+        const blank = /"(about:blank\?chord-fresh-frame#[^"]+)"/.exec(p.ran.filter(isHold).at(-1)!)![1]!;
+        p.go('did-start-navigation', blank);
+        p.stopped();
+        olds.push(blank);
+      }
+      p.go('will-frame-navigate', `${EXT}/c.html`);
+      const fresh = /"(about:blank\?chord-fresh-frame#[^"]+)"/.exec(p.ran.filter(isHold).at(-1)!)![1]!;
+      p.go('did-start-navigation', fresh);
+      p.committed(olds[which]!);
+      expect([which, p.holds()]).toEqual([which, true]);
+      p.committed(fresh);
+      p.loaded();
+      expect(runOnward(p.ran.at(-1)!, fresh).to).toBe(`${EXT}/c.html`);
+    }
   });
 
   it('held anew, whose old blank page comes from another origin: not its own; its new one is (Opus’s N1 on #955)', async () => {
