@@ -2371,7 +2371,7 @@ export class Browser {
     }
     const popover = this.popoverState(w);
     // A box that takes a secret or a yes of yours goes over a page's card, and the card waits (#797). An extension's card that asks for more also goes over
-    // its popup (#732): nothing the extension or a site draws in the window lies over its words. A window of the extension's own over this one ends its
+    // its popup (#732): nothing the extension or a site draws in the window lies over its words. A window any extension made over this one ends its
     // card (extensions/index.ts, `ownWindowOver`).
     w.setPopoverOver(Boolean(popover.auth || popover.passkey || popover.passwordsUnlock || popover.passwordSave || popover.extensionAsk), Boolean(popover.extensionAsk));
     // Centered only while the connect card is all it shows: find and the page's prompts keep their corner.

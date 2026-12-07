@@ -327,8 +327,8 @@ export class Extensions {
       stays: (asker, windowId) => {
         const w = deps.windowById(windowId);
         if (!w || w.isPrivate || w.window.isDestroyed()) return false;
-        // Nor while a window of its own is over that one: what it shows could cover the card's words, and leave its Allow.
-        if (this.ownWindowOver(asker.profileId, asker.id, w.window)) return false;
+        // Nor while a window of an extension's own is over that one: what it shows could cover the card's words, and leave its Allow.
+        if (this.ownWindowOver(w.window)) return false;
         if (asker.page === null) return this.profileOfWindow(w) === asker.profileId;
         const page = asker.page as AskingPage;
         return this.pageThere(page) && (w.activeTabContents === page.contents || this.popupOf(page.contents)?.windowId === windowId);
@@ -400,10 +400,13 @@ export class Extensions {
     return { load, name: e.name, icon: this.infoIcon(e), manifest: ext.manifest as Record<string, unknown> };
   }
 
-  /** A window this extension made (`windows.create`), shown and over any part of `under`, wherever it has gone since: it's above Chord's windows without the keyboard. */
-  private ownWindowOver(profileId: string, id: string, under: BaseWindow): boolean {
-    for (const [win, opened] of this.popupWindows) {
-      if (win.isDestroyed() || opened.profileId !== profileId || !opened.url.startsWith(`chrome-extension://${id}/`) || !win.isVisible() || win.isMinimized() || under.isDestroyed()) continue;
+  /**
+   * A window any extension made (`windows.create`), in any profile, shown and over any part of `under`, wherever it has gone since: it's above Chord's
+   * windows without the keyboard. Any extension's, as two of one author's could cover each other's card.
+   */
+  private ownWindowOver(under: BaseWindow): boolean {
+    for (const win of this.popupWindows.keys()) {
+      if (win.isDestroyed() || !win.isVisible() || win.isMinimized() || under.isDestroyed()) continue;
       const [b, below] = [win.getBounds(), under.getBounds()];
       if (b.x < below.x + below.width && below.x < b.x + b.width && b.y < below.y + below.height && below.y < b.y + b.height) return true;
     }
@@ -417,21 +420,21 @@ export class Extensions {
   }
 
   /** The window you're in, if it shows this profile and isn't private: where a worker's card goes. */
-  private workerWindow(profileId: string, id: string): WindowId | undefined {
+  private workerWindow(profileId: string): WindowId | undefined {
     const front = BaseWindow.getFocusedWindow();
     const w = [...this.deps.windows()].find((w) => w.window === front);
-    return w && !w.isPrivate && this.profileOfWindow(w) === profileId && !this.ownWindowOver(profileId, id, w.window) ? w.id : undefined;
+    return w && !w.isPrivate && this.profileOfWindow(w) === profileId && !this.ownWindowOver(w.window) ? w.id : undefined;
   }
 
   /** Where its card goes: the window whose shown tab, or whose popup, is the page that asked, at the top and still that document; or, for its worker, the window you're in. */
   private askWindow(asker: Asker): WindowId | undefined {
-    if (asker.page === null) return this.workerWindow(asker.profileId, asker.id);
+    if (asker.page === null) return this.workerWindow(asker.profileId);
     const page = asker.page as AskingPage;
     if (!page.top || !this.pageThere(page)) return undefined;
     // The window you're in: a card in one behind would be answered by the click that brings it forward.
     const front = BaseWindow.getFocusedWindow();
-    // And none of its own windows over it (one it showed in that same click, say).
-    const clear = (w: AppWindow): boolean => !w.isPrivate && w.window === front && !this.ownWindowOver(asker.profileId, asker.id, w.window);
+    // And no extension's own window over it (one it showed in that same click, say).
+    const clear = (w: AppWindow): boolean => !w.isPrivate && w.window === front && !this.ownWindowOver(w.window);
     for (const w of this.deps.windows()) if (clear(w) && w.activeTabContents === page.contents) return w.id;
     const popup = this.popupOf(page.contents);
     const w = popup && this.deps.windowById(popup.windowId);

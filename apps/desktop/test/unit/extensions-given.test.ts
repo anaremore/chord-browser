@@ -36,7 +36,7 @@ vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class { stat
     }
   }, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
 /** Its open pages: what happens as they come back, and what they're told. What its worker's start waits for. */
-const pages = vi.hoisted(() => ({ made: [] as { setBounds(b: object): void; emit(event: string): boolean }[], place: { x: 100, y: 100, width: 400, height: 300 }, back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined, refused: false, front: null as object | null, popupPage: null as unknown, popup: null as { options: { cardHasKeys(): boolean } } | null, lib: null as { requestPermissions(extension: { id: string }, permissions: object, asker: object): Promise<boolean>; openActionPopup(details: object): void } | null, emitter: null as { emit(event: string, ...args: unknown[]): boolean } | null }));
+const pages = vi.hoisted(() => ({ made: [] as { setBounds(b: object): void; emit(event: string): boolean; shown: boolean }[], place: { x: 100, y: 100, width: 400, height: 300 }, back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined, refused: false, front: null as object | null, popupPage: null as unknown, popup: null as { options: { cardHasKeys(): boolean } } | null, lib: null as { requestPermissions(extension: { id: string }, permissions: object, asker: object): Promise<boolean>; openActionPopup(details: object): void } | null, emitter: null as { emit(event: string, ...args: unknown[]): boolean } | null }));
 vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { constructor(options: never) { super(); pages.lib = options; pages.emitter = this; } getActionState = () => ({ actions: [] }); loadAgain = async (id: string, load: () => Promise<unknown>) => { if (pages.refused) throw new Error(`${id} is being loaded again already`); return { loaded: await load(), bringBack: async () => (await pages.back(), []) }; }; permissionsChanged = (_id: string, how: string, what: object) => void pages.told.push(`${how} ${JSON.stringify(what)}`); dispatchRuntimeInstalled = async () => true; } }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/own-loads', () => ({ onlyOwnLoads: () => undefined }));
@@ -1479,13 +1479,22 @@ describe('asking for more as it’s used (#732)', () => {
     expect([await answer, a.card(), a.t.record()!.access!.given]).toEqual([false, null, undefined]);
   });
 
-  it('another extension’s window over Chord’s doesn’t take its card', async () => {
+  it('another extension’s window over Chord’s ends its card too: two of one author’s could cover each other’s', async () => {
     const a = await asking();
     a.clicks();
     const answer = a.ask({ origins: ['https://b.example/*'] });
     await a.shown();
     await ownWindow(undefined, `chrome-extension://${'b'.repeat(32)}/out.html`);
-    await new Promise((resolve) => setTimeout(resolve, 560));
+    expect([await answer, a.card(), a.t.record()!.access!.given]).toEqual([false, null, undefined]);
+  });
+
+  it('one hidden over Chord’s: its card comes, and Allow gives it', async () => {
+    const a = await asking();
+    const win = await ownWindow();
+    win.shown = false;
+    a.clicks();
+    const answer = a.ask({ origins: ['https://b.example/*'] });
+    await a.shown();
     a.t.extensions.asks.respond('w1' as never, a.card()!.id, true);
     expect(await answer).toBe(true);
   });
