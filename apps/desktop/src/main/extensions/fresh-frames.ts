@@ -198,18 +198,25 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     told.delete(id);
     if (beforeItComes) void frame.executeJavaScript(tell(HELD_EVENT)).catch(() => undefined);
   };
-  /** From its parent, if that's its extension's document: on to `to`. A parent of another origin can't be asked: it stays where it is. */
+  /**
+   * From its parent, if that's its extension's document: on to `to`. A parent of another origin can't be asked: it stays where it is. Its parent's `frames`
+   * are in the order main's are; if they've changed by the time it runs (as many, and that one still of another origin than the parent), it does nothing.
+   */
   const sendAgain = (frame: WebFrameMain, id: number, held: { to: string; origin: string }): void => {
     let parent: WebFrameMain | null;
     let at: number;
+    let count: number;
     try {
       parent = frame.parent;
-      at = parent ? parent.frames.findIndex((f) => f.frameTreeNodeId === id) : -1;
+      const siblings = parent?.frames ?? [];
+      at = siblings.findIndex((f) => f.frameTreeNodeId === id);
+      count = siblings.length;
     } catch {
       return;
     }
     if (!parent || at < 0 || originOf(parent) !== held.origin) return;
-    void parent.executeJavaScript(`(() => { const w = frames[${at}]; if (w) w.location.replace(${JSON.stringify(held.to)}); })()`).catch(() => undefined);
+    const code = `(() => { if (frames.length !== ${count}) return; const w = frames[${at}]; try { void w.location.href; return; } catch {} w.location.replace(${JSON.stringify(held.to)}); })()`;
+    void parent.executeJavaScript(code).catch(() => undefined);
   };
   const frameOf = (processId: number, routingId: number): WebFrameMain | undefined => {
     try {

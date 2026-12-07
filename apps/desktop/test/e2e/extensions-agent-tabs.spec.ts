@@ -1260,3 +1260,57 @@ test('a frame in a tab of yours, of the site an agent’s tab is on, is yours; a
     rmSync(profile, { recursive: true, force: true });
   }
 });
+
+test('a page’s `frames` are in the order main’s are, as frames come, go and are put before others (#956: a frame sent again from its parent)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const other = site.origin.replace('127.0.0.1', 'localhost');
+  const app = await launch(profile, { CHORD_HOME_URL: `${site.origin}/notes` });
+  try {
+    const page = await pageWhere(app, (url) => url === `${site.origin}/notes`);
+    /** Each frame's name, in main's order and in the page's. */
+    const orders = async () => ({
+      main: await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.frames.map((f) => f.name), `${site.origin}/notes`),
+      page: await page.evaluate(() =>
+        Array.from({ length: frames.length }, (_, i) => {
+          const el = [...document.querySelectorAll('iframe, object, embed')].find((e) => (e as HTMLIFrameElement).contentWindow === frames[i]);
+          return el?.getAttribute('name') ?? null;
+        }),
+      ),
+    });
+    const steps: [string, string][] = [
+      ['add a, same origin', `add('a', 'iframe', '/notes?a')`],
+      ['add b, another origin', `add('b', 'iframe', '${other}/notes?b')`],
+      ['add c, an object', `add('c', 'object', '/notes?c')`],
+      ['put d before a', `add('d', 'iframe', '/notes?d', document.querySelector('[name=a]'))`],
+      ['remove b', `document.querySelector('[name=b]').remove()`],
+      ['put e, another origin, first', `add('e', 'iframe', '${other}/notes?e', document.body.firstChild)`],
+      ['move a to the end (it goes, and comes back as another)', `document.body.append(document.querySelector('[name=a]'))`],
+      ['a frame inside d (not the page’s own)', `(() => { const f = document.querySelector('[name=d]').contentDocument.createElement('iframe'); f.name = 'inner'; document.querySelector('[name=d]').contentDocument.body.append(f); })()`],
+      ['add f, hidden', `add('f', 'iframe', '/notes?f').then(() => (document.querySelector('[name=f]').style.display = 'none'))`],
+    ];
+    await page.evaluate(() => {
+      (globalThis as unknown as { add: unknown }).add = (name: string, tag: string, src: string, before?: Node | null) =>
+        new Promise<void>((done) => {
+          const el = document.createElement(tag) as HTMLIFrameElement & HTMLObjectElement;
+          el.setAttribute('name', name);
+          if (tag === 'object') el.data = src;
+          else el.src = src;
+          el.addEventListener('load', () => done(), { once: true });
+          document.body.insertBefore(el, before ?? null);
+        });
+    });
+    const seen: Record<string, unknown> = {};
+    for (const [what, code] of steps) {
+      await page.evaluate((c) => (0, eval)(c), code);
+      await expect.poll(async () => { const o = await orders(); return o.main.length === o.page.length; }).toBe(true);
+      const o = await orders();
+      seen[what] = o;
+      expect(o.page, `${what}: ${JSON.stringify(o)}`).toEqual(o.main);
+    }
+    console.log(`[#956 order] ${JSON.stringify(seen)}`);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});

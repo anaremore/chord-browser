@@ -117,6 +117,26 @@ function runOnward(code: string, href: string): { to: string | null; stays: bool
   return { to, stays };
 }
 
+/** What main runs in its parent to send it again: frame `at` of `count`, to `to`. */
+const sentAgain = (at: number, count: number, to: string) =>
+  `(() => { if (frames.length !== ${count}) return; const w = frames[${at}]; try { void w.location.href; return; } catch {} w.location.replace(${JSON.stringify(to)}); })()`;
+
+/** That script, run in a parent whose frames are `frames` (each readable from there, or not): where each was sent. */
+function runSentAgain(code: string, frames: { readable: boolean }[]): (string | null)[] {
+  const to: (string | null)[] = frames.map(() => null);
+  const windows = frames.map((f, i) => ({
+    location: {
+      get href() {
+        if (!f.readable) throw new Error('SecurityError');
+        return 'x';
+      },
+      replace: (u: string) => void (to[i] = u),
+    },
+  }));
+  new Function('frames', code)(Object.assign(windows, { length: windows.length }));
+  return to;
+}
+
 describe('a frame sent to an extension’s own document', () => {
   it.each<[string, Options, string, Record<string, unknown>, 'held' | 'refused' | 'on']>([
     ['its page, from a blank frame of the same extension', {}, `${EXT}/frame.html`, {}, 'held'],
@@ -570,7 +590,7 @@ describe('a frame sent to an extension’s own document', () => {
     p.go('will-frame-navigate', `${EXT}/b.html`);
     p.frame.at = SITE;
     p.committed(`${SITE}/slow`);
-    expect([p.holds(), p.parentRan]).toEqual([false, [`(() => { const w = frames[1]; if (w) w.location.replace("${EXT}/b.html"); })()`]]);
+    expect([p.holds(), p.parentRan]).toEqual([false, [sentAgain(1, 2, `${EXT}/b.html`)]]);
   });
 
   it('held anew after one was given up, and a site’s page that began between the two comes first: sent again, to the new hold’s address', async () => {
@@ -582,7 +602,17 @@ describe('a frame sent to an extension’s own document', () => {
     p.go('will-frame-navigate', `${EXT}/b.html`);
     p.frame.at = SITE;
     p.committed(`${SITE}/slow`);
-    expect(p.parentRan).toEqual([`(() => { const w = frames[1]; if (w) w.location.replace("${EXT}/b.html"); })()`]);
+    expect(p.parentRan).toEqual([sentAgain(1, 2, `${EXT}/b.html`)]);
+  });
+
+  it('sent again: only the frame main counted, of another origin than its parent, among as many frames as main counted', () => {
+    const code = sentAgain(1, 2, `${EXT}/b.html`);
+    expect(runSentAgain(code, [{ readable: true }, { readable: false }])).toEqual([null, `${EXT}/b.html`]);
+    // A frame more or less by then: nothing.
+    expect(runSentAgain(code, [{ readable: true }, { readable: false }, { readable: false }])).toEqual([null, null, null]);
+    expect(runSentAgain(code, [{ readable: false }])).toEqual([null]);
+    // That one is its parent's origin by then (another took its place): nothing.
+    expect(runSentAgain(code, [{ readable: false }, { readable: true }])).toEqual([null, null]);
   });
 
   it.each<[string, (p: ReturnType<typeof page>) => void]>([
