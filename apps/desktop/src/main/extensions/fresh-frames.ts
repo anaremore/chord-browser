@@ -203,6 +203,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   /**
    * From its parent, if that's its extension's document: on to `to`. A parent of another origin can't be asked: it stays where it is. Its parent's `frames`
    * are in the order main's are; if they've changed by the time it runs (as many, and that one still of another origin than the parent), it does nothing.
+   * A frame inside a shadow root is among main's frames but not its parent's `frames`: the counts differ, and it isn't sent again.
    */
   const sendAgain = (frame: WebFrameMain, id: number, held: { to: string; origin: string }): void => {
     let parent: WebFrameMain | null;
@@ -297,7 +298,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       if (held.to !== _url && last !== _url && !isFresh(_url) && origin === held.origin) goOn(held.to);
       // Another origin's document, whose navigation began before it was held (none has started in it since): its extension's navigation came later, and
       // goes on, as it would have without the hold. Sent again from its parent, the extension's own document, as that can send it anywhere.
-      else if (origin !== held.origin && !movedSince && !isFresh(_url)) sendAgain(frame, id, held);
+      // (Where it was sent is never where it came: any start that sets that also counts as one since the hold.)
+      else if (origin !== held.origin && !movedSince && held.to !== _url && !isFresh(_url)) sendAgain(frame, id, held);
     }
     // A blank page of a hold that's over (another document came first): nothing sends it on, so it stays there.
     if (!itsBlank && isFresh(_url)) stays(frame);
@@ -485,6 +487,9 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     }
     const origin = originOf(frame);
     if (origin === undefined) return; // Gone as it's asked: refused.
+    // What's started in it from now on: one that began before, coming, is sent on from (sendAgain). Asked again while held, too.
+    latest.delete(id);
+    moved.delete(id);
     // Held already (its script on its way): where it goes on to, by the same blank page.
     const already = owed.get(id);
     if (already) return void (already.to = to);
@@ -492,9 +497,6 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     owed.set(id, { to, origin, blank });
     told.delete(id);
     came.delete(id);
-    // What's started in it from now on: one that began before, coming, is sent on from (sendAgain).
-    latest.delete(id);
-    moved.delete(id);
     const given = dropped.get(id);
     if (given) stale.set(id, (stale.get(id) ?? new Set()).add(given.blank));
     dropped.delete(id);

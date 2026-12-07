@@ -623,6 +623,24 @@ describe('a frame sent to an extension’s own document', () => {
     expect(p.parentRan).toEqual([sentAgain(1, 2, `${EXT}/a.html`)]);
   });
 
+  it('held, asked again while held, and a site’s page that began between the two comes first: sent again, to the second address (Fable’s N1 on #957)', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', `${SITE}/slow`, { initiator: { origin: SITE } });
+    expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(true);
+    p.frame.at = SITE;
+    p.committed(`${SITE}/slow`);
+    expect(p.parentRan).toEqual([sentAgain(1, 2, `${EXT}/b.html`)]);
+  });
+
+  it('held, and a blank page that isn’t its own comes from another origin: not sent again (Fable’s N3 on #957)', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.frame.at = SITE;
+    p.committed('about:blank?chord-fresh-frame#00000000-0000-4000-8000-000000000000');
+    expect(p.parentRan).toEqual([]);
+  });
+
   it('sent again from its parent: not told it stays while that hasn’t run (Opus’s N3 on #957)', async () => {
     const p = page();
     p.setParentSlow(true);
@@ -654,6 +672,9 @@ describe('a frame sent to an extension’s own document', () => {
     // The newer one, still loading, comes after (Opus's N1 on #957).
     ['a site sent it elsewhere after it was held', (p) => p.go('did-start-navigation', `${SITE}/newer`, { initiator: { origin: SITE } })],
     ['its own document sent it elsewhere after it was held', (p) => p.go('did-start-navigation', `${SITE}/newer`, { initiator: p.frame })],
+    // Fable's probes on #957: its own extension document (a form, say), or its extension, sends it to that site page after the hold.
+    ['its own document sent it there after it was held', (p) => p.go('did-start-navigation', `${SITE}/slow`, { initiator: p.frame })],
+    ['its extension sent it there after it was held', (p) => p.go('did-start-navigation', `${SITE}/slow`)],
     ['its parent isn’t its extension’s', (p) => void (p.parent.at = SITE)],
     ['it isn’t among its parent’s frames (gone)', (p) => void p.parent.frames.splice(1)],
   ])('held, and a site’s page comes first, but %s: not sent again', async (_what, happens) => {
