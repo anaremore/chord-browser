@@ -867,5 +867,30 @@ describe('a frame sent to an extension’s own document', () => {
       lateFail.failed(`${SITE}/old`, true);
       expect(lateFail.go('will-redirect', `${EXT}/private.html`, { initiator: { origin: EXT } })).toBe(true);
     });
+
+    it('an unshown frame whose initial about:blank commits before its held blank page, or where the page stops loading between blank commit and load, still goes on to its target', async () => {
+      // 1. Initial about:blank commit arrives in main after hold() queued location.replace(blank): blank still goes on to war.html.
+      const p = page({ webAccessible: war });
+      p.go('did-start-navigation', `${EXT}/war.html`, { initiator: bySite });
+      p.go('will-frame-navigate', `${EXT}/war.html`, { initiator: bySite });
+      const blank = p.blank();
+      p.committed('about:blank');
+      p.go('did-start-navigation', blank);
+      p.committed(blank);
+      p.loaded();
+      expect(runOnward(p.ran.at(-1)!, blank).to).toBe(`${EXT}/war.html`);
+
+      // 2. Page stops loading after blank committed (leaving cleared) and before blank's did-frame-finish-load arrives: blank still goes on.
+      const q = page({ webAccessible: war });
+      q.go('did-start-navigation', `${EXT}/war.html`, { initiator: bySite });
+      q.go('will-frame-navigate', `${EXT}/war.html`, { initiator: bySite });
+      const qBlank = q.blank();
+      await tick();
+      q.go('did-start-navigation', qBlank);
+      q.committed(qBlank);
+      q.stopped();
+      q.loaded();
+      expect(runOnward(q.ran.at(-1)!, qBlank).to).toBe(`${EXT}/war.html`);
+    });
   });
 });
