@@ -39,7 +39,14 @@ function page({ origin = EXT, sandboxPages, listed = [ID], type = 'window' }: Op
   const waiting: { done: () => void; fail: () => void }[] = [];
   /** What main ran in its parent (the extension's document, unless `parent.at` says otherwise), with a frame before it. */
   const parentRan: string[] = [];
-  const parent = { at: EXT as string, frames: [] as object[], executeJavaScript: (code: string) => (parentRan.push(code), Promise.resolve()) };
+  /** While set, what main runs in its parent hasn't run until `releaseParent()`. */
+  let parentSlow = false;
+  const parentWaiting: (() => void)[] = [];
+  const parent = {
+    at: EXT as string,
+    frames: [] as object[],
+    executeJavaScript: (code: string) => (parentRan.push(code), parentSlow ? new Promise<void>((done) => parentWaiting.push(done)) : Promise.resolve()),
+  };
   Object.defineProperty(parent, 'origin', { get: () => parent.at });
   const frame = {
     at: origin,
@@ -94,7 +101,9 @@ function page({ origin = EXT, sandboxPages, listed = [ID], type = 'window' }: Op
   /** The page stops loading, and nothing else: its wait runs on fake timers, which the test moves on. */
   const stop = () => contents.emit('did-stop-loading');
   const setLoading = (on: boolean) => void (loading = on);
-  return { go, committed, failed, loaded, stopped, stop, holds, blank, ran, frame, parent, parentRan, setSlow, release, reject, setLoading };
+  const setParentSlow = (on: boolean) => void (parentSlow = on);
+  const releaseParent = () => parentWaiting.splice(0).forEach((done) => done());
+  return { go, committed, failed, loaded, stopped, stop, holds, blank, ran, frame, parent, parentRan, setSlow, release, reject, setLoading, setParentSlow, releaseParent };
 }
 
 const tick = () => new Promise((done) => setTimeout(done, 0));
@@ -605,6 +614,31 @@ describe('a frame sent to an extension’s own document', () => {
     expect(p.parentRan).toEqual([sentAgain(1, 2, `${EXT}/b.html`)]);
   });
 
+  it('held, and a site’s page whose navigation began before, redirected after the hold, comes first: sent again (Opus’s N2 on #957)', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('will-redirect', `${SITE}/landed`, { initiator: { origin: SITE } });
+    p.frame.at = SITE;
+    p.committed(`${SITE}/landed`);
+    expect(p.parentRan).toEqual([sentAgain(1, 2, `${EXT}/a.html`)]);
+  });
+
+  it('sent again from its parent: not told it stays while that hasn’t run (Opus’s N3 on #957)', async () => {
+    const p = page();
+    p.setParentSlow(true);
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.frame.at = SITE;
+    p.committed(`${SITE}/slow`);
+    expect(p.parentRan).toEqual([sentAgain(1, 2, `${EXT}/a.html`)]);
+    p.stopped();
+    expect(kinds(p.ran)).not.toContain('stays');
+    // Once it has run, and nothing came of it: told.
+    p.releaseParent();
+    await tick();
+    p.stopped();
+    expect(kinds(p.ran)).toContain('stays');
+  });
+
   it('sent again: only the frame main counted, of another origin than its parent, among as many frames as main counted', () => {
     const code = sentAgain(1, 2, `${EXT}/b.html`);
     expect(runSentAgain(code, [{ readable: true }, { readable: false }])).toEqual([null, `${EXT}/b.html`]);
@@ -617,6 +651,9 @@ describe('a frame sent to an extension’s own document', () => {
 
   it.each<[string, (p: ReturnType<typeof page>) => void]>([
     ['a site sent it there after it was held', (p) => p.go('did-start-navigation', `${SITE}/slow`, { initiator: { origin: SITE } })],
+    // The newer one, still loading, comes after (Opus's N1 on #957).
+    ['a site sent it elsewhere after it was held', (p) => p.go('did-start-navigation', `${SITE}/newer`, { initiator: { origin: SITE } })],
+    ['its own document sent it elsewhere after it was held', (p) => p.go('did-start-navigation', `${SITE}/newer`, { initiator: p.frame })],
     ['its parent isn’t its extension’s', (p) => void (p.parent.at = SITE)],
     ['it isn’t among its parent’s frames (gone)', (p) => void p.parent.frames.splice(1)],
   ])('held, and a site’s page comes first, but %s: not sent again', async (_what, happens) => {
