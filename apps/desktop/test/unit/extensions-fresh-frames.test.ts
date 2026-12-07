@@ -467,6 +467,21 @@ describe('a frame sent to an extension’s own document', () => {
     q.go('will-frame-navigate', `${EXT}/a.html`);
     q.stopped();
     expect([kinds(q.ran), q.holds()]).toEqual([['hold'], true]);
+    // Its step comes back only after the page stopped loading (that was the page's only load), and nothing starts: it stays then.
+    const s = page();
+    s.setSlow(true);
+    s.go('will-frame-navigate', `${EXT}/a.html`);
+    s.stopped();
+    vi.useFakeTimers();
+    try {
+      s.release();
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect([kinds(s.ran), s.holds()]).toEqual([['hold', 'stays'], false]);
     // Its blank page started (after the page stopped): still held, as before.
     const r = page();
     r.go('will-frame-navigate', `${EXT}/a.html`);

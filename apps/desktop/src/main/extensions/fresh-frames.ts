@@ -638,7 +638,10 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       .executeJavaScript(`(() => { if (navigation.currentEntry) return; ${tell(HELD_EVENT)}; location.replace(${JSON.stringify(blank)}); })()`)
       .then(() => {
         const held = owed.get(id);
-        if (held?.blank === blank) held.ran = true;
+        if (held?.blank !== blank) return;
+        held.ran = true;
+        // Nothing loading (it was the page's only load, and the page stopped before this came back): the page has stopped loading already.
+        if (!isLoading()) quiet();
       })
       .catch(() => owed.delete(id));
   };
