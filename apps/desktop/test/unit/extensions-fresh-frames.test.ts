@@ -470,9 +470,10 @@ describe('a frame sent to an extension’s own document', () => {
       p.committed(p.blank());
       expect(p.holds()).toBe(true);
       p.loaded();
-      // Its parent hears it's held again (an embed's next load is its blank page's).
-      expect(kinds(p.ran)).toEqual(['hold', 'stays', 'held', 'other']);
-      expect(runOnward(p.ran[3]!, p.blank()).to).toBe(`${EXT}/a.html`);
+      // Its parent hears it's held again as its blank page starts (an embed's next load is its blank page's). Not once that page has come: its load may
+      // have been heard, and the next is the document it goes on to (Opus's S1 on #955).
+      expect(kinds(p.ran)).toEqual(starts ? ['hold', 'stays', 'held', 'other'] : ['hold', 'stays', 'other']);
+      expect(runOnward(p.ran.at(-1)!, p.blank()).to).toBe(`${EXT}/a.html`);
     }
     // Its blank page started after all: from then on nothing in it is stopped, as with any hold.
     const r = page();
@@ -549,8 +550,43 @@ describe('a frame sent to an extension’s own document', () => {
     expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(true);
     const fresh = /"(about:blank\?chord-fresh-frame#[^"]+)"/.exec(p.ran.filter(isHold).at(-1)!)![1]!;
     expect(fresh).not.toBe(old);
+    p.go('did-start-navigation', fresh);
     p.committed(old);
     expect(p.holds()).toBe(true);
+    p.committed(fresh);
+    p.loaded();
+    expect(runOnward(p.ran.at(-1)!, fresh).to).toBe(`${EXT}/b.html`);
+  });
+
+  it('held anew, whose old blank page comes before the new one starts: the new hold’s step won’t run there, so that page is its own, sent on as it loads (Opus’s N1 on #955)', async () => {
+    const p = page();
+    p.setSlow(true);
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', p.blank());
+    p.stopped();
+    const old = p.blank();
+    expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(true);
+    p.committed(old);
+    expect(p.holds()).toBe(true);
+    p.loaded();
+    expect(runOnward(p.ran.at(-1)!, old).to).toBe(`${EXT}/b.html`);
+    // Its new blank page never comes: the onward document ends the hold.
+    p.committed(`${EXT}/b.html`);
+    expect(p.holds()).toBe(false);
+  });
+
+  it('held anew, whose old blank page comes from another origin: not its own; its new one is (Opus’s N1 on #955)', async () => {
+    const p = page();
+    p.setSlow(true);
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', p.blank());
+    p.stopped();
+    const old = p.blank();
+    p.go('will-frame-navigate', `${EXT}/b.html`);
+    const fresh = /"(about:blank\?chord-fresh-frame#[^"]+)"/.exec(p.ran.filter(isHold).at(-1)!)![1]!;
+    p.frame.at = SITE;
+    p.committed(old);
+    p.frame.at = EXT;
     p.committed(fresh);
     p.loaded();
     expect(runOnward(p.ran.at(-1)!, fresh).to).toBe(`${EXT}/b.html`);
