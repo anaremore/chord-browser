@@ -683,7 +683,7 @@ export class Extensions {
             this.deps.toast(w.id, `${this.deps.state().extensions[key]?.name ?? 'The extension'} isn’t answering. Quit Chord and open it again to use it.`);
           },
           openTab: (link) => this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: link }),
-          ...(this.deps.tabMoves.adoptWindowOpen
+          ...(this.deps.tabMoves?.adoptWindowOpen
             ? { adoptTab: (link: string, guest: WebContents) => this.deps.tabMoves.adoptWindowOpen!(w.id, link, guest) }
             : {}),
           made: (contents) => this.deps.popupMade(contents),
