@@ -265,6 +265,14 @@ describe('the lease as its page goes (#939)', () => {
     expect((await next).begun).toBe(begun);
   });
 
+  it('a tab closing plainly is acted in no more; still there after its close, it is again', async () => {
+    const { watch, t } = await leased();
+    const kept = watch.userTabClosingPlainly(t.contents);
+    expect((await watch.beginUserAction(t.contents, 'chat:1', deps)).begun).toBe('no');
+    kept();
+    expect((await watch.beginUserAction(t.contents, 'chat:1', deps)).begun).toBe('on');
+  });
+
   it('a begin waits out every pin, one after another (a window of its group, then another)', async () => {
     const { watch, t } = await leased();
     const first = watch.userTabPinForTests(t.contents);

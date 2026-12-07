@@ -71,6 +71,18 @@ const goingPages = new Map<WebContents, Going>();
  */
 const waitingHosts = new WeakSet<WebContents>();
 
+/** Hosts in their own plain close, after the wait: decided before it (your *Leave*, or Chord's own close), so let go. */
+const plainCloses = new WeakSet<WebContents>();
+
+/**
+ * Whether a tab is in its own plain close after waiting for the windows of its group (#939): its close was decided
+ * before it waited (its leave card asked as its close was asked, or none to ask), so its page doesn't ask again now
+ * (leave-guard.ts' keeps), however long the wait was.
+ */
+export function pageClosingPlainly(contents: object): boolean {
+  return plainCloses.has(contents as WebContents);
+}
+
 /** Whether main is closing this page now (#939). */
 export function pageGoing(contents: object): boolean {
   return goingPages.has(contents as WebContents) || waitingHosts.has(contents as WebContents);
@@ -372,13 +384,17 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
       return destroyed(contents);
     }
     waitingHosts.add(contents);
-    userTabClosingPlainly(contents);
-    return Promise.allSettled(hosted).then(() => {
-      // Its own close now, as any unheld page's (its leave card asks as ever).
+    const kept = userTabClosingPlainly(contents);
+    return Promise.allSettled(hosted).then(async () => {
+      // Its own close now, as decided before it waited: no card asks again (leave-guard.ts' keeps lets it go).
       waitingHosts.delete(contents);
       if (contents.isDestroyed()) return;
+      plainCloses.add(contents);
       contents.close();
-      return destroyed(contents);
+      await destroyed(contents);
+      plainCloses.delete(contents);
+      // Still there all the same (its close refused some other way): a tab as any other again, the assistant's to act in.
+      if (!contents.isDestroyed()) kept();
     });
   }
   const deadline = performance.now() + cap;

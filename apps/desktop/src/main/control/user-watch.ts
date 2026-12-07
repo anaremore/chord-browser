@@ -405,10 +405,11 @@ export function userTabClosing(contents: WebContents): UserTabClosing | null {
 
 /**
  * #939: a tab closing plainly (its own lease over) once the windows of its group closing through it are gone: acted in
- * no more from now (a begin waiting on its pin is refused as it's unpinned).
+ * no more from now (a begin waiting on its pin is refused as it's unpinned). The undo, for a tab you kept (its leave card).
  */
-export function userTabClosingPlainly(contents: WebContents): void {
+export function userTabClosingPlainly(contents: WebContents): () => void {
   closing.add(contents);
+  return () => void closing.delete(contents);
 }
 
 /** #939: an end that came while the tab's lease is pinned: kept for the close's end. True if it was kept. */

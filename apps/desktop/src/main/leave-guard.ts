@@ -34,7 +34,7 @@
  */
 import type { WebContents } from 'electron';
 import { clicksTheTab, isAgentInput, usesTheTab } from './control/input';
-import { pageGoing, pageGoingByMain } from './control/leased-close';
+import { pageClosingPlainly, pageGoing, pageGoingByMain } from './control/leased-close';
 import { userTabHeld } from './control/user-watch';
 import { takenByChord } from './keyboard';
 import { LEAVE_AGAIN, LEAVE_WATCH, leaveTake, type LeaveTaken } from './leave-again';
@@ -337,6 +337,8 @@ export class LeaveGuard {
     // #939: a page Chord is closing asks no one. Main's own navigation of it goes on; its own close (or its opener's)
     // stays held, so it stays until Chord's close is done.
     if (pageGoing(contents)) return void (pageGoingByMain(contents) && event.preventDefault());
+    // A tab's close decided before it waited for its group's closing windows (#939): let go, never asked again.
+    if (pageClosingPlainly(contents)) return event.preventDefault();
     if (this.deps.leavingAll() || now < page.letGo) return event.preventDefault();
     // Never what the assistant's click set off, on the strength of a *Leave* of yours.
     const quiet = this.deps.quiet(contents);

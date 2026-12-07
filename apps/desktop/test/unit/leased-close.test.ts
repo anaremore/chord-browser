@@ -55,7 +55,7 @@ const hostOf = (p: Page) => hosts.get(p) ?? p;
 
 vi.mock('../../src/main/control/user-watch', () => ({
   userTabHeld: () => held,
-  userTabClosingPlainly: (contents: Page) => log.push(`plainly ${contents === all[0] ? 'tab' : 'other'}`),
+  userTabClosingPlainly: (contents: Page) => (log.push(`plainly ${contents === all[0] ? 'tab' : 'other'}`), () => void log.push('plainly undone')),
   userTabClosing: (contents: Page) => {
     if (!held || unheld.has(contents)) return null;
     const on = hostOf(contents);
@@ -460,7 +460,7 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     topHow = 'never';
     renderers(101, 102);
     all = [tab, kid];
-    const { closeLeasedPage, pageHostsGoing, pageGoing } = await import('../../src/main/control/leased-close');
+    const { closeLeasedPage, pageHostsGoing, pageGoing, pageClosingPlainly } = await import('../../src/main/control/leased-close');
     const window = closeLeasedPage(kid as unknown as WebContents, 150);
     expect(pageHostsGoing(tab)).toBe(true);
     unheld.add(tab);
@@ -468,8 +468,9 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     expect(pageGoing(tab)).toBe(false);
     let kidGoneFirst = false;
     let goingAtItsClose: boolean | null = null;
+    let plainlyAtItsClose: boolean | null = null;
     const close = tab['close'] as () => void;
-    tab['close'] = () => ((goingAtItsClose = pageGoing(tab)), close());
+    tab['close'] = () => ((goingAtItsClose = pageGoing(tab)), (plainlyAtItsClose = pageClosingPlainly(tab)), close());
     tab.once('destroyed', () => (kidGoneFirst = kid.isDestroyed()));
     const tabClosed = closeLeasedPage(tab as unknown as WebContents, 2000);
     // Waiting: going (nothing opens, asks or downloads from it) and acted in no more; its processes left to its own close.
@@ -479,8 +480,31 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     expect(kidGoneFirst).toBe(true);
     // Its own close as any unheld page's: no longer going by then (its leave card asks as ever).
     expect(goingAtItsClose).toBe(false);
+    // Decided before it waited: its page isn't asked again (leave-guard's keeps lets it go).
+    expect(plainlyAtItsClose).toBe(true);
+    expect(pageClosingPlainly(tab)).toBe(false);
     expect(kills()).toEqual(['kill 102']);
     expect(pageHostsGoing(tab)).toBe(false);
+    // Gone: nothing to undo.
+    expect(log).not.toContain('plainly undone');
+  });
+
+  it('the same, its close refused some other way (still there after it): the assistant’s to act in again', async () => {
+    const tab = page([[1, 101]]);
+    const kid = page([[2, 102]]);
+    hosts.set(kid, tab);
+    topHow = 'never';
+    renderers(101, 102);
+    all = [tab, kid];
+    const { closeLeasedPage, pageGoing } = await import('../../src/main/control/leased-close');
+    const window = closeLeasedPage(kid as unknown as WebContents, 150);
+    unheld.add(tab);
+    // Its close asked, and it stays all the same.
+    tab['close'] = () => void log.push('close asked, stayed');
+    await Promise.all([window, closeLeasedPage(tab as unknown as WebContents, 2000)]);
+    expect(tab.isDestroyed()).toBe(false);
+    expect(log).toContain('plainly undone');
+    expect(pageGoing(tab)).toBe(false);
   });
 
   // What isn't killed: one row each beside the control above (killed).
