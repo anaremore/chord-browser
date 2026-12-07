@@ -379,7 +379,7 @@ Three stacked PRs: #147 (M2e-2a), #150 (M2e-2b), and #151 (M2e-2c, which turns `
 - **Quitting closes it the same way, first.** Quit's first part closes every page the assistant is working in as above, before anything else ends, each within quit's own cap; at the cap, any still going have their processes ended there and then. Its tab isn't remade while Chord quits, and comes back at the next launch as it was.
 - **Only processes nothing else uses are ended.** One that a page that isn't going uses is left alone. Each process is checked before it's ended: one of Chord's renderers now, the same one that was recorded, never Chord's own.
 - **Stated limits:**
-  - in some cases, what a page sends as it closes may still reach the network, for example a page that shares a process with a page that isn't going, or a frame that moved to another site before the close;
+  - in some cases, what a page sends as it closes may still reach the network, for example a page that shares a process with a page that isn't going, a page whose site runs a shared worker another open page uses, or a frame that moved to another site before the close;
   - a deferred fetch (`fetchLater`) a page scheduled before the assistant took hold of it is sent when the page goes;
   - Chord ending without quitting (Windows ending the session, a crash, a forced end) closes the page as any page is closed.
 

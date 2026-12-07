@@ -8,7 +8,7 @@ import { isExtensionAddress } from './extensions/opened-by';
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
-import { anyUserLease, noteUserTab, userTabCatching, userTabHeld, userTabCopied, userTabCopyUnheard, userTabGroupJoined, userTabMemberGoing, userTabNewDocument, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
+import { anyUserLease, noteUserTab, userTabCatching, userTabCopied, userTabCopyUnheard, userTabGroupJoined, userTabMemberGoing, userTabNewDocument, userTabReachMember, userTabReachNavigation, userTabReachOpen } from './control/user-watch';
 import { navigationCame, navigationStarted, reachAddress, reachPending, reachSettled, setReachGroup } from './control/reach';
 import type { NavState } from '@chord/data';
 import { frameRadius } from '@chord/tokens';
@@ -19,7 +19,7 @@ import { trimNavState } from './nav';
 import { platform } from './platform';
 import { pageCall } from './page-call';
 import { failHeld } from './control/sends';
-import { closeLeasedPage, pageGoing, pageHostsGoing } from './control/leased-close';
+import { closeLeasedPage, closesThroughMain, pageGoing } from './control/leased-close';
 import { yourLoadStarts } from './control/frame-sends';
 import { pickFavicon } from './favicon-pick';
 import type * as PasswordSites from '@chord/core/password-sites';
@@ -391,7 +391,7 @@ const SANDBOXED_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Documen
  * run (#939, control/leased-close.ts); any other's, closed at once.
  */
 function closePage(contents: WebContents): void {
-  if (!contents.isDestroyed() && (userTabHeld(contents) || pageHostsGoing(contents))) void closeLeasedPage(contents);
+  if (closesThroughMain(contents)) void closeLeasedPage(contents);
   else contents.close();
 }
 

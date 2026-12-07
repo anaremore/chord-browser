@@ -37,7 +37,10 @@ const unheld = new Set<Page>();
 let settled = true;
 /** The answers never come in (a close that stalls). */
 let stalls = false;
-let sharedWorkers: string[] = [];
+/** Shared workers running: an address (in the page's own browser context), or its target info as given. */
+/** Other pages about, for a row of the killed table. */
+let others: Page[] = [];
+let sharedWorkers: (string | { url: string; browserContextId: string })[] = [];
 let served = new Set<string>();
 /** For each settle: how long it was given, from when it was asked. */
 const settleLeft: number[] = [];
@@ -60,7 +63,8 @@ vi.mock('../../src/main/control/user-watch', () => ({
       pageSession: () => true,
       frames: () => Object.entries(frames).map(([s, f]) => [s, f.parent] as [string, string | undefined]),
       send: async (method: string, params: { url?: string }, session?: string) => {
-        if (method === 'Target.getTargets') return { targetInfos: sharedWorkers.map((url) => ({ url })) };
+        if (method === 'Target.getTargetInfo') return { targetInfo: { browserContextId: 'ctx-page' } };
+        if (method === 'Target.getTargets') return { targetInfos: sharedWorkers.map((w) => (typeof w === 'string' ? { url: w, browserContextId: 'ctx-page' } : w)) };
         if (method === 'Page.getFrameTree') {
           const f = session ? frames[session] : { url: 'https://top.example/', origin: 'https://top.example' };
           return f ? { frameTree: { frame: { url: f.url, securityOrigin: f.origin } } } : null;
@@ -91,13 +95,18 @@ vi.mock('../../src/main/control/sends', () => ({
   sendsQuiet: async () => (log.push('quiet'), true),
   sendsServe: () => undefined,
   sendsServed: (_host: unknown, session: string) => served.has(session),
-  sendsGone: () => undefined,
+  sendsGone: () => void log.push('sends gone'),
 }));
 
 type Page = EventEmitter & Record<string, unknown> & { debugger: EventEmitter; destroy(): void; isDestroyed(): boolean };
 
-/** A page: its frames as [Chromium id, OS pid, origin]; `workers`, the Chromium ids of its session's running service workers. */
-function page(rows: [number, number, string?][], workers: number[] = []): Page {
+/** One session's pages (the same profile, not a private window): `page(…, …, theSession)`. */
+const theSession = {};
+/**
+ * A page: its frames as [Chromium id, OS pid, origin]; `workers`, the Chromium ids of its session's running service
+ * workers; `session`, shared with another page's for the same partition (else its own).
+ */
+function page(rows: [number, number, string?][], workers: number[] = [], session: object = {}): Page {
   const contents = new EventEmitter() as Page;
   let destroyed = false;
   Object.assign(contents, {
@@ -114,7 +123,7 @@ function page(rows: [number, number, string?][], workers: number[] = []): Page {
       queueMicrotask(() => contents.emit('destroyed'));
     },
     mainFrame: { framesInSubtree: rows.map(([processId, osProcessId, origin = 'https://top.example']) => ({ processId, osProcessId, origin })) },
-    session: { serviceWorkers: { getAllRunning: () => Object.fromEntries(workers.map((renderProcessId, i) => [i, { renderProcessId }])) } },
+    session: Object.assign(session, { serviceWorkers: { getAllRunning: () => Object.fromEntries(workers.map((renderProcessId, i) => [i, { renderProcessId }])) } }),
   });
   return contents;
 }
@@ -362,8 +371,42 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     renderers(101);
     all = [p];
     const { closeLeasedPage } = await import('../../src/main/control/leased-close');
-    await Promise.all([closeLeasedPage(p as unknown as WebContents), closeLeasedPage(p as unknown as WebContents)]);
+    const first = closeLeasedPage(p as unknown as WebContents);
+    // Asked again while it's under way: the same close, not a second.
+    expect(closeLeasedPage(p as unknown as WebContents)).toBe(first);
+    await first;
+    expect(log.filter((l) => l === 'going')).toHaveLength(1);
+    expect(log.filter((l) => l === 'unpin')).toHaveLength(1);
     expect(log.filter((l) => l === 'close')).toHaveLength(1);
+  });
+
+  it('its hold on the sends let go of once it’s gone, before its lease', async () => {
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    await closeIt(p);
+    expect(log.slice(log.indexOf('close'))).toEqual(['close', 'sends gone', 'unpin']);
+  });
+
+  it.each([
+    ['held', () => undefined, true],
+    ['its own lease over, a window of its group closing through it', (tab: Page) => void (all.push(tab), (held = false)), true],
+    ['the control: neither', () => void (held = false), false],
+  ] as const)('its close is main’s to run when %s', async (_name, arrange, mains) => {
+    const tab = page([[1, 101]]);
+    renderers(101, 102);
+    all = [tab];
+    const { closeLeasedPage, closesThroughMain } = await import('../../src/main/control/leased-close');
+    let window: Promise<void> | null = null;
+    if (_name.startsWith('its own lease over')) {
+      const kid = page([[2, 102]]);
+      hosts.set(kid, tab);
+      topHow = 'never';
+      window = closeLeasedPage(kid as unknown as WebContents, 100);
+    }
+    arrange(tab);
+    expect(closesThroughMain(tab as unknown as WebContents)).toBe(mains);
+    await window;
   });
 
   it('a process a frame of it moved to while going is killed too', async () => {
@@ -458,11 +501,11 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
       },
     ],
     [
-      'a shared worker of its site runs, with another page of that site about',
+      'a shared worker of its site runs, with another page of that site about in its own session',
       () => {
         sharedWorkers = ['https://top.example/w.js'];
-        const p = page([[1, 101]]);
-        all = [p, page([[9, 109]])];
+        const p = page([[1, 101]], [], theSession);
+        all = [p, page([[9, 109]], [], theSession)];
         renderers(101, 109);
         return p;
       },
@@ -523,11 +566,30 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
         return page([[1, 101]]);
       },
     ],
+    [
+      'a shared worker of its site, with the other page of that site in another session (a private window)',
+      () => {
+        sharedWorkers = ['https://top.example/w.js'];
+        const p = page([[1, 101]], [], theSession);
+        others = [page([[9, 109]])];
+        return p;
+      },
+    ],
+    [
+      'a shared worker of its site in another browser context, with another page of that site in its own session',
+      () => {
+        sharedWorkers = [{ url: 'https://top.example/w.js', browserContextId: 'ctx-other' }];
+        const p = page([[1, 101]], [], theSession);
+        others = [page([[9, 109]], [], theSession)];
+        return p;
+      },
+    ],
   ])('killed though %s runs there', async (_name, make) => {
     topHow = 'refused';
+    others = [];
     const p = make();
-    renderers(101);
-    all = [p];
+    renderers(101, 109);
+    all = [p, ...others];
     await closeIt(p);
     expect(kills()).toEqual(['kill 101']);
   });
@@ -551,6 +613,23 @@ describe('a held page’s close at quit (#939)', () => {
     expect(log.indexOf('going')).toBeLessThan(log.indexOf('assistant ends'));
     expect(log.indexOf('kill 101')).toBeGreaterThan(-1);
     expect(log.indexOf('kill 101')).toBeLessThan(log.indexOf('data closes'));
+  });
+
+  it('a page already going when quit begins (its lease over meanwhile): in quit’s part too, killed at its cap', async () => {
+    topHow = 'never';
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    const { closeLeasedPage, closeLeasedPagesAtQuit } = await import('../../src/main/control/leased-close');
+    const going = closeLeasedPage(p as unknown as WebContents, 60_000);
+    await new Promise((r) => setTimeout(r, 10));
+    held = false;
+    await closeLeasedPagesAtQuit(40);
+    // At quit's cap, not its own far deadline.
+    expect(kills()).toEqual(['kill 101']);
+    // As Chromium tells of it.
+    p.emit('render-process-gone', {}, { reason: 'killed' });
+    await going;
   });
 
   it('nothing held: nothing to do', async () => {

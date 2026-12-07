@@ -92,6 +92,14 @@ export function pageHostsGoing(contents: object): boolean {
   return [...goingPages.values()].some((going) => going.host === contents);
 }
 
+/**
+ * Whether a page's close is main's to run (#939): one whose sends the assistant holds, or that windows of its group are
+ * closing through (its own lease over or not). Any other's is closed at once.
+ */
+export function closesThroughMain(contents: WebContents): boolean {
+  return !contents.isDestroyed() && (userTabHeld(contents) || pageHostsGoing(contents));
+}
+
 /** Whether a going page's close is at its own last step: its window may go (#939). */
 export function pageGoingClosed(contents: object): boolean {
   return goingPages.get(contents as WebContents)?.closingNow ?? false;
@@ -153,9 +161,16 @@ function inUseElsewhere(going: Going): { ids: Set<number>; sites: Set<string> } 
     if (goingPages.has(other)) continue;
     const theirs = new Map<number, Process>();
     recordFrames(other, theirs, new Map());
+    let same = false;
+    try {
+      same = other.session === going.session;
+    } catch {
+      // No session to read: not its.
+    }
     for (const [id, process] of theirs) {
       ids.add(id);
-      for (const site of process.sites) sites.add(site);
+      // A shared worker is of its partition: only a page of the same session could be using one of its.
+      if (same) for (const site of process.sites) sites.add(site);
     }
   }
   for (const session of sessions) {
@@ -200,9 +215,13 @@ function kill(going: Going): number[] {
 
 /** The shared workers running now, by site, read through the host's debugger (best effort: none if it can't be read). */
 async function readSharedWorkers(closing: UserTabClosing, going: Going): Promise<void> {
-  const listed = (await closing.send('Target.getTargets', { filter: [{ type: 'shared_worker' }] }).catch(() => null)) as { targetInfos?: { url?: unknown }[] } | null;
+  // Its own browser context, read from its own target (unknown: every shared worker counts).
+  const own = (await closing.send('Target.getTargetInfo', {}).catch(() => null)) as { targetInfo?: { browserContextId?: unknown } } | null;
+  const context = typeof own?.targetInfo?.browserContextId === 'string' ? own.targetInfo.browserContextId : null;
+  const listed = (await closing.send('Target.getTargets', { filter: [{ type: 'shared_worker' }] }).catch(() => null)) as { targetInfos?: { url?: unknown; browserContextId?: unknown }[] } | null;
   const sites = new Set<string>();
   for (const t of listed?.targetInfos ?? []) {
+    if (context !== null && t.browserContextId !== undefined && t.browserContextId !== context) continue;
     const site = typeof t.url === 'string' ? reachSiteOf(t.url) : null;
     if (site) sites.add(site);
   }
@@ -353,7 +372,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     }
     waitingHosts.add(contents);
     userTabClosingPlainly(contents);
-    return Promise.all(hosted).then(() => {
+    return Promise.allSettled(hosted).then(() => {
       // Its own close now, as any unheld page's (its leave card asks as ever).
       waitingHosts.delete(contents);
       if (contents.isDestroyed()) return;
@@ -452,7 +471,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
       outcomes.push({ graceful, killed: going.killed });
       if (outcomes.length > 20) outcomes.shift();
       // The pages closing through this one (windows of its group) first: its hold is theirs.
-      await Promise.all(hostedCloses(contents));
+      await Promise.allSettled(hostedCloses(contents));
       if (!host.isDestroyed()) {
         host.debugger.off('message', onMessage);
         host.debugger.off('detach', onDetach);

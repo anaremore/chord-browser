@@ -684,8 +684,8 @@ export async function beginUserAction(contents: WebContents, owner: string, deps
   if (!mine) starting.set(contents, (mine = new Set()));
   mine.add(me);
   try {
-    const pinned = pins.get(contents);
-    if (pinned) await pinned.released;
+    // Every pin, however many come one after another (a window of its group, then another).
+    for (let pinned = pins.get(contents); pinned; pinned = pins.get(contents)) await pinned.released;
     if (contents.isDestroyed() || closing.has(contents) || me.cancelled) return NOT_ON('no');
     return await begin(contents, owner, deps, me, going);
   } finally {
