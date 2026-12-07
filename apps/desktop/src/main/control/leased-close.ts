@@ -559,7 +559,8 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
 export async function closeLeasedPagesAtQuit(cap = QUIT_CLOSE_MS): Promise<void> {
   const pages = allContents.getAllWebContents().filter((c) => !c.isDestroyed() && (goingPages.has(c) || userTabHeld(c)));
   if (pages.length === 0) return;
-  const closes = Promise.all(pages.map((c) => closeLeasedPage(c, cap)));
+  // Every close settled, any one that throws among them (#965): the others still get the cap's kill.
+  const closes = Promise.allSettled(pages.map((c) => closeLeasedPage(c, cap)));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const capped = await Promise.race([closes.then(() => false), new Promise<boolean>((done) => (timer = setTimeout(() => done(true), cap)))]);
   clearTimeout(timer);
