@@ -387,11 +387,12 @@ export class PlayerWindow {
     const { nativeImage } = await import('electron');
     const top = await this.bar.webContents.capturePage();
     const bottom = await this.page.webContents.capturePage();
-    // Sized by their bitmaps' pixels: on Electron 46, getSize() is in DIPs (#220).
-    const topBits = top.toBitmap();
+    // Sized by their bitmaps' pixels: on Electron 46, getSize() is in DIPs (#220). Each bitmap at the screen's scale, as
+    // pixelSize() counts it (frame-snapshot.ts does the same).
+    const topBits = top.toBitmap({ scaleFactor: Math.max(1, ...top.getScaleFactors()) });
     const a = pixelSize(top, topBits.length);
     const scaled = bottom.resize({ width: a.width });
-    const bottomBits = scaled.toBitmap();
+    const bottomBits = scaled.toBitmap({ scaleFactor: Math.max(1, ...scaled.getScaleFactors()) });
     const b = pixelSize(scaled, bottomBits.length);
     return nativeImage.createFromBitmap(Buffer.concat([topBits, bottomBits]), { width: a.width, height: a.height + b.height }).toPNG();
   }
