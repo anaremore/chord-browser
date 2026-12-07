@@ -39,6 +39,7 @@ import { manifestFile, putGiven, stageGiven } from './given';
 import { HeldUpdates, type UpdateOutcome } from './held';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { openableFrom } from './links';
+import { hasOpaqueFrame } from './opened-by';
 import { packageName } from './package-name';
 import { ExtensionPopup } from './popup';
 import { ExtensionQueue } from './queue';
@@ -89,6 +90,7 @@ export interface ExtensionsDeps {
     load(contents: WebContents, url: string): void;
     reload(contents: WebContents, options?: { ignoreCache?: boolean }): void;
     go(contents: WebContents, way: 'back' | 'forward'): void;
+    adoptWindowOpen?(windowId: WindowId, url: string, guest: WebContents, background?: boolean): WebContents;
   };
   /** Where Web Store extensions are unpacked: <userData>/Extensions. */
   root: string;
@@ -681,6 +683,9 @@ export class Extensions {
             this.deps.toast(w.id, `${this.deps.state().extensions[key]?.name ?? 'The extension'} isn’t answering. Quit Chord and open it again to use it.`);
           },
           openTab: (link) => this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: link }),
+          ...(this.deps.tabMoves?.adoptWindowOpen
+            ? { adoptTab: (link: string, guest: WebContents) => this.deps.tabMoves.adoptWindowOpen!(w.id, link, guest) }
+            : {}),
           made: (contents) => this.deps.popupMade(contents),
           // Or its extension's card that asks for more: the popup stays open while you answer it (#732).
           cardHasKeys: () => this.deps.cardHasKeys(popup.view.webContents) || this.asks.showsIn(w.id, profileId, extensionId),
@@ -740,9 +745,21 @@ export class Extensions {
     });
     this.ownWindowChanged();
     win.webContents.setWindowOpenHandler(({ url: link }) => {
-      const w = this.deps.lastWindow();
+      const windowId = this.windowOfProfile(profileId);
       const openable = openableFrom(win.webContents, link);
-      if (w && openable) this.deps.dispatch({ t: 'tab.open', windowId: w.id, url: openable });
+      if (!windowId || !openable) return { action: 'deny' };
+      if (hasOpaqueFrame(win.webContents) && this.deps.tabMoves.adoptWindowOpen) {
+        return {
+          action: 'allow',
+          outlivesOpener: true,
+          overrideBrowserWindowOptions: {
+            show: false,
+            webPreferences: { session: win.webContents.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true },
+          },
+          createWindow: (o) => this.deps.tabMoves.adoptWindowOpen!(windowId, openable, (o as { webContents: WebContents }).webContents),
+        };
+      }
+      this.deps.dispatch({ t: 'tab.open', windowId, url: openable });
       return { action: 'deny' };
     });
     // Its session's pages wait until it's ready (#189); so does this one, asked again as each wait ends (#277).

@@ -4,7 +4,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import { fenceIfOpenedByExtension, isExtensionAddress, mayShow, openedByExtension } from '../../src/main/extensions/opened-by';
+import { fenceIfOpenedByExtension, hasOpaqueFrame, isExtensionAddress, mayOpenExtensionTop, mayShow, openedByExtension } from '../../src/main/extensions/opened-by';
 
 const EXT = `chrome-extension://${'a'.repeat(32)}`;
 
@@ -131,4 +131,28 @@ it.each<[string, string | null]>([
   const { contents, refused, loads } = page(origin);
   contents.emit('did-frame-navigate', {}, `${EXT}/page.html`, 200, 'OK', true);
   expect([refused('will-frame-navigate', `${EXT}/page.html`), refused('will-redirect', `${EXT}/page.html`), loads, mayShow(contents, `${EXT}/page.html`)]).toEqual([false, false, [], true]);
+});
+
+describe('sandboxed frames opening windows (#946)', () => {
+  it.each<[string, () => object | undefined, boolean]>([
+    ['no page', () => undefined, false],
+    ['only unsandboxed frames', () => ({ mainFrame: { framesInSubtree: [{ origin: EXT }, { origin: 'https://example.com' }] } }), false],
+    ['an opaque frame in its subtree', () => ({ mainFrame: { framesInSubtree: [{ origin: EXT }, { origin: 'null' }] } }), true],
+    ['a frame whose origin throws (fail closed)', () => ({ mainFrame: { framesInSubtree: [{ get origin(): string { throw new Error('gone'); } }] } }), true],
+    ['a main frame that throws (fail closed)', () => ({ get mainFrame(): never { throw new Error('gone'); } }), true],
+  ])('hasOpaqueFrame(%s): %s', (_what, contents, expected) => {
+    expect(hasOpaqueFrame(contents() as never)).toBe(expected);
+  });
+
+  it.each<[string, () => object, string, boolean]>([
+    ['an opaque opener, to an extension page', () => ({ opener: { origin: 'null' } }), `${EXT}/page.html`, true],
+    ['no opener (noopener), to an extension page', () => ({ opener: null }), `${EXT}/page.html`, true],
+    ['an opaque opener, to a blob: document', () => ({ opener: { origin: 'null' } }), `blob:${EXT}/0f8c`, false],
+    ['an opaque opener, to a filesystem: document', () => ({ opener: { origin: 'null' } }), `filesystem:${EXT}/t/a.html`, false],
+    ['an unsandboxed extension opener', () => ({ opener: { origin: EXT } }), `${EXT}/page.html`, false],
+    ['a website opener', () => ({ opener: { origin: 'https://example.com' } }), `${EXT}/page.html`, false],
+    ['an opener whose origin throws', () => ({ opener: { get origin(): string { throw new Error('gone'); } } }), `${EXT}/page.html`, false],
+  ])('mayOpenExtensionTop(%s): %s', (_what, contents, url, expected) => {
+    expect(mayOpenExtensionTop(contents() as never, url)).toBe(expected);
+  });
 });

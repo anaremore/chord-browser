@@ -238,7 +238,10 @@ window, whether it's active, loading or playing) is every extension's.
   main holds (it keeps them for each page under `Symbol.for('chord.freshFrameHolds')`), isn't reported in its
   navigation events, nor is the start of a navigation Chord's main stops as it starts (it marks its details with
   `Symbol.for('chord.stoppedStart')`) (`getAllFrames` and `getFrame` still show a frame there while it's on it).
-- **`src/preload.ts`** (#941): a document at one of an extension's addresses whose origin is opaque (sandboxed by its
-  frame's attribute, or a sandbox page of its manifest) gets no extension APIs, as in Chrome: in
-  the page's world, `chrome` is a frozen empty object that can't be replaced (or, if Electron's can't be, its
-  `scripting`, `tabs` and `userScripts` read as undefined).
+- **`src/preload.ts`** (#941, #946, #947): a document at one of an extension's addresses whose origin is opaque (sandboxed by
+  its frame's attribute, a window such a frame opened, or a sandbox page of its manifest) gets no extension APIs, as in Chrome:
+  in the page's world, `chrome` is a frozen empty object that can't be replaced (or, if Electron's can't be, every property on
+  it, `runtime`, `scripting`, `tabs` and `userScripts` included, reads as undefined, falling back to non-writable data values if
+  non-configurable). An extension subframe (`globalThis.top !== globalThis`) also asks main synchronously (`crx-frame-allowed`)
+  whether a non-web-accessible commit slipped through while a blank page was leaving; if disallowed, `stopDisallowedFrame`
+  strips `chrome`, stops HTML parsing (`stop()`), and replaces the document with `about:blank` before any script runs.

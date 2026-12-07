@@ -27,6 +27,40 @@ export function openedByExtension(contents: Pick<WebContents, 'opener'>): boolea
   }
 }
 
+/**
+ * Whether `contents` has any frame with an opaque origin (#946): a frame sandboxed by its attribute (or a manifest sandbox
+ * page) opens windows that keep its sandbox flags only when Chromium makes the window itself, rather than Chord opening a
+ * fresh tab in its place. One whose frames can't be read counts.
+ */
+export function hasOpaqueFrame(contents: Pick<WebContents, 'mainFrame'> | undefined): boolean {
+  if (!contents) return false;
+  try {
+    return contents.mainFrame.framesInSubtree.some((frame) => {
+      try {
+        return frame.origin === 'null';
+      } catch {
+        return true;
+      }
+    });
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Whether a popup window (`wirePopup`) may load `url` at its top (#946): never a `blob:` or `filesystem:` document, and
+ * never when opened by an unsandboxed extension page or website (only when its opener is opaque, or `noopener`).
+ */
+export function mayOpenExtensionTop(contents: Pick<WebContents, 'opener'>, url: string): boolean {
+  if (!/^chrome-extension:/i.test(url) || openedByExtension(contents)) return false;
+  try {
+    const opener = contents.opener;
+    return opener === null || opener === undefined || opener.origin === 'null';
+  } catch {
+    return false;
+  }
+}
+
 const fenced = new WeakSet<object>();
 
 interface TopNavigation {

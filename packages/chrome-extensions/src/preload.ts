@@ -176,23 +176,68 @@ function loadWaitsForFrames(extensionOrigin: string) {
   )
 }
 
-/** In the page's own world: `chrome` an empty object, kept so; or, if Electron's can't be replaced, without the calls that reach a tab. */
+/** In the page's own world: `chrome` an empty object, kept so; or, if Electron's can't be replaced, with every property of it undefined. */
 function noApisHere() {
   const empty = Object.freeze({})
   try {
     Object.defineProperty(globalThis, 'chrome', { get: () => empty, set: () => undefined, enumerable: true, configurable: false })
     return
   } catch {
-    // Electron's own can't be replaced: what of it reaches a tab goes.
+    // Electron's own can't be replaced: every API on it goes.
   }
   const native = (globalThis as any).chrome
-  for (const name of ['scripting', 'tabs', 'userScripts']) {
+  if (!native || typeof native !== 'object') return
+  for (const name of new Set([...Object.getOwnPropertyNames(native), 'runtime', 'scripting', 'tabs', 'userScripts'])) {
     try {
       Object.defineProperty(native, name, { get: () => undefined, enumerable: false, configurable: false })
+    } catch {
+      try {
+        Object.defineProperty(native, name, { value: undefined, writable: false })
+      } catch {
+        // As it is.
+      }
+    }
+  }
+}
+
+/**
+ * Self-contained main-world killer for a non-web-accessible extension subframe that committed while a blank page was leaving
+ * (#947): strips `chrome`, stops HTML parsing before any `<script>` runs, and replaces the document with `about:blank`.
+ */
+function stopDisallowedFrame() {
+  const empty = Object.freeze({})
+  try {
+    Object.defineProperty(globalThis, 'chrome', { get: () => empty, set: () => undefined, enumerable: true, configurable: false })
+  } catch {
+    const native = (globalThis as any).chrome
+    if (native && typeof native === 'object') {
+      for (const name of new Set([...Object.getOwnPropertyNames(native), 'runtime', 'scripting', 'tabs', 'userScripts'])) {
+        try {
+          Object.defineProperty(native, name, { get: () => undefined, enumerable: false, configurable: false })
+        } catch {
+          try {
+            Object.defineProperty(native, name, { value: undefined, writable: false })
+          } catch {
+            // As it is.
+          }
+        }
+      }
+    }
+  }
+  try {
+    globalThis.stop?.()
+  } catch {
+    // As it is.
+  }
+  const blank = () => {
+    try {
+      globalThis.location?.replace('about:blank')
     } catch {
       // As it is.
     }
   }
+  blank()
+  globalThis.setTimeout?.(blank, 0)
 }
 
 /** An extension's ID, from an origin that is its own. A sandboxed page of its has an opaque one. */
@@ -205,19 +250,27 @@ if (process.type === 'service-worker') {
   const extensionId = extensionIdOf(origin)
   if (extensionId) injectIntoExtension(extensionId)
 } else if (/^(chrome-extension|blob|filesystem):$/.test(location.protocol) && extensionIdOf(globalThis.origin)) {
-  // By the document's own origin: its page, and one at a blob: or filesystem: address it made, which Electron gives the
-  // extension's APIs too (#921 r4). A sandboxed page's origin is opaque, and it gets nothing here: it goes on to the
-  // content scripts' branch below, which gives only isolated worlds anything (#921 r5). A blank document of its (about:)
-  // has its origin and none of its APIs, from Electron or from here; and its own document never takes a frame's blank first
-  // window, so this runs for that too (Chord's extensions/fresh-frames.ts).
-  hideFreshFrameLoads()
-  loadWaitsForFrames(String(globalThis.origin).toLowerCase())
-  injectIntoExtension(extensionIdOf(globalThis.origin)!)
+  // Chord (#947): a non-web-accessible document started by a site while a blank page was leaving couldn't be stopped in
+  // `will-frame-navigate`; main marks it disallowed so at document start it gets no APIs, stops parsing and goes blank.
+  const disallowedSubframe = Boolean(globalThis.top && (globalThis.top as unknown) !== globalThis && ipcRenderer.sendSync('crx-frame-allowed') === false)
+  if (disallowedSubframe) {
+    ;(contextBridge as any).executeInMainWorld({ func: stopDisallowedFrame })
+  } else {
+    // By the document's own origin: its page, and one at a blob: or filesystem: address it made, which Electron gives the
+    // extension's APIs too (#921 r4). A sandboxed page's origin is opaque, and it gets nothing here: it goes on to the
+    // content scripts' branch below, which gives only isolated worlds anything (#921 r5). A blank document of its (about:)
+    // has its origin and none of its APIs, from Electron or from here; and its own document never takes a frame's blank first
+    // window, so this runs for that too (Chord's extensions/fresh-frames.ts).
+    hideFreshFrameLoads()
+    loadWaitsForFrames(String(globalThis.origin).toLowerCase())
+    injectIntoExtension(extensionIdOf(globalThis.origin)!)
+  }
 } else if (/^(?:blob:|filesystem:)?chrome-extension:\/\/[a-p]{32}\//.test(location.href)) {
-  // Chord (#941): a document at one of an extension's addresses whose origin is opaque (a frame sandboxed by its attribute,
+  // Chord (#941, #947): a document at one of an extension's addresses whose origin is opaque (a frame sandboxed by its attribute,
   // or a sandbox page of its manifest) has no extension APIs, as in Chrome: whatever Electron put there, its `chrome` is an
-  // empty object that stays so.
-  ;(contextBridge as any).executeInMainWorld({ func: noApisHere })
+  // empty object that stays so; if main marked this subframe disallowed while leaving, stop parsing and replace with blank.
+  const disallowedSubframe = Boolean(globalThis.top && (globalThis.top as unknown) !== globalThis && ipcRenderer.sendSync('crx-frame-allowed') === false)
+  ;(contextBridge as any).executeInMainWorld({ func: disallowedSubframe ? stopDisallowedFrame : noApisHere })
 } else if (webFrame && 'getIsolatedWorlds' in webFrame && contentScriptsHere(globalThis as any, (channel) => ipcRenderer.sendSync(channel))) {
   // Scan for extensions isolated worlds and inject into them
   // Requires Electron 41+ (TBD)

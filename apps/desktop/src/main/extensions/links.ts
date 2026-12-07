@@ -1,12 +1,17 @@
 /**
- * What a page in an extension's own window may have opened as a tab: its action's popup, or the small window it made
- * (`windows.create({ type: 'popup' })`). Chord opens the address itself, so Chromium never asks whether that page may have it:
- * it's asked here, as Chromium does for a page that opens one itself.
+ * What a page may reach in an extension:
+ * - In an extension's own window (its action's popup, or `windows.create({ type: 'popup' })`), Chord opens links itself, so
+ *   `openableFrom` asks what that window's page may open as a tab.
+ * - In frames (`fresh-frames.ts`, #947), `isFrameReachable` asks whether an initiator origin (a website, another extension,
+ *   or the extension itself) may navigate a subframe to an extension's address, by its manifest's `web_accessible_resources`.
  */
-import type { WebContents } from 'electron';
+import type { Session, WebContents } from 'electron';
 
-/** The manifest's list of pages others may open: by extension in Manifest V3, for everyone in Manifest V2. */
-type WebAccessible = readonly (string | { resources?: readonly string[]; extension_ids?: readonly string[]; use_dynamic_url?: boolean })[];
+/** The manifest's list of pages others may open: by extension or site in Manifest V3, for everyone in Manifest V2. */
+type WebAccessible = readonly (
+  | string
+  | { resources?: readonly string[]; matches?: readonly string[]; extension_ids?: readonly string[]; use_dynamic_url?: boolean }
+)[];
 
 /** Whether a path is one of a pattern's, `*` for any run: each part found in order after the one before, so a long path takes no longer than it is. */
 function matches(pattern: string, pathname: string): boolean {
@@ -26,6 +31,29 @@ function matches(pattern: string, pathname: string): boolean {
 }
 
 const EXTENSION = /^chrome-extension:\/\/([a-p]{32})$/;
+const OWN_PAGE = /^chrome-extension:\/\/([a-p]{32})(?=[/?#]|$)(\/[^?#]*)?/i;
+const SITE_PATTERN = /^(\*|https?):\/\/(\[[^\]/]*\]|[^:/]*)(?::(\*|\d+))?(?:\/.*)?$/i;
+const DEFAULT_PORTS: Record<string, string> = { http: '80', https: '443' };
+const isIpAddress = (host: string): boolean => /^\d+(\.\d+){3}$/.test(host) || host.startsWith('[');
+const plainPath = (path: string): boolean => /^(?:\/[^/\\]+)+$|^\/$/.test(path) && !/(?:^|\/)\.{1,2}(?:\/|$)|%(?:2e|2f|5c)/i.test(path);
+
+/** Whether a Chrome match pattern in `web_accessible_resources` covers a website's origin (`http:` or `https:`). */
+function matchesSite(pattern: string, url: URL): boolean {
+  if (pattern === '<all_urls>') return true;
+  const match = SITE_PATTERN.exec(pattern);
+  if (!match) return false;
+  const scheme = url.protocol.slice(0, -1);
+  const [, wantScheme, wantHost, wantPort] = match;
+  if (wantScheme !== '*' && wantScheme!.toLowerCase() !== scheme) return false;
+  if (wantPort !== undefined && wantPort !== '*' && wantPort !== (url.port || DEFAULT_PORTS[scheme])) return false;
+  const host = url.hostname;
+  const want = wantHost!.toLowerCase();
+  if (host === '' || want === '') return false;
+  if (want === '*') return true;
+  if (!want.startsWith('*.')) return want === host;
+  const site = want.slice(2);
+  return site !== '' && (host === site || (!isIpAddress(host) && host.endsWith(`.${site}`)));
+}
 
 /** Whether a page in an extension is one another extension may open, by its manifest. Websites' own share (`matches`) isn't looked at. */
 export function isWebAccessible(list: unknown, pathname: string, openerId: string): boolean {
@@ -36,6 +64,45 @@ export function isWebAccessible(list: unknown, pathname: string, openerId: strin
     if (typeof entry === 'string') return listed([entry]);
     if (!entry || entry.use_dynamic_url || !Array.isArray(entry.resources) || !Array.isArray(entry.extension_ids)) return false;
     return (entry.extension_ids.includes('*') || entry.extension_ids.includes(openerId)) && listed(entry.resources);
+  });
+}
+
+/**
+ * Whether `initiatorOrigin` (a website, another extension, or the extension itself) may reach `address` in a frame (#947),
+ * by the extension's `web_accessible_resources` in `session`.
+ */
+export function isFrameReachable(session: Pick<Session, 'extensions'>, address: string, initiatorOrigin: string | undefined): boolean {
+  if (!initiatorOrigin) return false;
+  const page = OWN_PAGE.exec(address);
+  if (!page) return false;
+  const targetId = page[1]!.toLowerCase();
+  const pathname = page[2] ?? '/';
+  const by = initiatorOrigin.toLowerCase();
+  if (by === `chrome-extension://${targetId}`) return true;
+  if (!plainPath(pathname)) return false;
+  const openerId = EXTENSION.exec(by)?.[1];
+  let site: URL | null = null;
+  if (!openerId && (by.startsWith('http://') || by.startsWith('https://'))) {
+    try {
+      site = new URL(by);
+    } catch {
+      return false;
+    }
+  }
+  if (!openerId && !site) return false;
+  let list: unknown;
+  try {
+    list = (session.extensions.getExtension(targetId)?.manifest as { web_accessible_resources?: unknown } | undefined)?.web_accessible_resources;
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(list)) return false;
+  const listed = (patterns: readonly unknown[]) => patterns.some((pattern) => typeof pattern === 'string' && matches(pattern, pathname));
+  return (list as WebAccessible).some((entry) => {
+    if (typeof entry === 'string') return listed([entry]);
+    if (!entry || entry.use_dynamic_url || !Array.isArray(entry.resources) || !listed(entry.resources)) return false;
+    if (openerId) return Array.isArray(entry.extension_ids) && (entry.extension_ids.includes('*') || entry.extension_ids.includes(openerId));
+    return site !== null && Array.isArray(entry.matches) && entry.matches.some((pattern) => typeof pattern === 'string' && matchesSite(pattern, site));
   });
 }
 
