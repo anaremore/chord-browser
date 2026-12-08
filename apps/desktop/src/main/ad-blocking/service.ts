@@ -299,6 +299,7 @@ export class AdBlocking {
     const profile = this.profiles.get(profileId);
     profile?.removeHandler?.();
     profile?.release('off');
+    profile?.blocker?.settled();
     this.profiles.delete(profileId);
   }
 
@@ -417,8 +418,11 @@ export class AdBlocking {
         failed();
         profile.release('failed');
       })
-      // Off or quitting: nothing to wait for either.
-      .finally(() => profile.release('off'));
+      // Off or quitting: nothing to wait for either. Nor for other extensions' loads in its session (#958): whatever this go was to load is in, or won't be.
+      .finally(() => {
+        profile.release('off');
+        blocker.settled();
+      });
   }
 
   /**
