@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import { extensionPageLog, notePageAction, PAGE_LOG_ENV, PAGE_LOG_PREFIX, pageLogOn, setPageLog } from '../../src/main/extensions/page-log';
+import { extensionPageLog, notePageAction, notePopupPage, PAGE_LOG_ENV, PAGE_LOG_PREFIX, pageLogOn, setPageLog, shownAddress } from '../../src/main/extensions/page-log';
+import { extensionPageLines } from '../e2e/extension-page-lines';
 
 const EXT = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html';
 
@@ -105,15 +106,99 @@ describe('extensionPageLog', () => {
 
   it("writes what Chord did for an extension, and nothing while it's off", () => {
     const { lines, log } = setUp();
-    notePageAction('click', 'abc');
+    notePageAction('click', 'abc', () => {
+      throw new Error('made while off');
+    });
     setPageLog(log);
     try {
-      notePageAction('openPopup', 'abc', EXT);
+      notePageAction('openPopup', 'abc', () => EXT);
       notePageAction('click', 'abc');
     } finally {
       setPageLog(null);
     }
     notePageAction('click', 'abc');
     expect(lines).toEqual([`${PAGE_LOG_PREFIX} 10:00:00.005 openPopup abc ${EXT}`, `${PAGE_LOG_PREFIX} 10:00:00.010 click abc`]);
+  });
+
+  it("never writes a web page's address, before or after an extension's, nor an extension address's query or hash", () => {
+    const { lines, log } = setUp();
+    const page = new Contents(6);
+    log.watch(page);
+    const before = 'https://site.example/account?token=SECRET';
+    const after = 'https://search.example/?q=PRIVATE#frag';
+    page.emit('did-start-navigation', { url: before, isMainFrame: true });
+    page.url = before;
+    page.emit('did-finish-load');
+    page.emit('did-start-navigation', { url: `${EXT}?id=HIDDEN#part`, isMainFrame: true });
+    page.url = EXT;
+    page.emit('did-finish-load');
+    page.emit('did-start-navigation', { url: after, isMainFrame: true });
+    page.emit('did-fail-load', {}, -3, 'ERR_ABORTED', after, true);
+    page.url = after;
+    page.emit('did-finish-load');
+    const all = lines.join('\n');
+    for (const secret of ['site.example', 'SECRET', 'search.example', 'PRIVATE', 'frag', 'HIDDEN', 'part']) expect(all).not.toContain(secret);
+    expect(lines.filter((l) => l.includes('(web page)'))).toHaveLength(5);
+    expect(lines.filter((l) => l.endsWith(EXT))).toHaveLength(2);
+  });
+
+  it.each([
+    ['', '(nothing)'],
+    ['https://a.example/x?y=1', '(web page)'],
+    [`${EXT}?a=1`, EXT],
+    [`${EXT}#h`, EXT],
+    [`blob:${EXT}`, `blob:${EXT}`],
+  ])('shownAddress(%s) is %s', (url, shown) => {
+    expect(shownAddress(url)).toBe(shown);
+  });
+
+  it("writes a popup's page from its view's making, even one that never navigates", () => {
+    const { lines, log } = setUp();
+    const page = new Contents(11);
+    log.watch(page);
+    page.emit('did-start-loading');
+    setPageLog(log);
+    try {
+      notePopupPage(11, 'abc');
+    } finally {
+      setPageLog(null);
+    }
+    page.emit('destroyed');
+    expect(lines.map((l) => l.slice(PAGE_LOG_PREFIX.length + 14))).toEqual(['#11 popup view made for abc', '#11 webview did-start-loading', '#11 webview destroyed']);
+  });
+
+  it("goes on when a page can't say its type or address (destroyed under it)", () => {
+    const { lines, log } = setUp();
+    const page = new Contents(12);
+    page.getType = () => {
+      throw new Error('destroyed');
+    };
+    log.watch(page);
+    page.getURL = () => {
+      throw new Error('destroyed');
+    };
+    page.emit('did-start-loading');
+    page.emit('did-finish-load');
+    page.emit('did-start-navigation', { url: EXT, isMainFrame: true });
+    expect(lines.map((l) => l.slice(PAGE_LOG_PREFIX.length + 14))).toEqual([
+      '#12 unknown did-start-loading',
+      '#12 unknown did-finish-load (nothing)',
+      `#12 unknown did-start-navigation ${EXT}`,
+    ]);
+  });
+});
+
+describe('extensionPageLines', () => {
+  it('joins a line split across chunks, and keeps only extension page lines', () => {
+    const a = `other\n${PAGE_LOG_PREFIX} 10:00:00.005 #1 web`;
+    const first = extensionPageLines('', a);
+    expect(first.lines).toEqual([]);
+    const second = extensionPageLines(first.partial, `view did-start-loading\n[chord] something else\n${PAGE_LOG_PREFIX} 10:00:00.010 click x\n`);
+    expect(second.lines).toEqual([`${PAGE_LOG_PREFIX} 10:00:00.005 #1 webview did-start-loading`, `${PAGE_LOG_PREFIX} 10:00:00.010 click x`]);
+    expect(second.partial).toBe('');
+  });
+
+  it("holds only the end of a long line with no newline", () => {
+    expect(extensionPageLines('', 'x'.repeat(5000)).partial).toHaveLength(2000);
   });
 });

@@ -4,6 +4,7 @@
  * so a bug in main can't hide behind a test that otherwise passed.
  */
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { extensionPageLines } from './extension-page-lines';
 import { firstPagesCanLoad } from './first-pages';
 
 const MAIN_ERROR = /\[chord\] (Uncaught exception|Unhandled rejection) in main/;
@@ -16,7 +17,6 @@ const SLOW_LAUNCH = /\[chord\] slow launch:[\s\S]*?\[chord\] end of slow launch/
  * so a page that never came says where it stopped. The last ones only: a test that loads many keeps its end.
  */
 const extensionPages: string[] = [];
-const EXTENSION_PAGE = /^\[chord\] extension page:.*$/gm;
 const EXTENSION_PAGES_KEPT = 300;
 /** Apps a test ended on purpose with kill(): their exit isn't a crash. */
 const killed = new WeakSet<ElectronApplication>();
@@ -31,11 +31,9 @@ export async function watchForMainErrors(app: ElectronApplication, { waitForFirs
   let slow = '';
   let partial = '';
   app.process().stderr?.on('data', (chunk: Buffer) => {
-    // Whole lines only: a chunk can end inside one.
-    const text = partial + chunk.toString();
-    const end = text.lastIndexOf('\n') + 1;
-    partial = text.slice(end).slice(-2000);
-    for (const [line] of text.slice(0, end).matchAll(EXTENSION_PAGE)) extensionPages.push(line);
+    const pages = extensionPageLines(partial, chunk.toString());
+    partial = pages.partial;
+    extensionPages.push(...pages.lines);
     if (extensionPages.length > EXTENSION_PAGES_KEPT) extensionPages.splice(0, extensionPages.length - EXTENSION_PAGES_KEPT);
     slow = (slow + chunk.toString()).slice(-8000);
     const timeline = SLOW_LAUNCH.exec(slow);
