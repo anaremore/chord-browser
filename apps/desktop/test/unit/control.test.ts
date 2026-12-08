@@ -15,7 +15,7 @@ import { heldStep, runControlTool, type ControlBrowser } from '../../src/main/co
 import { runBatch } from '../../src/main/control/batch';
 import { INPUT_REDRAWN, actRefusal } from '../../src/main/control/act-steps';
 import { focusToGiveBack, shownFor } from '../../src/main/control/page';
-import { imageTokens } from '../../src/main/control/extract';
+import { imageTokens, screenshot } from '../../src/main/control/extract';
 import { cleanTitle } from '../../src/main/control/tool-call';
 import { holdSends } from '../../src/main/control/sends';
 import { NOT_SHARED } from '../../src/main/agents/scope';
@@ -390,7 +390,7 @@ function fakePage(url: string, read: Answer) {
     capturePage: async () => {
       at.onCapture?.();
       // Two pixels of different colors: a page drawn (extract.ts' oneColor); the view 1280 x 800.
-      return { getSize: () => ({ width: 1280, height: 800 }), toPNG: () => Buffer.from('secret'), toBitmap: () => Buffer.from([1, 2, 3, 255, 9, 9, 9, 255]) };
+      return { getScaleFactors: () => [1], getSize: () => ({ width: 1280, height: 800 }), toPNG: () => Buffer.from('secret'), toBitmap: () => Buffer.from([1, 2, 3, 255, 9, 9, 9, 255]) };
     },
     executeJavaScriptInIsolatedWorld: (_world: number, [script]: { code: string }[]) =>
       // A crashed page's scripts never run: rejected, as Electron's are (#336, Neon's round 2).
@@ -757,6 +757,29 @@ describe('tab_screenshot’s size (S18 M2g-1: counted by its pixels)', () => {
     const out = await call('tab_screenshot', { tab_id: scope.refs.refFor('n1') });
     expect(out.image).toMatchObject({ mimeType: 'image/png', width: 1280, height: 800 });
     expect(imageTokens(out.image!.width!, out.image!.height!)).toBe(1366);
+  });
+
+  // #220: on Electron 46 the picture keeps the screen's scale and getSize() says DIPs, while resize() and the PNG are in
+  // pixels. The cap and the size said are the PNG's pixels (Electron 45: scale 1, the same numbers).
+  it.each([
+    { name: '125%, 772 × 775 DIPs: no resize, 965 × 969 said', scale: 1.25, dip: [772, 775], resized: null, said: [965, 969] },
+    { name: '200%, 600 × 400 DIPs (1200 px): no resize, 1200 × 800 said', scale: 2, dip: [600, 400], resized: null, said: [1200, 800] },
+    { name: '200%, 1000 × 600 DIPs (2000 px): resized to 1280 px, 1280 × 768 said', scale: 2, dip: [1000, 600], resized: 1280, said: [1280, 768] },
+  ] as const)('a scaled screen: $name', async ({ scale, dip, resized, said }) => {
+    let asked: number | null = null;
+    const image = {
+      getScaleFactors: () => [scale],
+      getSize: () => ({ width: dip[0], height: dip[1] }),
+      toBitmap: () => Buffer.from([1, 2, 3, 255, 9, 9, 9, 255]),
+      toPNG: () => Buffer.from('png'),
+      // Electron 46's resize: the width in pixels, a picture at scale 1.
+      resize: ({ width }: { width: number }) => {
+        asked = width;
+        return { ...image, getScaleFactors: () => [1], getSize: () => ({ width, height: Math.round((width * dip[1]) / dip[0]) }) };
+      },
+    };
+    const contents = { isDestroyed: () => false, capturePage: async () => image } as unknown as WebContents;
+    expect([await screenshot(contents), asked]).toEqual([{ data: Buffer.from('png').toString('base64'), mimeType: 'image/png', width: said[0], height: said[1] }, resized]);
   });
 });
 
