@@ -405,6 +405,29 @@ describe('a frame sent to an extension’s own document', () => {
     expect(kinds(q.ran)).toEqual(['hold', 'other', 'stays']);
   });
 
+  it('a new frame’s first blank document, reported only once it’s held: the hold goes on, and it’s sent on from its blank page (#974)', () => {
+    // As measured on macOS CI: a site's redirect to a web-accessible page is held, then the frame's first document is reported.
+    const p = page({ webAccessible: [{ resources: ['war.html'], matches: [`${SITE}/*`] }] });
+    const to = `${EXT}/war.html?t=new`;
+    p.go('will-frame-navigate', to, { initiator: { origin: SITE } });
+    const blank = p.blank();
+    p.go('did-start-navigation', 'about:blank', { initiator: null });
+    p.committed('about:blank');
+    expect(p.holds()).toBe(true);
+    // Its hold's step runs there: its blank page, then on.
+    p.go('did-start-navigation', blank, { initiator: p.frame });
+    p.committed(blank);
+    p.loaded();
+    expect(kinds(p.ran)).toEqual(['hold', 'other']);
+    expect(runOnward(p.ran[1]!, blank).to).toBe(to);
+    // Someone's own about:blank (its extension's, say) still ends the hold, as before.
+    const q = page();
+    q.go('will-frame-navigate', `${EXT}/a.html`);
+    q.go('did-start-navigation', 'about:blank');
+    q.committed('about:blank');
+    expect(q.holds()).toBe(false);
+  });
+
   it('sent again by its extension before its blank page has started: stopped, the same blank page, on to the latest', () => {
     const p = page();
     p.go('will-frame-navigate', `${EXT}/a.html`);
