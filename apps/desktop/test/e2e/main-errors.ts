@@ -17,7 +17,7 @@ const SLOW_LAUNCH = /\[chord\] slow launch:[\s\S]*?\[chord\] end of slow launch/
  * so a page that never came says where it stopped. The last ones only: a test that loads many keeps its end.
  */
 const extensionPages: string[] = [];
-const EXTENSION_PAGES_KEPT = 300;
+const EXTENSION_PAGES_KEPT = 20000;
 /** Apps a test ended on purpose with kill(): their exit isn't a crash. */
 const killed = new WeakSet<ElectronApplication>();
 
