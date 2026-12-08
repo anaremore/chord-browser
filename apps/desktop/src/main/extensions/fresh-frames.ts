@@ -371,12 +371,18 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
    * started in it (a site's, which Chromium then refuses) can still be on its way as the blank page loads, and the blank
    * page's own navigation, asked for meanwhile, never starts (measured on macOS CI). Only once its step has run (one slow to
    * run isn't sent twice), and not once its extension has sent it elsewhere since (that's on its way). Never as the page
-   * stops loading: a stop that came after its step was sent is kept.
+   * stops loading: a stop that came after its step was sent is kept. If that navigation, refused, left an error page in its
+   * blank page's place (measured on macOS CI: the frame is at `failedUrl`, of no origin, as it fails), from its parent instead.
    */
-  const sendOnAgain = (frame: WebFrameMain, id: number): void => {
+  const sendOnAgain = (frame: WebFrameMain, id: number, failedUrl: string): void => {
     const out = sent.get(id);
-    if (!out || !stepRan.has(id) || started.has(id) || since.has(id) || retried.has(id)) return;
-    if (urlOf(frame) !== out.blank || originOf(frame) !== out.origin) return;
+    if (!out || started.has(id) || since.has(id) || retried.has(id)) return;
+    const at = urlOf(frame);
+    if (at === failedUrl && originOf(frame) === 'null') {
+      retried.add(id);
+      return sendAgain(frame, id, out);
+    }
+    if (!stepRan.has(id) || at !== out.blank || originOf(frame) !== out.origin) return;
     retried.add(id);
     sendOn(frame, id, out);
   };
@@ -531,7 +537,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       return stays(frame);
     }
     // Another navigation in it failed, after it was sent on from its blank page: if its step on never started, once more.
-    if (sent.get(id)?.to !== url) return sendOnAgain(frame, id);
+    if (sent.get(id)?.to !== url) return sendOnAgain(frame, id, url);
     // Where it was sent on from its blank page failed: it stays, unless its extension has sent it elsewhere since (that's
     // on its way).
     const goesOn = since.has(id);

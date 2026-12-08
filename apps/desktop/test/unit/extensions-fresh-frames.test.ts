@@ -379,6 +379,12 @@ describe('a frame sent to an extension’s own document', () => {
     expect(kinds((await run((q) => void q.go('did-start-navigation', `${EXT}/plain.html`, { initiator: q.frame }))).p.ran)).toEqual(['hold', 'other']);
     // Not on its blank page any more: not again.
     expect(kinds((await run((q) => void (q.frame.url = `${EXT}/plain.html`))).p.ran)).toEqual(['hold', 'other']);
+    // The site's navigation, refused, left its error page in the blank page's place (measured on macOS CI: the frame is at
+    // that address, of no origin, as it fails): sent on from its parent, once.
+    const errorPage = await run((q) => void ((q.frame.url = `${EXT}/echo.html?b1`), (q.frame.at = 'null')));
+    expect([kinds(errorPage.p.ran), errorPage.p.parentRan]).toEqual([['hold', 'other'], [sentAgain(1, 2, `${EXT}/plain.html`)]]);
+    // Another document of no origin at another address (a sandboxed page, say): not from its parent.
+    expect((await run((q) => void ((q.frame.url = `${SITE}/sandboxed`), (q.frame.at = 'null')))).p.parentRan).toEqual([]);
     // Its extension sent it elsewhere since: that's on its way, not again.
     expect(kinds((await run((q) => void q.go('did-start-navigation', `${EXT}/b.html`))).p.ran)).toEqual(['hold', 'other']);
   });
