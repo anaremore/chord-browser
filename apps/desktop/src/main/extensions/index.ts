@@ -39,7 +39,7 @@ import { manifestFile, putGiven, stageGiven } from './given';
 import { HeldUpdates, type UpdateOutcome } from './held';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { openableFrom } from './links';
-import { hasOpaqueFrame } from './opened-by';
+import { framesReaching, hasOpaqueFrame, isExtensionAddress } from './opened-by';
 import { packageName } from './package-name';
 import { ExtensionPopup } from './popup';
 import { ExtensionQueue } from './queue';
@@ -756,7 +756,10 @@ export class Extensions {
       const windowId = this.windowOfProfile(profileId);
       const openable = openableFrom(win.webContents, link);
       if (!windowId || !openable) return { action: 'deny' };
-      if (hasOpaqueFrame(win.webContents) && this.deps.tabMoves.adoptWindowOpen) {
+      const reach = isExtensionAddress(openable) ? framesReaching(win.webContents, openable) : 'all';
+      if (reach === 'none') return { action: 'deny' };
+      if (hasOpaqueFrame(win.webContents) || reach !== 'all') {
+        if (!this.deps.tabMoves.adoptWindowOpen) return { action: 'deny' };
         return {
           action: 'allow',
           outlivesOpener: true,
