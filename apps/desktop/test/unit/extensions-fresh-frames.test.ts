@@ -353,6 +353,48 @@ describe('a frame sent to an extension’s own document', () => {
     expect([kinds(p.ran), p.holds()]).toEqual([['hold', 'stays'], false]);
   });
 
+  it('its started blank page, committing only after the document it would have gone on to (#974): held again, and sent on to that document once more', () => {
+    for (const [to, by] of [
+      [`${SITE}/notes`, { origin: EXT }],
+      [`${EXT}/war.html`, { origin: SITE }],
+    ] as const) {
+      const p = page({ webAccessible: [{ resources: ['war.html'], matches: [`${SITE}/*`] }] });
+      p.go('will-frame-navigate', `${EXT}/plain.html?a`);
+      const blank = p.blank();
+      // Sent on by its extension (or a site, to a page of it the site may show) as it's held; then main's step runs and its blank page starts.
+      p.go('did-start-navigation', to, { initiator: by });
+      p.go('did-start-navigation', blank, { initiator: p.frame });
+      // The document it was sent to had begun to commit: it comes first, and the blank page, started later, still comes after it.
+      p.frame.at = to.startsWith(SITE) ? SITE : EXT;
+      p.committed(to);
+      expect(p.holds(), to).toBe(false);
+      p.frame.at = EXT;
+      p.committed(blank);
+      p.loaded();
+      expect(kinds(p.ran), to).toEqual(['hold', 'other']);
+      expect(runOnward(p.ran[1]!, blank), to).toEqual({ to, stays: to.startsWith(SITE) });
+      // Once there, it's done.
+      p.committed(to);
+      p.loaded();
+      expect([p.ran.length, p.holds()], to).toEqual([2, false]);
+    }
+  });
+
+  it('its started blank page, committing after another document than where it was going (#974): nothing sends it on, so it stays', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/plain.html?a`);
+    const blank = p.blank();
+    p.go('did-start-navigation', blank, { initiator: p.frame });
+    // A site's page, whose navigation began before the hold, comes first.
+    p.frame.at = SITE;
+    p.committed(`${SITE}/own`);
+    p.frame.at = EXT;
+    p.committed(blank);
+    p.loaded();
+    expect(kinds(p.ran).filter((k) => k !== 'other')).toEqual(['hold', 'stays']);
+    expect(p.ran.some((code) => code.includes(`${SITE}/own`) && code.includes('location.replace'))).toBe(false);
+  });
+
   it('sent again by its extension before its blank page has started: stopped, the same blank page, on to the latest', () => {
     const p = page();
     p.go('will-frame-navigate', `${EXT}/a.html`);
