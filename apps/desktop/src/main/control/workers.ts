@@ -46,6 +46,7 @@
  */
 import type { WebContents } from 'electron';
 import { FrameSessions } from './frame-sends';
+import { FRAME_PATTERNS } from './frame-response-hold';
 import { navigationUnderWay, reachAddress, reachSiteOf } from './reach';
 import { CLOSE_HOLD_WORLD, closeBinding, closeHold, closeUntil } from '../agents/agent-scripts';
 
@@ -128,7 +129,7 @@ const CLOSE_RENEW_MS = 3000;
 
 const TYPES = new Set(['service_worker', 'shared_worker']);
 const FILTER = [...TYPES].map((type) => ({ type }));
-/** Requests only, as the tab's own hold (user-watch.ts' PATTERNS). */
+/** Requests only, as the tab's own top (user-watch.ts' PATTERNS): a window's own page and its workers. Its frames: FRAME_PATTERNS. */
 const PATTERNS = [{ urlPattern: '*', requestStage: 'Request' }];
 /** A member's frames in other processes and its dedicated workers, paused at their start till they're held (as the tab's). */
 const MEMBER_AUTO_ATTACH = {
@@ -895,7 +896,8 @@ export class WorkerHold {
     this.members.set(sessionId, root);
     try {
       if (type !== 'worker') {
-        await this.deps.send('Fetch.enable', { patterns: PATTERNS }, sessionId);
+        // #642: a frame's own document response too, held through an action's tail as the tab's frames' are.
+        await this.deps.send('Fetch.enable', { patterns: FRAME_PATTERNS }, sessionId);
         // Its own moves are said on its own session: on before it runs. One that runs already may be on its way, unseen.
         await this.followed(sessionId, () => {
           const member = this.memberOf(root);

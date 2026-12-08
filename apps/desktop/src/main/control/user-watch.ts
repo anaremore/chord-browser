@@ -41,19 +41,22 @@ import { withDebugger } from '../debugger-queue';
 import { isReleaseAlert } from '../dialog-release';
 import { navigationUnderWay, reachConflict, reachMembers, reachReady, reachSiteKnown, reachSiteOf, reachSites, reachUnknown, type ReachConflict } from './reach';
 import { frameSessionsOf, onTrip, tabTripped, tripTab } from './frame-sends';
-import { failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, unholdSends, type SendHoldDeps } from './sends';
+import { answerSend, failHeld, failHeldFrom, holdSends, holding, sendHoldDeps, sendsGoingFrom, unholdSends, type SendHoldDeps } from './sends';
+import { FRAME_PATTERNS, FrameResponses, onAgentActed, TAIL_MS, type HeldAction } from './frame-response-hold';
 import { holdUnloads, releaseUnloads } from './unload-wait';
 import { WorkerHold } from './workers';
 
-/** How long after the assistant's last action in the tab what the page sends is still asked about. */
-const TAIL_MS = 1500;
 /** How long after its last action what its click set off is caught: Chromium's 5 s activation, and a margin (Neon's S3). */
 const AFTER_MS = 6000;
 /** How long a lease waits on a card about what's held before it ends anyway (what's held then fails). */
 const CARD_WAIT_MS = 45_000;
 /** Each command's limit: a page that stops answering never holds the debugger queue. */
 const COMMAND_MS = 3000;
-/** Requests only, never responses: a tab of yours keeps its pages' own headers (agents' tabs get AGENT_POLICY). */
+/**
+ * The page's own session: requests only, never responses (a tab of yours keeps its pages' own headers; agents' tabs get
+ * AGENT_POLICY). Its frames in other processes pause their document's response too (#642: FRAME_PATTERNS), held through
+ * an action's tail (frame-response-hold.ts); the top's never (its session outlives a process swap: T4).
+ */
 const PATTERNS = [{ urlPattern: '*', requestStage: 'Request' }];
 /** Auto-attach to frames in other processes (and theirs), held at their start until their requests are held too. */
 /**
@@ -125,8 +128,9 @@ interface Lease {
   /** Whose: the chat's gate id. */
   owner: string;
   deps: UserTabDeps;
-  /** Until when what the page sends is the assistant's (held): its last action's end and TAIL_MS. */
+  /** Until when what the page sends is the assistant's (held): its last action's end and TAIL_MS (wall and monotonic). */
   sendsUntil: number;
+  sendsUntilMono: number;
   /** The clipboard as the lease began (a snapshot, being taken), and what the page copied onto it since, if it did. */
   clipboard: Promise<unknown>;
   pageCopy: unknown;
@@ -180,6 +184,12 @@ interface Lease {
   timer: ReturnType<typeof setTimeout> | null;
   /** Frames in other processes, auto-attached while the lease is on: their sessions, to turn Fetch off in. */
   sessions: Set<string>;
+  /**
+   * #642: its frames' document responses held through each action's tail; its actions' parts in it not ended, each with
+   * whether Chord has acted in the page for it yet.
+   */
+  responses: FrameResponses;
+  held: Map<HeldAction, boolean>;
   /** #608: its sites' service and shared workers, held apart from its frames (never in `sessions`). */
   workers: WorkerHold;
   /** #608: the shared workers' blocks off once the tail is over. */
@@ -288,10 +298,12 @@ export function userTabPinForTests(contents: WebContents): () => void {
 /** Begins under way (queued, or setting up), per tab: an end meanwhile cancels its owner's (or, from your hands, all). */
 const starting = new WeakMap<WebContents, Set<{ owner: string; cancelled: boolean }>>();
 
+const inSendsTail = (lease: Lease): boolean => Date.now() < lease.sendsUntil && performance.now() < lease.sendsUntilMono;
+
 /** Whether the assistant is acting in this tab of yours now (the vault keeps its menu shut meanwhile). */
 export function userTabActing(contents: object): boolean {
   const lease = leases.get(contents as WebContents);
-  return Boolean(lease && !lease.ended && (lease.actions > 0 || Date.now() < lease.sendsUntil));
+  return Boolean(lease && !lease.ended && (lease.actions > 0 || inSendsTail(lease)));
 }
 
 /**
@@ -723,6 +735,9 @@ async function begin(contents: WebContents, owner: string, deps: UserTabDeps, me
     // #608: a worker of its sites that couldn't be held: no action here (fail closed).
     if (lease.workers.failed) return NOT_ON('workers');
     lease.actions++;
+    // #642: its frames' document responses held from here until its input's tail is over.
+    const held = lease.responses.beginAction();
+    lease.held.set(held, false);
     // #635's one rule: a step your input in a window of the group stopped was that step's only: this one goes on.
     lost.delete(contents);
     stoppedByYou.delete(contents);
@@ -738,7 +753,7 @@ async function begin(contents: WebContents, owner: string, deps: UserTabDeps, me
     lease.timer = null;
     // Each action tells what must close for it (the vault's menu), not only the lease's first (Neon's S2 on #150).
     for (const listener of beginning) listener(contents);
-    const end = actionEnd(contents, lease);
+    const end = actionEnd(contents, lease, held);
     // #608, N3: its shared workers blocked again, before any input.
     if (await lease.workers.actionOn()) return { begun: 'on', end };
     end();
@@ -779,6 +794,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     owner,
     deps,
     sendsUntil: 0,
+    sendsUntilMono: 0,
     // Taken alongside the set-up, never on the first action's path (invariant 9: the final check of #150).
     clipboard: takeClipboard(deps),
     // Another lease on whose page has touched the clipboard (a copy heard or being taken, or a rewritten page's), or a
@@ -793,6 +809,14 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     ended: false,
     timer: null,
     sessions: new Set(),
+    // #642: each held response answered on its own session through `answerSend` (joining `sendsSettled` when closing:
+    // #939), never awaited. Failed as an abort (no error page commits: frame-response-hold.ts), and as its page goes.
+    responses: new FrameResponses({
+      continueResponse: (p) => answerSend(contents, p.responseErrorReason !== undefined ? 'Fetch.continueRequest' : 'Fetch.continueResponse', { requestId: p.requestId }, p.sessionId),
+      failResponse: (p) => answerSend(contents, 'Fetch.failRequest', { requestId: p.requestId, errorReason: 'Aborted' }, p.sessionId),
+      closing: (sessionId) => sendsGoingFrom(contents, sessionId) || closing.has(contents),
+    }),
+    held: new Map(),
     workers: null as unknown as WorkerHold,
     tailTimer: null,
     paused: new Set(),
@@ -941,6 +965,11 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   /** #620: the tab's frames in other processes (frame-sends.ts: kept for the tab, across leases). */
   const frames = frameSessionsOf(contents);
   lease.onMessage = (_event, method, params, sessionId) => {
+    // #642: a session gone (a frame's, a window of the group's frame's): what it held is no one's to answer.
+    if (method === 'Target.detachedFromTarget') {
+      const gone = (params as { sessionId?: unknown }).sessionId;
+      if (typeof gone === 'string') lease.responses.sessionDetached(gone);
+    }
     // #608: a worker's, never a frame's.
     if (lease.workers.onMessage(method, params, sessionId)) return;
     const p = params as { sessionId?: string; waitingForDebugger?: boolean; message?: string; type?: string; url?: string };
@@ -975,7 +1004,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       // action stops, it's said, and the tab isn't acted in until its page is loaded anew.
       const how = frames.detached(p.sessionId);
       // #939: not as its page goes (main's close takes its frames).
-      if (how && !lease.ended && handedOut && !closing.has(contents) && (lease.actions > 0 || Date.now() < lease.sendsUntil)) {
+      if (how && !lease.ended && handedOut && !closing.has(contents) && (lease.actions > 0 || inSendsTail(lease))) {
         onTrip(frames, how, () => {
           tripTab(contents);
           // Said even when the lease has ended meanwhile: the next ask is refused, never unexplained.
@@ -1030,7 +1059,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
     leftovers.get(contents)?.delete(frame);
     const ready = (async () => {
       try {
-        await command(debug, 'Fetch.enable', { patterns: PATTERNS }, frame);
+        await command(debug, 'Fetch.enable', { patterns: FRAME_PATTERNS }, frame);
         // Ended meanwhile: its auto-attach never turned on again after the lease let go (Neon's nit B on #366).
         if (lease.ended) return;
         await command(debug, 'Target.setAutoAttach', AUTO_ATTACH, frame);
@@ -1061,6 +1090,8 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   // The debugger let go (DevTools took it, a detach) or the page's renderer went: lost, never failing open. While it's
   // still being set up, only ended: the set-up gives up and cleans up itself (Neon's B4, round 3 of #147).
   lease.onDetach = () => {
+    // #642: what its frames held went with the debugger (Chromium resumed it): nothing to answer.
+    lease.responses.clear();
     // Its frame sessions went with it: none left for a later lease, on a new attachment (Neon's SF-1 on #366).
     leftovers.delete(contents);
     // #627 r2 (both reviewers' N): and from the tab's frame record. Not while the page is going (#939: its close reads it).
@@ -1091,7 +1122,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   else lease.onStopped();
   // The hold listens before Fetch is on: nothing paused in between is left without an answer (Neon's B1, round 2).
   // Until it's handed out, what the page sends is its own (the action's input hasn't gone): it goes.
-  holdSends(contents);
+  holdSends(contents, true);
   // During an action and TAIL_MS after it, what the tab sends is the assistant's: held and asked about. Then, or once
   // the lease ends (your hands, Stop), yours.
   sendHoldDeps(contents, {
@@ -1126,6 +1157,7 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
       else if (lease.workers.sayLoading(member.page)) deps.note('memberLoading', '', addressOf(member.page), member.page);
     },
     framesOf: (sessionId) => lease.workers.memberOf(sessionId)?.frames,
+    frameResponses: lease.responses,
   });
   debug.on('message', lease.onMessage);
   // #608: the service workers' list asked for now, so it's in by the time the workers are taken.
@@ -1185,17 +1217,39 @@ async function setUp(contents: WebContents, owner: string, deps: UserTabDeps, me
   // A page with unsaved changes stays put: the action hears it (its move didn't happen).
   contents.on('will-prevent-unload', onUnload);
   for (const listener of beginning) listener(contents);
-  return { begun: 'on', end: actionEnd(contents, lease) };
+  // #642: its frames' document responses held from here (its input's tail: agentActed).
+  const held = lease.responses.beginAction();
+  lease.held.set(held, false);
+  return { begun: 'on', end: actionEnd(contents, lease, held) };
 }
 
+/** #642: Chord acted in a leased page (control/input.ts, control/page.ts): each action under way there, its tail from now. */
+onAgentActed((contents) => {
+  const lease = leases.get(contents as WebContents);
+  if (!lease || lease.ended) return;
+  for (const held of lease.held.keys()) {
+    held.inputSent();
+    lease.held.set(held, true);
+  }
+});
+
 /** One action's end, for the lease it began on only, once (Neon's B3, round 3 of #147). */
-function actionEnd(contents: WebContents, lease: Lease): () => void {
+function actionEnd(contents: WebContents, lease: Lease, held: HeldAction): () => void {
   let done = false;
   return () => {
     if (done) return;
     done = true;
-    if (leases.get(contents) !== lease || lease.ended) return;
+    const acted = lease.held.get(held) === true;
+    lease.held.delete(held);
+    // #642: its part in holding frames' responses over: at once on a lease that's gone (what ended it let them go).
+    if (leases.get(contents) !== lease || lease.ended) return held.end();
     endAction(contents, lease);
+    // Align with `sendsUntil` (set in `endAction` when `actions` reaches 0) as well as any action that acted itself:
+    // called after `endAction` sets `sendsUntilMono` so `FrameResponses`' monotonic timer never expires while
+    // `inSendsTail` is still true (never inside the GHSA-282j tripwire's window). An unacted step ending while another
+    // action stays open needs no tail of its own.
+    if (acted || (lease.actions === 0 && !lease.revoked)) held.inputSent();
+    held.end();
   };
 }
 
@@ -1402,6 +1456,7 @@ function endAction(contents: WebContents, lease: Lease): void {
   // Where it went stays held through the tail (Neon's SF3 on #151): leaving() checks the time.
   const started = Date.now();
   lease.sendsUntil = started + TAIL_MS;
+  lease.sendsUntilMono = performance.now() + TAIL_MS;
   // #624: the page's close held as long as what it sends is (its unload's sends after that are its own).
   void moveClose(contents.debugger, lease, lease.sendsUntil, true);
   // #635: the group's windows' closes too, held as long as what they send is (their renewal stopped first: #664 r1).
@@ -1529,6 +1584,9 @@ export function revokeUserLease(contents: WebContents, owner: string): void {
   lease.revoked = { drainUntil: underWay ? now + TAIL_MS : Math.max(now, lease.sendsUntil) };
   // A step under way hears it as lost (deep.held() goes false), as release() does (round 1, B2).
   if (lease.actions > 0) lost.add(contents);
+  // #642: a frame's held response fails, and so does every one through the drain (before failHeld, which would end
+  // the window with no drain).
+  lease.responses.revoke(Math.max(0, lease.revoked.drainUntil - now));
   // Its download cards come down (round 1, S3), and what was held fails.
   lease.cancel.abort();
   failHeld(contents);
@@ -1822,6 +1880,9 @@ async function release(contents: WebContents, lease: Lease, putBack: boolean): P
   lease.cancel.abort();
   if (leases.get(contents) === lease) leases.delete(contents);
   onLeases.delete(lease);
+  // #642: your own input: the tab's yours, so a frame's response held for the assistant goes on (any other end fails
+  // it: failHeld).
+  if (!putBack) lease.responses.releaseAll();
   failHeld(contents);
   // #939: its own page going: its close stays held (#624) until it's gone.
   const going = closing.has(contents);
