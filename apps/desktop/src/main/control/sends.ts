@@ -45,6 +45,7 @@ import { pageAddressWhy, type RiskWhy } from '@chord/core';
 import type { WebContents } from 'electron';
 import { dropsUnasked } from '../own-loads';
 import { frameSessionsOf, type FrameSessions } from './frame-sends';
+import type { PausedEvent, ResponseHold } from './frame-response-hold';
 
 /** Each command's limit (those whose answer is waited on). */
 const COMMAND_MS = 3000;
@@ -108,6 +109,12 @@ export interface SendHoldDeps {
   frameGone?(sessionId: string | undefined): void;
   /** The record of frames a session is in, when it isn't the tab's own: a window of the group's (control/workers.ts). */
   framesOf?(sessionId: string): FrameSessions | undefined;
+  /**
+   * #642, a tab of yours: its frames' document responses (frame-response-hold.ts), held through an action's tail. Its
+   * `held` and `failed` are its own to answer; `pass` goes on here, as the page sent it. `dropAll` with failHeld,
+   * `dropSessions` with failHeldFrom.
+   */
+  frameResponses?: { onResponse(paused: PausedEvent): ResponseHold; dropAll(): void; dropSessions?(from: ReadonlySet<string>): void };
 }
 
 /** What one action sent, held, so far. */
@@ -160,6 +167,8 @@ interface Action {
 
 interface Hold {
   contents: object;
+  /** A tab of yours (the assistant's lease): its pages keep their own headers, never AGENT_POLICY. */
+  userTab: boolean;
   deps: SendHoldDeps | null;
   action: Action | null;
   /** Held between actions, not yet on a card. */
@@ -172,6 +181,7 @@ interface Hold {
   once: Set<string>;
   go(p: Paused): void;
   drop(p: Paused): void;
+  answer(method: string, params: object, sessionId?: string): void;
   /** Stops answering the tab's requests (unholdSends: a lease on a tab of yours ending, S18 M2e-2a). */
   stop(): void;
   /**
@@ -225,7 +235,7 @@ const EMPTY_PAGE_HEADERS = [
  * Starts the tab's send hold (agents/pickers.ts, as it starts the tab's picker hold): every request it makes from now
  * on is answered here. Until `sendHoldDeps` gives it its chord, what it sends waits.
  */
-export function holdSends(contents: WebContents): void {
+export function holdSends(contents: WebContents, userTab = false): void {
   if (holds.has(contents) || contents.isDestroyed()) return;
   const debug = contents.debugger;
   /** An answer nothing waits on (most requests: every read): no timer of its own. A going page's are kept until answered (#939). */
@@ -240,6 +250,7 @@ export function holdSends(contents: WebContents): void {
   };
   const hold: Hold = {
     contents,
+    userTab,
     deps: null,
     action: null,
     idle: [],
@@ -248,6 +259,7 @@ export function holdSends(contents: WebContents): void {
     once: new Set(),
     going: null,
     stop: () => undefined,
+    answer,
     go: (p) => answer('Fetch.continueRequest', { requestId: p.requestId }, p.sessionId),
     drop: (p) => {
       if (p.type === 'Document') answer('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 204, responseHeaders: [] }, p.sessionId);
@@ -277,6 +289,12 @@ export function holdSends(contents: WebContents): void {
     if (hold.going?.from(sessionId || undefined)) {
       const going = hold.going;
       const key = sessionId || '';
+      // #642: a frame's response-stage network error on a going page fails as an abort (fulfillRequest isn't valid on a network error, and Aborted commits no error page).
+      if (at.responseErrorReason !== undefined) {
+        going.came++;
+        countDropped(contents, 1);
+        return answer('Fetch.failRequest', { requestId: at.requestId, errorReason: 'Aborted' }, sessionId || undefined);
+      }
       // Main's own empty page for that frame, once: its document, its exact address, a plain GET. Nothing reaches the site.
       if (going.serve.get(key) === at.request?.url && String(at.resourceType) === 'Document' && String(at.request?.method ?? 'GET').toUpperCase() === 'GET' && !at.request?.hasPostData && !at.request?.postData) {
         going.serve.delete(key);
@@ -286,6 +304,14 @@ export function holdSends(contents: WebContents): void {
       going.came++;
       countDropped(contents, 1);
       return hold.drop({ requestId: at.requestId, sessionId: sessionId || undefined, url: String(at.request?.url ?? ''), type: String(at.resourceType ?? ''), why: null, by: null });
+    }
+    // #642, a tab of yours: only its frames' document responses are paused (user-watch.ts' FRAME_PATTERNS), held through
+    // an action's tail; else let go as the page sent them, its own headers kept (never AGENT_POLICY). Never a send held
+    // for a card (holding()).
+    if (hold.userTab && (at.responseErrorReason !== undefined || at.responseStatusCode !== undefined)) {
+      const paused = { requestId: at.requestId, ...(sessionId ? { sessionId } : {}), ...(at.responseStatusCode !== undefined ? { responseStatusCode: at.responseStatusCode } : {}), ...(at.responseHeaders ? { responseHeaders: at.responseHeaders } : {}), ...(at.responseErrorReason !== undefined ? { responseErrorReason: at.responseErrorReason } : {}) };
+      if ((hold.deps?.frameResponses?.onResponse(paused) ?? 'pass') !== 'pass') return;
+      return answer(at.responseErrorReason !== undefined ? 'Fetch.continueRequest' : 'Fetch.continueResponse', { requestId: at.requestId }, sessionId || undefined);
     }
     // A document's response that failed (a network error): let go at once, to fail as it would (never a request again).
     if (at.responseErrorReason !== undefined) return answer('Fetch.continueRequest', { requestId: at.requestId }, sessionId || undefined);
@@ -392,6 +418,11 @@ export function sendsGoing(contents: object, from: (sessionId: string | undefine
   return true;
 }
 
+/** #939: whether that session's pauses are a going page's (frame-response-hold.ts' `closing`: what it holds fails). */
+export function sendsGoingFrom(contents: object, sessionId: string | undefined): boolean {
+  return holds.get(contents)?.going?.from(sessionId) ?? false;
+}
+
 /** #939: a window of the tab's group that was going is gone: its pauses are no longer the going page's. */
 export function sendsGone(contents: object, from: (sessionId: string | undefined) => boolean): void {
   const hold = holds.get(contents);
@@ -413,8 +444,12 @@ export function sendsServed(contents: object, sessionId: string | undefined): bo
   return holds.get(contents)?.going?.served.has(sessionId ?? '') ?? false;
 }
 
-/**
- * #939: a going page's answers all in, those to pauses that came while they were awaited too (each joins as it's sent);
+/** Sends a Fetch answer on `contents`'s hold, joining `going.answers` (#939 `sendsSettled`) when the page is closing. */
+export function answerSend(contents: object, method: string, params: object, sessionId?: string): void {
+  holds.get(contents)?.answer(method, params, sessionId);
+}
+
+/** #939: a going page's answers all in, those to pauses that came while they were awaited too (each joins as it's sent);
  * or `until` (main's performance.now()) came first. True when settled.
  */
 export async function sendsSettled(contents: object, until: number): Promise<boolean> {
@@ -529,6 +564,8 @@ export function failHeld(contents: object): void {
   // For tests only (#542): when, and how much was held. Capped; nothing reads it but chordTestHooks.
   failHeldNotes.push({ at: Date.now(), contents: (contents as { id?: number }).id ?? -1, held: hold.idle.length + (hold.card?.held.length ?? 0) + (hold.action?.held.length ?? 0) });
   if (failHeldNotes.length > 20) failHeldNotes.shift();
+  // #642: a frame's document response held through the tail fails too (its navigation aborted: no error page commits).
+  hold.deps?.frameResponses?.dropAll();
   // Allow until done ends too: you took the tab, or the agent was stopped. A chat's own set (kept) is let go of, never
   // emptied here: the chat ends it.
   if (hold.deps?.kept === hold.until) hold.until = new Set();
@@ -556,6 +593,7 @@ export function failHeld(contents: object): void {
 export function failHeldFrom(contents: object, from: ReadonlySet<string>, frame = true): void {
   const hold = holds.get(contents);
   if (!hold) return;
+  hold.deps?.frameResponses?.dropSessions?.(from);
   const mine = (p: Paused) => p.sessionId !== undefined && from.has(p.sessionId);
   const failed = [...hold.idle.filter(mine), ...(hold.card?.held.filter(mine) ?? []), ...(hold.action?.held.filter(mine) ?? [])];
   if (!failed.length) return;

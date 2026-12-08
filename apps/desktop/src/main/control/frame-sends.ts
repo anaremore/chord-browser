@@ -25,9 +25,19 @@
  *
  * Not held (measured, #627 r1): what a frame sends at its last moment, after nothing could fail it: a keepalive request
  * just before it asks its page to remove it, a beacon from its `pagehide` as it goes. Its pause comes after its session
- * has detached, or never. The same class as a page closing itself (#624). And (measured, #627 r5, Fable 3/3) a frame
- * whose own navigation moves it to another process: its session detaches at that navigation's response, before the
- * commit, so what its old document sends in between isn't paused at all, inside the action's tail too (#642).
+ * has detached, or never. The same class as a page closing itself (#624).
+ *
+ * A frame whose own navigation moves it to another process (#642, measured): its session detaches 1–2 ms after that
+ * navigation's response goes on, up to seconds before the commit, so what its old document sends in between is paused
+ * by no one. In a tab of yours, that response is held through the action (frame-response-hold.ts): from its start to
+ * TAIL_MS after its last input, and once it's done, to TAIL_MS after its end, as what the page sends is (user-watch.ts),
+ * so the gap opens only once what the page sends is yours. Stated limits:
+ * - an agent's tab: its hold is lifelong, so a response held for the tail would be held for good; the tripwire below
+ *   covers it;
+ * - the page's top navigating to another process: its frames' sessions detach about 7 ms before the commit (T4);
+ * - a step still waiting on a load more than TAIL_MS after its last input: a frame's response is let go of then (held,
+ *   the load it waits on could wait on it); and a commit with no response of its own to hold (`about:blank`, `srcdoc`,
+ *   `data:`, or a response a service worker gave).
  *
  * The tripwire (GHSA-282j-2387-ch62): when a frame leaves in a way Chord can't follow while what the tab sends is the
  * assistant's (an action or its tail), or in an agent's tab at any time, acting there stops: what's held fails, the chat

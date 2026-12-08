@@ -8,10 +8,12 @@
  * detach: nothing goes out unpaused while the response waits (the #642 spike: every escaped send stopped).
  *
  * The window, per action (`beginAction`): from its begin, until its input's tail is over (`inputSent` + TAIL_MS; each
- * input moves it on), never waiting for the action's end (a step waits for the load it started before it ends: holding
- * that load's frame until then would stall it for its whole wait). An action that ends with no input sent (refused
- * before any) needs no tail. One that never sends input or ends is let go of at CAP_MS from its begin, so no frame is
- * ever wedged. Actions overlap: the window is the latest of theirs.
+ * input moves it on). While a step runs, `FrameResponses` never waits on `end` alone (a step waits for the load it
+ * started before it ends: holding past `inputSent` + TAIL_MS for a long wait would stall that load); when the last open
+ * action ends and `user-watch.ts` starts `sendsUntil`, the caller marks `inputSent` there too so the frame hold matches
+ * `sendsUntil`. An action that ends with no input while another stays open needs no tail of its own. One that never
+ * sends input or ends is let go of at CAP_MS from its begin, so no frame is ever wedged. Actions overlap: the window is
+ * the latest of theirs.
  *
  * Not held: the page's own top (its session isn't a frame's: the caller's), and a redirect: a 301, 302, 303, 307 or 308
  * with a Location that isn't empty, as Chromium follows one (`HttpResponseHeaders::IsRedirect`; no commit is readied on
@@ -36,6 +38,33 @@
 export const TAIL_MS = 1500;
 /** An action that neither sends input nor ends lets its frames go this long after its begin. */
 export const CAP_MS = 10_000;
+
+/**
+ * What a frame's session in another process pauses on a tab of yours (the assistant's lease: user-watch.ts, and a
+ * window of its group's frames: workers.ts): every request at its start, and its own document's response, held here.
+ * Never on a page's own top session (its target outlives a process swap: the #642 spike's T4): its requests only.
+ */
+export const FRAME_PATTERNS = [
+  { urlPattern: '*', requestStage: 'Request' },
+  { resourceType: 'Document', requestStage: 'Response' },
+];
+
+/** Who hears that Chord acted in a page for the assistant (user-watch.ts: its lease's actions' `inputSent`). */
+const acted = new Set<(contents: object) => void>();
+
+/** Listens for `agentActed`; the returned function stops it. */
+export function onAgentActed(listener: (contents: object) => void): () => void {
+  acted.add(listener);
+  return () => void acted.delete(listener);
+}
+
+/**
+ * Chord just sent the page a step's input (control/input.ts' `sendAgentInput`) or acted on it another way (control/
+ * page.ts: text inserted, a script's change, a load it started): its tail starts now.
+ */
+export function agentActed(contents: object): void {
+  for (const listener of acted) listener(contents);
+}
 
 /** The statuses Chromium follows as a redirect, given a Location. */
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
@@ -195,6 +224,15 @@ export class FrameResponses {
   /** The window ends now and what's held fails (the page closing). */
   dropAll(): void {
     this.letGo(this.reset(), 'fail');
+  }
+
+  /** What's held on any of `from` fails now (a frame or a window of the group going: #939); the rest stays held. */
+  dropSessions(from: ReadonlySet<string>): void {
+    const taken = this.held.filter((h) => from.has(h.sessionId));
+    if (!taken.length) return;
+    this.held = this.held.filter((h) => !from.has(h.sessionId));
+    for (const paused of taken) settle(this.deps.failResponse, paused);
+    this.schedule(this.now());
   }
 
   /**

@@ -1,5 +1,10 @@
+import { EventEmitter } from 'node:events';
+import type { WebContents } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CAP_MS, FrameResponses, TAIL_MS, type FrameResponseDeps } from '../../src/main/control/frame-response-hold';
+
+vi.mock('electron', () => ({}));
+const { answerSend, failHeld, failHeldFrom, holding, holdSends, sendHoldDeps, sendsGoing, sendsSettled } = await import('../../src/main/control/sends');
 
 function make(over: Partial<FrameResponseDeps> = {}) {
   const calls: string[] = [];
@@ -626,5 +631,114 @@ describe('a frame’s Document response held through an action (#642)', () => {
     } finally {
       process.off('unhandledRejection', unhandled);
     }
+  });
+});
+
+/**
+ * Through a tab's send hold (sends.ts), as the assistant's lease wires it (user-watch.ts): a frame's document response on
+ * a tab of yours goes through FrameResponses and keeps the page's own headers; an agent's tab's gets AGENT_POLICY.
+ */
+describe('a frame’s document response through sends.ts (#642)', () => {
+  function tab(userTab: boolean) {
+    const sent: { method: string; params: Record<string, unknown>; sessionId: string | undefined }[] = [];
+    const debug = Object.assign(new EventEmitter(), {
+      isAttached: () => true,
+      sendCommand: async (method: string, params: Record<string, unknown>, sessionId?: string) => void sent.push({ method, params, sessionId }),
+    });
+    const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getURL: () => 'https://game.example/', debugger: debug }) as unknown as WebContents;
+    holdSends(contents, userTab);
+    // As user-watch.ts' lease makes it: answered on the response's own session; failed as an abort.
+    const responses = new FrameResponses({
+      continueResponse: (p) => answerSend(contents, p.responseErrorReason !== undefined ? 'Fetch.continueRequest' : 'Fetch.continueResponse', { requestId: p.requestId }, p.sessionId),
+      failResponse: (p) => answerSend(contents, 'Fetch.failRequest', { requestId: p.requestId, errorReason: 'Aborted' }, p.sessionId),
+    });
+    sendHoldDeps(contents, { whose: () => 'agent', ask: () => new Promise(() => undefined), siteOf: (u) => new URL(u).origin, ...(userTab ? { frameResponses: responses } : {}) });
+    const response = (requestId: string, at: { status?: number; error?: string; headers?: { name: string; value: string }[] }, sessionId: string | undefined = 'f1') =>
+      debug.emit(
+        'message',
+        {},
+        'Fetch.requestPaused',
+        {
+          requestId,
+          request: { method: 'GET', url: 'https://frame.example/next' },
+          resourceType: 'Document',
+          ...(at.status !== undefined ? { responseStatusCode: at.status } : {}),
+          ...(at.error !== undefined ? { responseErrorReason: at.error } : {}),
+          responseHeaders: at.headers ?? [{ name: 'Permissions-Policy', value: 'camera=(self)' }],
+        },
+        sessionId,
+      );
+    const answers = (requestId: string) => sent.filter((c) => c.params['requestId'] === requestId);
+    return { contents, responses, response, answers };
+  }
+
+  it.each([
+    ['a 200', { status: 200 }, 'Fetch.continueResponse'],
+    ['a network error', { error: 'NameNotResolved' }, 'Fetch.continueRequest'],
+  ])('holds %s through the tail, then lets it go as it came: no AGENT_POLICY, never a send held for a card', (_, at, method) => {
+    const t = tab(true);
+    const action = t.responses.beginAction();
+    action.inputSent();
+    t.response('r1', at);
+    expect(t.answers('r1')).toEqual([]);
+    // Not a send held for a card: a lease never waits on it.
+    expect(holding(t.contents)).toBe(false);
+    vi.advanceTimersByTime(TAIL_MS);
+    expect(t.answers('r1')).toEqual([{ method, params: { requestId: 'r1' }, sessionId: 'f1' }]);
+    action.end();
+  });
+
+  it.each([
+    ['a 302 with a Location, in an action', true, { status: 302, headers: [{ name: 'Location', value: 'https://frame.example/b' }] }, 'Fetch.continueResponse'],
+    ['a 200 outside any action', false, { status: 200 }, 'Fetch.continueResponse'],
+    ['a network error outside any action', false, { error: 'ConnectionRefused' }, 'Fetch.continueRequest'],
+  ])('passes %s straight through, its headers its own', (_, acting, at, method) => {
+    const t = tab(true);
+    const action = acting ? t.responses.beginAction() : null;
+    t.response('r1', at);
+    expect(t.answers('r1')).toEqual([{ method, params: { requestId: 'r1' }, sessionId: 'f1' }]);
+    action?.end();
+  });
+
+  it('fails what’s held as an abort (never BlockedByClient) when what’s held fails (Stop, a revoke, the page going)', () => {
+    const t = tab(true);
+    const action = t.responses.beginAction();
+    t.response('r1', { status: 200 });
+    failHeld(t.contents);
+    expect(t.answers('r1')).toEqual([{ method: 'Fetch.failRequest', params: { requestId: 'r1', errorReason: 'Aborted' }, sessionId: 'f1' }]);
+    action.end();
+  });
+
+  it('keeps AGENT_POLICY on an agent’s tab, in place of the page’s own policy', () => {
+    const t = tab(false);
+    t.response('r1', { status: 200 }, '');
+    expect(t.answers('r1')).toEqual([
+      { method: 'Fetch.continueResponse', params: { requestId: 'r1', responseCode: 200, responseHeaders: [expect.objectContaining({ name: 'Permissions-Policy', value: expect.stringContaining('deferred-fetch=()') })] }, sessionId: undefined },
+    ]);
+  });
+
+  it('failHeldFrom / sendsGoing on a closing group member fails only that member’s held frame responses, tracks answers in sendsSettled, and aborts responseErrorReason pauses', async () => {
+    const t = tab(true);
+    const action = t.responses.beginAction();
+    action.inputSent();
+    t.response('r-host', { status: 200 }, 'f1');
+    t.response('r-kid', { status: 200 }, 'kid-f1');
+    expect(t.answers('r-host')).toEqual([]);
+    expect(t.answers('r-kid')).toEqual([]);
+
+    failHeldFrom(t.contents, new Set(['kid-f1']), false);
+    expect(t.answers('r-kid')).toEqual([{ method: 'Fetch.failRequest', params: { requestId: 'r-kid', errorReason: 'Aborted' }, sessionId: 'kid-f1' }]);
+    expect(t.answers('r-host')).toEqual([]);
+
+    t.response('r-kid-2', { status: 200 }, 'kid-f2');
+    sendsGoing(t.contents, (s) => s === 'kid-f2', () => new Set(['kid-f2']));
+    expect(t.answers('r-kid-2')).toEqual([{ method: 'Fetch.failRequest', params: { requestId: 'r-kid-2', errorReason: 'Aborted' }, sessionId: 'kid-f2' }]);
+    t.response('r-kid-err', { error: 'ConnectionRefused' }, 'kid-f2');
+    expect(t.answers('r-kid-err')).toEqual([{ method: 'Fetch.failRequest', params: { requestId: 'r-kid-err', errorReason: 'Aborted' }, sessionId: 'kid-f2' }]);
+    expect(await sendsSettled(t.contents, performance.now() + 1000)).toBe(true);
+
+    vi.advanceTimersByTime(TAIL_MS);
+    expect(t.answers('r-host')).toEqual([{ method: 'Fetch.continueResponse', params: { requestId: 'r-host' }, sessionId: 'f1' }]);
+    action.end();
   });
 });
