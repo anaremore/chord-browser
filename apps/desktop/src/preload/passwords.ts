@@ -120,9 +120,6 @@ const activeField = () => {
  * agent to ask (`vouched`; review round 2 of #67). An attribute-only observer: it costs a page nothing else.
  */
 const everSandboxed = new WeakSet<object>();
-const watcher = new page.MutationObserver((records) => {
-  for (const r of records) everSandboxed.add(r.target);
-});
 /**
  * Each frame's document as of its last `load` heard here. A frame's `load` isn't composed: this document hears it only
  * while the frame is in its own tree, never in a shadow root, whose attributes nothing watches (review round 3 of #67).
@@ -192,7 +189,10 @@ function stopListening(): void {
 // Web pages only: not an extension's pages, which share the session, nor a blank frame's. And a tab's top frame, or an
 // agent's tab's frames, as before its frames had the preload (frame-reach.ts, #922).
 const { protocol } = page.location;
-if ((protocol === 'https:' || protocol === 'http:') && pageFrame(globalThis as unknown as { top: unknown }, (channel) => ipcRenderer.sendSync(channel))) {
+function watch(): void {
+  const watcher = new page.MutationObserver((records) => {
+    for (const r of records) everSandboxed.add(r.target);
+  });
   watcher.observe(page.document, { attributes: true, attributeFilter: ['sandbox'], subtree: true });
   page.addEventListener('focusin', onField, { capture: true, passive: true });
   page.addEventListener('input', onField, { capture: true, passive: true });
@@ -201,3 +201,5 @@ if ((protocol === 'https:' || protocol === 'http:') && pageFrame(globalThis as u
   page.addEventListener('load', look, { once: true });
   page.document.addEventListener('load', onLoad, { capture: true, passive: true });
 }
+// A frame where it does nothing makes nothing: not even the observer (#926).
+if ((protocol === 'https:' || protocol === 'http:') && pageFrame(globalThis as unknown as { top: unknown }, (channel) => ipcRenderer.sendSync(channel))) watch();

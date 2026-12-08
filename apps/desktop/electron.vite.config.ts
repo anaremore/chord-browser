@@ -9,8 +9,20 @@ import { FILTER_LISTS, type ListId } from './src/main/ad-blocking/lists';
 import { engineFiles, microphoneFiles } from './src/main/dictation/build';
 import { asksWhereItIs } from './src/main/folders-hold';
 import { bundleAgent } from './src/passwords/build';
+import { asciiOnly } from './src/preload/build-ascii';
 
 const src = (path: string) => resolve(import.meta.dirname, 'src', path);
+
+/** The preloads' output in ASCII (src/preload/build-ascii.ts, #926). */
+function asciiPreloads(): Plugin {
+  return {
+    name: 'chord-ascii-preloads',
+    // Once the chunk is minified: the minifier writes such escapes back as the characters.
+    generateBundle(_options, bundle) {
+      for (const chunk of Object.values(bundle)) if (chunk.type === 'chunk') chunk.code = asciiOnly(chunk.code);
+    },
+  };
+}
 
 /**
  * EasyList and EasyPrivacy, compiled once per build (ARCHITECTURE.md §9) from
@@ -125,11 +137,15 @@ export default defineConfig({
     },
   },
   preload: {
+    plugins: [asciiPreloads()],
     // Sandboxed preloads can't load other files, so each one is a single
     // self-contained CommonJS bundle.
     build: {
       externalizeDeps: false,
       isolatedEntries: true,
+      // A preload's source is parsed in each frame's process that loads it, a site's frames on a page each in one of their
+      // own: the smaller, the less each costs (#926). CHORD_NO_MINIFY=1 keeps names readable, as for the renderer.
+      minify: !process.env['CHORD_NO_MINIFY'],
       rolldownOptions: {
         input: {
           shell: src('preload/shell.ts'),

@@ -144,7 +144,7 @@ const { protocol } = (globalThis as unknown as { location: { protocol: string } 
 // #601 (#609 r1, SF-4): the page's sandbox, read from this world at its document's start, before the page's scripts and
 // whatever its load waits on: #68's probe (Chromium's message; '' is refused either way, so nothing changes) and whether
 // its origin is opaque. Main hears it only for a popup's tab it watches (tabs.ts' watchSandbox), the top frame's only.
-if ((protocol === 'https:' || protocol === 'http:') && isTop) {
+function reportSandbox(): void {
   const page = globalThis as unknown as { document: { domain: string }; origin: string; location: { href: string } };
   let domain: string;
   try {
@@ -165,7 +165,7 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
 // the link's own handlers (#629 r1, Opus's S1): one that cancelled it (and may have a frame open that address instead)
 // is never told; one cancelled later still (a window listener after this one) is taken back a task on. A page that stops
 // the click before it gets here: not told, and the link opens behind as any.
-if ((protocol === 'https:' || protocol === 'http:') && isTop) {
+function reportLinkClicks(): void {
   type Clicked = { isTrusted: boolean; button: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; defaultPrevented: boolean; composedPath(): unknown[] };
   type Anchor = { tagName?: unknown; href?: unknown; target?: unknown; hasAttribute?(name: string): boolean };
   const linkOf = (event: Clicked): Anchor | undefined => {
@@ -196,20 +196,20 @@ if ((protocol === 'https:' || protocol === 'http:') && isTop) {
   );
 }
 // Web pages only: not an extension's pages, which share the session, nor a blank frame's.
-if ((protocol === 'https:' || protocol === 'http:') && isTop) {
+function pageCompatibility(): void {
   // The page calls this through the bridge: only the value crosses, and main takes only the top frame's.
   const report = (badge: Badge) => ipcRenderer.send('page:badge', badge);
   contextBridge.executeInMainWorld({ func: compatibility, args: [report] });
 }
 // `prompt()`, which Electron takes away from a tab's top page and each frame in it, blank ones too (#240); an agent's tab
 // has its own, which refuses.
-if (!agentTab && protocol !== 'devtools:' && protocol !== 'chrome:') {
+function mendPagePrompt(): void {
   const chromiums = (message: string, text: string, way: string) => chromiumsPrompt(webFrame, message, text, way);
   contextBridge.executeInMainWorld({ func: mendPrompt, args: [ELECTRON_REFUSES, chromiums] });
 }
 // A tab of yours: the same typing guard as an agent's tab's, dormant until the assistant types or presses a key here
 // (S18 M2e-2a, F4), in the top frame only (in your tabs' frames below it this preload does nothing: focus that ends in one is refused).
-if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
+function guardYourTab(): void {
   installAgentGuard(globalThis as unknown as Parameters<typeof installAgentGuard>[0]);
   // The page copying: reported, so the assistant's lease puts back only what the page copied (copy-report.ts). Put back
   // after the page rewrites itself (#531: document.open() takes the listeners away), but no longer trusted: the page
@@ -232,7 +232,7 @@ if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
 // #633: while the assistant's lease holds this tab (or a window of its group), each frame's unload waits on main a
 // moment, after the page's own listeners, so what they sent is held before the page goes (unload-wait.ts). Nothing is
 // added to the frame until main first says so.
-if (!agentTab && protocol !== 'devtools:' && protocol !== 'chrome:' && protocol !== 'chrome-extension:') {
+function waitOnUnload(): void {
   installUnloadWait(
     globalThis as unknown as Parameters<typeof installUnloadWait>[0],
     (listener) => ipcRenderer.on(UNLOAD_HELD, (_event, up: unknown) => listener(up === true)),
@@ -243,7 +243,7 @@ if (!agentTab && protocol !== 'devtools:' && protocol !== 'chrome:' && protocol 
 // Sharing's watch (#510, share-hook.ts): the page's shared tracks, followed from this world, so main can tell when its
 // share is over and stop it from the sidebar. The hook goes into the page's world now, before any of its scripts; an
 // agent's tab never shares.
-if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
+function watchPageShares(): void {
   // An element in no document, made here and handed to the hook alone: the page never holds it, and document.open()
   // can't take its listener away (#517 round 1, B3).
   const reports = (globalThis as unknown as { document: { createElement(tag: string): Parameters<typeof watchShares>[0] } }).document.createElement('chord-share');
@@ -255,7 +255,7 @@ if (!agentTab && isTop && (protocol === 'https:' || protocol === 'http:')) {
 }
 // An outside agent's tab: each frame of it these preloads load in, whatever its address, but never an extension's or
 // DevTools' page.
-if (agentTab && protocol !== 'chrome-extension:' && protocol !== 'devtools:') {
+function holdAgentTab(): void {
   const held = (kind: 'dialog' | 'file', detail: string) => ipcRenderer.send('page:agentHeld', { kind, detail: String(detail).slice(0, 500) });
   contextBridge.executeInMainWorld({ func: holdForAgent, args: [held] });
   // Print (#115 PR 2): the hold's stub (agents/agent-scripts.ts' PAGE_LACKS) refuses it and says so through a function
@@ -315,3 +315,19 @@ if (agentTab && protocol !== 'chrome-extension:' && protocol !== 'devtools:') {
     );
   });
 }
+
+// #926: what runs, and in which frames. Each part above is a function, so a frame compiles only the parts it runs: a site's
+// frame in a tab of yours (most of a page's frames) runs two, `prompt()` and the unload's wait, and compiles none of the
+// others. In the order they always ran in.
+const web = protocol === 'https:' || protocol === 'http:';
+const yourTop = !agentTab && isTop && web;
+if (web && isTop) {
+  reportSandbox();
+  reportLinkClicks();
+  pageCompatibility();
+}
+if (!agentTab && protocol !== 'devtools:' && protocol !== 'chrome:') mendPagePrompt();
+if (yourTop) guardYourTab();
+if (!agentTab && protocol !== 'devtools:' && protocol !== 'chrome:' && protocol !== 'chrome-extension:') waitOnUnload();
+if (yourTop) watchPageShares();
+if (agentTab && protocol !== 'chrome-extension:' && protocol !== 'devtools:') holdAgentTab();
