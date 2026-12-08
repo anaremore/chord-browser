@@ -1,7 +1,7 @@
 /** What a page in an extension's own window may have opened as a tab (src/main/extensions/links.ts). */
 import type { WebContents } from 'electron';
 import { describe, expect, it } from 'vitest';
-import { isWebAccessible, openableFrom } from '../../src/main/extensions/links';
+import { isFrameReachable, isWebAccessible, openableFrom } from '../../src/main/extensions/links';
 
 const A = 'a'.repeat(32);
 const B = 'b'.repeat(32);
@@ -78,5 +78,46 @@ describe('what may be opened', () => {
     for (const list of [undefined, null, 'public.html', {}, [null, 5, {}, { resources: 'public.html', extension_ids: ['*'] }, { resources: [5], extension_ids: ['*'] }]]) expect(isWebAccessible(list, '/public.html', A), JSON.stringify(list)).toBe(false);
     // A dot is a dot.
     expect(isWebAccessible(['a.html'], '/axhtml', A)).toBe(false);
+  });
+});
+
+describe('what a frame may reach (#947)', () => {
+  const D = 'd'.repeat(32);
+  const frameManifests: Record<string, object> = {
+    ...manifests,
+    [D]: {
+      manifest_version: 3,
+      web_accessible_resources: [
+        { resources: ['war.html', 'sub/*'], matches: ['http://127.0.0.1/*', 'https://*.a.test:8443/*'] },
+        { resources: ['ext-only.html'], extension_ids: [A] },
+        { resources: ['dyn.html'], matches: ['<all_urls>'], use_dynamic_url: true },
+      ],
+    },
+  };
+  const session = { extensions: { getExtension: (id: string) => (frameManifests[id] ? { manifest: frameManifests[id] } : null) } };
+  const reaches = (url: string, by: string | undefined) => isFrameReachable(session as never, url, by);
+
+  it.each<[string, string, string | undefined, boolean]>([
+    ['its own private page, from its own origin', `chrome-extension://${D}/private.html?x#y`, `chrome-extension://${D}`, true],
+    ['a listed page, from a matching site with an ephemeral port', `chrome-extension://${D}/war.html?q=1`, 'http://127.0.0.1:41923', true],
+    ['a listed wildcard path, from a matching subdomain and port', `chrome-extension://${D}/sub/a/b.html`, 'https://x.a.test:8443', true],
+    ['a listed wildcard path, from the bare domain and port', `chrome-extension://${D}/sub/a.html`, 'https://a.test:8443', true],
+    ['wrong port on a pattern that names one', `chrome-extension://${D}/sub/a.html`, 'https://a.test:9443', false],
+    ['wrong scheme', `chrome-extension://${D}/war.html`, 'https://127.0.0.1:41923', false],
+    ['unlisted page, from a matching site', `chrome-extension://${D}/private.html`, 'http://127.0.0.1:41923', false],
+    ['listed for another extension only, from a site', `chrome-extension://${D}/ext-only.html`, 'http://127.0.0.1:41923', false],
+    ['listed for another extension, from that extension', `chrome-extension://${D}/ext-only.html`, `chrome-extension://${A}`, true],
+    ['listed for sites only, from another extension', `chrome-extension://${D}/war.html`, `chrome-extension://${A}`, false],
+    ['dynamic URL resource, from a site', `chrome-extension://${D}/dyn.html`, 'http://127.0.0.1:41923', false],
+    ['Manifest V2 listed page, from a site', `chrome-extension://${C}/old.html`, 'https://any.test', true],
+    ['Manifest V2 unlisted page, from a site', `chrome-extension://${C}/private.html`, 'https://any.test', false],
+    ['blob: URL of the extension, from a site', `blob:chrome-extension://${D}/0f8c`, 'http://127.0.0.1:41923', false],
+    ['double slash in path, from a site', `chrome-extension://${D}//war.html`, 'http://127.0.0.1:41923', false],
+    ['encoded dot in path, from a site', `chrome-extension://${D}/sub/%2e%2e/private.html`, 'http://127.0.0.1:41923', false],
+    ['encoded slash in path, from a site', `chrome-extension://${D}/sub%2fwar.html`, 'http://127.0.0.1:41923', false],
+    ['opaque initiator', `chrome-extension://${D}/war.html`, 'null', false],
+    ['no initiator', `chrome-extension://${D}/war.html`, undefined, false],
+  ])('%s: %s', (_what, url, by, expected) => {
+    expect(reaches(url, by)).toBe(expected);
   });
 });

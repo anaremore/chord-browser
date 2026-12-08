@@ -1,16 +1,18 @@
 /**
  * #633: what a page of the assistant's lease sends as it goes is held, however it closes (its opener's close() from another
  * process, or a frame's top.close(), run no beforeunload). Fetch's pause of such a send reaches main a moment after it's
- * made, so the page's unload waits for it, before the page and its debugger are gone.
+ * made, so the page's close waits for it, before the page and its debugger are gone.
  *
  * So while a lease holds a page (the tab acted in, or a window of its group), each of its frames is told (`chord:unloadHeld`,
- * preload/unload-wait.ts). Such a frame, once its page has run its own pagehide and unload listeners, asks main
- * (`page:unloading`, synchronously) and waits on the answer. Main answers once Fetch has paused nothing more for that page's
- * lease for QUIET_MS, and after CAP_MS at most. Then what the page sent is held, and fails as its close comes (the lease's
+ * preload/unload-wait.ts). Such a frame, once its page has run its own listeners for the last event it gets as it goes
+ * (unload where the page's policy lets it run; else, as on Electron 46's websites, a visible page's visibilitychange),
+ * asks main once (`page:unloading`, synchronously) and waits on the answer. Main answers once Fetch has paused nothing
+ * more for that page's lease for QUIET_MS, and after CAP_MS at most. Then what the page sent is held, and fails as its close comes (the lease's
  * and the group's own close paths). Outside a lease no frame is told, and none asks: nothing waits.
  *
- * Limits: the wait is bounded, so in some cases what a page sends as it closes may still reach the network (the stated
- * limits in docs/decisions/S18-agent-mcp.md); and if Chromium stops firing unload (its deprecation), nothing waits.
+ * Limits: the wait is bounded, so in some cases what a page sends as it closes may still reach the network; and a page
+ * with no unload that's already hidden as it closes gets no event after its pagehide, so it doesn't wait (the stated
+ * limits in docs/decisions/S18-agent-mcp.md).
  */
 import { webFrameMain, type WebContents } from 'electron';
 
@@ -22,7 +24,7 @@ export const CAP_MS = 200;
 const TICK_MS = 5;
 
 /** The channel main tells a frame on whether its page is held, and the one a frame asks on (preload/unload-wait.ts' too). */
-export const UNLOAD_HELD = 'chord:unloadHeld';
+const UNLOAD_HELD = 'chord:unloadHeld';
 export const UNLOADING = 'page:unloading';
 
 /** A lease's debugger, followed for Fetch's pauses (any of its sessions: its frames' and its group's). */

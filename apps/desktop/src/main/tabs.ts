@@ -4,7 +4,7 @@
  * sleep: its page closes, and its back/forward history (scroll position
  * included) comes back when it's shown again.
  */
-import { isExtensionAddress } from './extensions/opened-by';
+import { hasOpaqueFrame, isExtensionAddress, mayOpenExtensionTop } from './extensions/opened-by';
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
@@ -380,7 +380,7 @@ const SANDBOX_LOOK = `(() => {
   try { document.domain = ''; domain = 'no throw'; } catch (e) { try { domain = String(e && e.message); } catch {} }
   try { opaque = self.origin === 'null'; } catch {}
   try { scripts = matchMedia('(scripting: enabled)').matches ? true : matchMedia('(scripting: none)').matches ? false : undefined; } catch {}
-  try { web = location.protocol === 'http:' || location.protocol === 'https:'; } catch {}
+  try { web = location.protocol === 'http:' || location.protocol === 'https:' || location.protocol === 'chrome-extension:'; } catch {}
   return { domain, opaque, scripts, web };
 })()`;
 const CLEAN_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Document': '' is an empty domain.";
@@ -1479,7 +1479,7 @@ export class TabManager {
         ? { action: 'deny' }
         : this.capped(nodeId, contents, details, agentPage, () => scriptsOffFor(contents, cleanTopFor(contents, details.url, this.marked(nodeId), this.openFrom(nodeId, details, agentPage, contents)))),
     );
-    contents.on('did-create-window', (popup) => this.wirePopup(popup, nodeId, contents));
+    contents.on('did-create-window', (popup, details) => this.wirePopup(popup, nodeId, contents, details?.url));
     guardRelatedNavigations(contents);
     const tabView = this.views.get(nodeId);
     if (tabView && pageOf(tabView) === contents) this.closeTabWithPage(nodeId, tabView, contents);
@@ -1627,13 +1627,19 @@ export class TabManager {
     // (Electron would show an empty window).
     const asker = opener ?? pageOf(this.floating.get(openerNodeId)?.view);
     if (from && handedOver(url, from.session)) return asker && from === asker ? this.programLink(asker, url) : { action: 'deny' };
-    // An extension's own page, at its blob: addresses too, never in a page that keeps its opener (#921 r3, r4), from its
-    // popup, its other pages or anything else; nor sent there after (wirePopup, opened-by.ts). It opens as
-    // \`chrome.tabs.create\` would: a tab of its own, with no opener, in the opener's window and chord (#921 r6, Opus's N3).
-    // A blob: or filesystem: one of its is a document of the page that made it, and isn't opened.
-    if (isExtensionAddress(url)) {
-      if (/^chrome-extension:/i.test(url)) this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
-      return { action: 'deny' };
+    // An extension's own page, at its blob: addresses too, never in a page that keeps an unsandboxed extension document as
+    // its opener (#921 r3, r4), from its popup, its other pages or anything else; nor sent there after (wirePopup,
+    // opened-by.ts). It opens as `chrome.tabs.create` would: a tab of its own, with no opener, in the opener's window and
+    // chord (#921 r6, Opus's N3). When the opener has an opaque frame (#946), Chromium makes the window or tab so a
+    // sandboxed frame's flags stay on it; if its opener turns out to be an unsandboxed extension document, it's closed and
+    // opened on its own instead. A blob: or filesystem: one is a document of the page that made it, and isn't opened.
+    const extensionPage = isExtensionAddress(url);
+    if (extensionPage) {
+      if (!/^chrome-extension:/i.test(url)) return { action: 'deny' };
+      if (!hasOpaqueFrame(from)) {
+        this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
+        return { action: 'deny' };
+      }
     }
     if (!intent && disposition === 'new-window' && features) {
       return {
@@ -1647,12 +1653,12 @@ export class TabManager {
         },
       };
     }
-    if (!/^https?:/i.test(url)) return { action: 'deny' };
+    if (!extensionPage && !/^https?:/i.test(url)) return { action: 'deny' };
     // A floating page's (Peek's, a mini window's) link that wants a new tab (#606, routes 3 and 4). Never its address
     // loaded in the floating page's own top: a fresh page there drops a sandboxed frame's flags, and moves a top the
     // frame wasn't allowed to. Main can't tell a sandboxed frame's link from any other here, so every one goes so: the
     // popup Chromium makes, keeping what its frame set on it.
-    const floating = this.floating.get(openerNodeId);
+    const floating = !extensionPage ? this.floating.get(openerNodeId) : undefined;
     if (floating) {
       const page = pageOf(floating.view);
       if (!page) return { action: 'deny' };
@@ -1719,7 +1725,7 @@ export class TabManager {
     // A pinned tab's link to another site opens in Peek, unless it was asked for in the background (⌘/Ctrl-click). Peek
     // shows the popup Chromium makes (#606, route 1), so it keeps what its frame set on it; one Peek can't take now (it's
     // growing into a tab, or its window isn't showing the pinned tab) is a tab behind, never held for later (B4).
-    if (!intent && disposition !== 'background-tab' && opener && this.leadsToPeek(openerNodeId, opener, url)) {
+    if (!extensionPage && !intent && disposition !== 'background-tab' && opener && this.leadsToPeek(openerNodeId, opener, url)) {
       const peekWindow = this.deps.windowFor(openerNodeId);
       // No window for it: refused before any page, as the general path does (#613 r1, S5), and said.
       if (!peekWindow) {
@@ -1769,7 +1775,14 @@ export class TabManager {
       // Its page's preferences, set here, never left to Electron's copy of the opener's and the page's own `features`
       // (`noopener,nodeIntegration=yes` comes this way: #605 r1, N1).
       overrideBrowserWindowOptions: { webPreferences: { ...PAGE_PREFERENCES } },
-      createWindow: (options) => this.openAdopted(openerNodeId, windowId, url, (options as { webContents: WebContents }).webContents, disposition === 'background-tab'),
+      createWindow: (options) => {
+        const guest = (options as { webContents: WebContents }).webContents;
+        if (extensionPage && !mayOpenExtensionTop(guest, url)) {
+          this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
+          return closeLater(guest);
+        }
+        return this.openAdopted(openerNodeId, windowId, url, guest, disposition === 'background-tab');
+      },
     };
   }
 
@@ -1800,6 +1813,45 @@ export class TabManager {
     const by = guest.opener ? (electronContents.fromFrame(guest.opener) ?? pageOf(this.views.get(openerNodeId))) : undefined;
     noteMade(guest, pageOf(this.views.get(openerNodeId)));
     return this.adoptAsTab(windowId, opener.chordId, by, url, guest, background) ? guest : closeLater(guest);
+  }
+
+  /**
+   * Adopt a window opened from an extension's popup or own window when it has a sandboxed frame (#946): sandboxed `https:`
+   * and `chrome-extension:` opens keep their sandbox flags as a tab, while an unsandboxed opener's extension open becomes
+   * a fresh tab with no opener.
+   */
+  adoptWindowOpen(windowId: WindowId, url: string, guest: WebContents, background = false): WebContents {
+    const state = this.deps.state();
+    const win = state.windows[windowId];
+    if (!win) return closeLater(guest);
+    const candidates = chordsFor(state, windowId);
+    const active = candidates.find((c) => c.id === win.activeChordId);
+    const chord =
+      active && !active.agent && this.deps.sessionFor({ chordId: active.id }) === guest.session
+        ? active
+        : candidates.find((c) => !c.agent && this.deps.sessionFor({ chordId: c.id }) === guest.session);
+    if (!chord) return closeLater(guest);
+    let openerOrigin: string | null | undefined;
+    try {
+      openerOrigin = guest.opener ? guest.opener.origin : null;
+    } catch {
+      openerOrigin = undefined;
+    }
+    if (openerOrigin === undefined) return closeLater(guest);
+    if (isExtensionAddress(url)) {
+      if (!/^chrome-extension:/i.test(url)) return closeLater(guest);
+      if (!mayOpenExtensionTop(guest, url)) {
+        this.deps.dispatch({ t: 'tab.open', windowId, url, background, id: uuidv7(), chordId: chord.id });
+        return closeLater(guest);
+      }
+    } else if (openerOrigin !== null && openerOrigin !== 'null') {
+      if (!/^https?:/i.test(url)) return closeLater(guest);
+      this.deps.dispatch({ t: 'tab.open', windowId, url, background, id: uuidv7(), chordId: chord.id });
+      return closeLater(guest);
+    }
+    const by = guest.opener ? electronContents.fromFrame(guest.opener) : undefined;
+    if (by) noteMade(guest, by);
+    return this.adoptAsTab(windowId, chord.id, by, url, guest, background) ? guest : closeLater(guest);
   }
 
   /** openAdopted's tab, for a tab's popup or a floating page's (#606): its id, or null if none was made (said). */
@@ -2059,7 +2111,7 @@ export class TabManager {
     guest.on('did-stop-loading', look);
   }
 
-  private wirePopup(popup: BrowserWindow, openerNodeId: NodeId, opener: WebContents): void {
+  private wirePopup(popup: BrowserWindow, openerNodeId: NodeId, opener: WebContents, initialUrl = ''): void {
     // Not the app menu: Alt would otherwise reveal it on Windows and Linux.
     popup.removeMenu();
     const contents = popup.webContents;
@@ -2067,9 +2119,52 @@ export class TabManager {
     if (scriptsOff.has(opener)) scriptsOff.add(contents);
     // Its navigations too: a caught tab moving a popup window it opened (#605 r1, Fable's limit).
     guardRelatedNavigations(contents);
-    // Never to an extension's own page, its blob: ones too, whoever sends it there (#921 r4): as openFrom never opens one.
+    let extensionTopAllowed = /^chrome-extension:/i.test(initialUrl) ? initialUrl : null;
+    if (extensionTopAllowed && !mayOpenExtensionTop(contents, extensionTopAllowed)) {
+      contents.on('will-frame-navigate', (d: { isMainFrame: boolean; preventDefault(): void }) => {
+        if (d.isMainFrame) d.preventDefault();
+      });
+      this.openOnItsOwn(openerNodeId, extensionTopAllowed, false);
+      closeLater(contents);
+      return;
+    }
+    if (extensionTopAllowed && !contents.opener) {
+      const checkInitiator = (details: { isMainFrame: boolean; initiator?: WebFrameMain | null }) => {
+        if (!details.isMainFrame) return;
+        contents.off('did-start-navigation', checkInitiator as never);
+        let initiatorOrigin: string | undefined;
+        try {
+          initiatorOrigin = details.initiator?.origin;
+        } catch {
+          initiatorOrigin = undefined;
+        }
+        if (initiatorOrigin !== 'null') {
+          const target = extensionTopAllowed;
+          extensionTopAllowed = null;
+          if (target && initiatorOrigin !== undefined) this.openOnItsOwn(openerNodeId, target, false);
+          closeLater(contents);
+        }
+      };
+      contents.on('did-start-navigation', checkInitiator as never);
+    }
+    let topCommitted = false;
+    contents.once('did-navigate', () => {
+      topCommitted = true;
+    });
+    const opaqueHere = (): boolean => {
+      try {
+        return contents.opener?.origin === 'null' || (topCommitted && contents.mainFrame.origin === 'null');
+      } catch {
+        return false;
+      }
+    };
+    // Never to an extension's own page (unless opened by a sandboxed frame, #946), nor its blob: ones (#921 r4).
     const extensionTop = (details: { isMainFrame: boolean; url: string; preventDefault(): void }) => {
-      if (details.isMainFrame && isExtensionAddress(details.url)) details.preventDefault();
+      if (!details.isMainFrame || !isExtensionAddress(details.url)) return;
+      const allowed =
+        mayOpenExtensionTop(contents, details.url) &&
+        (opaqueHere() || (!topCommitted && extensionTopAllowed !== null && details.url === extensionTopAllowed));
+      if (!allowed) details.preventDefault();
     };
     contents.on('will-frame-navigate', extensionTop);
     contents.on('will-redirect', extensionTop);
@@ -2084,7 +2179,7 @@ export class TabManager {
     // Who opened it, kept whatever the page does to `window.opener` (#605 r2, SF1); a `noopener` one has none (#610 r1, S1).
     if (contents.opener) recordOpener(contents, opener);
     startedBy.set(contents, opener);
-    contents.on('did-create-window', (child) => this.wirePopup(child, openerNodeId, contents));
+    contents.on('did-create-window', (child, details) => this.wirePopup(child, openerNodeId, contents, details?.url));
     this.deps.onPopupCreated(contents, openerNodeId);
   }
 

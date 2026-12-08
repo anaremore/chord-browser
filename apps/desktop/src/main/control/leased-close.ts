@@ -57,6 +57,9 @@ interface Going {
   navigating: number;
   /** Main's steps under way: none once one failed or they're over (its beforeunload is passed over only meanwhile). */
   stepping: boolean;
+  /** Resolved once main's steps are over: let go of gently, or killed and gone (#965). */
+  stepped: Promise<void>;
+  steppedNow: () => void;
   /** Killed so far, by a foreign detach or its own end. */
   killed: number;
   /** The sites of the shared workers running now, as last read. */
@@ -96,9 +99,15 @@ export function pageGoingByMain(contents: object): boolean {
   return Boolean(going && going.stepping && going.navigating > 0);
 }
 
-/** The closes of the pages closing through this one (windows of its group, held on its debugger), other than its own. */
+/**
+ * The closes of the pages closing through this one (windows of its group, held on its debugger), other than its own.
+ * One this page closes through itself, at any remove (#965: a pair, or a ring): only its steps, as waiting for its
+ * whole close would have each wait for the next for good; steps never wait on a close.
+ */
 function hostedCloses(host: WebContents): Promise<void>[] {
-  return [...goingPages].filter(([other, theirs]) => other !== host && theirs.host === host).map(([, theirs]) => theirs.done);
+  const through = new Set<WebContents>();
+  for (let up = goingPages.get(host)?.host; up && up !== host && !through.has(up); up = goingPages.get(up)?.host) through.add(up);
+  return [...goingPages].filter(([other, theirs]) => other !== host && theirs.host === host).map(([other, theirs]) => (through.has(other) ? theirs.stepped : theirs.done));
 }
 
 /** Whether pages are closing through this one now (#939): its own close waits for them, held or not. */
@@ -417,10 +426,12 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   } catch {
     // None to read.
   }
-  const going: Going = { done: Promise.resolve(), host, session, processes: new Map(), navigating: 0, stepping: true, killed: 0, sharedWorkers: new Set(), closingNow: false };
-  goingPages.set(contents, going);
+  let steppedNow = () => undefined as void;
+  const stepped = new Promise<void>((done) => (steppedNow = done));
+  const going: Going = { done: Promise.resolve(), host, session, processes: new Map(), navigating: 0, stepping: true, stepped, steppedNow, killed: 0, sharedWorkers: new Set(), closingNow: false };
   recordFrames(contents, going.processes);
-  const workersRead = readSharedWorkers(closing, going);
+  // Never failing the steps: a read that fails leaves none known, so the kill spares none.
+  const workersRead = readSharedWorkers(closing, going).catch(() => undefined);
   // Every process a frame of it comes to have, too (one it moves to keeps its old document going in the old one).
   const onNavigate = (_e: unknown, _url: string, _code: number, _status: string, _main: boolean, processId: number, routingId: number) => {
     try {
@@ -476,8 +487,12 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   host.debugger.on('detach', onDetach);
   contents.on('render-process-gone', onGone);
   contents.prependListener('will-prevent-unload', letGo);
+  // Going only once all is set up, in the same tick (#965: a set-up that throws leaves none waiting on its steps).
+  goingPages.set(contents, going);
   going.done = (async () => {
     let graceful = false;
+    /** The kill's own path reached: the fallback below never runs it again. */
+    let killPath = false;
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<boolean>((done) => (timer = setTimeout(() => done(false), Math.max(0, deadline - performance.now()))));
@@ -491,12 +506,27 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
         await Promise.race([workersRead, new Promise((done) => setTimeout(done, ANSWER_MS))]);
         if (!contents.isDestroyed()) recordFrames(contents, going.processes);
         // Gone already (its own close, a crash): what it had is ended all the same.
+        killPath = true;
         const killed = kill(going);
         if (killed.length) await goneAll(killed);
         // Fetch still on: what was on its way as they went fails too.
         await sendsQuiet(host, QUIET_MS, Math.max(deadline, performance.now() + QUIET_MS));
       }
     } finally {
+      // A step that threw before the kill, not let go of gently: what it had is ended, as the kill's path would, before
+      // any page waiting on its steps goes on.
+      if (!killPath && !graceful) {
+        try {
+          await Promise.race([workersRead, new Promise((done) => setTimeout(done, ANSWER_MS))]);
+          if (!contents.isDestroyed()) recordFrames(contents, going.processes);
+          const killed = kill(going);
+          if (killed.length) await goneAll(killed);
+        } catch {
+          // Nothing more to end.
+        }
+      }
+      going.stepping = false;
+      going.steppedNow();
       outcomes.push({ graceful, killed: going.killed });
       if (outcomes.length > 20) outcomes.shift();
       // The pages closing through this one (windows of its group) first: its hold is theirs.
@@ -529,7 +559,8 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
 export async function closeLeasedPagesAtQuit(cap = QUIT_CLOSE_MS): Promise<void> {
   const pages = allContents.getAllWebContents().filter((c) => !c.isDestroyed() && (goingPages.has(c) || userTabHeld(c)));
   if (pages.length === 0) return;
-  const closes = Promise.all(pages.map((c) => closeLeasedPage(c, cap)));
+  // Every close settled, any one that throws among them (#965): the others still get the cap's kill.
+  const closes = Promise.allSettled(pages.map((c) => closeLeasedPage(c, cap)));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const capped = await Promise.race([closes.then(() => false), new Promise<boolean>((done) => (timer = setTimeout(() => done(true), cap)))]);
   clearTimeout(timer);

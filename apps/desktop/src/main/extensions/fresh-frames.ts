@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { webFrameMain, type Session, type WebContents, type WebFrameMain } from 'electron';
 import { isSandboxPage } from './background-frames';
+import { isFrameReachable } from './links';
 import { isExtensionAddress } from './opened-by';
 
 /**
@@ -34,6 +35,7 @@ export const STOPPED_START = Symbol.for('chord.stoppedStart');
  */
 export const HELD_EVENT = 'chord-frame-held';
 export const STAYS_EVENT = 'chord-frame-stays';
+export const FRAME_ALLOWED_ASK = 'crx-frame-allowed';
 const tell = (name: string): string => `frameElement?.dispatchEvent(new Event(${JSON.stringify(name)}, { bubbles: true, composed: true }))`;
 
 /** How long the page must have stopped loading before main takes it that nothing more is coming in a frame. */
@@ -51,6 +53,8 @@ const staysIfStopped = `navigation?.addEventListener('navigateerror', () => ${te
 /** In the frame's own blank page (`blank`, its address: one no page can be made at by another origin), still there: on to `to`. */
 const onward = (to: string, blank: string): string =>
   `(() => { if (location.href !== ${JSON.stringify(blank)}) return; ${staysIfStopped}; location.replace(${JSON.stringify(to)}); })()`;
+/** Blank a disallowed extension document still at `url` (preload already stopped its parser before any script could alter `location.href`). */
+const blankDisallowed = (url: string): string => `(() => { if (location.href === ${JSON.stringify(url)}) location.replace('about:blank'); })()`;
 
 /**
  * The frames each page holds, by their tree node, for the extensions' webNavigation (web-navigation.ts has the same key):
@@ -75,6 +79,15 @@ interface FrameNavigation {
   preventDefault(): void;
 }
 
+/** A frame's address now; undefined if it can't be read. */
+const urlOf = (frame: WebFrameMain): string | undefined => {
+  try {
+    return frame.url;
+  } catch {
+    return undefined;
+  }
+};
+
 /** A frame's origin now, lowercase; undefined if it can't be read. */
 const originOf = (frame: WebFrameMain | null | undefined): string | undefined => {
   try {
@@ -94,13 +107,23 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   }
   // A background page never shows the extension's own pages in a frame (background-frames.ts refuses them): none is held.
   const background = type === 'backgroundPage';
+  /** The origin of an extension the user has, if `url` is an address of one. */
+  const installedExtension = (url: string): string | undefined => {
+    const origin = isExtensionAddress(url) ? extensionOrigin(url) : undefined;
+    if (origin === undefined) return undefined;
+    try {
+      return installed(contents.session, origin.slice('chrome-extension://'.length)) ? origin : undefined;
+    } catch {
+      return origin; // Can't be told: looked after (held or refused).
+    }
+  };
   /** A document of an extension the user has, and no sandbox page of its manifest (Chromium gives those no extension APIs). */
   const looksAfter = (url: string): boolean => {
-    const origin = isExtensionAddress(url) ? extensionOrigin(url) : undefined;
+    if (installedExtension(url) === undefined) return false;
     try {
-      return origin !== undefined && installed(contents.session, origin.slice('chrome-extension://'.length)) && !isSandboxPage(url, contents.session);
+      return !isSandboxPage(url, contents.session);
     } catch {
-      return origin !== undefined; // Can't be told: looked after (held or refused).
+      return true;
     }
   };
   /** Whether the navigation of `frame` comes from a document of the extension `frame`'s window is of. */
@@ -114,10 +137,12 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // Frames on their way through their blank page: the address they go on to, their extension's origin, and their blank
   // page's own address; and whether its hold's script has run (with nothing started by the time the page stops loading,
   // it was stopped).
-  const owed = new Map<number, { to: string; origin: string; blank: string; ran?: boolean }>();
+  const owed = new Map<number, { to: string; origin: string; blank: string; ran?: boolean; blankStarted?: boolean }>();
   // Frames sent on from their blank page, until another document commits: where to, and the hold it was (its blank page
   // reloaded meanwhile is sent on again).
   const sent = new Map<number, { to: string; origin: string; blank: string }>();
+  // Holds ended by an earlier same-extension commit (initial `about:blank`, say) while their blank page was already in flight.
+  const endedBlank = new Map<number, { to: string; origin: string; blank: string }>();
   // Of those, the ones whose navigation there has started: if the page stops loading and it hasn't come (a download, say),
   // it stays where it is.
   const started = new Set<number>();
@@ -163,6 +188,23 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // Where an unshown frame of an extension's origin was sent by its extension, until that commits or fails: a redirect goes
   // on from there.
   const began = new Map<number, string>();
+  // Who started a frame's navigation and every origin along its redirect chain (#947), until it commits or fails.
+  const startedBy = new Map<number, string | null>();
+  const lastUrl = new Map<number, string>();
+  const hopOrigins = new Map<number, Set<string>>();
+  // Non-web-accessible addresses started while a blank page was leaving (so will-frame-navigate couldn't stop them), and
+  // frames where one just committed: stopped at document start (`crx-frame-allowed` in preload.ts) and replaced with `about:blank`.
+  const disallowed = new Map<number, Set<string>>();
+  const blockedCommitted = new Map<number, string>();
+  const blockedBlanking = new Map<number, string>();
+  // Frames whose own extension's `about:` navigation has started on a shown frame, until the microtask after it fails or commits:
+  // superseding it synchronously can't be stopped in `will-frame-navigate` either.
+  const onwardAbout = new Set<number>();
+  // Held frames with an in-flight navigation started by another origin (a site's redirect, say): `did-frame-finish-load`
+  // of a held blank page doesn't overwrite it with `held.to`.
+  const otherInFlight = new Set<number>();
+  // Frames with an allowed navigation currently in flight, so a retry to blank a blocked commit doesn't abort it.
+  const allowedInFlight = new Map<number, string>();
   // The frames the above follow, so the ones gone can be let go of.
   const followed = new Map<number, WebFrameMain>();
   const follow = (id: number, frame: WebFrameMain): void => {
@@ -175,9 +217,84 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       } catch {
         gone = true;
       }
-      if (gone) for (const kept of [shown, owed, sent, started, since, leaving, replaced, told, latest, moved, starts, began, followed, came, dropped, stale]) kept.delete(known);
+      if (gone) for (const kept of [shown, owed, sent, endedBlank, started, since, leaving, replaced, told, latest, moved, starts, began, startedBy, lastUrl, hopOrigins, disallowed, blockedCommitted, blockedBlanking, onwardAbout, otherInFlight, allowedInFlight, followed, came, dropped, stale]) kept.delete(known);
     }
   };
+  const shouldFollow = (id: number, frame: WebFrameMain, url: string): boolean =>
+    followed.has(id) || installedExtension(url) !== undefined || Boolean(originOf(frame)?.startsWith('chrome-extension://'));
+  const capTransient = (): void => {
+    if (startedBy.size <= PRUNE_PAST * 4) return;
+    const oldest = startedBy.keys().next().value;
+    if (oldest !== undefined) {
+      startedBy.delete(oldest);
+      lastUrl.delete(oldest);
+      hopOrigins.delete(oldest);
+    }
+  };
+  const addDisallowed = (id: number, url: string, frame: WebFrameMain): void => {
+    let urls = disallowed.get(id);
+    if (!urls) {
+      urls = new Set();
+      disallowed.set(id, urls);
+    }
+    urls.add(url);
+    follow(id, frame);
+  };
+  const addHop = (id: number, previousUrl: string | undefined): void => {
+    if (previousUrl === undefined) return;
+    let hops = hopOrigins.get(id);
+    if (!hops) {
+      hops = new Set();
+      hopOrigins.set(id, hops);
+    }
+    try {
+      hops.add(extensionOrigin(previousUrl) ?? new URL(previousUrl).origin.toLowerCase());
+    } catch {
+      hops.add('invalid');
+    }
+  };
+  /** Whether `url` may be reached in `id` by `initiator` and every redirect hop so far (#947). */
+  const reachable = (url: string, id: number | undefined, initiator: WebFrameMain | null | undefined, checkHops = false): boolean => {
+    const target = installedExtension(url);
+    if (target === undefined) return true;
+    const live = originOf(initiator);
+    const recorded = checkHops && id !== undefined && startedBy.has(id) ? (startedBy.get(id) ?? undefined) : live;
+    if (recorded === undefined) return false;
+    if (recorded !== target && !isFrameReachable(contents.session, url, recorded)) return false;
+    if (live !== undefined && live !== recorded && live !== target && !isFrameReachable(contents.session, url, live)) return false;
+    if (checkHops && id !== undefined) {
+      const hops = hopOrigins.get(id);
+      if (hops) {
+        for (const hop of hops) {
+          if (hop !== target && !isFrameReachable(contents.session, url, hop)) return false;
+        }
+      }
+    }
+    return true;
+  };
+  contents.on('ipc-message-sync' as never, (event: { senderFrame: WebFrameMain | null; returnValue: unknown }, channel: string) => {
+    if (channel !== FRAME_ALLOWED_ASK) return;
+    try {
+      const frame = event.senderFrame;
+      if (!frame) {
+        event.returnValue = false;
+        return;
+      }
+      const id = frame.frameTreeNodeId;
+      const url = frame.url;
+      const inDisallowed = disallowed.get(id)?.has(url) ?? false;
+      const stillBlocked = !inDisallowed && blockedCommitted.get(id) === url && allowedInFlight.get(id) !== url;
+      const allowed = !inDisallowed && !stillBlocked;
+      if (!allowed) {
+        shown.add(id);
+        blockedCommitted.set(id, url);
+        follow(id, frame);
+      }
+      event.returnValue = allowed;
+    } catch {
+      event.returnValue = false;
+    }
+  });
   /** Its parent's load needn't wait for `frame`: it stays where it is. */
   const stays = (frame: WebFrameMain): void => {
     try {
@@ -243,6 +360,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const frame = frameOf(processId, routingId);
     if (!frame) return;
     const id = frame.frameTreeNodeId;
+    const blockedSet = disallowed.get(id);
+    const blocked = blockedSet?.has(_url) === true;
     // The blank page of a hold given up, come after a new hold took its place: the new hold goes on. If the new one's blank page hasn't started, its step
     // won't run in a document that has come (it stops on one with an entry): this one is its blank page, and goes on as its own would, sent on as it loads.
     const olds = stale.get(id);
@@ -256,18 +375,42 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (!wasStale || olds!.size === 0) stale.delete(id);
     if (wasStale) {
       const now = owed.get(id);
-      if (now && !leaving.has(id) && originOf(frame) === now.origin) owed.set(id, { ...now, blank: _url });
+      if (now && !leaving.has(id) && originOf(frame) === now.origin) owed.set(id, { ...now, blank: _url, blankStarted: true });
       else if (now) return;
     }
     const out = sent.get(id);
+    const ended = endedBlank.get(id);
     const onwardCame = out?.to === _url;
+    const blankedFor = blockedBlanking.get(id);
     const then = since.get(id);
     const last = latest.get(id);
     const movedSince = moved.has(id);
-    for (const kept of [began, sent, started, since, leaving, replaced, told, latest]) kept.delete(id);
+    if (!lastUrl.has(id) || lastUrl.get(id) === _url) {
+      for (const kept of [began, startedBy, lastUrl, hopOrigins, otherInFlight, allowedInFlight]) kept.delete(id);
+    }
+    for (const kept of [onwardAbout, sent, endedBlank, started, since, leaving, replaced, told, latest, blockedBlanking]) kept.delete(id);
+    if (blocked) {
+      blockedSet!.delete(_url);
+      if (blockedSet!.size === 0) disallowed.delete(id);
+      shown.add(id);
+      blockedCommitted.set(id, _url);
+      const ext = extensionOrigin(_url);
+      if (ext) blockedBlanking.set(id, ext);
+      owed.delete(id);
+      follow(id, frame);
+      void frame.executeJavaScript(blankDisallowed(_url)).catch(() => undefined);
+      stays(frame);
+      return;
+    }
+    blockedCommitted.delete(id);
+    if (blockedSet) {
+      blockedSet.delete(_url);
+      if (blockedSet.size === 0) disallowed.delete(id);
+    }
     const origin = originOf(frame);
-    // Its blank page again, after it was sent on (reloaded, say): held again, so it's sent on again once it has loaded.
-    if (out?.blank === _url && origin === out.origin) owed.set(id, { to: then ?? out.to, origin: out.origin, blank: out.blank });
+    // Its blank page again, after it was sent on (reloaded, say), or arriving after an initial commit that beat it: held again, so it's sent on once loaded.
+    const prior = out?.blank === _url && origin === out.origin ? out : ended?.blank === _url && origin === ended.origin ? ended : undefined;
+    if (prior) owed.set(id, { to: then ?? prior.to, origin: prior.origin, blank: prior.blank, blankStarted: true });
     /** From the document that came, the extension's: on to `to`, where its extension sent it. */
     const goOn = (to: string) => {
       const entry = came.get(id);
@@ -295,7 +438,10 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (((held || out) && !itsBlank) || came.has(id)) came.set(id, { frame, ready: true });
     if (held && !itsBlank) {
       owed.delete(id);
-      if (held.to !== _url && last !== _url && !isFresh(_url) && origin === held.origin) goOn(held.to);
+      if (held.to !== _url && last !== _url && !isFresh(_url) && origin === held.origin) {
+        endedBlank.set(id, { to: held.to, origin: held.origin, blank: held.blank });
+        goOn(held.to);
+      }
       // Another origin's document, whose navigation began before it was held (none has started in it since): its extension's navigation came later, and
       // goes on, as it would have without the hold. Sent again from its parent, the extension's own document, as that can send it anywhere.
       // (Where it was sent is never where it came: any start that sets that also counts as one since the hold.)
@@ -305,6 +451,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (!itsBlank && isFresh(_url)) stays(frame);
     // Where main sent it on came, and its extension has sent it elsewhere since: on there, from its own document.
     if (onwardCame && then !== undefined && last !== _url && origin !== undefined && origin === extensionOrigin(_url)) goOn(then);
+    else if (blankedFor !== undefined && _url === 'about:blank' && then !== undefined && last !== _url && origin === blankedFor) goOn(then);
     if (!origin?.startsWith('chrome-extension://')) return;
     shown.add(id);
     follow(id, frame);
@@ -314,7 +461,29 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const frame = frameOf(processId, routingId);
     if (!frame) return;
     const id = frame.frameTreeNodeId;
-    began.delete(id);
+    const wasLast = lastUrl.get(id) === url;
+    if (wasLast) {
+      began.delete(id);
+      startedBy.delete(id);
+      lastUrl.delete(id);
+      hopOrigins.delete(id);
+      otherInFlight.delete(id);
+      allowedInFlight.delete(id);
+    }
+    const blockedSet = disallowed.get(id);
+    if (blockedSet && wasLast) {
+      blockedSet.delete(url);
+      if (blockedSet.size === 0) disallowed.delete(id);
+    }
+    if (onwardAbout.has(id) && url.startsWith('about:')) queueMicrotask(() => onwardAbout.delete(id));
+    const blockedUrl = blockedCommitted.get(id);
+    if (blockedUrl !== undefined) {
+      setTimeout(() => {
+        if (blockedCommitted.get(id) === blockedUrl && !allowedInFlight.has(id)) {
+          void frame.executeJavaScript(blankDisallowed(blockedUrl)).catch(() => undefined);
+        }
+      }, 0);
+    }
     // (Electron reports no failure of a navigation that's stopped, replaced by another, a download or a 204: the page
     // stopping loading says those, below.)
     // What took its started blank page's place failed: it stays.
@@ -348,6 +517,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       return;
     }
     owed.delete(frame.frameTreeNodeId);
+    if (otherInFlight.delete(frame.frameTreeNodeId)) return stays(frame);
     sent.set(frame.frameTreeNodeId, held);
     // Somewhere its parent's load doesn't wait for (not one of the extension's documents): it needn't wait now.
     void frame.executeJavaScript(onward(held.to, held.blank) + (looksAfter(held.to) ? '' : `; ${tell(STAYS_EVENT)}`)).catch(() => undefined);
@@ -365,19 +535,21 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       // Held, its script run, and nothing started in it (its blank page stopped before it started): it stays, not held.
       for (const id of ran) {
         const held = owed.get(id);
-        if (starts.get(id) !== then.get(id) || !held?.ran) continue;
+        if (starts.get(id) !== then.get(id) || !held?.ran || held.blankStarted || leaving.has(id) || sent.has(id)) continue;
         owed.delete(id);
         dropped.set(id, held);
         const frame = followed.get(id);
         if (frame) stays(frame);
       }
-      for (const id of new Set([...leaving, ...started, ...since.keys()])) {
+      for (const id of new Set([...leaving, ...started, ...since.keys(), ...disallowed.keys(), ...onwardAbout])) {
         if (starts.get(id) !== then.get(id)) continue;
         since.delete(id);
+        disallowed.delete(id);
+        onwardAbout.delete(id);
         if (!leaving.has(id) && !started.has(id)) continue;
         const held = owed.get(id);
         if (held) dropped.set(id, held);
-        for (const kept of [owed, sent, started, leaving, replaced]) kept.delete(id);
+        for (const kept of [owed, sent, endedBlank, started, leaving, replaced, otherInFlight, allowedInFlight]) kept.delete(id);
         const frame = followed.get(id);
         if (frame) stays(frame);
       }
@@ -386,6 +558,12 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
         came.delete(id);
         stays(entry.frame);
       }
+      for (const [id, blockedUrl] of blockedCommitted) {
+        if (starts.get(id) !== then.get(id)) continue;
+        allowedInFlight.delete(id);
+        const frame = followed.get(id);
+        if (frame) void frame.executeJavaScript(blankDisallowed(blockedUrl)).catch(() => undefined);
+      }
     }, STOPPED_FOR_MS);
   };
   contents.on('did-stop-loading', quiet);
@@ -393,37 +571,91 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // navigation wins. One sent there after it's shown a document goes there as any other.
   contents.on('did-start-navigation', (details: FrameNavigation) => {
     if (details.isMainFrame || details.isSameDocument) return;
+    let id: number | undefined;
     try {
-      const id = details.frame?.frameTreeNodeId;
+      id = details.frame?.frameTreeNodeId;
       if (id !== undefined && followed.has(id)) starts.set(id, (starts.get(id) ?? 0) + 1);
       if (id !== undefined && isFresh(details.url)) {
         // A hold given up as the page stopped loading, whose blank page starts after all: held again.
         const late = dropped.get(id);
-        if (late?.blank === details.url && details.frame) heldAgain(id, details.frame, late, true);
-        if (owed.get(id)?.blank === details.url) leaving.add(id);
+        if (late?.blank === details.url && details.frame && !owed.has(id)) heldAgain(id, details.frame, late, true);
+        const held = owed.get(id);
+        if (held?.blank === details.url) {
+          held.blankStarted = true;
+          leaving.add(id);
+        } else if (endedBlank.get(id)?.blank === details.url) {
+          leaving.add(id);
+        } else if (details.frame) {
+          startedBy.set(id, originOf(details.initiator) ?? null);
+          lastUrl.set(id, details.url);
+          hopOrigins.delete(id);
+        }
         return;
       }
       if (id !== undefined && leaving.has(id)) replaced.add(id);
     } catch {
-      // Gone meanwhile.
+      id = undefined;
     }
     if (isFresh(details.url)) return;
-    // One will-frame-navigate stops, below: no start of a navigation to the extension's.
-    const stopped = looksAfter(details.url) && (!details.frame || background || (keeps(details.frame, details.url) && !isLeaving(details.frame)));
-    if (stopped) (details as unknown as Record<symbol, boolean>)[STOPPED_START] = true;
-    // The latest navigation in it, of those not stopped (not main's own step there, from the frame's own document).
-    try {
-      const id = details.frame?.frameTreeNodeId;
-      if (!stopped && id !== undefined && followed.has(id) && !sameFrame(details.initiator, id)) latest.set(id, details.url);
-      // Any, from its own document too; a redirect isn't one (it may be of a navigation that began before the hold).
-      if (!stopped && id !== undefined && followed.has(id)) moved.add(id);
-    } catch {
-      // Gone meanwhile.
+    if (id !== undefined && details.frame) {
+      try {
+        startedBy.set(id, originOf(details.initiator) ?? null);
+        lastUrl.set(id, details.url);
+        hopOrigins.delete(id);
+        capTransient();
+        if (shouldFollow(id, details.frame, details.url)) follow(id, details.frame);
+      } catch {
+        // Gone meanwhile.
+      }
+      if (shown.has(id) && details.url.startsWith('about:') && fromItsExtension(details, details.frame)) {
+        onwardAbout.add(id);
+      }
     }
-    if (!details.frame) return;
+    const cannotStop = Boolean(details.frame && (isLeaving(details.frame) || (id !== undefined && onwardAbout.has(id))));
+    const mayReach = reachable(details.url, id, details.initiator);
+    let stopped = false;
+    // One will-frame-navigate stops, below: no start of a navigation to the extension's.
+    if (!mayReach) {
+      stopped = true;
+      if (id !== undefined) allowedInFlight.delete(id);
+      if (!details.frame || !cannotStop) (details as unknown as Record<symbol, boolean>)[STOPPED_START] = true;
+      else if (id !== undefined) addDisallowed(id, details.url, details.frame);
+    } else if (looksAfter(details.url) && (!details.frame || background || (keeps(details.frame, details.url) && !isLeaving(details.frame)))) {
+      stopped = true;
+      if (id !== undefined) allowedInFlight.delete(id);
+      (details as unknown as Record<symbol, boolean>)[STOPPED_START] = true;
+    } else if (id !== undefined) {
+      const urls = disallowed.get(id);
+      if (urls) {
+        urls.delete(details.url);
+        if (urls.size === 0) disallowed.delete(id);
+      }
+      allowedInFlight.set(id, details.url);
+    }
+    // The latest navigation in it, of those not stopped or disallowed (not main's own step there, from the frame's own document).
+    if (!stopped && id !== undefined && followed.has(id)) {
+      if (!sameFrame(details.initiator, id)) latest.set(id, details.url);
+      // Any, from its own document too; a redirect isn't one (it may be of a navigation that began before the hold).
+      moved.add(id);
+    }
+    if (!details.frame || id === undefined) return;
     try {
-      const id = details.frame.frameTreeNodeId;
-      if (!fromItsExtension(details, details.frame)) return;
+      if (!fromItsExtension(details, details.frame)) {
+        const target = installedExtension(details.url);
+        if (mayReach) since.delete(id);
+        if (mayReach && target !== undefined && looksAfter(details.url)) {
+          otherInFlight.delete(id);
+          const held = owed.get(id) ?? dropped.get(id);
+          if (held && held.origin === target) held.to = details.url;
+          else if (owed.has(id)) otherInFlight.add(id);
+          const out = sent.get(id);
+          if (out && out.origin === target) since.set(id, details.url);
+        } else if (mayReach && !details.url.startsWith('about:') && target === undefined && owed.has(id)) {
+          otherInFlight.add(id);
+        }
+        return;
+      }
+      otherInFlight.delete(id);
       // On its way, its blank page shown or not yet: where it goes on to. Also for a hold given up, if it's held again.
       const held = owed.get(id) ?? dropped.get(id);
       if (held) held.to = details.url;
@@ -431,9 +663,12 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       const out = sent.get(id);
       if (out?.to === details.url) started.add(id);
       else if (out) since.set(id, details.url);
+      else if (blockedBlanking.has(id) && !sameFrame(details.initiator, id)) {
+        if (details.url === 'about:blank') since.delete(id);
+        else since.set(id, details.url);
+      }
       if (shown.has(id)) return;
       began.set(id, details.url);
-      follow(id, details.frame);
     } catch {
       // Gone meanwhile.
     }
@@ -471,9 +706,21 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   const refuse = (frame: WebFrameMain, details: FrameNavigation): void => {
     details.preventDefault();
     try {
-      if (owed.has(frame.frameTreeNodeId) || sent.has(frame.frameTreeNodeId)) return;
+      const id = frame.frameTreeNodeId;
+      allowedInFlight.delete(id);
+      if (owed.has(id)) return;
+      sent.delete(id);
+      started.delete(id);
     } catch {
       return;
+    }
+    const at = urlOf(frame);
+    if (at?.startsWith(`${FRESH_FRAME}#`) && originOf(frame)?.startsWith('chrome-extension://')) {
+      setTimeout(() => {
+        if (urlOf(frame) === at && originOf(frame)?.startsWith('chrome-extension://')) {
+          void frame.executeJavaScript(blankDisallowed(at)).catch(() => undefined);
+        }
+      }, 0);
     }
     stays(frame);
   };
@@ -485,8 +732,10 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     } catch {
       return; // Gone as it's asked: refused.
     }
+    allowedInFlight.delete(id);
     const origin = originOf(frame);
     if (origin === undefined) return; // Gone as it's asked: refused.
+    otherInFlight.delete(id);
     // What's started in it from now on: one that began before, coming, is sent on from (sendAgain). Asked again while held, too.
     latest.delete(id);
     moved.delete(id);
@@ -495,6 +744,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (already) return void (already.to = to);
     const blank = `${FRESH_FRAME}#${randomUUID()}`;
     owed.set(id, { to, origin, blank });
+    endedBlank.delete(id);
     told.delete(id);
     came.delete(id);
     const given = dropped.get(id);
@@ -520,40 +770,92 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       });
   };
   contents.on('will-frame-navigate', (details: FrameNavigation) => {
-    if (details.isMainFrame || details.isSameDocument || !looksAfter(details.url)) return;
+    if (details.isMainFrame || details.isSameDocument || installedExtension(details.url) === undefined) return;
     // Its frame can't be told: refused.
     if (!details.frame) return details.preventDefault();
+    let id: number;
+    try {
+      id = details.frame.frameTreeNodeId;
+    } catch {
+      return refuse(details.frame, details);
+    }
+    const mayReach = reachable(details.url, id, details.initiator);
+    if (isLeaving(details.frame) || onwardAbout.has(id)) {
+      if (!mayReach) addDisallowed(id, details.url, details.frame);
+      if (isLeaving(details.frame) || !mayReach) return;
+    }
+    if (!mayReach) return refuse(details.frame, details);
+    if (!looksAfter(details.url)) return;
     const keep = keeps(details.frame, details.url);
-    if (!keep || isLeaving(details.frame)) return;
-    // Its own document, or anything else, asks for it: held, or refused.
-    if (background || keep === 'unknown' || !fromItsExtension(details, details.frame)) return refuse(details.frame, details);
+    if (!keep) return;
+    if (background || keep === 'unknown') return refuse(details.frame, details);
     hold(details.frame, details.url, details);
   });
-  // One that comes there by a redirect: held as well, and sent again to the address its extension first sent it to, so the
-  // redirect, and Chromium's own checks of it (an address the extension doesn't make reachable stays refused), come again
-  // from a frame that has shown a document.
+  // One that comes there by a redirect: checked against web_accessible_resources (#947), and if unshown, held as well. An
+  // extension's own redirect is sent again to where it began so Chromium's own checks run from a frame that has shown a
+  // document; a site's redirect to a web-accessible page goes on to that page.
   contents.on('will-redirect', (details: FrameNavigation) => {
-    if (details.isMainFrame) return;
+    if (details.isMainFrame || details.isSameDocument) return;
+    let id: number | undefined;
+    try {
+      id = details.frame?.frameTreeNodeId;
+    } catch {
+      id = undefined;
+    }
+    if (id !== undefined && details.frame) {
+      addHop(id, lastUrl.get(id));
+      lastUrl.set(id, details.url);
+      if (shouldFollow(id, details.frame, details.url)) follow(id, details.frame);
+    }
     // Not stopped: the latest navigation in it.
     const goes = (): void => {
-      try {
-        if (details.frame && followed.has(details.frame.frameTreeNodeId)) latest.set(details.frame.frameTreeNodeId, details.url);
-      } catch {
-        // Gone meanwhile.
-      }
+      if (id !== undefined && followed.has(id)) latest.set(id, details.url);
     };
-    if (!looksAfter(details.url)) return goes();
-    if (!details.frame) return details.preventDefault();
-    const keep = keeps(details.frame, details.url);
-    if (!keep || isLeaving(details.frame)) return goes();
-    let first: string | undefined;
-    try {
-      first = background ? undefined : began.get(details.frame.frameTreeNodeId);
-    } catch {
-      first = undefined;
+    if (installedExtension(details.url) === undefined) return goes();
+    if (!details.frame || id === undefined) return details.preventDefault();
+    const target = installedExtension(details.url)!;
+    const by = startedBy.has(id) ? (startedBy.get(id) ?? undefined) : originOf(details.initiator);
+    const keep = looksAfter(details.url) ? keeps(details.frame, details.url) : false;
+    const cannotStop = isLeaving(details.frame) || onwardAbout.has(id);
+    const replayOwn = !cannotStop && keep === true && !background && by === target && originOf(details.initiator) === target && began.has(id);
+    const mayReach = replayOwn || reachable(details.url, id, details.initiator, true);
+    if (cannotStop) {
+      if (!mayReach) {
+        allowedInFlight.delete(id);
+        addDisallowed(id, details.url, details.frame);
+      } else {
+        const urls = disallowed.get(id);
+        if (urls) {
+          urls.delete(details.url);
+          if (urls.size === 0) disallowed.delete(id);
+        }
+        allowedInFlight.set(id, details.url);
+        goes();
+      }
+      return;
     }
-    // Where it began isn't known, or something else sent it: refused, and left blank.
-    if (first === undefined || keep === 'unknown') return refuse(details.frame, details);
-    hold(details.frame, first, details);
+    if (!mayReach) {
+      if (shown.has(id) && by === target && isFresh(urlOf(details.frame) ?? '')) {
+        allowedInFlight.delete(id);
+        addDisallowed(id, details.url, details.frame);
+        stays(details.frame);
+        return;
+      }
+      return refuse(details.frame, details);
+    }
+    const urls = disallowed.get(id);
+    if (urls) {
+      urls.delete(details.url);
+      if (urls.size === 0) disallowed.delete(id);
+    }
+    allowedInFlight.set(id, details.url);
+    if (!looksAfter(details.url) || !keep) return goes();
+    if (background || keep === 'unknown') return refuse(details.frame, details);
+    if (by === target) {
+      const first = began.get(id);
+      if (first === undefined) return refuse(details.frame, details);
+      return hold(details.frame, first, details);
+    }
+    hold(details.frame, details.url, details);
   });
 }

@@ -35,6 +35,7 @@
     "src/main/control/extract.ts",
     "src/main/control/forms.ts",
     "src/main/page-call.ts",
+    "src/main/pixel-size.ts",
     "src/main/dictation/audio.ts",
     "src/main/dictation/engine.ts",
     "src/main/dictation/microphone.ts",

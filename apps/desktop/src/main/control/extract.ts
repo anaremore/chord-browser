@@ -13,6 +13,7 @@
 import { DOM_LIB } from './dom-safe';
 import type { WebContents } from 'electron';
 import { pageCall } from '../page-call';
+import { pixelSize } from '../pixel-size';
 
 /** Chord's isolated world for the assistant's reads (extension popups' sizer uses 4321). */
 export const ASSISTANT_WORLD = 4400;
@@ -158,8 +159,9 @@ export async function screenshot(contents: WebContents): Promise<{ data: string;
       image = await pageCall(contents.capturePage(), null, READ_MS);
     }
     if (!image) return null;
-    if (image.getSize().width > 1280) image = image.resize({ width: 1280 });
-    const { width, height } = image.getSize();
+    // Counted in the PNG's pixels: on Electron 46, getSize() is in DIPs, while resize() and the PNG are in pixels (#220).
+    if (pixelSize(image).width > 1280) image = image.resize({ width: 1280 });
+    const { width, height } = pixelSize(image);
     return { data: image.toPNG().toString('base64'), mimeType: 'image/png', width, height };
   } catch {
     return null;

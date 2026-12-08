@@ -364,3 +364,106 @@ describe('the lease as its page goes (#939)', () => {
   });
 
 });
+
+/**
+ * #965: a window of an acted tab's group, closed by main through that tab's hold. The group is faked at its edge: the
+ * tab's hold says the window is its member (WorkerHold.member), with the window's sessions as they are now.
+ */
+describe('a window of the group as it goes (#965)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function group() {
+    const reach = await import('../../src/main/control/reach');
+    const watch = await import('../../src/main/control/user-watch');
+    const { WorkerHold } = await import('../../src/main/control/workers');
+    reach.setReachGroup(() => []);
+    const t = tab();
+    const begun = await watch.beginUserAction(t.contents, 'chat:1', deps);
+    expect(begun.begun).toBe('on');
+    const kid = tab();
+    // Its sessions now: its own, and its frame's.
+    const live = new Set(['kid', 'kid-frame']);
+    vi.spyOn(WorkerHold.prototype, 'member').mockImplementation((page) => (page === kid.contents ? { session: 'kid', frames: { sessions: () => [] } as never, sessions: () => new Set(live) } : undefined));
+    const closings = vi.spyOn(WorkerHold.prototype, 'memberClosing');
+    return { watch, t, kid, live, closings, begun };
+  }
+
+  it('closed through the acted tab’s hold, its sessions its own even once its close drops them from the group', async () => {
+    const { watch, t, kid, live } = await group();
+    const closing = watch.userTabClosing(kid.contents)!;
+    expect(closing.host).toBe(t.contents);
+    expect(closing.pageSession('kid-frame')).toBe(true);
+    // Its own close takes its frame out of the group: still its.
+    live.delete('kid-frame');
+    expect(closing.pageSession('kid-frame')).toBe(true);
+    expect(closing.sessions?.().has('kid-frame')).toBe(true);
+    // One of its that comes after its close began: its too.
+    live.add('kid-late');
+    expect(closing.pageSession('kid-late')).toBe(true);
+    // The control: the acted tab's own, and another's, aren't.
+    expect(closing.pageSession(undefined)).toBe(false);
+    expect(closing.pageSession('other')).toBe(false);
+    closing.unpin();
+  });
+
+  it('marked as closing on the tab’s hold (its waiting frames and workers stay paused), and unmarked once it’s gone', async () => {
+    const { watch, kid, closings } = await group();
+    const closing = watch.userTabClosing(kid.contents)!;
+    expect(closings.mock.calls.map(([page, going]) => [page === kid.contents, going])).toEqual([[true, true]]);
+    closing.unpin();
+    expect(closings.mock.calls.map(([page, going]) => [page === kid.contents, going])).toEqual([
+      [true, true],
+      [true, false],
+    ]);
+  });
+
+  it('acted in no more while it goes; the control: once it’s gone from main’s hands, it may be', async () => {
+    const { watch, kid } = await group();
+    const closing = watch.userTabClosing(kid.contents)!;
+    expect((await watch.beginUserAction(kid.contents, 'chat:1', deps)).begun).toBe('no');
+    closing.unpin();
+    expect((await watch.beginUserAction(kid.contents, 'chat:1', deps)).begun).toBe('on');
+  });
+
+  it('a begin under way as it starts going: no action handed out either', async () => {
+    const { watch, kid } = await group();
+    const under = watch.beginUserAction(kid.contents, 'chat:2', deps);
+    const closing = watch.userTabClosing(kid.contents)!;
+    expect((await under).begun).toBe('no');
+    closing.unpin();
+  });
+
+  it('one that starts going as the begin last tops up its group: no action handed out either', async () => {
+    const { watch, kid } = await group();
+    const { WorkerHold } = await import('../../src/main/control/workers');
+    let closing: ReturnType<typeof watch.userTabClosing> = null;
+    let once = true;
+    vi.spyOn(WorkerHold.prototype, 'unheld').mockImplementation(() => once);
+    vi.spyOn(WorkerHold.prototype, 'topUp').mockImplementation(async () => {
+      once = false;
+      closing = watch.userTabClosing(kid.contents);
+      return true;
+    });
+    expect((await watch.beginUserAction(kid.contents, 'chat:2', deps)).begun).toBe('no');
+    expect(closing).not.toBeNull();
+    closing!.unpin();
+  });
+
+  it.each([
+    ['its own lease idle: the acted tab’s hold holds it', true],
+    ['the control: its own lease acting: its own holds it', false],
+  ] as const)('a window with a lease of its own: %s', async (_name, idle) => {
+    const { watch, t, kid } = await group();
+    const own = await watch.beginUserAction(kid.contents, 'chat:2', deps);
+    expect(own.begun).toBe('on');
+    if (idle) {
+      own.end();
+      // Past its tail: nothing of its own held now.
+      const later = Date.now() + 60_000;
+      vi.spyOn(Date, 'now').mockReturnValue(later);
+    }
+    const closing = watch.userTabClosing(kid.contents)!;
+    expect(closing.host).toBe(idle ? t.contents : kid.contents);
+    closing.unpin();
+  });
+});
