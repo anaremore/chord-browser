@@ -1371,7 +1371,9 @@ export class AssistantService {
     if (this.pushTimer) return;
     this.pushTimer = setTimeout(() => {
       this.pushTimer = undefined;
-      void this.pushAll();
+      // One that can't read what it shows (chord-data closed as Chord quits, say) ends quietly; nothing is kept, so the
+      // next update reads it anew (#971).
+      void this.pushAll().catch(() => undefined);
     }, PUSH_MS);
   }
 
