@@ -627,10 +627,43 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     all = [tab, kid];
     const { closeLeasedPage } = await import('../../src/main/control/leased-close');
     throws = 'frames';
-    await expect((async () => closeLeasedPage(kid as unknown as WebContents, 100))()).rejects.toThrow('no frames');
+    // A rejection, as any close's (#966): never a throw as it's asked.
+    const failing = closeLeasedPage(kid as unknown as WebContents, 100);
+    await expect(failing).rejects.toThrow('no frames');
+    // Nothing of it left on (#966): no listener, its hold and its lease let go of.
+    expect(kid.listenerCount('did-frame-navigate')).toBe(0);
+    expect(tab.debugger.listenerCount('message') + tab.debugger.listenerCount('detach')).toBe(0);
+    expect(log).toEqual(expect.arrayContaining(['sends gone', 'unpin']));
     throws = null;
     await closeLeasedPage(tab as unknown as WebContents, 100);
     expect(tab.isDestroyed()).toBe(true);
+  }, 10_000);
+
+  it.each([
+    ['held', false],
+    ['its own lease over (a plain close)', true],
+  ] as const)('a window that starts going through the tab while the tab waits (#966): waited for too: %s', async (_name, plain) => {
+    const tab = page([[1, 101]]);
+    const first = page([[2, 102]]);
+    const later = page([[3, 103]]);
+    hosts.set(first, tab);
+    hosts.set(later, tab);
+    if (plain) unheld.add(tab);
+    topHow = 'never';
+    renderers(101, 102, 103);
+    all = [tab, first, later];
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    // The first window goes slowly; the tab's close waits for it.
+    const firstGoes = closeLeasedPage(first as unknown as WebContents, 300);
+    const tabGoes = closeLeasedPage(tab as unknown as WebContents, 100);
+    await vi.waitFor(() => expect(plain ? log.includes('plainly tab') : log.includes('kill 101')).toBe(true));
+    // Meanwhile, another starts going through it, and takes longer still.
+    const laterGoes = closeLeasedPage(later as unknown as WebContents, 1000);
+    let laterGoneFirst: boolean | undefined;
+    const close = tab['close'] as () => void;
+    tab['close'] = () => ((laterGoneFirst = later.isDestroyed()), close());
+    await Promise.all([firstGoes, tabGoes, laterGoes]);
+    expect(laterGoneFirst).toBe(true);
   }, 10_000);
 
   it('the same, with the tab’s own lease over: its plain close still waits for the window closing through it', async () => {

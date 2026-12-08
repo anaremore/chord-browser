@@ -110,6 +110,18 @@ function hostedCloses(host: WebContents): Promise<void>[] {
   return [...goingPages].filter(([other, theirs]) => other !== host && theirs.host === host).map(([other, theirs]) => (through.has(other) ? theirs.stepped : theirs.done));
 }
 
+/**
+ * Every close of a page closing through this one, as hostedCloses says, read again after each wait until none is new
+ * (#966): one that starts going through it meanwhile is waited for too. Each is waited for once, so it ends.
+ */
+async function allHostedCloses(host: WebContents): Promise<void> {
+  const seen = new Set<Promise<void>>();
+  for (let next = hostedCloses(host); next.length > 0; next = hostedCloses(host).filter((close) => !seen.has(close))) {
+    for (const close of next) seen.add(close);
+    await Promise.allSettled(next);
+  }
+}
+
 /** Whether pages are closing through this one now (#939): its own close waits for them, held or not. */
 export function pageHostsGoing(contents: object): boolean {
   return [...goingPages.values()].some((going) => going.host === contents);
@@ -398,7 +410,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     }
     waitingHosts.add(contents);
     const kept = userTabClosingPlainly(contents);
-    const done = Promise.allSettled(hosted).then(async () => {
+    const done = allHostedCloses(contents).then(async () => {
       try {
         waitingHosts.delete(contents);
         if (contents.isDestroyed()) return;
@@ -418,6 +430,21 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     hostCloses.set(contents, done);
     return done;
   }
+  const detach: (() => void)[] = [];
+  try {
+    return closeHeld(contents, closing, cap, detach);
+  } catch (error) {
+    // Its set-up threw (#966): no listener of it left on, its hold and its lease let go of, and a rejection as any
+    // close's.
+    for (const off of detach) off();
+    sendsGone(closing.host, closing.pageSession);
+    closing.unpin();
+    return Promise.reject(error);
+  }
+}
+
+/** A held page's close, from its set-up on (closeLeasedPage, above); each listener it puts on, in `detach` too. */
+function closeHeld(contents: WebContents, closing: UserTabClosing, cap: number, detach: (() => void)[]): Promise<void> {
   const deadline = performance.now() + cap;
   const host = closing.host;
   let session: Electron.Session | null = null;
@@ -442,6 +469,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     }
   };
   contents.on('did-frame-navigate', onNavigate);
+  detach.push(() => contents.off('did-frame-navigate', onNavigate));
   try {
     contents.stop();
   } catch {
@@ -487,6 +515,12 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   host.debugger.on('detach', onDetach);
   contents.on('render-process-gone', onGone);
   contents.prependListener('will-prevent-unload', letGo);
+  detach.push(
+    () => host.debugger.off('message', onMessage),
+    () => host.debugger.off('detach', onDetach),
+    () => contents.off('render-process-gone', onGone),
+    () => contents.off('will-prevent-unload', letGo),
+  );
   // Going only once all is set up, in the same tick (#965: a set-up that throws leaves none waiting on its steps).
   goingPages.set(contents, going);
   going.done = (async () => {
@@ -529,8 +563,8 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
       going.steppedNow();
       outcomes.push({ graceful, killed: going.killed });
       if (outcomes.length > 20) outcomes.shift();
-      // The pages closing through this one (windows of its group) first: its hold is theirs.
-      await Promise.allSettled(hostedCloses(contents));
+      // The pages closing through this one (windows of its group) first, any that start meanwhile too: its hold is theirs.
+      await allHostedCloses(contents);
       if (!host.isDestroyed()) {
         host.debugger.off('message', onMessage);
         host.debugger.off('detach', onDetach);
