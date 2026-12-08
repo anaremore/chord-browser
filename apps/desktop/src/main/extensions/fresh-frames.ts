@@ -367,6 +367,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
    */
   const sendOnAgain = (frame: WebFrameMain, id: number): void => {
     const out = sent.get(id);
+    T(() => `sendOnAgain? #${id} out ${JSON.stringify(out ?? null)} started ${started.has(id)} since ${since.get(id)} retried ${retried.has(id)} url ${urlOf(frame)} origin ${O(frame)} followed-url ${followed.get(id) ? urlOf(followed.get(id)!) : '-'}`);
     if (!out || started.has(id) || since.has(id) || retried.has(id)) return;
     if (urlOf(frame) !== out.blank || originOf(frame) !== out.origin) return;
     retried.add(id);
