@@ -18,6 +18,7 @@ import { handedOver } from './load-gate';
 import { trimNavState } from './nav';
 import { platform } from './platform';
 import { pageCall } from './page-call';
+import { followInPage, pinDocument, withinDocument } from './page-world';
 import { failHeld } from './control/sends';
 import { closeLeasedPage, closesThroughMain, pageGoing } from './control/leased-close';
 import { yourLoadStarts } from './control/frame-sends';
@@ -464,7 +465,9 @@ export interface TabManagerDeps {
   /** A navigation asked of a tab waits for its session (Safe Browsing's guard: Neon's NSF1b, round 1 of #323). */
   navigationQueued?(contents: WebContents): void;
   /** Chord calls this load now; `again` is the same once more, should the page have unsaved changes (#144, leave-guard.ts). */
-  moving?(contents: WebContents, again: () => void, yours: boolean): void;
+  moving?(contents: WebContents, again: () => void, yours: boolean): (() => void) | void;
+  /** Chord ran a script in this page with a gesture (#636): fullscreen isn't let through on that synthetic click. */
+  gaveClick?(contents: WebContents): void;
   /** Chord is quitting: no tab is made a page again (#939: a tab closed at quit stays closed). */
   quitting?(): boolean;
 }
@@ -640,6 +643,26 @@ export class TabManager {
       if (yours) yourLoadStarts(contents);
       this.deps.moving?.(contents, () => this.load(contents, url, yours), yours);
       this.start(contents, url);
+    });
+  }
+
+  /**
+   * A link of the page's own that you clicked (#636), followed from its top as its own click would be (followInPage, with
+   * what the link said of `Referer`), never loaded as a typed address is: through the gate as load is, and said to the
+   * leave guard, whose *Leave* follows it again the same way. Only from the document you clicked in (`from`, pinned as you
+   * click): one that came while it waited (another site's, a reload) never sends it as its own. A link to a part of that
+   * same page unloads nothing, so the guard isn't told. Not the web's: nothing at all.
+   */
+  follow(contents: WebContents, url: string, referrer?: Electron.Referrer, from?: { still(): boolean }): void {
+    if (!/^https?:/i.test(url)) return;
+    const pinned = from ?? pinDocument(contents);
+    this.queueLoad(contents, () => {
+      if (!pinned.still()) return false;
+      const cancel = !withinDocument(contents.getURL(), url) ? this.deps.moving?.(contents, () => this.follow(contents, url, referrer, pinned), false) : undefined;
+      this.deps.gaveClick?.(contents);
+      void followInPage(contents, url, referrer).then((went) => {
+        if (!went) cancel?.();
+      });
     });
   }
 
@@ -1665,7 +1688,7 @@ export class TabManager {
       // A link you clicked in its own clean top document (#619): it loads right there, through the gate, as before #606.
       // Never a popup's page (it has a mark), nor one whose top hasn't said it's clean.
       if (!intent && from === page && !this.marked(openerNodeId) && topIsClean(page, page.getURL()) && takeLinkClick(page, details)) {
-        this.load(page, url);
+        this.follow(page, url, details.referrer);
         return { action: 'deny' };
       }
       const background = intent ? intent.background : true;

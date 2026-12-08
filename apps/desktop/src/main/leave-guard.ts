@@ -174,9 +174,14 @@ export class LeaveGuard {
   }
 
   /** Chord calls a load in this page now (the address bar, Reload, Back, Forward; an extension's isn't `yours`): `again` is the same once more. */
-  moving(contents: WebContents, again: () => void, yours: boolean): void {
+  moving(contents: WebContents, again: () => void, yours: boolean): () => void {
     const page = this.pages.get(contents);
-    if (page) page.moving = { again, yours, at: Date.now() };
+    if (!page) return () => undefined;
+    const now = { again, yours, at: Date.now() };
+    page.moving = now;
+    return () => {
+      if (page.moving === now) page.moving = null;
+    };
   }
 
   /** Its tab's page starts to go somewhere, or only to another part of itself. What was called there, or let through, is on its way. */
@@ -192,6 +197,11 @@ export class LeaveGuard {
   /** A popup's own window closes, and asks its page itself, as Chord asks the others (`again` closes it). */
   windowCloses(contents: WebContents, again: () => void): void {
     this.moving(contents, again, true);
+    this.gaveClick(contents);
+  }
+
+  /** Chord ran a script in this page with a gesture (#636, #144): fullscreen isn't let through on that synthetic click. */
+  gaveClick(contents: WebContents): void {
     const page = this.pages.get(contents);
     if (page) this.gives(contents, page);
   }

@@ -427,9 +427,17 @@ function moves(source: string): Move[] {
   // Names a file gives a page's history (`const history = contents.navigationHistory`, the repo's own idiom): a restore
   // through one is a page's too (Neon's NSF3).
   const histories = new Set([...text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*[\w$.!?()]*navigationHistory\b/g)].map((m) => m[1]!));
-  return [...text.matchAll(MOVE)]
+  const calls = [...text.matchAll(MOVE)]
     .map((m) => ({ method: (m[1] ?? m[3])!, receiver: receiverBefore(text, m.index), line: lineOf(text, m.index) }))
     .filter((m) => !THE_GATE.has(m.receiver) && (m.method !== 'restore' || /(?:^|\.)navigationHistory$/.test(m.receiver) || histories.has(m.receiver)));
+  // A page sent somewhere by a script of Chord's run in it (#636: a link followed from its own top; leave-again.ts' own
+  // form submit and history traverse replays aren't new loads of Chord's), never a comparison.
+  const sent = [...text.matchAll(/\blocation\s*\.\s*href\s*=(?!=)/g)].map((m) => ({ method: 'href', receiver: 'location', line: lineOf(text, m.index) }));
+  // A link of Chord's clicked in a page (one nowhere in it, as leave-again.ts' is), and each call that has one followed
+  // (followInPage), never its own declaration.
+  const clicks = [...text.matchAll(/\bHTML(?:Anchor)?Element\s*\.\s*prototype\s*\.\s*click\b/g)].map((m) => ({ method: 'click', receiver: 'HTMLElement.prototype', line: lineOf(text, m.index) }));
+  const follows = [...text.matchAll(/(?<!function\s+)\bfollowInPage\s*\(\s*([\w$.]+)/g)].map((m) => ({ method: 'followInPage', receiver: m[1]!, line: lineOf(text, m.index) }));
+  return [...calls, ...sent, ...clicks, ...follows].sort((a, b) => a.line - b.line);
 }
 
 /**
@@ -464,10 +472,16 @@ const LOADS: Record<string, [string, string, string][]> = {
   'main/extensions/index.ts': [['loadURL', 'win', "an extension's own window (chrome.windows.create): after its session's wait (proxyReady), as a tab's first load"]],
   'main/extensions/opened-by.ts': [['loadURL', 'contents', "about:blank over an extension's own document in a page an extension opened (#921 r5): nothing of the network, so nothing for the gate"]],
   'main/extensions/popup.ts': [['loadURL', 'contents', "an extension's popup: after its session's wait (proxyReady), as a tab's first load"]],
-  'main/leave-again.ts': [['reload', 'location', "in the page (#144): what it set off itself, done again on Leave, as its own script would; no load of Chord's"]],
+  'main/leave-again.ts': [
+    ['click', 'HTMLElement.prototype', "in the page (#144): the link it was following itself, again on Leave, from a link of Chord's with what that one said of Referer; no load of Chord's"],
+    ['reload', 'location', "in the page (#144): what it set off itself, done again on Leave, as its own script would; no load of Chord's"],
+    ['href', 'location', "in the page (#144): the address it was going to itself, again on Leave, as its own script would; no load of Chord's"],
+  ],
   'main/load-gate.ts': [['loadURL', 'contents', 'every page’s own loadURL, wrapped as the page is made (#712): what’s listed here goes through it']],
+  'main/page-world.ts': [['click', 'HTMLElement.prototype', "followInPage: a link you clicked in a floating page's own top, followed from that page by a link of Chord's (#636); only tabs.follow calls it"]],
   'main/own-loads.ts': [['goToIndex', 'history', 'from a blank page nobody asked for, to the page before it: at once, as Back to safety is']],
   'main/tabs.ts': [
+    ['followInPage', 'contents', "follow: a link you clicked in a floating page's own top, from that page (#636): started by the gate (queueLoad), and only from the document you clicked in"],
     ['loadURL', 'contents', 'start: what load, a tab’s first load and a restored history that failed do, each started by the gate (queueLoad, or whenProxied in ensure and restoreInto)'],
     ['reload', 'this', 'reload’s own again (#144): Leave, after its page asked; this.reload, the gate'],
     ['reloadIgnoringCache', 'contents', 'reload (Hard Reload): started by the gate (queueLoad)'],
@@ -519,6 +533,12 @@ describe('page loads around the session gate (#326): every one is audited', () =
       "contents.navigationHistory?.['restore'](state);",
       'const history = contents.navigationHistory;',
       'history.restore({ entries, index });',
+      'const code = `location.href = ${JSON.stringify(url)}`;',
+      'if (location.href === url) return;',
+      'HTMLElement.prototype.click.call(link);',
+      'void followInPage(contents, url, referrer);',
+      'export function followInPage(contents: WebContents, url: string): Promise<void> {',
+      'siteButton.click();',
     ].join('\n');
     expect(moves(src).map((m) => `${m.method} ${m.receiver}`)).toEqual([
       'loadURL contents',
@@ -535,6 +555,9 @@ describe('page loads around the session gate (#326): every one is audited', () =
       'loadURL page',
       'restore contents.navigationHistory',
       'restore history',
+      'href location',
+      'click HTMLElement.prototype',
+      'followInPage contents',
     ]);
   });
 

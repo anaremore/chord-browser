@@ -1,9 +1,10 @@
 /**
  * #606: what a sandboxed frame opens from Peek's routes keeps its sandbox. A pinned tab's sandboxed frame's link to
  * another site opens in Peek as the popup Chromium made (its flags kept), never a fresh page at its address; Open as tab
- * carries it, marked (#601). Each page is asked with #68's probe, as popup-sandbox.spec.ts does.
+ * carries it, marked (#601). Each page is asked with #68's probe, as popup-sandbox.spec.ts does. A link you click in a
+ * floating page's own top loads right there (#619), sent as that page's own click would be (#636).
  */
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingHttpHeaders, type ServerResponse, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,18 +19,41 @@ let origin = '';
 /** The same server under another site's name: a pinned tab's link there leaves its site (Peek). */
 let other = '';
 const hits: string[] = [];
+/** #636: what each `/check?…` load sent. */
+const checks = new Map<string, IncomingHttpHeaders>();
+/** #636: an image that never comes, so its page never stops loading. */
+const never: ServerResponse[] = [];
 test.beforeAll(async () => {
   server = createServer((req, res) => {
     const u = req.url ?? '/';
     hits.push(`${req.method} ${u}`);
-    const headers: Record<string, string> = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
+    if (u === '/never') return void never.push(res);
+    const headers: Record<string, string | string[]> = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
     let body = `<!doctype html><title>${u}</title><p>${u}</p>`;
+    // #636: each site's own cookies, one of each SameSite; and its links, one to its own site and one to the other's.
+    if (u === '/host-hang' || u === '/hang-links' || u === '/host-mind') headers['set-cookie'] = ['strict=1; SameSite=Strict; Path=/', 'lax=1; SameSite=Lax; Path=/'];
+    if (u.startsWith('/check?')) checks.set(u.slice('/check?'.length), req.headers);
     // A frame filling the page, its link filling the frame: a click in the page's middle is the frame's link's.
     if (u === '/pinned') body = '<!doctype html><title>Pinned</title><style>body{margin:0}iframe{border:0;width:100vw;height:100vh}</style><iframe sandbox="allow-scripts allow-popups" src="/inner"></iframe>';
     else if (u === '/inner') body = `<!doctype html><style>body{margin:0}a{display:block;width:100vw;height:100vh}</style><a id="go" href="${other}/landed" target="_blank">Go</a>`;
     // A plain pinned page, its link to another site (Peek, a fresh page as always), whose page has a sandboxed frame.
     else if (u === '/host') body = `<!doctype html><title>Host</title><a id="out" href="${other}/framed">Out</a>`;
     else if (u === '/host-top') body = `<!doctype html><title>Host top</title><a id="out" href="${other}/top-links">Out</a>`;
+    else if (u === '/host-hang') body = `<!doctype html><title>Host hang</title><a id="out" href="${other}/hang-links">Out</a>`;
+    else if (u === '/hang-links')
+      body =
+        `<!doctype html><title>Hang links</title><style>a{display:block;padding:20px}</style><a id="same" href="${other}/check?same" target="_blank">Same</a>` +
+        `<a id="cross" href="${origin}/check?cross" target="_blank">Cross</a>` +
+        // What a link says of Referer (Neon's r1 B1): none, or only the page's origin.
+        `<a id="quiet-cross" href="${origin}/check?quiet-cross" target="_blank" rel="noreferrer">Quiet cross</a>` +
+        `<a id="quiet-same" href="${other}/check?quiet-same" target="_blank" rel="noreferrer">Quiet same</a>` +
+        `<a id="origin-same" href="${other}/check?origin-same" target="_blank" referrerpolicy="origin">Origin same</a><img src="/never" alt="">`;
+    // A page that minds being left (Neon's r1 N2): its link to another site is asked about first.
+    else if (u === '/host-mind') body = `<!doctype html><title>Host mind</title><a id="out" href="${other}/mind">Out</a>`;
+    else if (u === '/mind')
+      body =
+        `<!doctype html><title>Mind</title><script>addEventListener('beforeunload', (e) => e.preventDefault())</script>` +
+        `<style>a{display:block;padding:20px}</style><a id="cross" href="${origin}/check?left" target="_blank">Cross</a>`;
     // #619: a page whose own top-document links open a new window: one plain, one a script turns into another window.open.
     else if (u === '/top-links')
       body =
@@ -72,7 +96,10 @@ test.beforeAll(async () => {
   origin = `http://127.0.0.1:${port}`;
   other = `http://localhost:${port}`;
 });
-test.afterAll(() => server.close());
+test.afterAll(() => {
+  server.closeAllConnections();
+  server.close();
+});
 
 /** #68's probe in the page at `url`, from a world of its own. */
 const probe = (app: ElectronApplication, url: string) =>
@@ -400,6 +427,146 @@ test('#629 r1 (Opus’s probes): a script’s click on Peek’s link, and a clic
     expect(await app.evaluate(({ webContents }, id) => webContents.fromId(id)?.getURL(), peekId)).toBe(`${other}/top-links`);
   } finally {
     await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+/**
+ * #636: your click on a link in the floating page at `${other}/hang-links` (still loading: its image never comes), loaded
+ * right there, is sent as the page's own click would be: another site's address gets its Lax cookie, never its Strict
+ * one, and hears which page sent you; the page's own site gets both. Never as a typed address (`Sec-Fetch-Site: none`).
+ */
+async function followsAsThePage(app: ElectronApplication, id: number): Promise<void> {
+  const at = () => app.evaluate(({ webContents }, i) => webContents.fromId(i)?.getURL(), id);
+  const linksPage = () => pageWhere(app, (u) => u === `${other}/hang-links`);
+  expect(await app.evaluate(({ webContents }, i) => webContents.fromId(i)?.isLoading(), id)).toBe(true);
+  await (await linksPage()).locator('#cross').click();
+  await expect.poll(() => checks.has('cross')).toBe(true);
+  await expect.poll(at).toBe(`${origin}/check?cross`);
+  const cross = checks.get('cross')!;
+  expect(cross['sec-fetch-site']).toBe('cross-site');
+  expect(cross['sec-fetch-user']).toBe('?1');
+  expect(cross.referer).toBe(`${other}/`);
+  expect(cross.cookie).toBe('lax=1');
+  // Back on the page (its image waiting again): its own site's link.
+  await app.evaluate(({ webContents }, i) => webContents.fromId(i)!.navigationHistory.goBack(), id);
+  await expect.poll(at).toBe(`${other}/hang-links`);
+  await (await linksPage()).locator('#same').click();
+  await expect.poll(() => checks.has('same')).toBe(true);
+  await expect.poll(at).toBe(`${other}/check?same`);
+  const same = checks.get('same')!;
+  expect(same['sec-fetch-site']).toBe('same-origin');
+  expect(same['sec-fetch-user']).toBe('?1');
+  expect(same.referer).toBe(`${other}/hang-links`);
+  expect(same.cookie?.split('; ').sort()).toEqual(['lax=1', 'strict=1']);
+  // What the link says of Referer is kept (Neon's r1 B1): rel=noreferrer sends none, referrerpolicy=origin only the origin.
+  const clicked = async (link: string): Promise<IncomingHttpHeaders> => {
+    await app.evaluate(({ webContents }, i) => webContents.fromId(i)!.navigationHistory.goBack(), id);
+    await expect.poll(at).toBe(`${other}/hang-links`);
+    await (await linksPage()).locator(`#${link}`).click();
+    await expect.poll(() => checks.has(link)).toBe(true);
+    await expect.poll(at).toContain(`/check?${link}`);
+    return checks.get(link)!;
+  };
+  const quietCross = await clicked('quiet-cross');
+  expect([quietCross['sec-fetch-site'], quietCross.referer, quietCross.cookie]).toEqual(['cross-site', undefined, 'lax=1']);
+  const quietSame = await clicked('quiet-same');
+  expect([quietSame['sec-fetch-site'], quietSame.referer, quietSame.cookie?.split('; ').sort()]).toEqual(['same-origin', undefined, ['lax=1', 'strict=1']]);
+  const originSame = await clicked('origin-same');
+  expect([originSame['sec-fetch-site'], originSame.referer]).toEqual(['same-origin', `${other}/`]);
+  // One entry each, as a click makes: the page, and where its link went.
+  expect(await app.evaluate(({ webContents }, i) => webContents.fromId(i)!.navigationHistory.length(), id)).toBe(2);
+}
+
+test('#636: a link you click in Peek’s own top, while its page still loads, is sent as that page’s click: never as a typed address', async () => {
+  test.setTimeout(90_000);
+  checks.clear();
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/host-hang`, CHORD_E2E_HOOKS: '1' }, { profile });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    await pageWhere(app, (u) => u === `${origin}/host-hang`);
+    await runAction(shell, 'tab.pin');
+    await expect(shell.getByRole('tree', { name: 'Pinned', exact: true })).toContainText('Host hang');
+    await clickLink(app, `${origin}/host-hang`, '#out');
+    await expect(overlay.getByRole('dialog', { name: /^Peek/ })).toBeVisible();
+    await pageWhere(app, (u) => u === `${other}/hang-links`);
+    await followsAsThePage(app, (await contentsId(app, `${other}/hang-links`))!);
+    expect((await nodes(shell)).all.some((n) => n.kind === 'tab' && n.url?.includes('/check?'))).toBe(false);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('#636: in a mini window, your click on its own link, while its page still loads, is sent as that page’s click', async () => {
+  test.setTimeout(60_000);
+  checks.clear();
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/host-hang`, CHORD_E2E_HOOKS: '1' }, { profile, args: ['--single-argument', `${other}/hang-links`] });
+  try {
+    await pageWhere(app, isMini);
+    await pageWhere(app, (u) => u === `${other}/hang-links`);
+    const id = (await contentsId(app, `${other}/hang-links`))!;
+    // No tab of the other site's here to set its cookies: set in the mini window's sign-ins, as its page would.
+    await app.evaluate(async ({ webContents }, [i, url]) => {
+      const { cookies } = webContents.fromId(i)!.session;
+      await cookies.set({ url, name: 'strict', value: '1', sameSite: 'strict' });
+      await cookies.set({ url, name: 'lax', value: '1', sameSite: 'lax' });
+    }, [id, origin] as const);
+    await followsAsThePage(app, id);
+    expect(app.windows().filter((p) => !p.isClosed() && isMini(p.url())).length).toBe(1);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+/** The leave cards up, wherever they are: what each says. */
+const cards = async (app: ElectronApplication): Promise<{ page: Page; said: string }[]> => {
+  const found: { page: Page; said: string }[] = [];
+  for (const page of app.windows()) {
+    if (page.isClosed() || !(page.url().startsWith('chord://dialog') || page.url().includes('/dialog/index.html'))) continue;
+    const said = await page.evaluate(() => [...document.querySelectorAll('[role=alertdialog] > p:not(.sr-only)')].map((e) => e.textContent).join(' ')).catch(() => '');
+    if (said) found.push({ page, said });
+  }
+  return found;
+};
+
+test('#636 (Neon’s r1 N2): a link you click in Peek’s own top, on a page that minds, is asked about; Leave sends it as that page’s click', async () => {
+  test.setTimeout(90_000);
+  checks.clear();
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch({ CHORD_HOME_URL: `${origin}/host-mind`, CHORD_E2E_HOOKS: '1' }, { profile });
+  app.on('window', (page) => void page.on('dialog', () => undefined));
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    await pageWhere(app, (u) => u === `${origin}/host-mind`);
+    await runAction(shell, 'tab.pin');
+    await expect(shell.getByRole('tree', { name: 'Pinned', exact: true })).toContainText('Host mind');
+    await clickLink(app, `${origin}/host-mind`, '#out');
+    await expect(overlay.getByRole('dialog', { name: /^Peek/ })).toBeVisible();
+    const mind = await pageWhere(app, (u) => u === `${other}/mind`);
+    const id = (await contentsId(app, `${other}/mind`))!;
+    // Its navigation waits on the card: not waited for here.
+    await mind.locator('#cross').click({ noWaitAfter: true });
+    await expect.poll(async () => (await cards(app)).map((c) => c.said)).toEqual([`Leave this page? What you changed on ${new URL(other).host} may not be saved.`]);
+    expect(checks.has('left')).toBe(false);
+    const leave = (await cards(app))[0]!.page.getByRole('button', { name: 'Leave' });
+    await expect(leave).toBeEnabled();
+    await leave.click();
+    await expect.poll(() => checks.has('left')).toBe(true);
+    await expect.poll(() => app.evaluate(({ webContents }, i) => webContents.fromId(i)?.getURL(), id)).toBe(`${origin}/check?left`);
+    const left = checks.get('left')!;
+    expect([left['sec-fetch-site'], left['sec-fetch-user'], left.referer, left.cookie]).toEqual(['cross-site', '?1', `${other}/`, 'lax=1']);
+    expect((await nodes(shell)).all.some((n) => n.kind === 'tab' && n.url?.includes('/check?'))).toBe(false);
+  } finally {
+    // Nothing asked on the way out, whatever the page still minds.
+    const closed = app.waitForEvent('close');
+    await app.evaluate(({ app: chord }) => void setTimeout(() => chord.exit(0), 0)).catch(() => undefined);
+    await closed;
     rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 });
