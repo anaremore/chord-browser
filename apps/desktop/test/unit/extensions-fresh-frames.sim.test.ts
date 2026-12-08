@@ -3,7 +3,8 @@
  * site that shows it both send the frame places, while Chromium commits, fails, stops and finishes their navigations in
  * random orders, and main's scripts run late, in the document they were sent to (or one that kept its window), if
  * it's still there. The site sometimes knows the
- * blank page's own address. A navigation that has begun to commit can't be aborted by a later one. Checked after every
+ * blank page's own address. A navigation that has begun to commit can't be aborted by a later one, and main's step on from
+ * the blank page, asked for while another's is on its way, sometimes never starts (#974). Checked after every
  * step: main never navigates from a document that isn't its extension's, nor anywhere its extension didn't ask for; no
  * extension document ever commits in the frame's first window; and main never stops a navigation that took the place of
  * the frame's started blank page (Chromium dies). At the end: unless a site, a stop or a failure came after its
@@ -157,6 +158,9 @@ async function run(sim: Sim) {
         else invariant(at.origin === EXT, `main navigates from a document of ${at.origin} (it'd hear where to: ${url})`);
         const blankingDisallowed = url === 'about:blank' && (at.disallowed === true || at.url.startsWith(FRESH_FRAME));
         invariant(url.startsWith(FRESH_FRAME) || blankingDisallowed || asked.has(url), `main sends the frame to ${url}, which wasn't allowed`);
+        // Its step on from its blank page, asked for while another frame's navigation of it is on its way: sometimes it never
+        // starts (measured on macOS CI, #974).
+        if (!url.startsWith('about:') && navs.some((o) => !o.byMain) && sim.rng.chance(0.5)) return void sim.log(`  main's ${url} never starts (another is on its way)`);
         start(url, at.origin, true);
       },
     };

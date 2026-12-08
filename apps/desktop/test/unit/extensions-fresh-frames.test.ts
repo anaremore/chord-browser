@@ -353,6 +353,58 @@ describe('a frame sent to an extension’s own document', () => {
     expect([kinds(p.ran), p.holds()]).toEqual([['hold', 'stays'], false]);
   });
 
+  it('sent on from its blank page while a site’s navigation in it is still on its way, which then fails: sent on once more if its step never started (#974)', () => {
+    // As measured on macOS CI: the site's navigation starts after the blank page has, the blank page comes anyway, and the step
+    // on from it, run while the site's is still on its way, never starts.
+    const run = (between?: (p: ReturnType<typeof page>) => void) => {
+      const p = page();
+      p.go('will-frame-navigate', `${EXT}/plain.html`);
+      const blank = p.blank();
+      p.go('did-start-navigation', blank, { initiator: p.frame });
+      const site = { initiator: { origin: SITE } };
+      p.go('did-start-navigation', `${EXT}/echo.html?b1`, site);
+      expect(p.go('will-frame-navigate', `${EXT}/echo.html?b1`, site)).toBe(false);
+      p.committed(blank);
+      p.loaded();
+      between?.(p);
+      p.failed(`${EXT}/echo.html?b1`, true);
+      p.failed(`${EXT}/echo.html?b1`);
+      return { p, blank };
+    };
+    const { p, blank } = run();
+    expect(kinds(p.ran)).toEqual(['hold', 'other', 'other']);
+    expect(runOnward(p.ran[2]!, blank)).toEqual({ to: `${EXT}/plain.html`, stays: false });
+    // Its step on started meanwhile: not again.
+    expect(kinds(run((q) => q.go('did-start-navigation', `${EXT}/plain.html`, { initiator: q.frame })).p.ran)).toEqual(['hold', 'other']);
+    // Not on its blank page any more: not again.
+    expect(kinds(run((q) => (q.frame.url = `${EXT}/plain.html`)).p.ran)).toEqual(['hold', 'other']);
+    // Its extension sent it elsewhere since: that's on its way, not again.
+    expect(kinds(run((q) => q.go('did-start-navigation', `${EXT}/b.html`)).p.ran)).toEqual(['hold', 'other']);
+  });
+
+  it('sent on from its blank page, and the page stops loading with its step on never started: sent on once more (#974)', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/plain.html`);
+    const blank = p.blank();
+    p.go('did-start-navigation', blank, { initiator: p.frame });
+    p.committed(blank);
+    p.loaded();
+    p.stopped();
+    expect(kinds(p.ran)).toEqual(['hold', 'other', 'other']);
+    expect(runOnward(p.ran[2]!, blank).to).toBe(`${EXT}/plain.html`);
+    // Once only.
+    p.stopped();
+    expect(p.ran).toHaveLength(3);
+    // Its step on started (and didn't come by the time the page stopped): it stays, as before; not sent on again.
+    const q = page();
+    q.go('will-frame-navigate', `${EXT}/plain.html`);
+    q.committed(q.blank());
+    q.loaded();
+    q.go('did-start-navigation', `${EXT}/plain.html`, { initiator: q.frame });
+    q.stopped();
+    expect(kinds(q.ran)).toEqual(['hold', 'other', 'stays']);
+  });
+
   it('sent again by its extension before its blank page has started: stopped, the same blank page, on to the latest', () => {
     const p = page();
     p.go('will-frame-navigate', `${EXT}/a.html`);
