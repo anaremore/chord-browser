@@ -15,8 +15,8 @@
 
 - **`apps/desktop/src/main/assistant/ollama.ts`**: `OllamaSession`, an `AssistantSession` with no process.
 - **Only this computer:** loopback, plain sockets, no redirects, cookies or proxy. **Only a model whose weights are here,** checked before every message. Unsure means left out.
-- **Any chat model:** tool-capable ones get `list_tabs`, `read_tab`, `read_selection`; others get the attached tabs.
-- **Long pages:** read to the end (96,000 characters at most); a note when one doesn't fit. *0.19.1 (#860):* fit is what Ollama counts, never a guess.
+- **Any chat model:** every one gets the attached tabs with the message, read by Chord through `onTool` (#817: asked about the page, a model with tools sometimes listed the tabs first). Tool-capable ones also get `list_tabs`, `read_tab`, `read_selection`, for other tabs and to read on. An attached page counts as read, so `list_tabs` stays refused unless the person's words ask about tabs.
+- **Long pages:** read to the end (96,000 characters at most); a note when one doesn't fit. *0.19.1 (#860):* fit is what Ollama counts, never a guess. *#886:* after reading on, the part just read stays whole and the earlier part of the same page gives way from its end, only as far as it has to, once older turns have gone. A page with two or more headings is cut to its outline instead of its start: every heading, the same share of each section, and a mark with how much is left out and (with tools) the `start` to read it.
 - **After a page:** a note that a website wrote it, then the question. Written-out addresses (`http…`, `www…`) are removed. **Off until turned on,** a switch that stays on this computer.
 - **A chat that was here never goes on in the cloud:** Claude Code or Codex picked there starts a new chat, until [#725](https://github.com/anaremore/chord-browser/issues/725) asks what may go.
 - **Said where it's first used:** more mistakes than the cloud apps; a page can make it say something false; check the answer, *even when Chord shows no warning*.
