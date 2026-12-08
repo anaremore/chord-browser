@@ -5,7 +5,8 @@
  * page coming to share one of its processes, a pid ending and begun again by another renderer, the close asked again,
  * quit's part. Some seeds have a window of its group closing through it first (its hold is theirs), and the page's
  * own lease over by then (a plain close, once theirs is over); a frame moving to another process; a shared worker of
- * its site that another page of its session may use; Chord's metrics listing pid 0 and its own pid as renderers.
+ * its site that another page of its session may use; Chord's metrics listing pid 0 and its own pid as renderers; the page
+ * an agent's tab (#959), held on its own hold, not a lease, and closed the same way.
  * Checked after every step: nothing is killed that a page not going uses, nor a pid begun again, nor pid 0 or Chord's
  * own; the page is closed once at most; its lease is let go of once, and only once it's gone; the page goes only once
  * the window closing through it has; its beforeunload is passed over while main's own navigation of it is under way
@@ -37,6 +38,8 @@ const world = vi.hoisted(() => ({
     kid: Page | null;
     /** The page's own lease over when its close is asked: a plain close. */
     plain: boolean;
+    /** An agent's tab (#959), held on its own hold, not a lease: the same close. */
+    agent: boolean;
     log: string[];
     frames: Record<string, { parent?: string; url: string; origin: string }>;
     served: Set<string>;
@@ -61,86 +64,92 @@ vi.mock('../../src/main/control/reach', () => ({
   reachSiteOf: (url: string) => new URL(url).hostname,
 }));
 vi.mock('../../src/main/control/user-watch', () => ({
-  userTabHeld: (contents: unknown) => world.run !== null && contents === world.run.page && !world.run.plain,
+  userTabHeld: (contents: unknown) => world.run !== null && contents === world.run.page && !world.run.plain && !world.run.agent,
   userTabClosingPlainly: (contents: Page) => {
     const r = world.run!;
     r.log.push(contents === r.page ? 'plainly' : 'plainly other');
     return () => void r.log.push('plainly undone');
   },
-  userTabClosing: (contents: Page) => {
-    const r = world.run!;
-    const { sim } = r;
-    if (contents === r.page && r.plain) return null;
-    if (contents === r.kid) return kidClosing(r.kid, r.page);
-    /** An answer of the debugger's: late, sometimes never. */
-    const later = <T>(value: () => T): Promise<T> =>
-      sim.rng.chance(0.04)
-        ? new Promise<T>(() => undefined)
-        : new Promise<T>((done) => {
-            setTimeout(() => done(value()), sim.rng.latency(400));
-          });
-    return {
-      host: contents,
-      top: undefined,
-      pageSession: (on?: string) => on !== 'kid',
-      frames: () => Object.entries(r.frames).map(([s, f]) => [s, f.parent] as [string, string | undefined]),
-      send: (method: string, params: { url?: string }, session?: string) => {
-        if (method === 'Target.getTargets') return later(() => ({ targetInfos: r.sharedWorker ? [{ url: 'https://top.example/w.js', browserContextId: 'ctx' }] : [] }));
-        if (method === 'Page.getFrameTree') {
-          const f = session ? r.frames[session] : { url: 'https://top.example/', origin: 'https://top.example' };
-          return later(() =>
-            f
-              ? {
-                  frameTree: {
-                    frame: { url: f.url, securityOrigin: f.origin },
-                  },
-                }
-              : null,
-          );
-        }
-        if (method === 'Page.navigate') {
-          // Its beforeunload, asked as main's navigation begins: passed over only if main's own is under way.
-          const asked = {
-            prevented: false,
-            preventDefault: () => void (asked.prevented = true),
-          };
-          // Main's navigation of the page is under way here, for certain: passed over unless its steps are over.
-          const over = r.stepsOver();
-          r.inNavigate = true;
-          contents.emit('will-prevent-unload', asked);
-          r.inNavigate = false;
-          r.log.push(`navigate ${session ?? 'top'}${asked.prevented ? ' (beforeunload passed)' : ''}`);
-          if (asked.prevented === over) r.log.push(`wrong: its beforeunload ${asked.prevented ? 'passed over with main’s steps over' : 'kept with main’s navigation under way'}`);
-          if (sim.rng.chance(0.05)) return later(() => ({ errorText: 'net::ERR_ABORTED' }));
-          return later(() => {
-            if (session && !sim.rng.chance(0.05)) r.served.add(session);
-            // It commits, a moment later (sometimes somewhere else).
-            setTimeout(() => {
-              if (!contents.isDestroyed() && r.moves && session === 'a') contents.emit('did-frame-navigate', {}, params.url, 200, 'OK', false, 7, 1);
-              if (!contents.isDestroyed())
-                contents.debugger.emit(
-                  'message',
-                  {},
-                  'Page.frameNavigated',
-                  {
-                    frame: {
-                      url: sim.rng.chance(0.03) ? 'https://elsewhere.example/' : params.url,
-                    },
-                  },
-                  session,
-                );
-            }, sim.rng.latency(100));
-            return {};
-          });
-        }
-        return later(() => ({}));
-      },
-      unpin: () => {
-        r.log.push(contents.isDestroyed() ? 'unpin' : 'unpin (page still there)');
-      },
-    };
-  },
+  userTabClosing: (contents: Page) => (world.run!.agent && contents === world.run!.page ? null : pageClosing(contents)),
 }));
+vi.mock('../../src/main/agents/pickers', () => ({
+  agentTabHeld: (contents: unknown) => world.run !== null && contents === world.run.page && !world.run.plain && world.run.agent,
+  agentTabClosing: (contents: Page) => (world.run!.agent && contents === world.run!.page ? pageClosing(contents) : null),
+}));
+/** The page's closing (or its window's), as the hold it's held on gives it: a lease's, or an agent's tab's own. */
+function pageClosing(contents: Page) {
+  const r = world.run!;
+  const { sim } = r;
+  if (contents === r.page && r.plain) return null;
+  if (contents === r.kid) return kidClosing(r.kid, r.page);
+  /** An answer of the debugger's: late, sometimes never. */
+  const later = <T>(value: () => T): Promise<T> =>
+    sim.rng.chance(0.04)
+      ? new Promise<T>(() => undefined)
+      : new Promise<T>((done) => {
+          setTimeout(() => done(value()), sim.rng.latency(400));
+        });
+  return {
+    host: contents,
+    top: undefined,
+    pageSession: (on?: string) => on !== 'kid',
+    frames: () => Object.entries(r.frames).map(([s, f]) => [s, f.parent] as [string, string | undefined]),
+    send: (method: string, params: { url?: string }, session?: string) => {
+      if (method === 'Target.getTargets') return later(() => ({ targetInfos: r.sharedWorker ? [{ url: 'https://top.example/w.js', browserContextId: 'ctx' }] : [] }));
+      if (method === 'Page.getFrameTree') {
+        const f = session ? r.frames[session] : { url: 'https://top.example/', origin: 'https://top.example' };
+        return later(() =>
+          f
+            ? {
+                frameTree: {
+                  frame: { url: f.url, securityOrigin: f.origin },
+                },
+              }
+            : null,
+        );
+      }
+      if (method === 'Page.navigate') {
+        // Its beforeunload, asked as main's navigation begins: passed over only if main's own is under way.
+        const asked = {
+          prevented: false,
+          preventDefault: () => void (asked.prevented = true),
+        };
+        // Main's navigation of the page is under way here, for certain: passed over unless its steps are over.
+        const over = r.stepsOver();
+        r.inNavigate = true;
+        contents.emit('will-prevent-unload', asked);
+        r.inNavigate = false;
+        r.log.push(`navigate ${session ?? 'top'}${asked.prevented ? ' (beforeunload passed)' : ''}`);
+        if (asked.prevented === over) r.log.push(`wrong: its beforeunload ${asked.prevented ? 'passed over with main’s steps over' : 'kept with main’s navigation under way'}`);
+        if (sim.rng.chance(0.05)) return later(() => ({ errorText: 'net::ERR_ABORTED' }));
+        return later(() => {
+          if (session && !sim.rng.chance(0.05)) r.served.add(session);
+          // It commits, a moment later (sometimes somewhere else).
+          setTimeout(() => {
+            if (!contents.isDestroyed() && r.moves && session === 'a') contents.emit('did-frame-navigate', {}, params.url, 200, 'OK', false, 7, 1);
+            if (!contents.isDestroyed())
+              contents.debugger.emit(
+                'message',
+                {},
+                'Page.frameNavigated',
+                {
+                  frame: {
+                    url: sim.rng.chance(0.03) ? 'https://elsewhere.example/' : params.url,
+                  },
+                },
+                session,
+              );
+          }, sim.rng.latency(100));
+          return {};
+        });
+      }
+      return later(() => ({}));
+    },
+    unpin: () => {
+      r.log.push(contents.isDestroyed() ? 'unpin' : 'unpin (page still there)');
+    },
+  };
+}
 vi.mock('../../src/main/control/sends', () => {
   /** Like the real ones: an answer by `until` at the latest (sometimes that it didn't settle). */
   const wait = (until: number) =>
@@ -258,6 +267,7 @@ async function run(sim: Sim) {
     page,
     kid,
     plain: hosted && sim.rng.chance(0.5),
+    agent: sim.rng.chance(0.4),
     log,
     frames: {
       a: { url: 'https://a.example/x', origin: 'https://a.example' },
