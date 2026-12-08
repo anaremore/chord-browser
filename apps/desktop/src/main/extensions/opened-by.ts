@@ -122,14 +122,15 @@ export function extensionOpenOf(contents: Pick<WebContents, 'opener' | 'session'
 /**
  * Whether every frame of `contents` may reach an extension's page `url` at a window's top (`all`), none may (`none`), or some
  * may (`some`): Electron doesn't say which frame asked for a window (#954). `framesInSubtree` covers every frame in the page
- * (fenced frames are off in Electron); one that can't be read, or an empty frame list, counts as one that can't.
+ * (fenced frames are off in Electron); one that can't be read, or an empty frame list, counts as one that can't. A sandboxed
+ * frame reaches as its precursor origin (`reachingOrigin`), matching `extensionOpenFrom`.
  */
 export function framesReaching(contents: Pick<WebContents, 'mainFrame' | 'session'>, url: string): 'all' | 'none' | 'some' {
   let reach: boolean[];
   try {
     reach = contents.mainFrame.framesInSubtree.map((frame) => {
       try {
-        return isFrameReachable(contents.session, url, frame.origin);
+        return isFrameReachable(contents.session, url, reachingOrigin(frame));
       } catch {
         return false;
       }
@@ -193,6 +194,14 @@ const mayReachTop = (session: Session, url: string, targetOrigin: string, initia
  */
 export function fenceIfOpenedByExtension(contents: WebContents): void {
   if (!openedByExtension(contents)) {
+    const birthOpenerOrigin = (() => {
+      try {
+        return contents.opener ? reachingOrigin(contents.opener)?.toLowerCase() : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    let topCommitted = false;
     let lastTopUrl: string | undefined;
     // `undefined`: browser-initiated (no initiator frame); `null`: frame initiator whose origin couldn't be read; `string`: initiator origin.
     let startedBy: string | null | undefined;
@@ -202,17 +211,30 @@ export function fenceIfOpenedByExtension(contents: WebContents): void {
       startedBy = undefined;
       topHops.clear();
     };
+    const initialOpenerOrigin = (): string | undefined => {
+      if (topCommitted) return undefined;
+      try {
+        return (contents.opener ? reachingOrigin(contents.opener)?.toLowerCase() : undefined) ?? birthOpenerOrigin;
+      } catch {
+        return birthOpenerOrigin;
+      }
+    };
     contents.on('did-start-navigation', (details: { isMainFrame: boolean; isSameDocument?: boolean; url: string; initiator?: WebFrameMain | null }) => {
       if (!details.isMainFrame || details.isSameDocument) return;
       lastTopUrl = details.url;
-      startedBy = details.initiator ? (reachingOrigin(details.initiator)?.toLowerCase() ?? null) : undefined;
+      startedBy = details.initiator ? (reachingOrigin(details.initiator)?.toLowerCase() ?? null) : initialOpenerOrigin();
       topHops.clear();
     });
     contents.on('will-frame-navigate', (details: TopNavigation) => {
       if (!details.isMainFrame || details.isSameDocument) return;
       const target = installedExtensionOrigin(contents.session, details.url);
       if (target === undefined) return;
-      const liveAllowed = details.initiator ? mayReachTop(contents.session, details.url, target, details.initiator) : false;
+      // When the initiating frame detached before `will-frame-navigate` fired (e.g. an ExtensionPopup closing on blur during
+      // `window.open`), `details.initiator` is null; fall back to `startedBy` recorded at `did-start-navigation` (or `contents.opener`),
+      // failing closed whenever neither resolved an origin.
+      const liveAllowed = details.initiator
+        ? mayReachTop(contents.session, details.url, target, details.initiator)
+        : typeof startedBy === 'string' && originAllowedForTop(contents.session, details.url, target, startedBy);
       const recordedAllowed = startedBy === undefined || originAllowedForTop(contents.session, details.url, target, startedBy);
       if (!liveAllowed || !recordedAllowed) details.preventDefault();
     });
@@ -227,7 +249,10 @@ export function fenceIfOpenedByExtension(contents: WebContents): void {
       const hopsAllowed = topHops.size > 0 && [...topHops].every((hop) => hop === target || isFrameReachable(contents.session, details.url, hop));
       if (!liveAllowed || !recordedAllowed || !hopsAllowed) details.preventDefault();
     });
-    contents.on('did-navigate', clearTop);
+    contents.on('did-navigate', () => {
+      topCommitted = true;
+      clearTop();
+    });
     contents.on('did-fail-load', (_event: unknown, _code: number, _desc: string, _url: string, isMainFrame: boolean) => {
       if (isMainFrame) clearTop();
     });

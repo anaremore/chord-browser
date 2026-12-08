@@ -179,11 +179,20 @@ describe('who may open an extension’s page in a window (#954)', () => {
     expect(extensionOpenFrom(session as never, url, frame as never)).toBe(how);
   });
 
-  it('framesReaching fails closed on empty or unreadable frame subtrees', () => {
+  it('framesReaching fails closed on empty or unreadable frame subtrees and resolves sandboxed frames via reachingOrigin', () => {
     expect(framesReaching({ session, mainFrame: { framesInSubtree: [] } } as never, `${EXT}/war.html`)).toBe('none');
     expect(framesReaching({ session, get mainFrame(): never { throw new Error('gone'); } } as never, `${EXT}/war.html`)).toBe('none');
     expect(framesReaching({ session, mainFrame: { framesInSubtree: [site, extTop] } } as never, `${EXT}/war.html`)).toBe('all');
     expect(framesReaching({ session, mainFrame: { framesInSubtree: [site, extTop] } } as never, `${EXT}/echo.html`)).toBe('some');
+    // Sandboxed extension subframe (`origin: 'null'`, precursor = EXT): allowed!
+    expect(framesReaching({ session, mainFrame: { framesInSubtree: [{ origin: 'null', url: `${EXT}/sbx-opener.html`, parent: extTop }] } } as never, `${EXT}/echo.html`)).toBe('all');
+    // Sandboxed disallowed-website subframe (`origin: 'null'`, precursor = https://other.example): not allowed!
+    expect(
+      framesReaching(
+        { session, mainFrame: { framesInSubtree: [{ origin: 'null', url: 'https://other.example/sbx.html', parent: extTop }] } } as never,
+        `${EXT}/war.html`,
+      ),
+    ).toBe('none');
   });
 
   it('fenceIfOpenedByExtension guards top-frame navigations and 302 redirects into installed extensions against web_accessible_resources (Opus S2 & r3)', () => {
@@ -209,8 +218,14 @@ describe('who may open an extension’s page in a window (#954)', () => {
       return preventDefault.mock.calls.length > 0;
     };
     const otherSite = { origin: 'https://other.example', url: 'https://other.example/', parent: null };
-    // Missing initiator on will-frame-navigate (detached initiating frame: loadURL/back never fire will-frame-navigate): refused (Opus r3 B1).
+    // Missing initiator on BOTH did-start-navigation and will-frame-navigate (detached cross-site initiating frame with no opener): refused (Opus r3 B1).
     expect([nav(`${EXT}/echo.html`, null), nav(`${EXT}/war.html`, null), nav(`${EXT}/war.html`, undefined)]).toEqual([true, true, true]);
+    // Initiating frame present at did-start-navigation (e.g. ExtensionPopup's sandboxed iframe) that detaches on blur before will-frame-navigate:
+    // allowed iff recorded `startedBy` is allowed!
+    expect(nav(`${EXT}/echo.html`, null, { origin: 'null', url: `${EXT}/sbx-opener.html`, parent: extTop })).toBe(false);
+    expect(nav(`${EXT}/war.html`, null, site)).toBe(false);
+    expect(nav(`${EXT}/echo.html`, null, site)).toBe(true);
+    expect(nav(`${EXT}/war.html`, null, otherSite)).toBe(true);
     // Website direct top-frame navigation (including blob:/filesystem: and malformed chrome-extension:): refused for non-WAR, allowed for WAR.
     expect([nav(`${EXT}/echo.html`, site), nav(`blob:${EXT}/echo.html`, site), nav('chrome-extension://not-an-id/x', site), nav(`${EXT}/war.html`, site), nav(`${EXT}/war.html`, otherSite)]).toEqual([
       true,
