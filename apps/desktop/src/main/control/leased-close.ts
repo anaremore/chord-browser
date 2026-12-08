@@ -104,10 +104,10 @@ export function pageGoingByMain(contents: object): boolean {
  * One this page closes through itself, at any remove (#965: a pair, or a ring): only its steps, as waiting for its
  * whole close would have each wait for the next for good; steps never wait on a close.
  */
-function hostedCloses(host: WebContents): [WebContents, Promise<void>][] {
+function hostedCloses(host: WebContents): [Going, Promise<void>][] {
   const through = new Set<WebContents>();
   for (let up = goingPages.get(host)?.host; up && up !== host && !through.has(up); up = goingPages.get(up)?.host) through.add(up);
-  return [...goingPages].filter(([other, theirs]) => other !== host && theirs.host === host).map(([other, theirs]) => [other, through.has(other) ? theirs.stepped : theirs.done]);
+  return [...goingPages].filter(([other, theirs]) => other !== host && theirs.host === host).map(([other, theirs]) => [theirs, through.has(other) ? theirs.stepped : theirs.done]);
 }
 
 /**
@@ -115,14 +115,17 @@ function hostedCloses(host: WebContents): [WebContents, Promise<void>][] {
  * own close, `while (hostedNew(…)) await waitHosted(…)`, so one that starts going through it before that close is
  * waited for too; one after it is ended by onDetach's kill as it goes (fails closed).
  */
-function hostedNew(host: WebContents, seen: Set<WebContents>): boolean {
-  return hostedCloses(host).some(([page]) => !seen.has(page));
+function hostedNew(host: WebContents, seen: Set<Going>): boolean {
+  return hostedCloses(host).some(([close]) => !seen.has(close));
 }
 
-/** #966: the pages closing through this one not among `seen` yet, waited for (each page once, by page: so it ends). */
-async function waitHosted(host: WebContents, seen: Set<WebContents>): Promise<void> {
-  const next = hostedCloses(host).filter(([page]) => !seen.has(page));
-  for (const [page] of next) seen.add(page);
+/**
+ * #966: the closes through this one not among `seen` yet, waited for. Each close once, by close (not by page: a page
+ * closed again after a close that failed is a new one), so it ends.
+ */
+async function waitHosted(host: WebContents, seen: Set<Going>): Promise<void> {
+  const next = hostedCloses(host).filter(([close]) => !seen.has(close));
+  for (const [close] of next) seen.add(close);
   await Promise.allSettled(next.map(([, close]) => close));
 }
 
@@ -417,7 +420,7 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     const done = (async () => {
       try {
         // Its own close in the same tick as the last read (#966).
-        const seen = new Set<WebContents>();
+        const seen = new Set<Going>();
         while (hostedNew(contents, seen)) await waitHosted(contents, seen);
         waitingHosts.delete(contents);
         if (contents.isDestroyed()) return;
@@ -437,12 +440,13 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
     hostCloses.set(contents, done);
     return done;
   }
-  const partial: SetUp = { detach: [], going: null };
+  const partial: SetUp = { detach: [], going: null, workersRead: null };
   try {
     return closeHeld(contents, closing, cap, partial);
   } catch (error) {
     // Its set-up threw (#966): no listener of it left on; still live, so what it had is ended (as a step that throws
-    // has it ended) before its hold and its lease are let go of; a rejection, as any close's.
+    // has it ended) and it's closed, before its hold and its lease are let go of; a rejection (its own), as any
+    // close's.
     const going = partial.going;
     const ended = (async () => {
       for (const off of partial.detach) {
@@ -456,21 +460,36 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
         // Going meanwhile, so the kill counts it as no other page's, and a close asked again is this one.
         goingPages.set(contents, going);
         try {
+          // Its shared workers' sites, as the kill's own path reads them first (one another page uses is spared).
+          if (partial.workersRead) await Promise.race([partial.workersRead, new Promise((done) => setTimeout(done, ANSWER_MS))]);
           if (!contents.isDestroyed()) recordFrames(contents, going.processes);
           const killed = kill(going);
           if (killed.length) await goneAll(killed);
         } catch {
           // Nothing more to end.
-        } finally {
-          goingPages.delete(contents);
-          going.stepping = false;
-          going.steppedNow();
         }
+        going.stepping = false;
+        going.steppedNow();
+        try {
+          if (!contents.isDestroyed()) {
+            going.closingNow = true;
+            contents.close();
+          }
+          await destroyed(contents);
+        } catch {
+          // Gone already.
+        }
+        goingPages.delete(contents);
       }
       try {
         sendsGone(closing.host, closing.pageSession);
-      } finally {
+      } catch {
+        // Its rejection stays the set-up's own.
+      }
+      try {
         closing.unpin();
+      } catch {
+        // Its rejection stays the set-up's own.
       }
       throw error;
     })();
@@ -479,10 +498,11 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   }
 }
 
-/** A held close's set-up as far as it got: the listeners it put on, and its page's going once there is one. */
+/** A held close's set-up as far as it got: the listeners it put on, its page's going, and its shared workers' read. */
 interface SetUp {
   detach: (() => void)[];
   going: Going | null;
+  workersRead: Promise<unknown> | null;
 }
 
 /** A held page's close, from its set-up on (closeLeasedPage, above); what it sets up, in `partial` too. */
@@ -503,6 +523,7 @@ function closeHeld(contents: WebContents, closing: UserTabClosing, cap: number, 
   recordFrames(contents, going.processes);
   // Never failing the steps: a read that fails leaves none known, so the kill spares none.
   const workersRead = readSharedWorkers(closing, going).catch(() => undefined);
+  partial.workersRead = workersRead;
   // Every process a frame of it comes to have, too (one it moves to keeps its old document going in the old one).
   const onNavigate = (_e: unknown, _url: string, _code: number, _status: string, _main: boolean, processId: number, routingId: number) => {
     try {
@@ -609,7 +630,7 @@ function closeHeld(contents: WebContents, closing: UserTabClosing, cap: number, 
       // The pages closing through this one (windows of its group) first, any that start meanwhile too: its hold is theirs.
       // One whose close starts after the last read is ended by onDetach's kill as this one goes (fails closed; the
       // #965 detach row in leased-close.test.ts).
-      const seen = new Set<WebContents>();
+      const seen = new Set<Going>();
       while (hostedNew(contents, seen)) await waitHosted(contents, seen);
       if (!host.isDestroyed()) {
         host.debugger.off('message', onMessage);
