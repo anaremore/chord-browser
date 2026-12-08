@@ -4,7 +4,8 @@
  * Its Document is dropped, not carded: carded, the top's or parent's response would detach the session and send it.
  * The assistant is played by fake-claude.mjs; Linux container or CI.
  *
- * The page (localhost) has a frame of another site (127.0.0.1) that runs what it's told; a third site is 127.0.0.2.
+ * The page (localhost) has a frame of another site (127.0.0.1) that runs what it's told; a third site is third.test
+ * (mapped to 127.0.0.1 via --host-resolver-rules, since macOS lo0 only binds 127.0.0.1 and ::1 by default).
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
@@ -41,7 +42,7 @@ const HOST = `<title>Host</title><main>
 <p id=log></p></main>
 <script>
 const own = location.origin;
-const third = location.origin.replace('localhost', '127.0.0.2');
+const third = location.origin.replace('localhost', 'third.test');
 const tell = (code) => document.getElementById('f').contentWindow.postMessage(code, '*');
 const post = (tag) => "fetch('/move?" + tag + "', { method: 'POST', body: 'x', keepalive: true }).catch(() => {});";
 const form = (tag) => "{ const f = document.createElement('form'); f.method = 'post'; f.action = '" + third + "/move?" + tag + "'; const i = document.createElement('input'); i.name = 'secret'; i.value = 's3cret'; f.append(i); document.body.append(f); f.submit(); }";
@@ -121,7 +122,9 @@ test('#627 r5: a form from a frame going because its parent frame, or the page, 
   mkdirSync(join(profile, 'downloads'), { recursive: true });
   const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: profile, CHORD_HOME_URL: `${O}/host`, CHORD_ASSISTANT_CLAUDE: fake, CHORD_ASSISTANT_CODEX: join(config, 'no-codex'), CLAUDE_CONFIG_DIR: config, CHORD_DOWNLOADS_DIR: join(profile, 'downloads') };
   delete env['ELECTRON_RUN_AS_NODE'];
-  const app = await watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
+  const app = await watchForMainErrors(
+    await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run', '--host-resolver-rules=MAP third.test 127.0.0.1'], env, cwd: appDir }),
+  );
   try {
     const isShell = (p: Page) => p.url().startsWith('chord://shell');
     await expect.poll(() => app.windows().some(isShell), { timeout: 20000 }).toBe(true);
@@ -185,7 +188,9 @@ test('#642: a frame moving to another process during an action: its old document
   mkdirSync(join(profile, 'downloads'), { recursive: true });
   const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: profile, CHORD_HOME_URL: `${O}/host`, CHORD_ASSISTANT_CLAUDE: fake, CHORD_ASSISTANT_CODEX: join(config, 'no-codex'), CLAUDE_CONFIG_DIR: config, CHORD_DOWNLOADS_DIR: join(profile, 'downloads') };
   delete env['ELECTRON_RUN_AS_NODE'];
-  const app = await watchForMainErrors(await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run'], env, cwd: appDir }));
+  const app = await watchForMainErrors(
+    await electron.launch({ chromiumSandbox: true, args: [appDir, '--no-first-run', '--host-resolver-rules=MAP third.test 127.0.0.1'], env, cwd: appDir }),
+  );
   try {
     const isShell = (p: Page) => p.url().startsWith('chord://shell');
     await expect.poll(() => app.windows().some(isShell), { timeout: 20000 }).toBe(true);
