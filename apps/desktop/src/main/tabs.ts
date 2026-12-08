@@ -392,7 +392,8 @@ const SANDBOXED_DOMAIN_ANSWER = "Failed to set the 'domain' property on 'Documen
  * run (#939, control/leased-close.ts); any other's, closed at once.
  */
 function closePage(contents: WebContents): void {
-  if (closesThroughMain(contents)) void closeLeasedPage(contents);
+  // A close that fails has ended and closed the page all the same (#966): only said.
+  if (closesThroughMain(contents)) void closeLeasedPage(contents).catch((error: unknown) => console.warn('[chord] held close failed:', error));
   else contents.close();
 }
 

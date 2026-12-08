@@ -52,10 +52,16 @@ const settleLeft: number[] = [];
 const hosts = new Map<Page, Page>();
 /** Run as a navigation of main's is sent (a pid begun again meanwhile, say). */
 let onNavigate: (() => void) | null = null;
+/** Pages whose top never answers main's navigation, whatever `topHow` says. */
+const slow = new Set<Page>();
+/** How long a killed pid stays in the metrics, for that pid alone (else `lingers`). */
+const lingerFor = new Map<number, number>();
+/** Pages whose close doesn't end them. */
+const stuck = new Set<Page>();
 /** A page destroyed lets go of its debugger, as Chromium's does: whatever is held on it sees `detach`. */
 let detachOnDestroy = false;
 /** Something throws: reading the page's frames as its close is set up, or the wait for its answers. */
-let throws: 'frames' | 'settle' | 'targets' | null = null;
+let throws: 'frames' | 'settle' | 'targets' | 'gone' | null = null;
 /** With `throws = 'settle'`: only this page's wait for its answers throws (null: every page's). */
 let settleThrowsOn: Page | null = null;
 
@@ -89,7 +95,7 @@ vi.mock('../../src/main/control/user-watch', () => ({
           const asked = { prevented: false, preventDefault: () => void (asked.prevented = true) };
           contents.emit('will-prevent-unload', asked);
           if (asked.prevented) log.push('beforeunload passed');
-          const how = session ? frames[session]?.how : topHow;
+          const how = slow.has(contents) ? 'never' : session ? frames[session]?.how : topHow;
           if (how === 'refused') return { errorText: 'net::ERR_ABORTED' };
           if (how === 'never') return new Promise(() => undefined);
           if (how !== 'unserved' && session) served.add(session);
@@ -118,7 +124,7 @@ vi.mock('../../src/main/control/sends', () => ({
   },
   sendsServe: () => undefined,
   sendsServed: (_host: unknown, session: string) => served.has(session),
-  sendsGone: () => void log.push('sends gone'),
+  sendsGone: () => void (log.push('sends gone'), throwing('gone')),
 }));
 
 type Page = EventEmitter & Record<string, unknown> & { debugger: EventEmitter; destroy(): void; isDestroyed(): boolean };
@@ -138,6 +144,8 @@ function page(rows: [number, number, string?][], workers: number[] = [], session
     stop: () => log.push('stop'),
     close: () => {
       log.push('close');
+      // A close Electron doesn't end (the page stays).
+      if (stuck.has(contents)) return;
       contents.destroy();
     },
     destroy: () => {
@@ -170,6 +178,9 @@ beforeEach(() => {
   hosts.clear();
   onNavigate = null;
   detachOnDestroy = false;
+  slow.clear();
+  stuck.clear();
+  lingerFor.clear();
   throws = null;
   settleThrowsOn = null;
   metrics = [];
@@ -182,7 +193,8 @@ beforeEach(() => {
       log.push(`gone ${pid}`);
       metrics = metrics.filter((m) => m.pid !== pid);
     };
-    if (lingers) setTimeout(drop, lingers);
+    const stays = lingerFor.get(pid) ?? lingers;
+    if (stays) setTimeout(drop, stays);
     else drop();
     return true;
   }) as typeof process.kill);
@@ -618,7 +630,13 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     expect(p.isDestroyed()).toBe(true);
   });
 
-  it('a close whose setting up throws (#965): a page closing through it doesn’t wait on it', async () => {
+  it.each([
+    ['reading its frames', 'frames'],
+    ['putting on its debugger’s message listener', 'message'],
+    ['putting on its debugger’s detach listener, the one before on', 'detach'],
+    ['putting on its renderer-gone listener, the ones before on', 'render-process-gone'],
+    ['putting on its last listener, the others on', 'will-prevent-unload'],
+  ] as const)('a close whose setting up throws (#965, #966), %s: what it had ended first, nothing of it left on, and a page closing through it doesn’t wait on it', async (_name, where) => {
     const tab = page([[1, 101]]);
     const kid = page([[2, 102]]);
     hosts.set(kid, tab);
@@ -626,11 +644,214 @@ describe('a held page’s close (#939): otherwise, its processes ended', () => {
     renderers(101, 102);
     all = [tab, kid];
     const { closeLeasedPage } = await import('../../src/main/control/leased-close');
-    throws = 'frames';
-    await expect((async () => closeLeasedPage(kid as unknown as WebContents, 100))()).rejects.toThrow('no frames');
+    // Its listeners go on its host's debugger (the tab's) and on itself: the one named throws as it's put on.
+    const throwOn = (emitter: EventEmitter, method: 'on' | 'prependListener') => {
+      const add = emitter[method].bind(emitter);
+      emitter[method] = ((event: string, fn: (...a: unknown[]) => void) => {
+        if (event === where) throw new Error('no frames');
+        return add(event, fn);
+      }) as never;
+      return () => void (emitter[method] = add as never);
+    };
+    const restore = [throwOn(tab.debugger, 'on'), throwOn(kid, 'on'), throwOn(kid, 'prependListener')];
+    if (where === 'frames') throws = 'frames';
+    // Its killed process stays a while: its close waits it out.
+    lingers = 30;
+    const { pageGoing } = await import('../../src/main/control/leased-close');
+    // A rejection, as any close's (#966): never a throw as it's asked.
+    const failing = closeLeasedPage(kid as unknown as WebContents, 100);
+    // Asked again while it ends: the same close.
+    expect(closeLeasedPage(kid as unknown as WebContents, 100)).toBe(failing);
+    await expect(failing).rejects.toThrow('no frames');
+    for (const undo of restore) undo();
+    // Still live as it threw: its processes ended and waited out, then it's closed, then its hold let go of, then its
+    // lease; in that order. Going no more after.
+    expect(log.filter((l) => ['kill 102', 'gone 102', 'close', 'sends gone', 'unpin'].includes(l))).toEqual(['kill 102', 'gone 102', 'close', 'sends gone', 'unpin']);
+    expect(kid.isDestroyed()).toBe(true);
+    expect(pageGoing(kid)).toBe(false);
+    // Nothing of it left on.
+    expect(kid.listenerCount('did-frame-navigate') + kid.listenerCount('render-process-gone') + kid.listenerCount('will-prevent-unload')).toBe(0);
+    expect(tab.debugger.listenerCount('message') + tab.debugger.listenerCount('detach')).toBe(0);
     throws = null;
     await closeLeasedPage(tab as unknown as WebContents, 100);
     expect(tab.isDestroyed()).toBe(true);
+  }, 10_000);
+
+  it('a set-up that throws, its hold and its lease let go of throwing too (#966): every listener off, its lease let go of, its own error kept', async () => {
+    const tab = page([[1, 101]]);
+    const kid = page([[2, 102]]);
+    hosts.set(kid, tab);
+    renderers(101, 102);
+    all = [tab, kid];
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    // Its last listener can't be put on; the first can't be taken off; and its hold's let-go throws.
+    const add = kid.prependListener.bind(kid);
+    kid.prependListener = ((event: string, fn: (...a: unknown[]) => void) => {
+      if (event === 'will-prevent-unload') throw new Error('no listener');
+      return add(event, fn);
+    }) as never;
+    const off = tab.debugger.off.bind(tab.debugger);
+    tab.debugger.off = ((event: string, fn: (...a: unknown[]) => void) => {
+      if (event === 'message') throw new Error('no off');
+      return off(event, fn);
+    }) as never;
+    throws = 'gone';
+    await expect(closeLeasedPage(kid as unknown as WebContents, 100)).rejects.toThrow('no listener');
+    expect(tab.debugger.listenerCount('detach') + kid.listenerCount('render-process-gone') + kid.listenerCount('did-frame-navigate')).toBe(0);
+    expect(log).toContain('unpin');
+  }, 10_000);
+
+  it('a pair and a third window, the pair’s other set-up throwing as the third is killed (#966): the tab goes only once that one’s kill is waited out', async () => {
+    const tab = page([[1, 101]]);
+    const kid = page([[2, 102]]);
+    const third = page([[3, 103]]);
+    hosts.set(kid, tab);
+    hosts.set(tab, kid);
+    hosts.set(third, tab);
+    slow.add(third);
+    // The third's kill waited out at once; the window's, a while: the tab's next read finds the window still ending.
+    lingerFor.set(102, 300);
+    renderers(101, 102, 103);
+    all = [tab, kid, third];
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    const tabGoes = closeLeasedPage(tab as unknown as WebContents, 2000);
+    const thirdGoes = closeLeasedPage(third as unknown as WebContents, 100);
+    await vi.waitFor(() => expect(log).toContain('kill 103'), { interval: 1 });
+    throws = 'frames';
+    const kidGoes = closeLeasedPage(kid as unknown as WebContents, 100);
+    throws = null;
+    let atTab: string[] | undefined;
+    const close = tab['close'] as () => void;
+    tab['close'] = () => ((atTab = [...log]), close());
+    await Promise.allSettled([tabGoes, thirdGoes, kidGoes]);
+    expect(atTab).toContain('gone 102');
+    expect(log.filter((l) => l === 'unpin')).toHaveLength(3);
+  }, 10_000);
+
+  it('a set-up that throws, a shared worker of its site another page of its session may use (#966): its process spared, as the kill’s own path spares it', async () => {
+    sharedWorkers = ['https://top.example/w.js'];
+    const tab = page([[1, 101]]);
+    const kid = page([[2, 102]], [], theSession);
+    hosts.set(kid, tab);
+    all = [tab, kid, page([[9, 109]], [], theSession)];
+    renderers(101, 102, 109);
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    const add = kid.prependListener.bind(kid);
+    kid.prependListener = ((event: string, fn: (...a: unknown[]) => void) => {
+      if (event === 'will-prevent-unload') throw new Error('no listener');
+      return add(event, fn);
+    }) as never;
+    await expect(closeLeasedPage(kid as unknown as WebContents, 100)).rejects.toThrow('no listener');
+    expect(kills()).toEqual([]);
+    expect(kid.isDestroyed()).toBe(true);
+  }, 10_000);
+
+  it('a window closed again after a close that didn’t end it (#966): its new close waited for too', async () => {
+    const tab = page([[1, 101]]);
+    const kid = page([[2, 102]]);
+    const third = page([[3, 103]]);
+    hosts.set(kid, tab);
+    hosts.set(third, tab);
+    // The first close of the window doesn't end it; the third keeps the tab waiting meanwhile.
+    stuck.add(kid);
+    slow.add(third);
+    renderers(101, 102, 103);
+    all = [tab, kid, third];
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    const firstKidClose = closeLeasedPage(kid as unknown as WebContents, 100);
+    const thirdGoes = closeLeasedPage(third as unknown as WebContents, 2500);
+    const tabGoes = closeLeasedPage(tab as unknown as WebContents, 100);
+    await firstKidClose.catch(() => undefined);
+    expect(kid.isDestroyed()).toBe(false);
+    // Closed again, this time to its end, slowly.
+    stuck.delete(kid);
+    slow.add(kid);
+    const secondKidClose = closeLeasedPage(kid as unknown as WebContents, 3000);
+    let kidGoneFirst: boolean | undefined;
+    const close = tab['close'] as () => void;
+    tab['close'] = () => ((kidGoneFirst = kid.isDestroyed()), close());
+    await Promise.allSettled([thirdGoes, tabGoes, secondKidClose]);
+    expect(kidGoneFirst).toBe(true);
+  }, 15_000);
+
+  it.each([
+    ['held', false],
+    ['its own lease over (a plain close)', true],
+  ] as const)('a window that starts going through the tab while the tab waits (#966): waited for too: %s', async (_name, plain) => {
+    const tab = page([[1, 101]]);
+    const first = page([[2, 102]]);
+    const second = page([[4, 104]]);
+    const later = page([[3, 103]]);
+    hosts.set(first, tab);
+    hosts.set(second, tab);
+    hosts.set(later, tab);
+    if (plain) unheld.add(tab);
+    topHow = 'never';
+    renderers(101, 102, 103, 104);
+    all = [tab, first, second, later];
+    const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+    // Two windows going slowly, the second slower than the later one too; the tab's close waits for all.
+    const firstGoes = closeLeasedPage(first as unknown as WebContents, 300);
+    const secondGoes = closeLeasedPage(second as unknown as WebContents, 1500);
+    const tabGoes = closeLeasedPage(tab as unknown as WebContents, 100);
+    // Once the tab waits for it: its plain close asked, or its own steps over (its kill, then its quiet moment).
+    await vi.waitFor(() => expect(plain ? log.includes('plainly tab') : log.indexOf('quiet over', log.indexOf('kill 101')) > 0).toBe(true), { interval: 1 });
+    // Meanwhile, another starts going through it, and takes longer still.
+    const laterGoes = closeLeasedPage(later as unknown as WebContents, 1000);
+    let goneFirst: boolean[] | undefined;
+    const close = tab['close'] as () => void;
+    tab['close'] = () => ((goneFirst = [first, second, later].map((w) => w.isDestroyed())), close());
+    await Promise.all([firstGoes, secondGoes, tabGoes, laterGoes]);
+    expect(goneFirst).toEqual([true, true, true]);
+  }, 10_000);
+
+  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8].flatMap((hops) => [false, true].map((plain) => ({ hops, plain }))))(
+    'a window that starts going through the tab $hops ticks after the last it waited for went (plain: $plain, #966): waited for, unless the tab’s close came first',
+    async ({ hops, plain }) => {
+      const tab = page([[1, 101]]);
+      const first = page([[2, 102]]);
+      const later = page([[3, 103]]);
+      hosts.set(first, tab);
+      hosts.set(later, tab);
+      if (plain) unheld.add(tab);
+      // The first is killed at its cap, long after the tab is waiting for it.
+      slow.add(first);
+      renderers(101, 102, 103);
+      all = [tab, first, later];
+      const { closeLeasedPage } = await import('../../src/main/control/leased-close');
+      let laterGoes: Promise<void> | undefined;
+      const firstGoes = closeLeasedPage(first as unknown as WebContents, 300);
+      void firstGoes.then(async () => {
+        for (let i = 0; i < hops; i++) await Promise.resolve();
+        laterGoes = closeLeasedPage(later as unknown as WebContents, 300);
+      });
+      let atClose: { started: boolean; gone: boolean } | undefined;
+      const close = tab['close'] as () => void;
+      tab['close'] = () => ((atClose = { started: laterGoes !== undefined, gone: later.isDestroyed() }), close());
+      await closeLeasedPage(tab as unknown as WebContents, 100);
+      await vi.waitFor(() => expect(laterGoes).toBeDefined());
+      await laterGoes!.catch(() => undefined);
+      // The control: at 0 ticks it's begun before the tab's close, so the sweep isn't empty.
+      if (hops === 0) expect(atClose?.started).toBe(true);
+      // Begun before the tab's close: gone before it.
+      if (atClose?.started) expect(atClose.gone).toBe(true);
+    },
+    10_000,
+  );
+
+  it('quit’s part at its cap (#966): a window that began going after it did is killed too', async () => {
+    const tab = page([[1, 101]]);
+    const kid = page([[2, 102]]);
+    hosts.set(kid, tab);
+    topHow = 'never';
+    renderers(101, 102);
+    all = [tab];
+    const { closeLeasedPage, closeLeasedPagesAtQuit } = await import('../../src/main/control/leased-close');
+    const quit = closeLeasedPagesAtQuit(300);
+    // After quit's part began: a window closing through the tab, with a cap of its own far off.
+    void closeLeasedPage(kid as unknown as WebContents, 60_000);
+    await quit;
+    expect(kills()).toContain('kill 102');
   }, 10_000);
 
   it('the same, with the tab’s own lease over: its plain close still waits for the window closing through it', async () => {
