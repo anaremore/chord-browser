@@ -143,11 +143,6 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   const sent = new Map<number, { to: string; origin: string; blank: string }>();
   // Holds ended by an earlier same-extension commit (initial `about:blank`, say) while their blank page was already in flight.
   const endedBlank = new Map<number, { to: string; origin: string; blank: string }>();
-  // Holds ended by the very document they'd have gone on to (where its extension, or a site allowed to, sent it last), whose
-  // blank page had started and not come (#974): Chromium still commits a navigation that started after one that had begun
-  // to commit, so that blank page can come after the document. Until the next document: if it's that blank page, it's held
-  // again and sent on to that document once more.
-  const overtaken = new Map<number, { to: string; origin: string; blank: string }>();
   // Of those, the ones whose navigation there has started: if the page stops loading and it hasn't come (a download, say),
   // it stays where it is.
   const started = new Set<number>();
@@ -222,7 +217,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       } catch {
         gone = true;
       }
-      if (gone) for (const kept of [shown, owed, sent, endedBlank, overtaken, started, since, leaving, replaced, told, latest, moved, starts, began, startedBy, lastUrl, hopOrigins, disallowed, blockedCommitted, blockedBlanking, onwardAbout, otherInFlight, allowedInFlight, followed, came, dropped, stale]) kept.delete(known);
+      if (gone) for (const kept of [shown, owed, sent, endedBlank, started, since, leaving, replaced, told, latest, moved, starts, began, startedBy, lastUrl, hopOrigins, disallowed, blockedCommitted, blockedBlanking, onwardAbout, otherInFlight, allowedInFlight, followed, came, dropped, stale]) kept.delete(known);
     }
   };
   const shouldFollow = (id: number, frame: WebFrameMain, url: string): boolean =>
@@ -385,10 +380,6 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     }
     const out = sent.get(id);
     const ended = endedBlank.get(id);
-    const passed = overtaken.get(id);
-    overtaken.delete(id);
-    // Its blank page started, and nothing has started since (that would have taken its place): it's still on its way.
-    const blankOnItsWay = leaving.has(id) && !replaced.has(id);
     const onwardCame = out?.to === _url;
     const blankedFor = blockedBlanking.get(id);
     const then = since.get(id);
@@ -420,11 +411,6 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     // Its blank page again, after it was sent on (reloaded, say), or arriving after an initial commit that beat it: held again, so it's sent on once loaded.
     const prior = out?.blank === _url && origin === out.origin ? out : ended?.blank === _url && origin === ended.origin ? ended : undefined;
     if (prior) owed.set(id, { to: then ?? prior.to, origin: prior.origin, blank: prior.blank, blankStarted: true });
-    // Its started blank page, come after the document it would have gone on to (#974): held again, so it's sent on to that once loaded.
-    else if (passed?.blank === _url && origin === passed.origin) {
-      owed.set(id, { to: passed.to, origin: passed.origin, blank: passed.blank, blankStarted: true });
-      came.delete(id);
-    }
     /** From the document that came, the extension's: on to `to`, where its extension sent it. */
     const goOn = (to: string) => {
       const entry = came.get(id);
@@ -452,13 +438,6 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (((held || out) && !itsBlank) || came.has(id)) came.set(id, { frame, ready: true });
     if (held && !itsBlank) {
       owed.delete(id);
-      // Where it would have gone on to, come while its blank page was on its way (that navigation had begun to commit before
-      // the blank page started): that page may still come after it.
-      // Until it comes or another takes its place, nothing that comes after is stopped, as while it was leaving.
-      if (blankOnItsWay && held.to === _url && isFresh(held.blank)) {
-        overtaken.set(id, { to: held.to, origin: held.origin, blank: held.blank });
-        leaving.add(id);
-      }
       if (held.to !== _url && last !== _url && !isFresh(_url) && origin === held.origin) {
         endedBlank.set(id, { to: held.to, origin: held.origin, blank: held.blank });
         goOn(held.to);

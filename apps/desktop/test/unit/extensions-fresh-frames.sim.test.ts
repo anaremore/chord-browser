@@ -3,8 +3,7 @@
  * site that shows it both send the frame places, while Chromium commits, fails, stops and finishes their navigations in
  * random orders, and main's scripts run late, in the document they were sent to (or one that kept its window), if
  * it's still there. The site sometimes knows the
- * blank page's own address. A navigation that has begun to commit can't be aborted by a later one, and main's blank page
- * started after it may still come after it (#974). Checked after every
+ * blank page's own address. A navigation that has begun to commit can't be aborted by a later one. Checked after every
  * step: main never navigates from a document that isn't its extension's, nor anywhere its extension didn't ask for; no
  * extension document ever commits in the frame's first window; and main never stops a navigation that took the place of
  * the frame's started blank page (Chromium dies). At the end: unless a site, a stop or a failure came after its
@@ -178,15 +177,9 @@ async function run(sim: Sim) {
     const legit = isAllowedExtensionNav(nav.url, nav.initiator, nav.hops);
     doc = { url: nav.url, origin, window, disallowed: !legit };
     if (nav.initiator !== EXT) disturbed = true;
-    // One its old document started (main's script there) after this one had begun to commit: gone with it, or (#974) still
-    // to come, after it. Which one Chromium does hasn't been measured, so each seed draws one.
-    for (const late of navs.filter((o) => o.fromDoc === old)) {
-      if (sim.rng.chance(0.5)) sim.log(`  #${late.n} ${late.url} still comes (its document is gone)`);
-      else {
-        sim.log(`  #${late.n} ${late.url} dropped (its document is gone)`);
-        navs = navs.filter((o) => o !== late);
-      }
-    }
+    // One its old document started is gone with it.
+    for (const gone of navs.filter((o) => o.fromDoc === old)) sim.log(`  #${gone.n} ${gone.url} dropped (its document is gone)`);
+    navs = navs.filter((o) => o.fromDoc !== old);
     initial = false;
     sim.log(`commit #${nav.n} ${nav.url} (${origin}, ${window} window${legit ? '' : ', disallowed'})`);
     if (extensionUrl(nav.url)) {
