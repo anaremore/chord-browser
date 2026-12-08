@@ -1,6 +1,7 @@
 /**
- * #939: a page whose sends the assistant's lease holds (control/user-watch.ts' userTabHeld) is closed by main, never by
- * a plain close: a plain close runs the page's unload as its renderer goes, with what that sends past the lease's hold.
+ * #939: a page whose sends the assistant's lease holds (control/user-watch.ts' userTabHeld), or an agent's tab whose
+ * hold is on (#959: agents/pickers.ts' agentTabHeld), is closed by main, never by a plain close: a plain close runs the
+ * page's unload as its renderer goes, with what that sends past the hold.
  *
  * The rule: such a page is never destroyed with a document in it that could still send unheld. Every close of one comes
  * here (tabs.ts' destroy, and the rest through it):
@@ -20,6 +21,12 @@ import { sendsGoing, sendsGone, sendsQuiet, sendsServe, sendsServed, sendsSettle
 import { QUIT_LIMIT_MS } from '../quit';
 import { reachSiteOf } from './reach';
 import { userTabClosing, userTabClosingPlainly, userTabHeld, type UserTabClosing } from './user-watch';
+import { agentTabClosing, agentTabHeld } from '../agents/pickers';
+
+/** #959: a page held now, a tab of yours the assistant acts in or an agent's tab, whose close is main's. */
+function heldNow(contents: WebContents): boolean {
+  return userTabHeld(contents) || agentTabHeld(contents);
+}
 
 /** How long a going page's close takes at most, from its start, before its processes are killed anyway. */
 export const CLOSE_MS = 2500;
@@ -135,11 +142,12 @@ export function pageHostsGoing(contents: object): boolean {
 }
 
 /**
- * Whether a page's close is main's to run (#939): one whose sends the assistant holds, or that windows of its group are
- * closing through (its own lease over or not). Any other's is closed at once.
+ * Whether a page's close is main's to run (#939): one whose sends the assistant holds, an agent's tab whose hold is on
+ * (#959), or one that windows of its group are closing through (its own lease over or not). Any other's is closed at
+ * once.
  */
 export function closesThroughMain(contents: WebContents): boolean {
-  return !contents.isDestroyed() && (userTabHeld(contents) || pageHostsGoing(contents));
+  return !contents.isDestroyed() && (heldNow(contents) || pageHostsGoing(contents));
 }
 
 /** Whether a going page's close is at its own last step: its window may go (#939). */
@@ -406,7 +414,8 @@ export function closeLeasedPage(contents: WebContents, cap = CLOSE_MS): Promise<
   const hostClose = hostCloses.get(contents);
   if (hostClose) return hostClose;
   if (contents.isDestroyed()) return Promise.resolve();
-  const closing = userTabClosing(contents);
+  // A tab of yours (or a window of its group), else an agent's tab (#959); neither: as any page.
+  const closing = userTabClosing(contents) ?? agentTabClosing(contents);
   if (!closing || !sendsGoing(closing.host, closing.pageSession, closing.sessions)) {
     closing?.unpin();
     // Not held itself (its own lease over): the windows of its group closing through it still go first, as their hold is its.
@@ -658,7 +667,7 @@ function closeHeld(contents: WebContents, closing: UserTabClosing, cap: number, 
  * have their processes ended there and then, as quit stops waiting for its parts.
  */
 export async function closeLeasedPagesAtQuit(cap = QUIT_CLOSE_MS): Promise<void> {
-  const pages = allContents.getAllWebContents().filter((c) => !c.isDestroyed() && (goingPages.has(c) || userTabHeld(c)));
+  const pages = allContents.getAllWebContents().filter((c) => !c.isDestroyed() && (goingPages.has(c) || heldNow(c)));
   if (pages.length === 0) return;
   // Every close settled, any one that throws among them (#965): the others still get the cap's kill.
   const closes = Promise.allSettled(pages.map((c) => closeLeasedPage(c, cap)));

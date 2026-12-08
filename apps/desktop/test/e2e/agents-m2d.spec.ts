@@ -6,11 +6,11 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test, type ElectronApplication } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { failOnMainErrors } from './main-errors';
 import { isPopover, isShell, pageWhere } from './a11y-kit';
 import { ACT_REFUSALS } from '@chord/core';
-import { CODEX, agents, asked, iconCookies, launch, reached, relay, startAgentSite } from './agents-shared';
+import { CODEX, agents, allowing, asked, iconCookies, launch, reached, relay, startAgentSite } from './agents-shared';
 
 failOnMainErrors();
 
@@ -19,32 +19,6 @@ test.beforeAll(async () => {
   site = await startAgentSite();
 });
 test.afterAll(() => site.server.close());
-
-/** An agent's calls, each card it raises allowed as the user would, except the Send data card (left up). */
-async function allowing(app: ElectronApplication, mcp: ReturnType<typeof relay>) {
-  const popover = await pageWhere(app, isPopover);
-  return async (name: string, args: Record<string, unknown>) => {
-    const calling = mcp.call(name, args);
-    for (;;) {
-      const card = popover.getByRole('alertdialog').first();
-      const next = await Promise.race([calling.then(() => 'done' as const), card.waitFor({ state: 'visible', timeout: 30_000 }).then(() => 'card' as const)]);
-      if (next === 'done') return calling;
-      // Read at once, not waited for: the test may have closed the tab the moment the card was up, and the card with it.
-      const says = await popover.getByRole('alertdialog').evaluateAll((all) => (all[0] ? (all[0].getAttribute('aria-label') ?? all[0].textContent ?? '') : null));
-      if (says === null) continue;
-      if (says.startsWith('Send data to ')) return calling;
-      await popover.waitForTimeout(600);
-      for (const label of ['Allow once', 'Allow for now', 'Allow']) {
-        const button = card.getByRole('button', { name: label, exact: true });
-        if (await button.count()) {
-          await button.click();
-          break;
-        }
-      }
-      await card.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => undefined);
-    }
-  };
-}
 
 test('an agent’s page never makes Chord fetch an icon from another origin, nor follow its own icon’s redirect (#115, M1)', async () => {
   test.setTimeout(90_000);

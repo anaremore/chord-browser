@@ -18,6 +18,7 @@
  * find it attached and use it as it is, never detaching it.
  */
 import type { WebContents } from 'electron';
+import type { UserTabClosing } from '../control/user-watch';
 import { frameSessionsOf as framesOfTab, onTrip, tripTab } from '../control/frame-sends';
 import { failHeld, failHeldFrom, holdSends, sendsOn } from '../control/sends';
 import { PAGE_LACKS, WORKER_READS_ONLY } from './agent-scripts';
@@ -33,6 +34,48 @@ const retries = new WeakMap<object, () => Promise<boolean>>();
 
 export function pickersLost(contents: object): boolean {
   return lost.has(contents);
+}
+
+/** #959: agent tabs main is closing (control/leased-close.ts): acted in no more, armed no more, until it's over. */
+const closingTabs = new WeakSet<object>();
+
+/** #959: an agent's tab whose hold is on now: its close is main's (control/leased-close.ts), as a held tab of yours. */
+export function agentTabHeld(contents: WebContents): boolean {
+  return retries.has(contents) && !lost.has(contents) && !failed.has(contents) && !contents.isDestroyed() && contents.debugger.isAttached();
+}
+
+/**
+ * #959: an agent's tab, closed by main as a held tab of yours is (control/leased-close.ts): on its own debugger and
+ * send hold, its frames those the hold attached. Null if its hold isn't on (it closes as any page then, as a lease
+ * that's over does). From now until `unpin`: nothing is acted on there (`pickersLost`, so every tool refuses and a step
+ * under way stops), it's never armed again, a frame or worker that starts stays paused, and a frame that leaves is
+ * main's own doing, not a trip.
+ */
+export function agentTabClosing(contents: WebContents): UserTabClosing | null {
+  if (!agentTabHeld(contents)) return null;
+  closingTabs.add(contents);
+  lost.add(contents);
+  const debug = contents.debugger;
+  const worker = (sessionId: string) => (sessions.get(contents)?.has(sessionId) ?? false) && !(frameSessions.get(contents)?.has(sessionId) ?? false);
+  return {
+    host: contents,
+    top: undefined,
+    pageSession: (sessionId) => !sessionId || !worker(sessionId),
+    frames: () => framesOfTab(contents).sessions(),
+    send: (method, params = {}, sessionId) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const limit = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${method} took too long`)), COMMAND_MS);
+        timer.unref?.();
+      });
+      return Promise.race([debug.sendCommand(method, params, sessionId), limit]).finally(() => clearTimeout(timer));
+    },
+    unpin: () => {
+      closingTabs.delete(contents);
+      // Still there (its close didn't end it): a tab as any other again, its hold armed anew.
+      if (!contents.isDestroyed()) void retries.get(contents)?.();
+    },
+  };
 }
 
 /**
@@ -216,7 +259,8 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
     // What it sends held from its start too (control/sends.ts): in the page, and in a frame before it runs.
     const sending = intercepted && attached && (sessionId ? await sendsOn(contents, sessionId) : sendingFirst);
     const on = intercepted && attached && bypassed && lacking && guarding && sending;
-    if (sessionId && on) void send('Runtime.runIfWaitingForDebugger', undefined, sessionId);
+    // One that starts as main closes the tab (#959) stays paused: it goes with its page.
+    if (sessionId && on && !closingTabs.has(contents)) void send('Runtime.runIfWaitingForDebugger', undefined, sessionId);
     if (sessionId && !on) unsecured.add(contents);
     return on;
   };
@@ -239,7 +283,7 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
       ),
       new Promise<boolean>((done) => setTimeout(() => done(false), COMMAND_MS).unref?.()),
     ]);
-    if (nested && bypassed && readsOnly) void send('Runtime.runIfWaitingForDebugger', undefined, sessionId);
+    if (nested && bypassed && readsOnly && !closingTabs.has(contents)) void send('Runtime.runIfWaitingForDebugger', undefined, sessionId);
     else unsecured.add(contents);
   };
   /**
@@ -258,7 +302,7 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
   const arm = (): Promise<boolean> => {
     if (timer) clearTimeout(timer);
     timer = null;
-    if (contents.isDestroyed() || failed.has(contents)) return Promise.resolve(false);
+    if (contents.isDestroyed() || failed.has(contents) || closingTabs.has(contents)) return Promise.resolve(false);
     arming ??= withDebugger(contents, async () => {
       const mine = ++generation;
       lost.add(contents);
@@ -335,10 +379,13 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
       frameSessions.get(contents)?.delete(gone);
       // GHSA-282j: a frame that left in a way Chord can't follow. An agent's tab is the agent's throughout: what's held
       // fails, and nothing is acted on there until its page is loaded anew (tools-act.ts says why).
-      onTrip(frames, frames.detached(gone), () => {
-        tripTab(contents);
-        failHeld(contents);
-      });
+      // As main closes the tab (#959), its frames leave by main's own doing: its close fails what's held then.
+      const how = frames.detached(gone);
+      if (!closingTabs.has(contents))
+        onTrip(frames, how, () => {
+          tripTab(contents);
+          failHeld(contents);
+        });
     }
     else if (method === 'Target.attachedToTarget') {
       const attached = params as { sessionId?: string; targetInfo?: { type?: string; targetId?: string } };
@@ -357,13 +404,14 @@ export function holdFilePickers(contents: WebContents, held: (detail: string) =>
         const held = hold(attached.sessionId);
         framesArming?.push(held);
       } else if (WORKERS.has(type)) void holdWorker(attached.sessionId);
-      // Anything else the filter let through goes on as it was.
-      else void send('Runtime.runIfWaitingForDebugger', undefined, attached.sessionId);
+      // Anything else the filter let through goes on as it was (not as main closes the tab: #959).
+      else if (!closingTabs.has(contents)) void send('Runtime.runIfWaitingForDebugger', undefined, attached.sessionId);
     }
   });
   // Let go of (detached, a renderer that crashed): lost until armed again (an answer in flight counts for nothing).
   debug.on('detach', () => {
-    if (contents.isDestroyed()) return;
+    // Gone, or main closing it (#959: its close ends what it had at once; its frames' record is the close's).
+    if (contents.isDestroyed() || closingTabs.has(contents)) return;
     // Its sessions went with it (#368, Neon's S8): never asked again.
     sessions.get(contents)?.clear();
     frameSessions.get(contents)?.clear();

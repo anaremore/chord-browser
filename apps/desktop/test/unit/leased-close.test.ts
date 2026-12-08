@@ -70,47 +70,55 @@ const throwing = (what: typeof throws) => {
   if (throws === what) throw new Error(`no ${what}`);
 };
 
-vi.mock('../../src/main/control/user-watch', () => ({
-  userTabHeld: () => held,
-  userTabClosingPlainly: (contents: Page) => (log.push(`plainly ${contents === all[0] ? 'tab' : 'other'}`), () => void log.push('plainly undone')),
-  userTabClosing: (contents: Page) => {
-    if (!held || unheld.has(contents)) return null;
-    const on = hostOf(contents);
-    const closing = {
-      host: on,
-      top: undefined,
-      pageSession: () => true,
-      frames: () => (throwing('frames'), Object.entries(frames).map(([s, f]) => [s, f.parent] as [string, string | undefined])),
-      send: async (method: string, params: { url?: string }, session?: string) => {
-        if (method === 'Target.getTargetInfo') return ownContext === null ? Promise.reject(new Error('no answer')) : { targetInfo: { browserContextId: ownContext } };
-        if (method === 'Target.getTargets') return { targetInfos: sharedWorkers.map((w) => (typeof w === 'string' ? { url: w, browserContextId: 'ctx-page' } : w)) };
-        if (method === 'Page.getFrameTree') {
-          const f = session ? frames[session] : { url: 'https://top.example/', origin: 'https://top.example' };
-          return f ? { frameTree: { frame: { url: f.url, securityOrigin: f.origin } } } : null;
-        }
-        if (method === 'Page.navigate') {
-          onNavigate?.();
-          log.push(`navigate ${session ?? 'top'} ${params.url?.replace(/chord-gone=[0-9a-f]+/, 'chord-gone=*')}`);
-          // Its beforeunload, as Chromium asks for main's own navigation: heard while it's under way.
-          const asked = { prevented: false, preventDefault: () => void (asked.prevented = true) };
-          contents.emit('will-prevent-unload', asked);
-          if (asked.prevented) log.push('beforeunload passed');
-          const how = slow.has(contents) ? 'never' : session ? frames[session]?.how : topHow;
-          if (how === 'refused') return { errorText: 'net::ERR_ABORTED' };
-          if (how === 'never') return new Promise(() => undefined);
-          if (how !== 'unserved' && session) served.add(session);
-          queueMicrotask(() => on.debugger.emit('message', {}, 'Page.frameNavigated', { frame: { url: params.url } }, session));
-          return {};
-        }
+/** An agent's tab (#959): main closes it on its own hold, as a held tab of yours; `agentOff`, its hold not on. */
+const agentTabs = new Set<Page>();
+const agentOff = new Set<Page>();
+/** The page's closing, as the hold it's held on gives it (the user's or the agent's: the same to the close). */
+function closingOf(contents: Page) {
+  const on = hostOf(contents);
+  const closing = {
+    host: on,
+    top: undefined,
+    pageSession: () => true,
+    frames: () => (throwing('frames'), Object.entries(frames).map(([s, f]) => [s, f.parent] as [string, string | undefined])),
+    send: async (method: string, params: { url?: string }, session?: string) => {
+      if (method === 'Target.getTargetInfo') return ownContext === null ? Promise.reject(new Error('no answer')) : { targetInfo: { browserContextId: ownContext } };
+      if (method === 'Target.getTargets') return { targetInfos: sharedWorkers.map((w) => (typeof w === 'string' ? { url: w, browserContextId: 'ctx-page' } : w)) };
+      if (method === 'Page.getFrameTree') {
+        const f = session ? frames[session] : { url: 'https://top.example/', origin: 'https://top.example' };
+        return f ? { frameTree: { frame: { url: f.url, securityOrigin: f.origin } } } : null;
+      }
+      if (method === 'Page.navigate') {
+        onNavigate?.();
+        log.push(`navigate ${session ?? 'top'} ${params.url?.replace(/chord-gone=[0-9a-f]+/, 'chord-gone=*')}`);
+        // Its beforeunload, as Chromium asks for main's own navigation: heard while it's under way.
+        const asked = { prevented: false, preventDefault: () => void (asked.prevented = true) };
+        contents.emit('will-prevent-unload', asked);
+        if (asked.prevented) log.push('beforeunload passed');
+        const how = slow.has(contents) ? 'never' : session ? frames[session]?.how : topHow;
+        if (how === 'refused') return { errorText: 'net::ERR_ABORTED' };
+        if (how === 'never') return new Promise(() => undefined);
+        if (how !== 'unserved' && session) served.add(session);
+        queueMicrotask(() => on.debugger.emit('message', {}, 'Page.frameNavigated', { frame: { url: params.url } }, session));
         return {};
-      },
-      unpin: () => log.push('unpin'),
-    };
-    // A send that throws as it's sent (its debugger gone between reads), not as an answer.
-    const send = closing.send;
-    closing.send = (method: string, params: { url?: string }, session?: string) => (method === 'Target.getTargets' && throwing('targets'), send(method, params, session));
-    return closing;
-  },
+      }
+      return {};
+    },
+    unpin: () => log.push('unpin'),
+  };
+  // A send that throws as it's sent (its debugger gone between reads), not as an answer.
+  const send = closing.send;
+  closing.send = (method: string, params: { url?: string }, session?: string) => (method === 'Target.getTargets' && throwing('targets'), send(method, params, session));
+  return closing;
+}
+vi.mock('../../src/main/control/user-watch', () => ({
+  userTabHeld: (contents: Page) => held && !agentTabs.has(contents),
+  userTabClosingPlainly: (contents: Page) => (log.push(`plainly ${contents === all[0] ? 'tab' : 'other'}`), () => void log.push('plainly undone')),
+  userTabClosing: (contents: Page) => (!held || unheld.has(contents) || agentTabs.has(contents) ? null : closingOf(contents)),
+}));
+vi.mock('../../src/main/agents/pickers', () => ({
+  agentTabHeld: (contents: Page) => agentTabs.has(contents) && !agentOff.has(contents),
+  agentTabClosing: (contents: Page) => (agentTabs.has(contents) && !agentOff.has(contents) ? closingOf(contents) : null),
 }));
 vi.mock('../../src/main/control/sends', () => ({
   sendsGoing: () => (log.push('going'), true),
@@ -169,6 +177,8 @@ beforeEach(() => {
   topHow = 'commits';
   held = true;
   unheld.clear();
+  agentTabs.clear();
+  agentOff.clear();
   settled = true;
   stalls = false;
   sharedWorkers = [];
@@ -1106,5 +1116,68 @@ describe('a held page’s close at quit (#939)', () => {
     const { closeLeasedPagesAtQuit } = await import('../../src/main/control/leased-close');
     await closeLeasedPagesAtQuit(40);
     expect(log).toEqual([]);
+  });
+});
+
+describe('an agent’s tab, closed by main (#959): the same close as a held tab of yours', () => {
+  it('its hold on: let go of gently, as yours is, its outcome recorded; or, refused, its processes ended', async () => {
+    for (const how of ['commits', 'refused'] as const) {
+      vi.resetModules();
+      log.length = 0;
+      held = false;
+      topHow = how;
+      const a = page([[1, 101]]);
+      agentTabs.add(a);
+      renderers(101);
+      all = [a];
+      const outcome = await closeIt(a);
+      expect(outcome).toEqual({ graceful: how === 'commits', killed: how === 'commits' ? 0 : 1 });
+      expect(kills()).toEqual(how === 'commits' ? [] : ['kill 101']);
+      expect(log.slice(log.indexOf('close'))).toEqual(['close', 'sends gone', 'unpin']);
+    }
+  });
+
+  it.each([
+    ['a tab of yours, its lease lapsed', (p: Page): void => void (unheld.add(p), (held = true))],
+    ['an agent’s tab, its hold not on', (p: Page): void => void (agentTabs.add(p), agentOff.add(p), (held = false))],
+  ] as const)('%s: closed at once, as any page; no outcome, nothing killed', async (_name, arrange) => {
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    arrange(p);
+    const before = (await import('../../src/main/control/leased-close')).leasedClosesForTests().length;
+    await closeIt(p);
+    expect((await import('../../src/main/control/leased-close')).leasedClosesForTests()).toHaveLength(before);
+    expect(log).toEqual(['close']);
+  });
+
+  it.each([
+    ['held', false, true],
+    ['its hold not on', true, false],
+  ] as const)('its close is main’s to run when %s', async (_name, off, mains) => {
+    held = false;
+    const a = page([[1, 101]]);
+    agentTabs.add(a);
+    if (off) agentOff.add(a);
+    const { closesThroughMain } = await import('../../src/main/control/leased-close');
+    expect(closesThroughMain(a as unknown as WebContents)).toBe(mains);
+  });
+
+  it.each([
+    ['both held: the renderer they share is killed', false, ['kill 101']],
+    ['the control, the agent’s hold not on: the renderer its page still uses is spared', true, []],
+  ] as const)('at quit, a tab of yours and an agent’s sharing one renderer, %s', async (_name, off, killed) => {
+    topHow = 'refused';
+    const mine = page([[1, 101]]);
+    const agents = page([[1, 101]]);
+    agentTabs.add(agents);
+    if (off) agentOff.add(agents);
+    renderers(101);
+    all = [mine, agents];
+    const { closeLeasedPagesAtQuit } = await import('../../src/main/control/leased-close');
+    await closeLeasedPagesAtQuit(300);
+    expect(kills()).toEqual(killed);
+    expect(agents.isDestroyed()).toBe(!off);
+    expect(mine.isDestroyed()).toBe(true);
   });
 });
