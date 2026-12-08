@@ -104,7 +104,8 @@ function chord(...ids: string[]) {
   const running = () => [...loaded.keys()].sort();
   const launched = async () => {
     void extensions.start();
-    await vi.advanceTimersByTimeAsync(150);
+    // One at a time in a session (#958), each 100 ms.
+    await vi.advanceTimersByTimeAsync(100 * ids.length + 50);
     expect(running()).toEqual([...ids].sort());
     loads.length = started.length = order.length = 0;
   };
