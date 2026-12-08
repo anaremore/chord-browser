@@ -8,7 +8,8 @@
  * step: main never navigates from a document that isn't its extension's, nor anywhere its extension didn't ask for; no
  * extension document ever commits in the frame's first window; and main never stops a navigation that took the place of
  * the frame's started blank page (Chromium dies). At the end: unless a site, a stop or a failure came after its
- * extension last sent it somewhere, the frame is there.
+ * extension last sent it somewhere, the frame is there; and unless a stop, a navigation gone with no event, a failure of
+ * main's own or a site sending it there came, it's never left on main's blank page (#974).
  */
 import { EventEmitter } from 'node:events';
 import { describe, it, vi } from 'vitest';
@@ -55,7 +56,8 @@ const isAllowedExtensionNav = (url: string, initiator: string | null, hops: read
   return hops.every((hop) => hop === EXT || (war && hop === SITE));
 };
 
-async function run(sim: Sim) {
+/** One seed's run; `measured` starts it as macOS CI was measured to (#974), its step on from its blank page lost. */
+async function run(sim: Sim, measured = false) {
   const contents = Object.assign(new EventEmitter(), {
     getType: () => 'window',
     isLoading: () => navs.length > 0 || finishOwed,
@@ -78,8 +80,14 @@ async function run(sim: Sim) {
   /** The last place its extension sent it, and whether a site, a stop or a failure came after. */
   let lastAsk = `${EXT}/a.html`;
   let disturbed = false;
+  /** Whether the frame may be left on a blank page of main's: a stop, a navigation gone with no event (a download), main's own failing, or a site sending it to that very address. */
+  let mayStayBlank = false;
   /** The blank page's address in main's latest hold (a site sometimes knows it). */
   let leaked: string | undefined;
+  /** The next step on, asked for while another navigation is on its way, never starts (the measured run). */
+  let loseStep = false;
+  /** Main's scripts on their way to the frame. */
+  let scripts = 0;
   const frame = {
     frameTreeNodeId: 7,
     detached: false,
@@ -93,8 +101,10 @@ async function run(sim: Sim) {
       // It goes to the frame's document of now (each document has a frame host of its own; measured in the container): it
       // runs there, or in one that came meanwhile in that same window (its first). Not in any other.
       const sentTo = doc;
+      scripts++;
       return new Promise<void>((done) => {
         setTimeout(() => {
+          scripts--;
           if (doc === sentTo || (sentTo.initial && doc.window === 'first')) runScript(code);
           else sim.log(`  main's script for ${sentTo.url} is lost (now ${doc.url})`);
           done();
@@ -121,6 +131,8 @@ async function run(sim: Sim) {
     for (const old of navs.filter((o) => !o.committing)) {
       sim.log(`  abort #${old.n} ${old.url}`);
       if (old.byMain) doc.navigateError?.();
+      // Its extension's, aborted by the blanking of a disallowed document: not where it ends.
+      if (!old.byMain && byMain && url === 'about:blank') disturbed = true;
     }
     navs = navs.filter((o) => o.committing);
     const n = ++count;
@@ -160,7 +172,10 @@ async function run(sim: Sim) {
         invariant(url.startsWith(FRESH_FRAME) || blankingDisallowed || asked.has(url), `main sends the frame to ${url}, which wasn't allowed`);
         // Its step on from its blank page, asked for while another frame's navigation of it is on its way: sometimes it never
         // starts (measured on macOS CI, #974).
-        if (!url.startsWith('about:') && navs.some((o) => !o.byMain) && sim.rng.chance(0.5)) return void sim.log(`  main's ${url} never starts (another is on its way)`);
+        if (!url.startsWith('about:') && navs.some((o) => !o.byMain) && (loseStep || sim.rng.chance(0.5))) {
+          loseStep = false;
+          return void sim.log(`  main's ${url} never starts (another is on its way)`);
+        }
         start(url, at.origin, true);
       },
     };
@@ -185,6 +200,9 @@ async function run(sim: Sim) {
     for (const gone of navs.filter((o) => o.fromDoc === old)) sim.log(`  #${gone.n} ${gone.url} dropped (its document is gone)`);
     navs = navs.filter((o) => o.fromDoc !== old);
     initial = false;
+    // A site's page at a blank page's address may stay; another document ends what might have left it on one before.
+    if (!nav.url.startsWith(FRESH_FRAME)) mayStayBlank = false;
+    else if (!nav.byMain) mayStayBlank = true;
     sim.log(`commit #${nav.n} ${nav.url} (${origin}, ${window} window${legit ? '' : ', disallowed'})`);
     if (extensionUrl(nav.url)) {
       const preloadAllowed = syncAllowed();
@@ -200,6 +218,8 @@ async function run(sim: Sim) {
     if (!nav) return;
     disturbed = true;
     sim.log(`fail #${nav.n} ${nav.url}`);
+    // Main's own failing, or any while it's on its blank page (it stays where it is): it may stay.
+    if (nav.byMain || doc.url.startsWith(FRESH_FRAME)) mayStayBlank = true;
     contents.emit('did-fail-provisional-load', {}, -105, 'FAILED', nav.url, false, 1, 2);
     if (nav.byMain) doc.navigateError?.();
   };
@@ -212,6 +232,8 @@ async function run(sim: Sim) {
   const stop = () => {
     sim.log('stop');
     disturbed = true;
+    // Stopped while held (its extension's navigation is stopped too), or with main's step on from its blank page on its way: it may stay.
+    if (held() || (doc.url.startsWith(FRESH_FRAME) && scripts > 0) || navs.some((o) => o.byMain)) mayStayBlank = true;
     for (const nav of navs) if (nav.byMain) doc.navigateError?.();
     navs = [];
     contents.emit('did-stop-loading');
@@ -228,6 +250,7 @@ async function run(sim: Sim) {
     if (!nav || nav.url.startsWith('about:')) return;
     navs.shift();
     disturbed = true;
+    mayStayBlank = true;
     sim.log(`#${nav.n} ${nav.url} vanishes (a download, a 204)`);
   };
   /** The next navigation is redirected (a site's, or its extension's). */
@@ -273,7 +296,24 @@ async function run(sim: Sim) {
   // Its page sends it to one of its documents first, as it's put in the page.
   asked.add(`${EXT}/a.html`);
   start(`${EXT}/a.html`, EXT, false);
-  for (let step = 0; step < 40; step++) {
+  // As measured on macOS CI (#974): its blank page begins to commit, a site's navigation of the frame starts after it, the
+  // blank page comes and loads, main's step on is asked for while the site's is on its way (and never starts), and the site's
+  // then fails. Then fewer steps of all sorts.
+  if (measured) {
+    loseStep = true;
+    await sim.advance(100);
+    ready();
+    start(`${EXT}/not-for-sites.html`, SITE, false);
+    commit();
+    finish();
+    await sim.advance(100);
+    invariant(!loseStep, 'the measured run lost no step on');
+    fail();
+    // The site's failing says its step on never started: sent once more, from its blank page.
+    await sim.advance(100);
+    invariant(navs.some((o) => o.byMain && o.url === `${EXT}/a.html`), `after the measured race, main's step on isn't sent again (the frame is on ${doc.url})`);
+  }
+  for (let step = 0; step < (measured ? 10 : 40); step++) {
     const op = sim.rng.pick([commit, commit, ready, finish, finish, fail, vanish, redirect, idle, extensionGoes, extensionGoes, siteGoes, stop, () => sim.advance(sim.rng.latency(40))]);
     await op();
     await sim.advance(0);
@@ -293,11 +333,17 @@ async function run(sim: Sim) {
     invariant(!doc.disallowed, `disallowed document ${doc.url} stayed committed`);
     invariant(!holds.get(contents)!(7) || doc.url.startsWith(FRESH_FRAME), 'a frame on no blank page of its is still held');
   }
+  // Nothing in flight, and nothing that could leave it there: never on a blank page of main's (#974).
+  if (!navs.length && !finishOwed && !mayStayBlank) invariant(!doc.url.startsWith(FRESH_FRAME), `the frame is left on its blank page ${doc.url}`);
   if (!navs.length && !finishOwed && !disturbed) invariant(doc.url === lastAsk, `the frame ends on ${doc.url}, not where its extension last sent it (${lastAsk})`);
 }
 
 describe('a held frame, the extension and sites sending it places', () => {
   it('main never navigates from another origin’s document, nor anywhere unauthorized; no extension document in a first window; crx-frame-allowed stops every disallowed commit; nothing stopped that took a started blank page’s place; it ends where its extension last sent it', async () => {
     await forSeeds(1000, run);
+  });
+
+  it('as measured on macOS CI (#974): a step on from its blank page that never starts, while a site’s navigation that then fails was on its way, is sent once more', async () => {
+    await forSeeds(300, (sim) => run(sim, true));
   });
 });
