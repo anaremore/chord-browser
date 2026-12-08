@@ -652,12 +652,19 @@ describe('fromTop', () => {
   });
 });
 
+/** The test extension in `session`, its war.html web-accessible to https://shop.example (#954). */
+const withExtension = (session: Session) =>
+  Object.assign(session, {
+    extensions: { getExtension: (id: string) => (id === 'a'.repeat(32) ? { manifest: { web_accessible_resources: [{ resources: ['war.html'], matches: ['https://shop.example/*'] }] } } : null) },
+  });
+
 describe('extension and sandboxed window opens (#946)', () => {
   const EXT = `chrome-extension://${'a'.repeat(32)}`;
   const flushImmediate = () => new Promise((r) => setImmediate(r));
 
   it('website with an opaque subframe opening an extension page without noopener opens a fresh tab without opener (Opus S1)', async () => {
     const t = setup();
+    withExtension(t.session);
     const view = t.manager.ensure('n1' as NodeId)! as unknown as FakeView;
     const siteTop = { origin: 'https://shop.example', parent: null };
     Object.assign(view.page, {
@@ -670,6 +677,8 @@ describe('extension and sandboxed window opens (#946)', () => {
     const guest = new FakeContents();
     Object.assign(guest, { session: t.session, opener: siteTop, executeJavaScriptInIsolatedWorld: vi.fn() });
     (res as { createWindow: (o: unknown) => unknown }).createWindow({ webContents: guest });
+    // Closed once its first navigation has started (#954).
+    guest.emit('did-start-navigation', { isMainFrame: true, url: `${EXT}/war.html`, initiator: siteTop });
     await flushImmediate();
     expect(guest.close).toHaveBeenCalled();
     const opened = t.commands.filter((c) => c.t === 'tab.open' && c.url === `${EXT}/war.html`);
@@ -708,11 +717,11 @@ describe('extension and sandboxed window opens (#946)', () => {
 
     // 3. Sandboxed opaque frame opening a sized popup (even after an interleaved https popup) keeps its sandboxed popup.
     const opaquePopup = new FakeContents();
-    const opaqueFrame = { origin: 'null', parent: extTop };
+    const opaqueFrame = { origin: 'null', url: `${EXT}/sbx-opener.html`, parent: extTop };
     Object.assign(opaquePopup, { session: t.session, opener: opaqueFrame, mainFrame: { origin: 'null', parent: null } });
     view.page.emit('did-create-window', { removeMenu: vi.fn(), webContents: opaquePopup }, { url: `${EXT}/sbx.html` });
     const preventOpaque = vi.fn();
-    opaquePopup.emit('will-frame-navigate', { isMainFrame: true, url: `${EXT}/sbx.html`, preventDefault: preventOpaque });
+    opaquePopup.emit('will-frame-navigate', { isMainFrame: true, url: `${EXT}/sbx.html`, initiator: opaqueFrame, preventDefault: preventOpaque });
     await flushImmediate();
     expect(preventOpaque).not.toHaveBeenCalled();
     expect(opaquePopup.close).not.toHaveBeenCalled();
@@ -768,6 +777,7 @@ describe('extension and sandboxed window opens (#946)', () => {
     const extGuest = new FakeContents();
     Object.assign(extGuest, { session: t.session, opener: extTop, executeJavaScriptInIsolatedWorld: vi.fn() });
     (extRes as { createWindow: (o: unknown) => unknown }).createWindow({ webContents: extGuest });
+    extGuest.emit('did-start-navigation', { isMainFrame: true, url: `${EXT}/options.html`, initiator: extTop });
     await flushImmediate();
     expect(extGuest.close).toHaveBeenCalled();
     expect(t.commands.some((c) => c.t === 'tab.open' && c.url === `${EXT}/options.html` && !(c as { sandbox?: unknown }).sandbox)).toBe(true);
@@ -803,6 +813,281 @@ describe('extension and sandboxed window opens (#946)', () => {
     const preventEarly = vi.fn();
     unsandboxedPopup.emit('will-frame-navigate', { isMainFrame: true, url: `${EXT}/early.html`, preventDefault: preventEarly });
     expect(preventEarly).toHaveBeenCalledTimes(1);
+    popup.close();
+  });
+});
+
+/**
+ * #954: a website opens an extension's page (window.open, a link's target, a sized popup, noopener or not) only where the
+ * extension's web_accessible_resources let it, as Chrome; its own extension's frames always may. Electron doesn't say which
+ * frame asked, so a page whose frames don't all reach it alike leaves it to the window Chromium makes: its opener, or its
+ * first navigation's initiator.
+ */
+describe('a website opening an extension’s page (#954)', () => {
+  const EXT = `chrome-extension://${'a'.repeat(32)}`;
+  const ECHO = `${EXT}/echo.html`;
+  const WAR = `${EXT}/war.html`;
+  const flushImmediate = () => new Promise((r) => setImmediate(r));
+  const siteTop = { origin: 'https://shop.example', url: 'https://shop.example/', parent: null };
+  const extFrame = { origin: EXT, url: `${EXT}/frame.html`, parent: siteTop };
+  /** A sandboxed frame of the site's: opaque, its precursor the site. */
+  const sandboxed = { origin: 'null', url: 'https://shop.example/sbx', parent: siteTop };
+  const extTop = { origin: EXT, url: `${EXT}/page.html`, parent: null };
+  const siteFrame = { origin: 'https://shop.example', url: 'https://shop.example/f', parent: extTop };
+
+  function tab(frames: object[]) {
+    const t = setup();
+    withExtension(t.session);
+    const view = t.manager.ensure('n1' as NodeId)! as unknown as FakeView;
+    Object.assign(view.page, { session: t.session, mainFrame: { ...frames[0], framesInSubtree: frames } });
+    const handler = view.page.setWindowOpenHandler.mock.calls[0]![0] as (d: Partial<HandlerDetails>) => WindowOpenHandlerResponse;
+    const opened = (url: string) => t.commands.filter((c) => c.t === 'tab.open' && c.url === url) as { sandbox?: unknown }[];
+    /** Chromium's window for it, opened by `opener` (null: none). */
+    const guest = (res: WindowOpenHandlerResponse, opener: object | null) => {
+      const g = new FakeContents();
+      Object.assign(g, { session: t.session, opener, executeJavaScriptInIsolatedWorld: vi.fn(() => new Promise(() => {})) });
+      (res as { createWindow: (o: unknown) => unknown }).createWindow({ webContents: g });
+      return g;
+    };
+    /** A sized popup Chromium made for it (wirePopup). */
+    const popup = (url: string, opener: object | null) => {
+      const g = new FakeContents();
+      Object.assign(g, { session: t.session, opener, mainFrame: { origin: 'null', parent: null } });
+      view.page.emit('did-create-window', { removeMenu: vi.fn(), webContents: g }, { url });
+      return g;
+    };
+    /** Its first navigation to `url`, started by `initiator`: whether it was stopped. */
+    const first = (g: FakeContents, url: string, initiator: object | null) => {
+      g.emit('did-start-navigation', { isMainFrame: true, url, initiator });
+      const preventDefault = vi.fn();
+      g.emit('will-frame-navigate', { isMainFrame: true, url, initiator, preventDefault });
+      return preventDefault.mock.calls.length > 0;
+    };
+    return { t, handler, opened, guest, popup, first };
+  }
+
+  it.each<[string, object[], string, Partial<HandlerDetails>, 'refused' | 'own' | 'chromium']>([
+    ['a website’s window.open, not web-accessible', [siteTop], ECHO, { disposition: 'foreground-tab', features: '' }, 'refused'],
+    ['a website’s window.open, web-accessible', [siteTop], WAR, { disposition: 'foreground-tab', features: '' }, 'own'],
+    ['a website’s link target, not web-accessible', [siteTop], ECHO, { disposition: 'foreground-tab', features: '' }, 'refused'],
+    ['a website’s sized noopener popup, not web-accessible', [siteTop], ECHO, { disposition: 'new-window', features: 'width=300,noopener' }, 'refused'],
+    ['a website’s sized noopener popup, web-accessible', [siteTop], WAR, { disposition: 'new-window', features: 'width=300,noopener' }, 'own'],
+    ['a website with its frame of the extension’s, web-accessible (every frame may)', [siteTop, extFrame], WAR, { disposition: 'foreground-tab', features: '' }, 'own'],
+    ['a website with its frame of the extension’s, not web-accessible (only that frame may)', [siteTop, extFrame], ECHO, { disposition: 'foreground-tab', features: '' }, 'chromium'],
+    ['the extension’s page with a website’s frame, its own page (only it may)', [extTop, siteFrame], ECHO, { disposition: 'foreground-tab', features: '' }, 'chromium'],
+    ['the extension’s own page alone', [extTop], ECHO, { disposition: 'foreground-tab', features: '' }, 'own'],
+  ])('%s', (_what, frames, url, details, outcome) => {
+    const { handler, opened, t } = tab(frames);
+    const res = handler({ url, ...details });
+    expect(res.action).toBe(outcome === 'chromium' ? 'allow' : 'deny');
+    expect(opened(url)).toHaveLength(outcome === 'own' ? 1 : 0);
+    if (outcome === 'refused') expect(t.commands.filter((c) => c.t === 'tab.open')).toEqual([]);
+  });
+
+  it('frames that don’t all reach it: by the window’s opener (a website’s: nothing; its extension’s: on its own)', async () => {
+    const bySite = tab([siteTop, extFrame]);
+    const g1 = bySite.guest(bySite.handler({ url: ECHO, disposition: 'foreground-tab', features: '' }), siteTop);
+    // Not closed before its first navigation has started: closed at once, its opener's window.open never returned (measured).
+    await flushImmediate();
+    expect(g1.close).not.toHaveBeenCalled();
+    expect(bySite.first(g1, ECHO, siteTop), 'that navigation stopped').toBe(true);
+    await flushImmediate();
+    expect([g1.close.mock.calls.length, bySite.opened(ECHO)]).toEqual([1, []]);
+    const byExtension = tab([siteTop, extFrame]);
+    const g2 = byExtension.guest(byExtension.handler({ url: ECHO, disposition: 'foreground-tab', features: '' }), extFrame);
+    await flushImmediate();
+    expect(g2.close).not.toHaveBeenCalled();
+    expect(byExtension.first(g2, ECHO, extFrame)).toBe(true);
+    await flushImmediate();
+    expect([g2.close.mock.calls.length, byExtension.opened(ECHO).map((c) => c.sandbox)]).toEqual([1, [undefined]]);
+  });
+
+  it('a refused window whose first navigation never starts: closed after a while all the same, safe if destroyed first, and one already loading closes at once', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const t = tab([siteTop, extFrame]);
+      const g = t.guest(t.handler({ url: ECHO, disposition: 'foreground-tab', features: '' }), siteTop);
+      await flushImmediate();
+      expect(g.close).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(2000);
+      await flushImmediate();
+      expect(g.close).toHaveBeenCalledTimes(1);
+
+      // Neon B2: a refused guest destroyed before FIRST_NAVIGATION_MS (e.g. w.close()) never calls setWindowOpenHandler after destruction.
+      const early = tab([siteTop, extFrame]);
+      const gDestroyed = early.guest(early.handler({ url: ECHO, disposition: 'foreground-tab', features: '' }), siteTop);
+      let dead = false;
+      gDestroyed.isDestroyed = () => dead;
+      gDestroyed.setWindowOpenHandler.mockImplementation(() => {
+        if (dead) throw new TypeError('Object has been destroyed');
+      });
+      dead = true;
+      gDestroyed.emit('destroyed');
+      expect(() => vi.advanceTimersByTime(2000)).not.toThrow();
+      await flushImmediate();
+      expect(gDestroyed.close).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+    const t = tab([siteTop, extFrame]);
+    expect(t.handler({ url: ECHO, disposition: 'new-window', features: 'width=300' }).action).toBe('allow');
+    const g = new FakeContents();
+    Object.assign(g, { session: t.t.session, opener: siteTop, mainFrame: { origin: 'null', parent: null }, isLoading: () => true });
+    const hide = vi.fn();
+    (t.t.manager.ensure('n1' as NodeId)! as unknown as FakeView).page.emit('did-create-window', { removeMenu: vi.fn(), hide, webContents: g }, { url: ECHO });
+    await flushImmediate();
+    expect(hide).toHaveBeenCalledTimes(1);
+    expect(g.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('frames that don’t all reach it, with no opener (a link’s target): held unadopted until its first navigation’s initiator decides', async () => {
+    // A website's: stopped, closed, and zero tab.open ever dispatched (no flicker or URL leak: Opus S3, Neon Nit 3).
+    const bySite = tab([siteTop, extFrame]);
+    const g1 = bySite.guest(bySite.handler({ url: ECHO, disposition: 'foreground-tab', features: '' }), null);
+    expect(bySite.t.commands.filter((c) => c.t === 'tab.open')).toEqual([]);
+    expect(bySite.first(g1, ECHO, siteTop)).toBe(true);
+    await flushImmediate();
+    expect([g1.close.mock.calls.length, bySite.opened(ECHO)]).toEqual([1, []]);
+    // Its extension's frame: stopped, closed, and only the fresh unsandboxed tab opens (no throwaway pending tab).
+    const byExtension = tab([siteTop, extFrame]);
+    const g2 = byExtension.guest(byExtension.handler({ url: ECHO, disposition: 'foreground-tab', features: '' }), null);
+    expect(byExtension.t.commands.filter((c) => c.t === 'tab.open')).toEqual([]);
+    expect(byExtension.first(g2, ECHO, extFrame)).toBe(true);
+    await flushImmediate();
+    expect(g2.close).toHaveBeenCalled();
+    expect(byExtension.opened(ECHO)).toHaveLength(1);
+    expect(byExtension.opened(ECHO)[0]?.sandbox).toBeUndefined();
+    // A frame whose origin can't be read, or a non-extension first URL: refused with zero tabs opened.
+    const unread = tab([siteTop, extFrame]);
+    const g3 = unread.guest(unread.handler({ url: ECHO, disposition: 'foreground-tab', features: '' }), null);
+    expect(unread.first(g3, ECHO, { get origin(): string { throw new Error('gone'); } })).toBe(true);
+    const nonExt = tab([siteTop, extFrame]);
+    const g4 = nonExt.guest(nonExt.handler({ url: ECHO, disposition: 'foreground-tab', features: '' }), null);
+    expect(nonExt.first(g4, 'about:blank', extFrame)).toBe(true);
+    await flushImmediate();
+    expect([g3.close.mock.calls.length, g4.close.mock.calls.length, unread.opened(ECHO), nonExt.t.commands.filter((c) => c.t === 'tab.open')]).toEqual([1, 1, [], []]);
+  });
+
+  it('a website’s sandboxed frame (opaque): only what its site may reach, kept as Chromium made it', async () => {
+    for (const [url, kept] of [[ECHO, false], [WAR, true]] as const) {
+      // window.open, with an opener.
+      const a = tab([siteTop, sandboxed]);
+      const g1 = a.guest(a.handler({ url, disposition: 'foreground-tab', features: '' }), sandboxed);
+      expect(a.first(g1, url, sandboxed), `${url} window.open stopped`).toBe(!kept);
+      await flushImmediate();
+      expect(g1.close.mock.calls.length > 0, `${url} window.open`).toBe(!kept);
+      // A link's target, with none.
+      const b = tab([siteTop, sandboxed]);
+      const g2 = b.guest(b.handler({ url, disposition: 'foreground-tab', features: '' }), null);
+      expect(b.first(g2, url, sandboxed), `${url} link stopped`).toBe(!kept);
+      await flushImmediate();
+      expect(g2.close.mock.calls.length > 0, `${url} link`).toBe(!kept);
+      expect(b.opened(url)).toHaveLength(kept ? 1 : 0);
+      // Sized, with an opener and without.
+      const c = tab([siteTop, sandboxed]);
+      expect(c.handler({ url, disposition: 'new-window', features: 'width=300' }).action).toBe('allow');
+      const p1 = c.popup(url, sandboxed);
+      const stopped1 = c.first(p1, url, sandboxed);
+      await flushImmediate();
+      expect([stopped1, p1.close.mock.calls.length > 0], `${url} sized`).toEqual([!kept, !kept]);
+      const p2 = c.popup(url, null);
+      const stopped2 = c.first(p2, url, sandboxed);
+      await flushImmediate();
+      expect([stopped2, p2.close.mock.calls.length > 0], `${url} sized noopener`).toEqual([!kept, !kept]);
+      expect([...a.opened(url), ...b.opened(url), ...c.opened(url)].filter((cmd) => !cmd.sandbox), 'never a fresh tab').toEqual([]);
+    }
+  });
+
+  it('a sized popup from frames that don’t all reach it: a website’s refused, with an opener or not; its extension’s on its own even if will-frame-navigate precedes did-start-navigation', async () => {
+    const t = tab([siteTop, extFrame]);
+    expect(t.handler({ url: ECHO, disposition: 'new-window', features: 'width=300' }).action).toBe('allow');
+    const withOpener = t.popup(ECHO, siteTop);
+    expect(t.first(withOpener, ECHO, siteTop)).toBe(true);
+    const noOpener = t.popup(ECHO, null);
+    expect(t.first(noOpener, ECHO, siteTop)).toBe(true);
+    await flushImmediate();
+    expect([withOpener.close.mock.calls.length, noOpener.close.mock.calls.length, t.opened(ECHO)]).toEqual([1, 1, []]);
+    // Neon SF1: will-frame-navigate firing before did-start-navigation on an unsandboxed extension initiator prevents popup load and opens once on its own.
+    const fromExtension = new FakeContents();
+    const hide = vi.fn();
+    Object.assign(fromExtension, { session: t.t.session, opener: null, mainFrame: { origin: 'null', parent: null } });
+    (t.t.manager.ensure('n1' as NodeId)! as unknown as FakeView).page.emit('did-create-window', { removeMenu: vi.fn(), hide, webContents: fromExtension }, { url: ECHO });
+    const preventFirst = vi.fn();
+    fromExtension.emit('will-frame-navigate', { isMainFrame: true, url: ECHO, initiator: extFrame, preventDefault: preventFirst });
+    fromExtension.emit('did-start-navigation', { isMainFrame: true, url: ECHO, initiator: extFrame });
+    await flushImmediate();
+    expect(preventFirst).toHaveBeenCalledTimes(1);
+    expect(hide).toHaveBeenCalledTimes(1);
+    expect([fromExtension.close.mock.calls.length, t.opened(ECHO).map((c) => c.sandbox)]).toEqual([1, [undefined]]);
+  });
+
+  it('an unsandboxed website frame inside an extension popup cannot open non-web-accessible pages, while the popup itself still can (Neon B1, Opus S1)', async () => {
+    const t = setup();
+    withExtension(t.session);
+    const { ExtensionPopup } = await import('../../src/main/extensions/popup');
+    const host = {
+      window: Object.assign(new EventEmitter(), { isDestroyed: () => false, isFocused: () => true }),
+      shell: new FakeView(),
+      frameBounds: { x: 0, y: 0, width: 1000, height: 800 },
+      showFloating: vi.fn(),
+      releaseFloating: vi.fn(),
+      placeCards: vi.fn(),
+      popupShown: vi.fn(),
+    };
+    const popup = new ExtensionPopup(host as never, {
+      extensionId: 'a'.repeat(32),
+      session: t.session,
+      url: `${EXT}/popup.html`,
+      anchor: null,
+      openTab: (url: string) => t.commands.push({ t: 'tab.open', windowId: 'w1', url }),
+      adoptTab: (url, guest) => t.manager.adoptWindowOpen('w1', url, guest),
+      onClosed: vi.fn(),
+      made: vi.fn(),
+      cardHasKeys: () => false,
+      freeIfStuck: async () => false,
+      wasEnded: () => false,
+      stillStuck: vi.fn(),
+    });
+    const popupPage = (popup.view as unknown as FakeView).page;
+    Object.assign(popupPage, {
+      session: t.session,
+      mainFrame: { ...extTop, framesInSubtree: [extTop, siteFrame] },
+    });
+    const handler = popupPage.setWindowOpenHandler.mock.calls[0]![0] as (d: Partial<HandlerDetails>) => WindowOpenHandlerResponse;
+
+    // 1. Unsandboxed website iframe calling window.open(ECHO) routes through adoptWindowOpen and is refused.
+    const siteRes = handler({ url: ECHO });
+    expect(siteRes.action).toBe('allow');
+    const siteGuest = new FakeContents();
+    Object.assign(siteGuest, { session: t.session, opener: siteFrame, executeJavaScriptInIsolatedWorld: vi.fn() });
+    (siteRes as { createWindow: (o: unknown) => unknown }).createWindow({ webContents: siteGuest });
+    siteGuest.emit('did-start-navigation', { isMainFrame: true, url: ECHO, initiator: siteFrame });
+    const preventSite = vi.fn();
+    siteGuest.emit('will-frame-navigate', { isMainFrame: true, url: ECHO, initiator: siteFrame, preventDefault: preventSite });
+    await flushImmediate();
+    expect(preventSite).toHaveBeenCalledTimes(1);
+    expect(siteGuest.close).toHaveBeenCalledTimes(1);
+    expect(t.commands.filter((c) => c.t === 'tab.open')).toEqual([]);
+
+    // 2. Unsandboxed website iframe clicking <a target="_blank" href=ECHO> (noopener) is refused with zero tabs opened.
+    const linkGuest = new FakeContents();
+    Object.assign(linkGuest, { session: t.session, opener: null, executeJavaScriptInIsolatedWorld: vi.fn() });
+    (siteRes as { createWindow: (o: unknown) => unknown }).createWindow({ webContents: linkGuest });
+    const preventLink = vi.fn();
+    linkGuest.emit('will-frame-navigate', { isMainFrame: true, url: ECHO, initiator: siteFrame, preventDefault: preventLink });
+    await flushImmediate();
+    expect(preventLink).toHaveBeenCalledTimes(1);
+    expect(linkGuest.close).toHaveBeenCalledTimes(1);
+    expect(t.commands.filter((c) => c.t === 'tab.open')).toEqual([]);
+
+    // 3. The popup's own extension frame opening ECHO still opens a fresh unsandboxed tab.
+    const extGuest = new FakeContents();
+    Object.assign(extGuest, { session: t.session, opener: extTop, executeJavaScriptInIsolatedWorld: vi.fn() });
+    (siteRes as { createWindow: (o: unknown) => unknown }).createWindow({ webContents: extGuest });
+    extGuest.emit('did-start-navigation', { isMainFrame: true, url: ECHO, initiator: extTop });
+    await flushImmediate();
+    expect(extGuest.close).toHaveBeenCalledTimes(1);
+    expect(t.commands.filter((c) => c.t === 'tab.open' && c.url === ECHO && !(c as { sandbox?: unknown }).sandbox)).toHaveLength(1);
     popup.close();
   });
 });

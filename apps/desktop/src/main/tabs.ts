@@ -4,7 +4,7 @@
  * sleep: its page closes, and its back/forward history (scroll position
  * included) comes back when it's shown again.
  */
-import { hasOpaqueFrame, isExtensionAddress, mayOpenExtensionTop } from './extensions/opened-by';
+import { extensionOpenFrom, extensionOpenOf, framesReaching, hasOpaqueFrame, isExtensionAddress, mayOpenExtensionTop, type ExtensionOpen } from './extensions/opened-by';
 import { committedTitle } from './page-title';
 import { uuidv7, chordsFor, countShows, isCrossSite, isInternalUrl, isNeverReadable, pageBadge, placeKey, usableDataIcon, nodeOf, type Command, type LiveTab, type NodeId, type State, type TabCount, type TabNode, type TabSandbox, type WindowId, type ChordId, looserMark, sandboxPolicy } from '@chord/core';
 import { isAgentInput } from './control/input';
@@ -291,10 +291,110 @@ function opensNothing(guest: WebContents): void {
  * page could have made itself (#605 r1, N2).
  */
 function closeLater(guest: WebContents): WebContents {
+  if (guest.isDestroyed?.()) return guest;
   opensNothing(guest);
   setImmediate(() => {
     if (!guest.isDestroyed()) guest.close();
   });
+  return guest;
+}
+
+/** How long a refused window waits for its first navigation before it's closed anyway. */
+const FIRST_NAVIGATION_MS = 2000;
+
+/**
+ * A window Chromium made for a page's `window.open` that's refused (#954): nothing loads there, and it's closed once its first
+ * navigation has started (or FIRST_NAVIGATION_MS on). Closed at once, its opener's `window.open` never returned: measured in
+ * the container, a website's script with an extension's frame on its page stopped there.
+ */
+function closeOnceStarted(guest: WebContents): WebContents {
+  if (guest.isDestroyed?.()) return guest;
+  opensNothing(guest);
+  guest.on('will-frame-navigate', (d: { isMainFrame: boolean; preventDefault(): void }) => {
+    if (d.isMainFrame) d.preventDefault();
+  });
+  // A popup window (wirePopup) already reports isLoading() when wired, though its navigation events still follow: close a known refusal now.
+  if (guest.isLoading?.()) return closeLater(guest);
+  const started = (d: { isMainFrame: boolean }) => {
+    if (d.isMainFrame) close();
+  };
+  const destroyed = () => {
+    clearTimeout(timer);
+    guest.off('did-start-navigation', started as never);
+  };
+  const close = () => {
+    clearTimeout(timer);
+    guest.off('did-start-navigation', started as never);
+    guest.off?.('destroyed', destroyed);
+    if (!guest.isDestroyed?.()) closeLater(guest);
+  };
+  guest.on('did-start-navigation', started as never);
+  guest.once?.('destroyed', destroyed);
+  const timer = setTimeout(close, FIRST_NAVIGATION_MS);
+  timer.unref?.();
+  return guest;
+}
+
+/** Held until their first navigation names who started them, so V8 doesn't collect an unadopted guest meanwhile. */
+const waitingOnInitiator = new Set<WebContents>();
+
+/**
+ * A window Chromium made at an extension's page with no opener (`noopener`, a link's target), from a page whose frames
+ * don't all reach it alike (#954): its first navigation's initiator says. Held unadopted until then so a refused open never
+ * flashes a tab or leaks the address to tab listeners; a sandboxed frame's that may reach it adopts then (#946), another's
+ * that may opens on its own instead (`own`), and otherwise nothing does.
+ */
+function byFirstInitiator(guest: WebContents, actions: { adopt(): void; own(url: string): void; notAdopted?(): void; prevent?: boolean }): WebContents {
+  if (guest.isDestroyed?.()) return guest;
+  opensNothing(guest);
+  waitingOnInitiator.add(guest);
+  let decided: ExtensionOpen | undefined;
+  const cleanup = () => {
+    clearTimeout(timer);
+    waitingOnInitiator.delete(guest);
+    guest.off('did-start-navigation', started as never);
+    guest.off('will-frame-navigate', going as never);
+    guest.off?.('destroyed', cleanup);
+  };
+  const decide = (details: { url: string; initiator?: WebFrameMain | null }): ExtensionOpen => {
+    if (decided !== undefined) return decided;
+    decided = /^chrome-extension:/i.test(details.url) ? extensionOpenFrom(guest.session, details.url, details.initiator) : 'refuse';
+    if (decided === 'adopt') {
+      cleanup();
+      if (!guest.isDestroyed?.()) actions.adopt();
+    } else {
+      // Leave `going` attached until `will-frame-navigate` runs after `did-start-navigation`, so the navigation is prevented too.
+      clearTimeout(timer);
+      waitingOnInitiator.delete(guest);
+      guest.off?.('destroyed', cleanup);
+      actions.notAdopted?.();
+      if (decided === 'own') actions.own(details.url);
+      closeLater(guest);
+    }
+    return decided;
+  };
+  const started = (details: { isMainFrame: boolean; url: string; initiator?: WebFrameMain | null }) => {
+    if (!details.isMainFrame) return;
+    guest.off('did-start-navigation', started as never);
+    decide(details);
+  };
+  const going = (details: { isMainFrame: boolean; url: string; initiator?: WebFrameMain | null; preventDefault(): void }) => {
+    if (!details.isMainFrame) return;
+    guest.off('will-frame-navigate', going as never);
+    if (decide(details) !== 'adopt' && actions.prevent !== false) details.preventDefault();
+  };
+  const timeout = () => {
+    if (decided !== undefined) return;
+    decided = 'refuse';
+    cleanup();
+    actions.notAdopted?.();
+    closeLater(guest);
+  };
+  guest.on('did-start-navigation', started as never);
+  guest.on('will-frame-navigate', going as never);
+  guest.once?.('destroyed', cleanup);
+  const timer = setTimeout(timeout, FIRST_NAVIGATION_MS);
+  timer.unref?.();
   return guest;
 }
 /**
@@ -1657,12 +1757,19 @@ export class TabManager {
     // chord (#921 r6, Opus's N3). When the opener has an opaque frame (#946), Chromium makes the window or tab so a
     // sandboxed frame's flags stay on it; if its opener turns out to be an unsandboxed extension document, it's closed and
     // opened on its own instead. A blob: or filesystem: one is a document of the page that made it, and isn't opened.
+    // Only where the frame that asks may reach it, by its extension's `web_accessible_resources` (#954): Electron doesn't say
+    // which frame asked, so with every frame able to, it opens on its own here; with none, nothing opens; otherwise Chromium
+    // makes the window, whose opener (or first navigation's initiator, for one with none) says.
     const extensionPage = isExtensionAddress(url);
     if (extensionPage) {
-      if (!/^chrome-extension:/i.test(url)) return { action: 'deny' };
+      if (!/^chrome-extension:/i.test(url) || !from) return { action: 'deny' };
       if (!hasOpaqueFrame(from)) {
-        this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
-        return { action: 'deny' };
+        const reach = framesReaching(from, url);
+        if (reach === 'none') return { action: 'deny' };
+        if (reach === 'all') {
+          this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
+          return { action: 'deny' };
+        }
       }
     }
     if (!intent && disposition === 'new-window' && features) {
@@ -1801,11 +1908,21 @@ export class TabManager {
       overrideBrowserWindowOptions: { webPreferences: { ...PAGE_PREFERENCES } },
       createWindow: (options) => {
         const guest = (options as { webContents: WebContents }).webContents;
-        if (extensionPage && !mayOpenExtensionTop(guest, url)) {
-          this.openOnItsOwn(openerNodeId, url, disposition === 'background-tab');
-          return closeLater(guest);
+        const background = disposition === 'background-tab';
+        if (extensionPage) {
+          const currentOpener = nodeOf(this.deps.state(), openerNodeId);
+          if (currentOpener?.kind !== 'tab' || this.deps.agentTab?.(openerNodeId) || this.deps.sessionFor(currentOpener) !== guest.session) return closeLater(guest);
+          const how = extensionOpenOf(guest, url);
+          if (how === 'own') this.openOnItsOwn(openerNodeId, url, background);
+          if (how === 'own' || how === 'refuse') return closeOnceStarted(guest);
+          if (how === 'initiator') {
+            return byFirstInitiator(guest, {
+              adopt: () => void this.openAdopted(openerNodeId, windowId, url, guest, background),
+              own: (to) => this.openOnItsOwn(openerNodeId, to, background),
+            });
+          }
         }
-        return this.openAdopted(openerNodeId, windowId, url, guest, disposition === 'background-tab');
+        return this.openAdopted(openerNodeId, windowId, url, guest, background);
       },
     };
   }
@@ -1864,9 +1981,27 @@ export class TabManager {
     if (openerOrigin === undefined) return closeLater(guest);
     if (isExtensionAddress(url)) {
       if (!/^chrome-extension:/i.test(url)) return closeLater(guest);
-      if (!mayOpenExtensionTop(guest, url)) {
-        this.deps.dispatch({ t: 'tab.open', windowId, url, background, id: uuidv7(), chordId: chord.id });
-        return closeLater(guest);
+      // By its opener's reach (#954): a website's frame in the extension's window may open only what the extension lets it.
+      const own = (to: string) => this.deps.dispatch({ t: 'tab.open', windowId, url: to, background, id: uuidv7(), chordId: chord.id });
+      const how = extensionOpenOf(guest, url);
+      if (how === 'own') own(url);
+      if (how === 'own' || how === 'refuse') return closeOnceStarted(guest);
+      if (how === 'initiator') {
+        return byFirstInitiator(guest, {
+          adopt: () => {
+            const current = this.deps.state();
+            const currentWin = current.windows[windowId];
+            if (!currentWin) return void closeLater(guest);
+            const currentChords = chordsFor(current, windowId);
+            const currentActive = currentChords.find((c) => c.id === currentWin.activeChordId);
+            const targetChord =
+              currentActive && !currentActive.agent && this.deps.sessionFor({ chordId: currentActive.id }) === guest.session
+                ? currentActive
+                : currentChords.find((c) => !c.agent && this.deps.sessionFor({ chordId: c.id }) === guest.session);
+            if (!targetChord || !this.adoptAsTab(windowId, targetChord.id, undefined, url, guest, background)) closeLater(guest);
+          },
+          own,
+        });
       }
     } else if (openerOrigin !== null && openerOrigin !== 'null') {
       if (!/^https?:/i.test(url)) return closeLater(guest);
@@ -2144,32 +2279,25 @@ export class TabManager {
     // Its navigations too: a caught tab moving a popup window it opened (#605 r1, Fable's limit).
     guardRelatedNavigations(contents);
     let extensionTopAllowed = /^chrome-extension:/i.test(initialUrl) ? initialUrl : null;
-    if (extensionTopAllowed && !mayOpenExtensionTop(contents, extensionTopAllowed)) {
-      contents.on('will-frame-navigate', (d: { isMainFrame: boolean; preventDefault(): void }) => {
-        if (d.isMainFrame) d.preventDefault();
-      });
-      this.openOnItsOwn(openerNodeId, extensionTopAllowed, false);
-      closeLater(contents);
+    // By its opener's reach, or its first navigation's initiator's for one with none (#954): kept only as a sandboxed frame's.
+    const how = extensionTopAllowed ? extensionOpenOf(contents, extensionTopAllowed) : undefined;
+    if (extensionTopAllowed && (how === 'own' || how === 'refuse')) {
+      if (how === 'own') this.openOnItsOwn(openerNodeId, extensionTopAllowed, false);
+      popup.hide?.();
+      closeOnceStarted(contents);
       return;
     }
-    if (extensionTopAllowed && !contents.opener) {
-      const checkInitiator = (details: { isMainFrame: boolean; initiator?: WebFrameMain | null }) => {
-        if (!details.isMainFrame) return;
-        contents.off('did-start-navigation', checkInitiator as never);
-        let initiatorOrigin: string | undefined;
-        try {
-          initiatorOrigin = details.initiator?.origin;
-        } catch {
-          initiatorOrigin = undefined;
-        }
-        if (initiatorOrigin !== 'null') {
-          const target = extensionTopAllowed;
+    if (extensionTopAllowed && how === 'initiator') {
+      const target = extensionTopAllowed;
+      byFirstInitiator(contents, {
+        adopt: () => {},
+        own: () => this.openOnItsOwn(openerNodeId, target, false),
+        notAdopted: () => {
           extensionTopAllowed = null;
-          if (target && initiatorOrigin !== undefined) this.openOnItsOwn(openerNodeId, target, false);
-          closeLater(contents);
-        }
-      };
-      contents.on('did-start-navigation', checkInitiator as never);
+          popup.hide?.();
+        },
+        prevent: false,
+      });
     }
     let topCommitted = false;
     contents.once('did-navigate', () => {
@@ -2183,11 +2311,13 @@ export class TabManager {
       }
     };
     // Never to an extension's own page (unless opened by a sandboxed frame, #946), nor its blob: ones (#921 r4).
-    const extensionTop = (details: { isMainFrame: boolean; url: string; preventDefault(): void }) => {
+    const extensionTop = (details: { isMainFrame: boolean; url: string; initiator?: WebFrameMain | null; preventDefault(): void }) => {
       if (!details.isMainFrame || !isExtensionAddress(details.url)) return;
       const allowed =
         mayOpenExtensionTop(contents, details.url) &&
-        (opaqueHere() || (!topCommitted && extensionTopAllowed !== null && details.url === extensionTopAllowed));
+        (opaqueHere() || (!topCommitted && extensionTopAllowed !== null && details.url === extensionTopAllowed)) &&
+        // Only where a sandboxed initiator may reach it (#946, #954): an unsandboxed one opens on its own instead.
+        extensionOpenFrom(contents.session, details.url, details.initiator) === 'adopt';
       if (!allowed) details.preventDefault();
     };
     contents.on('will-frame-navigate', extensionTop);

@@ -15,7 +15,7 @@ import { uiScale } from '../platform';
 import { toWindowRect, type AppWindow, type FloatingView } from '../window';
 import { POPUP_MAX, popupPosition, popupSize } from './geometry';
 import { openableFrom } from './links';
-import { hasOpaqueFrame } from './opened-by';
+import { framesReaching, hasOpaqueFrame, isExtensionAddress } from './opened-by';
 import { parseSizeMessage, SIZER_SCRIPT, SIZER_WORLD } from './sizer';
 import { whileRunning } from './stuck';
 import { onlyOwnLoads } from '../own-loads';
@@ -153,11 +153,15 @@ export class ExtensionPopup implements FloatingView {
     // window.close() from the popup's page.
     contents.on('close' as 'destroyed', () => this.close());
     contents.once('destroyed', () => this.close());
-    // Links open as tabs; the popup itself stays on the extension's own pages. A sandboxed frame's open keeps its sandbox (#946).
+    // Links open as tabs; the popup itself stays on the extension's own pages. A sandboxed frame's open keeps its sandbox
+    // (#946), and a website's frame inside the popup may open only what web_accessible_resources lets it (#954).
     contents.setWindowOpenHandler(({ url }) => {
       const openable = openableFrom(contents, url);
       if (!openable) return { action: 'deny' };
-      if (hasOpaqueFrame(contents) && options.adoptTab) {
+      const reach = isExtensionAddress(openable) ? framesReaching(contents, openable) : 'all';
+      if (reach === 'none') return { action: 'deny' };
+      if (hasOpaqueFrame(contents) || reach !== 'all') {
+        if (!options.adoptTab) return { action: 'deny' };
         return {
           action: 'allow',
           outlivesOpener: true,

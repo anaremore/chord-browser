@@ -1648,3 +1648,211 @@ test('a page’s `frames` are in the order main’s are, as frames come, go and 
     rmSync(profile, { recursive: true, force: true });
   }
 });
+
+test('a website opens an extension’s page at a window’s top only where web_accessible_resources lets it (#954)', async () => {
+  test.setTimeout(120_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const folder = join(profile, 'war-open-extension');
+  cpSync(resolve(appDir, 'test/fixtures/extension'), folder, { recursive: true });
+  const manifest = JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')) as { permissions: string[] };
+  writeFileSync(
+    join(folder, 'manifest.json'),
+    JSON.stringify({
+      ...manifest,
+      permissions: [...manifest.permissions, 'tabs'],
+      host_permissions: ['http://127.0.0.1/*'],
+      web_accessible_resources: [{ resources: ['war.html'], matches: ['http://127.0.0.1/*'] }],
+    }),
+  );
+  writeFileSync(join(folder, 'war.html'), '<!doctype html><title>war</title><p>war</p>');
+  writeFileSync(join(folder, 'echo.html'), '<!doctype html><title>echo</title><p>echo</p>');
+  const app = await launch(profile, { CHORD_HOME_URL: `${site.origin}/notes`, CHORD_LOAD_EXTENSION: folder });
+  try {
+    const shell = await pageWhere(app, isShell);
+    await pageWhere(app, (url) => url === `${site.origin}/notes`);
+    const button = shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Chord Test/ });
+    await expect(button).toBeVisible({ timeout: 20_000 });
+    await button.click();
+    const firstPopup = await pageWhere(app, (url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html'));
+    await expect(firstPopup.locator('#hello')).toBeVisible({ timeout: 15_000 });
+    const popupUrl = firstPopup.url();
+    const ext = /^chrome-extension:\/\/[a-p]{32}/.exec(popupUrl)![0];
+    const extHost = `${ext}/popup.html?host`;
+
+    // Watch every navigation and every tab event (created or updated) so a transient refused tab or redirect leak shows too.
+    await app.evaluate(({ app: electronApp }) => {
+      const seen: string[] = [];
+      (globalThis as Record<string, unknown>).w954 = seen;
+      electronApp.on('web-contents-created', (_e, c) => c.on('did-navigate', (_ev, url) => void (url.includes('w954') && seen.push(url))));
+    });
+
+    // Close the initial popup and keep an out-of-sight extension page (as line 531 does) to record chrome.tabs events and open test tabs.
+    await app.evaluate(async ({ BrowserWindow, webContents }, [popupAt, from, to]) => {
+      webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.getURL() === popupAt)?.close();
+      const session = webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.getURL().startsWith(from))!.session;
+      const win = new BrowserWindow({ show: false, webPreferences: { session, sandbox: true, contextIsolation: true } });
+      (globalThis as Record<string, unknown>)['__w954Reader'] = win;
+      await win.loadURL(to);
+    }, [popupUrl, site.origin, extHost] as const);
+    const hostPage = await pageWhere(app, (x) => x === extHost);
+    await expect(hostPage.locator('#hello')).toBeVisible({ timeout: 15_000 });
+    await hostPage.evaluate(() => {
+      const g = globalThis as unknown as {
+        __tabEvents: string[];
+        chrome: {
+          tabs: {
+            onCreated: { addListener(fn: (t: { url?: string; pendingUrl?: string }) => void): void };
+            onUpdated: { addListener(fn: (id: number, info: { url?: string; pendingUrl?: string }, tab: { url?: string; pendingUrl?: string }) => void): void };
+          };
+        };
+      };
+      g.__tabEvents = [];
+      const note = (t?: { url?: string; pendingUrl?: string }) => {
+        if (t?.url) g.__tabEvents.push(t.url);
+        if (t?.pendingUrl) g.__tabEvents.push(t.pendingUrl);
+      };
+      g.chrome.tabs.onCreated.addListener(note);
+      g.chrome.tabs.onUpdated.addListener((_id, info, tab) => {
+        note(info);
+        note(tab);
+      });
+    });
+
+    // 1. An unsandboxed website frame inside the extension's popup cannot open a non-WAR page (Neon B1, Opus S1).
+    for (const [kind, js] of [
+      ['open', `window.open(${JSON.stringify(`${ext}/echo.html?w954-in-popup-open`)})`],
+      ['link', `(() => { const a = document.createElement('a'); a.href = ${JSON.stringify(`${ext}/echo.html?w954-in-popup-link`)}; a.target = '_blank'; (document.body ?? document.documentElement).append(a); a.click(); })()`],
+    ] as const) {
+      await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().some((c) => !c.isDestroyed() && c.getURL() === u), popupUrl), { timeout: 15_000 }).toBe(false);
+      await button.click();
+      const popupPage = await pageWhere(app, (url) => url === popupUrl);
+      await expect(popupPage.locator('#hello')).toBeVisible({ timeout: 15_000 });
+      const inPopupSite = `${site.origin}/notes?w954-in-popup-${kind}`;
+      await popupPage.evaluate((frameSrc) => {
+        const f = document.createElement('iframe');
+        f.src = frameSrc;
+        document.body.append(f);
+      }, inPopupSite);
+      await expect
+        .poll(
+          () =>
+            app.evaluate(
+              ({ webContents }, [u, frameSrc]) =>
+                Boolean(webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.getURL() === u)?.mainFrame.framesInSubtree.some((f) => f.url === frameSrc)),
+              [popupUrl, inPopupSite] as const,
+            ),
+          { timeout: 15_000 },
+        )
+        .toBe(true);
+      await app.evaluate(({ webContents }, [u, frameSrc, script]) => {
+        const popupContents = webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.getURL() === u)!;
+        const frame = popupContents.mainFrame.framesInSubtree.find((f) => f.url === frameSrc)!;
+        // ExtensionPopup may close on blur while createWindow runs, which leaves frame.executeJavaScript unsettled in Electron.
+        return Promise.race([
+          frame.executeJavaScript(`${script}; 'tried'`).catch(() => 'closed'),
+          new Promise<string>((r) => popupContents.once('destroyed', () => r('closed'))),
+        ]);
+      }, [popupUrl, inPopupSite, js] as const);
+      // Close the popup if it stayed open so the next iteration starts clean.
+      await app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.getURL() === u)?.close(), popupUrl);
+    }
+
+    const siteTab = async (u: string) => {
+      expect(
+        await hostPage.evaluate(
+          (to) =>
+            (globalThis as unknown as { chrome: { tabs: { create(o: object): Promise<unknown> } } }).chrome.tabs
+              .create({ url: to })
+              .then(() => 'opened', (e: Error) => e.message),
+          u,
+        ),
+      ).toBe('opened');
+      await pageWhere(app, (x) => x === u);
+    };
+    const runIn = (u: string, code: string) =>
+      app.evaluate(
+        ({ webContents }, [at, c]) => {
+          const target = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === at)!;
+          return Promise.race([
+            target.mainFrame.executeJavaScript(`(async () => { if (!document.body) await new Promise((r) => addEventListener('DOMContentLoaded', r, { once: true })); return ${c}; })()`),
+            new Promise((_, rej) => setTimeout(() => rej(new Error(`runIn timed out on ${at}`)), 15_000)),
+          ]);
+        },
+        [u, code] as const,
+      );
+    const threeWays = (to: string) =>
+      `(() => { window.open(${JSON.stringify(`${to}-open`)}); const a = document.createElement('a'); a.href = ${JSON.stringify(`${to}-link`)}; a.target = '_blank'; document.body.append(a); a.click(); window.open(${JSON.stringify(`${to}-sized`)}, '_blank', 'width=300,height=200,noopener'); })()`;
+    const sandboxedOpen = (to: string, features = '') =>
+      `(() => { const s = document.createElement('iframe'); s.setAttribute('sandbox', 'allow-scripts allow-popups'); s.srcdoc = '<script>window.open(' + ${JSON.stringify(JSON.stringify(to))} + ', "_blank", ' + ${JSON.stringify(JSON.stringify(features))} + ')</script>'; document.body.append(s); })()`;
+
+    // 2. Plain website page (direct + 302 redirect): each page stays within Chord's 3-popup cap.
+    const plainPage = `${site.origin}/notes?w954-plain`;
+    await siteTab(plainPage);
+    await runIn(plainPage, threeWays(`${ext}/echo.html?w954-plain`));
+    const redirectPlainPage = `${site.origin}/notes?w954-302-plain`;
+    await siteTab(redirectPlainPage);
+    await runIn(redirectPlainPage, `(() => { window.open(${JSON.stringify(`${site.origin}/302?to=${encodeURIComponent(`${ext}/echo.html?w954-302-plain`)}`)}); })()`);
+
+    // 3. Mixed website page (website top + extension WAR subframe): direct and 302 redirect refused, opener script continues.
+    const mixedPage = `${site.origin}/notes?w954-mixed`;
+    await siteTab(mixedPage);
+    await runIn(
+      mixedPage,
+      `(() => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(`${ext}/war.html?w954-frame`)}; f.onload = () => { ${threeWays(`${ext}/echo.html?w954-mixed`)}; document.title = 'w954-mixed-opened'; }; document.body.append(f); })()`,
+    );
+    await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.mainFrame.framesInSubtree.some((f) => f.url.endsWith('/war.html?w954-frame')), mixedPage), { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.getTitle(), mixedPage), { message: 'its script went on past its opens', timeout: 15_000 }).toBe('w954-mixed-opened');
+
+    const redirectMixedPage = `${site.origin}/notes?w954-302-mixed`;
+    await siteTab(redirectMixedPage);
+    await runIn(
+      redirectMixedPage,
+      `(() => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(`${ext}/war.html?w954-302-frame`)}; f.onload = () => { window.open(${JSON.stringify(`${site.origin}/302?to=${encodeURIComponent(`${ext}/echo.html?w954-302-mixed`)}`)}); document.title = 'w954-302-mixed-opened'; }; document.body.append(f); })()`,
+    );
+    await expect.poll(() => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((w) => w.getURL() === u)!.getTitle(), redirectMixedPage), { timeout: 15_000 }).toBe('w954-302-mixed-opened');
+
+    // 4. Sandboxed website frame (opaque): non-WAR refused, WAR adopted keeping its opener/sandbox (#946), including a sized noopener popup past FIRST_NAVIGATION_MS (Opus r2 SF).
+    const sandboxedPage = `${site.origin}/notes?w954-sandboxed`;
+    await siteTab(sandboxedPage);
+    await runIn(sandboxedPage, sandboxedOpen(`${ext}/echo.html?w954-sandboxed`));
+    await runIn(sandboxedPage, sandboxedOpen(`${ext}/war.html?w954-sandboxed`));
+    const sizedOpenedAt = performance.now();
+    await runIn(sandboxedPage, sandboxedOpen(`${ext}/war.html?w954-sandboxed-sized`, 'width=300,height=200,noopener'));
+
+    // 5. Plain website page opening web-accessible WAR pages: all 3 ways open as tabs with no opener.
+    const warPage = `${site.origin}/notes?w954-war`;
+    await siteTab(warPage);
+    await runIn(warPage, threeWays(`${ext}/war.html?w954`));
+    const warOpened = () =>
+      app.evaluate(
+        ({ webContents }, war) =>
+          webContents
+            .getAllWebContents()
+            .filter((c) => !c.isDestroyed() && c.getURL().startsWith(`${war}?w954-`) && !c.isLoading())
+            .map((c) => `${c.getURL().slice(war.length)} ${c.opener === null ? 'no opener' : 'opener'}`)
+            .sort(),
+        `${ext}/war.html`,
+      );
+    const expectedWar = ['?w954-link no opener', '?w954-open no opener', '?w954-sandboxed opener', '?w954-sandboxed-sized no opener', '?w954-sized no opener'];
+    await expect.poll(warOpened, { timeout: 15_000 }).toEqual(expectedWar);
+    // Past FIRST_NAVIGATION_MS (2000 ms), the adopted sized noopener popup is still open (Opus r2 SF).
+    await expect.poll(async () => performance.now() - sizedOpenedAt > 2100 && JSON.stringify(await warOpened()) === JSON.stringify(expectedWar), { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((c) => !c.isDestroyed() && c.isLoading()).length), { timeout: 15_000 }).toBe(0);
+    expect(
+      await app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((c) => !c.isDestroyed() && /echo\.html\?w954/.test(c.getURL())).map((c) => c.getURL())),
+      'no window or tab at a page of the extension’s that isn’t web-accessible',
+    ).toEqual([]);
+    expect(((await app.evaluate(() => (globalThis as Record<string, unknown>).w954)) as string[]).filter((u) => u.includes('echo.html')), 'none ever showed one').toEqual([]);
+    const tabEvents = await hostPage.evaluate(() => (globalThis as unknown as { __tabEvents: string[] }).__tabEvents);
+    expect(tabEvents.filter((u) => /echo\.html\?w954/.test(u)), 'nor ever announced to chrome.tabs listeners').toEqual([]);
+    const tabUrls = await hostPage.evaluate(() =>
+      (globalThis as unknown as { chrome: { tabs: { query(o: object): Promise<{ url?: string; pendingUrl?: string }[]> } } }).chrome.tabs
+        .query({})
+        .then((ts) => ts.map((t) => t.pendingUrl || t.url || '')),
+    );
+    expect(tabUrls.filter((u) => /echo\.html\?w954/.test(u)), 'nor a tab of yours for one').toEqual([]);
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
