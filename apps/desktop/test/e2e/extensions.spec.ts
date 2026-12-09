@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { crx3, extensionIdOf, folderFiles, keyPair, sha256Hex, spki, zip } from '../fixtures/crx';
-import { audit, expectClean } from './a11y-kit';
+import { audit, expectClean, windowsHaveKeys } from './a11y-kit';
 import { CODEX, answer, agents, relay } from './agents-shared';
 import { failOnMainErrors, kill, watchForMainErrors } from './main-errors';
 
@@ -1087,8 +1087,9 @@ test('an extension asks for more as you use it (#732): only after a click in it;
   const MEANT_MS = 700;
   const has = () => app.evaluate(({ webContents }, [home, id]) => webContents.getAllWebContents().find((c) => c.getURL() === `${home}/`)!.session.extensions.getExtension(id)?.manifest.host_permissions ?? [], [store.origin, store.id] as const);
   try {
-    await store.add(app);
     const shell = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
+    await store.add(app);
     const button = shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Only Rules/ });
     const opens = async () => {
       await button.click();
