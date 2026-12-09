@@ -2,6 +2,22 @@
 
 Newest first. Entries are only ever added, never rewritten. Each release's GitHub page links here.
 
+## 0.19.2 · security · 2026-12-09
+
+- **Security.** Chord is now on Electron 45.7.0, with Chromium 156.0.8078.129, which fixes security issues in Chromium. Update soon.
+- **Signing in with Google works.** Google's sign-in pages now hear that you're using Chord, so sign-in isn't turned away with *"This browser or app may not be secure."* Every other site still sees the standard Chromium browser string.
+- **Extensions:**
+  - **An extension can ask for more as you use it.** Click something in an extension's page or popup that needs another site or permission, and Chord asks in its own card over it. Say *Allow*, and it has it at once while its open pages keep running.
+  - **Websites reach only the extension pages meant for them.** A website can no longer open or redirect to an extension's private pages, and pages an extension puts in a sandbox keep that sandbox when they open a new tab or window.
+  - **Extensions start without getting stuck.** Extensions load one at a time after ad blocking is ready, and a background worker that gets stuck starting is restarted on its own without waiting for you to click its button.
+- **The assistant:**
+  - **What a page sends stays held while the assistant acts.** Parts of a page from other sites have their responses held through the step, and a window or frame closed from elsewhere waits until Chord has checked what it sent.
+  - **Models on your computer:** every local Ollama model gets the pages you attach right away, and keeps the start of a long page in view as it reads further on.
+- **Faster and lighter:**
+  - **Pages with parts from many sites use less memory** — about two-fifths less in each extra frame when an extension is installed.
+  - **Links in Peek and mini windows** follow as a click in the page itself, keeping where you came from.
+  - **Chord Player** updates to 0.3.1.
+
 ## 0.19.1 · preview · 2026-12-06
 
 - **Agents' tabs:** installed extensions' pages, background workers and frames can't run scripts in an agent's tab or change its zoom. Before, an agent's tab stayed out of extensions' lists, and an extension could still reach it by number or through a frame. Developer Tools opened on Peek, a mini window, a popup or an extension's window also open without extensions.
