@@ -10,6 +10,7 @@
  */
 import type { Rect } from '@chord/ipc';
 import { durations, radius } from '@chord/tokens';
+import { notePopupPage } from './page-log';
 import { BaseWindow, webContents, WebContentsView, type Event, type MouseInputEvent, type Session, type WebContents } from 'electron';
 import { uiScale } from '../platform';
 import { toWindowRect, type AppWindow, type FloatingView } from '../window';
@@ -103,6 +104,8 @@ export class ExtensionPopup implements FloatingView {
     host.showFloating(this);
 
     const contents = this.view.webContents;
+    // CI's E2E runs only (#968): its page is an extension's from the start, so one that never navigates is still logged.
+    notePopupPage(contents.id, options.extensionId);
     // Until it's shown, a press anywhere else in the window says what it says once it is: you've moved on (#413). One in a page that
     // hadn't the keyboard moves it there, which `show` sees.
     this.from = webContents.getFocusedWebContents();

@@ -11,6 +11,9 @@ const spec = process.env['CHORD_E2E_SPEC']?.split(/\s+/).filter(Boolean) ?? [];
 const grep = process.env['CHORD_E2E_GREP'];
 const repeat = Number(process.env['CHORD_E2E_REPEAT']) || 1;
 const testDir = join(import.meta.dirname, 'test/e2e');
+// On CI, main logs each extension page's loading (src/main/extensions/page-log.ts, #968), and a failed test prints it
+// (test/e2e/main-errors.ts). Not in the perf tier, whose times it would add to. Every launch passes on this env.
+if (process.env['CI'] && shard !== 'perf') process.env['CHORD_E2E_EXTENSION_PAGE_LOG'] ??= '1';
 const exactly = (file: string) => new RegExp(`[\\\\/]${file.replaceAll('.', '\\.')}$`);
 const testMatch = spec.length ? spec.map(exactly) : shard ? filesFor(shard, testDir).map(exactly) : undefined;
 

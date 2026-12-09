@@ -41,6 +41,7 @@ import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './hos
 import { openableFrom } from './links';
 import { framesReaching, hasOpaqueFrame, isExtensionAddress } from './opened-by';
 import { packageName } from './package-name';
+import { notePageAction, shownAddress } from './page-log';
 import { ExtensionPopup } from './popup';
 import { ExtensionQueue } from './queue';
 import { writeRulesOnly } from './rules-only';
@@ -633,6 +634,7 @@ export class Extensions {
       openPopup: ({ extensionId, tab, window: base, url }) => {
         const nodeId = this.deps.nodeFor(tab);
         const w = this.windowForBase(base) ?? (nodeId ? this.windowForNode(nodeId) : undefined);
+        notePageAction('openPopup', extensionId, () => `${shownAddress(url)}${w ? '' : ' ignored: no window'}`);
         if (!w) return;
         const pending = this.pendingAnchor;
         this.pendingAnchor = null;
@@ -897,14 +899,22 @@ export class Extensions {
   activate(w: AppWindow, extensionId: string, anchor: Rect): void {
     const open = this.popups.get(w.id);
     if (open && open.extensionId === extensionId) {
+      notePageAction('click', extensionId, () => 'closes its open popup');
       open.close();
       return;
     }
     const recent = this.lastBlurClose;
-    if (recent && recent.windowId === w.id && recent.extensionId === extensionId && Date.now() - recent.at < 400) return;
+    if (recent && recent.windowId === w.id && recent.extensionId === extensionId && Date.now() - recent.at < 400) {
+      notePageAction('click', extensionId, () => 'ignored: its popup just closed');
+      return;
+    }
     const host = this.host(this.profileOfWindow(w), false);
     const tab = w.activeTabContents;
-    if (!host || !tab || tab.session !== host.session) return;
+    if (!host || !tab || tab.session !== host.session) {
+      notePageAction('click', extensionId, () => `ignored: ${!host ? 'no host' : !tab ? 'no tab' : "the tab isn't in its session"}`);
+      return;
+    }
+    notePageAction('click', extensionId, () => `activateAction in tab #${tab.id}`);
     this.pendingAnchor = { extensionId, windowId: w.id, anchor };
     try {
       host.activate(extensionId, tab, anchor);

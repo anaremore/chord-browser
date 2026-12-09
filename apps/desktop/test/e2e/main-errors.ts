@@ -4,6 +4,7 @@
  * so a bug in main can't hide behind a test that otherwise passed.
  */
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { extensionPageLines } from './extension-page-lines';
 import { firstPagesCanLoad } from './first-pages';
 
 const MAIN_ERROR = /\[chord\] (Uncaught exception|Unhandled rejection) in main/;
@@ -11,6 +12,12 @@ const mainErrors: string[] = [];
 /** Launch timelines main printed because its first page was slow (src/main/launch-timeline.ts): shown beside a failure. */
 const slowLaunches: string[] = [];
 const SLOW_LAUNCH = /\[chord\] slow launch:[\s\S]*?\[chord\] end of slow launch/;
+/**
+ * Each extension page's loading, as main wrote it on CI (src/main/extensions/page-log.ts, #968): shown beside a failure,
+ * so a page that never came says where it stopped. The last ones only: a test that loads many keeps its end.
+ */
+const extensionPages: string[] = [];
+const EXTENSION_PAGES_KEPT = 300;
 /** Apps a test ended on purpose with kill(): their exit isn't a crash. */
 const killed = new WeakSet<ElectronApplication>();
 
@@ -22,7 +29,12 @@ const killed = new WeakSet<ElectronApplication>();
 export async function watchForMainErrors(app: ElectronApplication, { waitForFirstPages = true } = {}): Promise<ElectronApplication> {
   let log = '';
   let slow = '';
+  let partial = '';
   app.process().stderr?.on('data', (chunk: Buffer) => {
+    const pages = extensionPageLines(partial, chunk.toString());
+    partial = pages.partial;
+    extensionPages.push(...pages.lines);
+    if (extensionPages.length > EXTENSION_PAGES_KEPT) extensionPages.splice(0, extensionPages.length - EXTENSION_PAGES_KEPT);
     slow = (slow + chunk.toString()).slice(-8000);
     const timeline = SLOW_LAUNCH.exec(slow);
     if (timeline) {
@@ -74,8 +86,10 @@ function throttlePages(app: ElectronApplication): void {
 export function failOnMainErrors(): void {
   test.afterEach(() => {
     const slow = slowLaunches.splice(0);
+    const pages = extensionPages.splice(0);
     const info = test.info();
     if (slow.length > 0 && info.status !== info.expectedStatus) console.log(slow.join('\n'));
+    if (pages.length > 0 && info.status !== info.expectedStatus) console.log(`Extension pages in this test (#968):\n${pages.join('\n')}`);
     const errors = mainErrors.splice(0);
     expect(errors, errors.join('\n---\n')).toEqual([]);
   });
