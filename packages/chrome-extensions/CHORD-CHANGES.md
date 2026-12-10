@@ -245,3 +245,24 @@ window, whether it's active, loading or playing) is every extension's.
   non-configurable). An extension subframe (`globalThis.top !== globalThis`) also asks main synchronously (`crx-frame-allowed`)
   whether a non-web-accessible commit slipped through while a blank page was leaving; if disallowed, `stopDisallowedFrame`
   strips `chrome`, stops HTML parsing (`stop()`), and replaces the document with `about:blank` before any script runs.
+
+## 2026-12-09
+
+- **`src/browser/api/permissions.ts`**: `parseMatchPattern`, `normalizeExplicitOrigin`, `explicitOriginContains` and
+  `scriptableOriginContains` parse an authority's host and optional port separately, as Chrome's `URLPattern` does. An
+  omitted or `*` port covers any port on that host (`http://127.0.0.1/*` covers `http://127.0.0.1:8765/*`), while a named
+  port covers that port alone; subdomain wildcards reject IPv4 and IPv6 addresses, and malformed patterns fail closed even
+  when `<all_urls>` is granted.
+- **`src/browser/api/common.ts`**: `matchesPattern` (used by `tabs.query({ url })`) matches by parsed URL parts rather than
+  turning `*` into `.*` across the whole address string: `<all_urls>` covers `http`, `https`, `ws`, `wss`, `file` and `ftp`
+  only, `*.domain` matches both bare `domain` and its subdomains (never IP literals or query/fragment substrings), bracketed
+  IPv6 hosts canonicalize through `URL`, optional ports match the URL's or scheme's default port, and `matchesGlob` (shared
+  with `matchesTitlePattern` and `permissions.ts`' `pathContains`) matches `*` wildcards in linear time without regex
+  backtracking against `pathname + search` (ignoring `#hash`).
+- **`src/browser/store.ts`, `src/browser/api/tabs.ts`, `src/browser/api/windows.ts`**: `getCurrentWindow(event)` resolves
+  the observed profile window containing the calling frame (a tab, or a view such as Chord's action popup attached to that
+  window's `contentView`), falling back to `getLastFocusedWindow()` for service workers. `tabs.onActivated` updates
+  `active` and `highlighted` in `tabDetailsCache` only for tabs in the activated tab's window (preserving other windows'
+  active tabs); `tabs.query` supports `currentWindow`, `lastFocusedWindow`, `windowId: WINDOW_ID_CURRENT` and `index`;
+  `windows.getCurrent` resolves the caller's window; and `windows.update` handles `focused`, `drawAttention` and
+  `state: 'fullscreen'`.

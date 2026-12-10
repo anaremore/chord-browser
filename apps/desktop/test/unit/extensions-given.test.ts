@@ -37,11 +37,11 @@ vi.mock('electron', () => ({ app: { isPackaged: true }, BaseWindow: class { stat
     }
   }, Menu: {}, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) }, WebContentsView: class {} }));
 /** Its open pages: what happens as they come back, and what they're told. What its worker's start waits for. */
-const pages = vi.hoisted(() => ({ made: [] as { setBounds(b: object): void; emit(event: string): boolean; shown: boolean; minimized: boolean }[], place: { x: 100, y: 100, width: 400, height: 300 }, back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined, refused: false, front: null as object | null, popupPage: null as unknown, popup: null as { options: { cardHasKeys(): boolean } } | null, lib: null as { requestPermissions(extension: { id: string }, permissions: object, asker: object): Promise<boolean>; openActionPopup(details: object): void } | null, emitter: null as { emit(event: string, ...args: unknown[]): boolean } | null }));
+const pages = vi.hoisted(() => ({ made: [] as { setBounds(b: object): void; emit(event: string): boolean; shown: boolean; minimized: boolean }[], place: { x: 100, y: 100, width: 400, height: 300 }, back: async (): Promise<void> => undefined, told: [] as string[], worker: async (): Promise<void> => undefined, refused: false, front: null as object | null, popupPage: null as unknown, popup: null as { closed: boolean; options: { cardHasKeys(): boolean } } | null, lib: null as { requestPermissions(extension: { id: string }, permissions: object, asker: object): Promise<boolean>; openActionPopup(details: object): void; selectTab(contents: unknown, window: unknown): void } | null, emitter: null as { emit(event: string, ...args: unknown[]): boolean } | null }));
 vi.mock('@chord/chrome-extensions', () => ({ ElectronChromeExtensions: class extends EventEmitter { constructor(options: never) { super(); pages.lib = options; pages.emitter = this; } getActionState = () => ({ actions: [] }); loadAgain = async (id: string, load: () => Promise<unknown>) => { if (pages.refused) throw new Error(`${id} is being loaded again already`); return { loaded: await load(), bringBack: async () => (await pages.back(), []) }; }; permissionsChanged = (_id: string, how: string, what: object) => void pages.told.push(`${how} ${JSON.stringify(what)}`); dispatchRuntimeInstalled = async () => true; } }));
 vi.mock('../../src/main/ipc', () => ({ send: () => {} }));
 vi.mock('../../src/main/own-loads', () => ({ onlyOwnLoads: () => undefined }));
-vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class { view: { webContents: unknown }; constructor(_w: unknown, readonly options: { cardHasKeys(): boolean; page?: unknown }) { this.view = { webContents: pages.popupPage }; pages.popup = this; } close() {} } }));
+vi.mock('../../src/main/extensions/popup', () => ({ ExtensionPopup: class { closed = false; view: { webContents: unknown }; constructor(_w: unknown, readonly options: { cardHasKeys(): boolean; page?: unknown }) { this.view = { webContents: pages.popupPage }; pages.popup = this; } close() { this.closed = true; } } }));
 const proxy = vi.hoisted(() => ({ taking: null as Promise<void> | null }));
 vi.mock('../../src/main/proxy', () => ({ proxies: { takenOrHeld: () => proxy.taking } }));
 vi.mock('../../src/main/extensions/unpack', () => ({
@@ -1658,5 +1658,60 @@ describe('asking for more as it’s used (#732)', () => {
     a.t.extensions.remove('default', ID);
     a.t.extensions.reloadFromToast(token);
     expect(a.reloaded).toEqual([]);
+  });
+
+  it('selectTab closes an open popup only on a real tab switch when no permission card is up (Opus SF1)', async () => {
+    const activeContents = tab('https://a.example/x', {});
+    const otherContents = tab('https://a.example/y', {});
+    const activated: string[] = [];
+    const a = await asking(
+      [
+        ['n1', 'https://a.example/x'],
+        ['n2', 'https://a.example/y'],
+      ],
+      {
+        nodeFor: (c: unknown) => (c === activeContents ? 'n1' : c === otherContents ? 'n2' : undefined),
+        dispatch: (cmd: { t: string; nodeId?: string; extension?: InstalledExtension }) => {
+          if (cmd.t === 'tab.activate') {
+            activated.push(cmd.nodeId!);
+            return;
+          }
+          a.t.state.extensions = cmd.t === 'extension.forget' ? {} : { [KEY]: cmd.extension! };
+        },
+      },
+    );
+    a.t.state.windows = {
+      w1: { id: 'w1', activeChordId: 'c1', activeTab: { c1: 'n1' } } as never,
+    };
+    a.t.state.nodes = {
+      c1: {
+        n1: { id: 'n1', chordId: 'c1', kind: 'tab', section: 'tabs', parentId: null, position: 'a', url: 'https://a.example/x', title: '' },
+        n2: { id: 'n2', chordId: 'c1', kind: 'tab', section: 'tabs', parentId: null, position: 'b', url: 'https://a.example/y', title: '' },
+      } as never,
+    };
+    const popupContents = Object.assign(tab(`chrome-extension://${ID}/p.html`, a.t.session), { mainFrame: {} });
+    pages.popupPage = popupContents;
+
+    // Re-selecting the already-active tab never dismisses an open popup (e.g. another extension's).
+    pages.lib!.openActionPopup({ extensionId: ID, tab: popupContents, window: FRONT, url: `chrome-extension://${ID}/p.html` });
+    pages.lib!.selectTab(activeContents, FRONT);
+    expect(pages.popup!.closed).toBe(false);
+    expect(activated).toEqual([]);
+
+    // While a permission card is up in that window, even switching tabs keeps the popup open.
+    a.clicks();
+    const answer = pages.lib!.requestPermissions({ id: ID }, { origins: ['https://b.example/*'] }, { type: 'frame', sender: popupContents, frame: popupContents.mainFrame });
+    await a.shown();
+    pages.lib!.selectTab(otherContents, FRONT);
+    expect(pages.popup!.closed).toBe(false);
+    expect(activated).toEqual(['n2']);
+    a.t.extensions.asks.respond('w1' as never, a.card()!.id, false);
+    await answer;
+
+    // With no card up, switching to a different tab closes the popup and activates the tab.
+    pages.lib!.selectTab(otherContents, FRONT);
+    expect(pages.popup!.closed).toBe(true);
+    expect(activated).toEqual(['n2', 'n2']);
+    pages.popupPage = null;
   });
 });

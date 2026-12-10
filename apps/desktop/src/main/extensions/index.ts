@@ -584,6 +584,8 @@ export class Extensions {
         const showing = nodeId ? windowsShowing(this.deps.state(), nodeId)[0] : undefined;
         const w = (showing && this.deps.windowById(showing)) || this.windowForBase(base);
         if (!nodeId || !w || activeTabId(this.deps.state(), w.id) === nodeId) return;
+        const popup = this.popups.get(w.id);
+        if (popup && !this.deps.cardHasKeys(popup.view.webContents) && !this.asks.cardFor(w.id)) popup.close();
         this.deps.dispatch({ t: 'tab.activate', windowId: w.id, nodeId });
       },
       closeTab: (contents) => {

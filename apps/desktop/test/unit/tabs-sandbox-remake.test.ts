@@ -13,7 +13,9 @@ import { FakeContents, FakeView } from './fake-view';
 vi.mock('electron', async () => ({
   WebContentsView: (await import('./fake-view')).FakeView,
   webContents: { fromFrame: () => undefined, getAllWebContents: () => [], getFocusedWebContents: () => null },
-  BaseWindow: class extends EventEmitter {},
+  BaseWindow: class extends EventEmitter {
+    static getFocusedWindow = () => null;
+  },
   nativeTheme: { on: vi.fn(), off: vi.fn(), shouldUseDarkColors: false },
   screen: {},
   systemPreferences: {},

@@ -20,8 +20,7 @@ export class WindowsAPI {
     const handle = this.ctx.router.apiHandler()
     this.ctx.router.apiEvents()(['windows.onCreated', 'windows.onRemoved', 'windows.onFocusChanged', 'windows.onBoundsChanged'], { permission: 'none' })
     handle('windows.get', this.get.bind(this), { permission: 'none', tabs: true })
-    // TODO: how does getCurrent differ from getLastFocused?
-    handle('windows.getCurrent', this.getLastFocused.bind(this), { permission: 'none', tabs: true })
+    handle('windows.getCurrent', this.getCurrent.bind(this), { permission: 'none', tabs: true })
     handle('windows.getLastFocused', this.getLastFocused.bind(this), { permission: 'none', tabs: true })
     handle('windows.getAll', this.getAll.bind(this), { permission: 'none', tabs: true })
     handle('windows.create', this.create.bind(this), { permission: 'none', tabs: true })
@@ -105,18 +104,23 @@ export class WindowsAPI {
     return options?.populate === true ? { ...details, tabs: this.tabsFor(event.extension.id, win) } : details
   }
 
-  private getWindowFromId(id: number) {
+  private getWindowFromId(id: number, event?: ExtensionEvent) {
     if (id === WindowsAPI.WINDOW_ID_CURRENT) {
-      return this.ctx.store.getCurrentWindow()
+      return this.ctx.store.getCurrentWindow(event)
     } else {
       return this.ctx.store.getWindowById(id)
     }
   }
 
   private get(event: ExtensionEvent, windowId: number, options?: chrome.windows.QueryOptions) {
-    const win = this.getWindowFromId(windowId)
+    const win = this.getWindowFromId(windowId, event)
     if (!win) return { id: WindowsAPI.WINDOW_ID_NONE }
     return this.windowFor(event, win, options)
+  }
+
+  private getCurrent(event: ExtensionEvent, options?: chrome.windows.QueryOptions) {
+    const win = this.ctx.store.getCurrentWindow(event)
+    return win ? this.windowFor(event, win, options) : null
   }
 
   private getLastFocused(event: ExtensionEvent, options?: chrome.windows.QueryOptions) {
@@ -145,25 +149,49 @@ export class WindowsAPI {
     windowId: number,
     updateProperties: chrome.windows.UpdateInfo = {},
   ) {
-    const win = this.getWindowFromId(windowId)
-    if (!win) return
+    const win = this.getWindowFromId(windowId, event)
+    if (!win || win.isDestroyed()) return
 
     const props = updateProperties
 
     if (props.state) {
       switch (props.state) {
         case 'maximized':
-          win.maximize()
+          if (win.isFullScreen()) win.setFullScreen?.(false)
+          win.maximize?.()
           break
         case 'minimized':
-          win.minimize()
+          if (win.isFullScreen()) win.setFullScreen?.(false)
+          win.minimize?.()
+          break
+        case 'fullscreen':
+          if (win.isMinimized()) win.restore?.()
+          win.setFullScreen?.(true)
           break
         case 'normal': {
+          if (win.isFullScreen()) win.setFullScreen?.(false)
           if (win.isMinimized() || win.isMaximized()) {
-            win.restore()
+            win.restore?.()
           }
           break
         }
+      }
+    }
+
+    if (typeof props.drawAttention === 'boolean') {
+      win.flashFrame?.(props.drawAttention)
+    }
+
+    if (typeof props.focused === 'boolean') {
+      if (props.focused) {
+        if (props.state !== 'minimized') {
+          if (win.isMinimized()) win.restore?.()
+          win.show?.()
+          win.focus?.()
+          if (win.isFocused()) this.onFocusChanged(win.id)
+        }
+      } else {
+        win.blur?.()
       }
     }
 
@@ -171,7 +199,7 @@ export class WindowsAPI {
   }
 
   private async remove(event: ExtensionEvent, windowId: number = WindowsAPI.WINDOW_ID_CURRENT) {
-    const win = this.getWindowFromId(windowId)
+    const win = this.getWindowFromId(windowId, event)
     if (!win) return
     // Chord (#849): `onRemoved` is said as it closes, if it does.
     await this.ctx.store.removeWindow(win)

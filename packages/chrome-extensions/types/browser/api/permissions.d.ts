@@ -1,5 +1,5 @@
 import { ExtensionContext } from '../context';
-import type { TabContents } from './common';
+import { type TabContents } from './common';
 /**
  * This is a very basic implementation of the permissions API. Likely
  * more work will be needed to integrate with the native permissions.
