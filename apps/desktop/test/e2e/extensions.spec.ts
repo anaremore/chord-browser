@@ -1238,3 +1238,231 @@ test('turning an extension’s rulesets on shows it nothing: its worker answers 
     store.close();
   }
 });
+
+test('an extension across two windows: MAIN-world subframe capture, port permission check, currentWindow and URL queries, and focusing another window', async () => {
+  test.setTimeout(120_000);
+  const posted: unknown[] = [];
+  const dataServer = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (req.method === 'POST' && url.pathname === '/capture') {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        posted.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+      return;
+    }
+    if (url.pathname === '/payload') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"items":["alpha","beta"]}');
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    if (url.pathname === '/source') {
+      res.end('<!doctype html><title>Source board</title><iframe src="/frame"></iframe>');
+    } else if (url.pathname === '/frame') {
+      res.end("<!doctype html><title>Child frame</title><script>fetch('/payload').then((r) => r.json());</script>");
+    } else if (url.pathname === '/target') {
+      res.end('<!doctype html><title>Target board</title><div id="out">waiting</div>');
+    } else {
+      res.end('<!doctype html><title>Decoy page</title><div id="out">decoy</div>');
+    }
+  });
+  const dataOrigin = await new Promise<string>((done) =>
+    dataServer.listen(0, '127.0.0.1', () => done(`http://127.0.0.1:${(dataServer.address() as AddressInfo).port}`)),
+  );
+  const dataPort = new URL(dataOrigin).port;
+
+  const store = await storeWith(
+    {
+      permissions: ['storage', 'scripting', 'tabs'],
+      host_permissions: ['http://127.0.0.1/*'],
+      background: { service_worker: 'sw.js' },
+      action: { default_popup: 'p.html' },
+      content_scripts: [
+        {
+          matches: ['http://127.0.0.1/source*', 'http://127.0.0.1/frame*'],
+          js: ['hook.js'],
+          run_at: 'document_start',
+          all_frames: true,
+          world: 'MAIN',
+        },
+        {
+          matches: ['http://127.0.0.1/source*', 'http://127.0.0.1/frame*'],
+          js: ['relay.js'],
+          run_at: 'document_start',
+          all_frames: true,
+        },
+        {
+          matches: ['http://127.0.0.1/target*'],
+          js: ['target.js'],
+          run_at: 'document_idle',
+        },
+      ],
+    },
+    {
+      'hook.js': `
+        const origFetch = window.fetch;
+        window.fetch = async function (...args) {
+          const res = await origFetch.apply(this, args);
+          if (String(args[0]).includes('/payload')) {
+            res.clone().json().then((data) => {
+              window.dispatchEvent(new CustomEvent('chord-test-data', { detail: data }));
+            });
+          }
+          return res;
+        };`,
+      'relay.js': `
+        window.addEventListener('chord-test-data', (e) => {
+          chrome.runtime.sendMessage({ type: 'CAPTURED', payload: e.detail, origin: location.origin });
+        });`,
+      'target.js': `
+        chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+          if (msg?.type === 'APPLY') {
+            document.getElementById('out').textContent = msg.items.join(',') + ':' + (document.documentElement.dataset.prepared ?? '');
+            sendResponse({ applied: true });
+          }
+        });`,
+      'sw.js': `
+        chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+          if (msg?.type === 'CAPTURED' && sender.tab?.id != null) {
+            (async () => {
+              await chrome.storage.session.set({ ['tab:' + sender.tab.id]: msg.payload });
+              await fetch(msg.origin + '/capture', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(msg.payload),
+              });
+              sendResponse({ stored: true });
+            })();
+            return true;
+          }
+          if (msg?.type === 'SEND') {
+            (async () => {
+              const key = 'tab:' + msg.sourceTabId;
+              const stored = (await chrome.storage.session.get(key))[key];
+              const matches = await chrome.tabs.query({ url: ['http://127.0.0.1/target*'] });
+              if (matches.length !== 1) {
+                sendResponse({ ok: false, count: matches.length });
+                return;
+              }
+              const dest = matches[0];
+              await chrome.scripting.executeScript({
+                target: { tabId: dest.id, frameIds: [0] },
+                func: () => { document.documentElement.dataset.prepared = 'ready'; },
+              });
+              const reply = await chrome.tabs.sendMessage(dest.id, { type: 'APPLY', items: stored.items }, { frameId: 0 });
+              await chrome.tabs.update(dest.id, { active: true });
+              await chrome.windows.update(dest.windowId, { focused: true });
+              sendResponse({ ok: true, reply, destWindowId: dest.windowId });
+            })();
+            return true;
+          }
+        });`,
+      'p.html': '<!doctype html><title>Extension popup</title><button id="send">Send</button><script src="p.js"></script>',
+      'p.js': `
+        (async () => {
+          const hasPort = await browser.permissions.contains({ origins: ['${dataOrigin}/*'] });
+          const hasHttpsPort = await browser.permissions.contains({ origins: ['https://127.0.0.1:${dataPort}/*'] });
+          const currentTabs = await chrome.tabs.query({ active: true, currentWindow: true });
+          const key = currentTabs[0] ? 'tab:' + currentTabs[0].id : '';
+          const captured = key ? (await chrome.storage.session.get(key))[key] : null;
+          document.documentElement.dataset.checks = JSON.stringify({
+            hasPort,
+            hasHttpsPort,
+            currentUrls: currentTabs.map((t) => t.url),
+            items: captured?.items ?? null,
+          });
+          document.getElementById('send').addEventListener('click', () => {
+            chrome.runtime.sendMessage({ type: 'SEND', sourceTabId: currentTabs[0].id });
+          });
+        })();`,
+    },
+  );
+
+  const app = await store.start();
+  try {
+    const shell1 = await pageWhere(app, isShell);
+    await windowsHaveKeys(app);
+    await store.add(app);
+
+    // Load the source page (with its child iframe) in Window 1 and wait for the MAIN-world capture to reach the service worker.
+    const tab1 = await pageWhere(app, (url) => url === `${store.origin}/`);
+    await tab1.goto(`${dataOrigin}/source`);
+    await expect.poll(() => posted, { timeout: 20_000 }).toEqual([{ items: ['alpha', 'beta'] }]);
+
+    // Open Window 2 with the target page (including query + hash) and an active decoy page whose query contains '/target'.
+    await shell1.evaluate(() =>
+      (window as unknown as { chord: { action: { run(a: string): Promise<void> } } }).chord.action.run('window.new'),
+    );
+    await expect.poll(() => app.windows().filter((p) => isShell(p.url())).length, { timeout: 20_000 }).toBe(2);
+    const shell2 = app.windows().find((p) => isShell(p.url()) && p !== shell1)!;
+    const w2Id = await shell2.evaluate(async () => {
+      const { windowId } = await (
+        window as unknown as {
+          chord: { state: { snapshot(): Promise<{ windowId: string }> } };
+        }
+      ).chord.state.snapshot();
+      return windowId;
+    });
+    await shell2.evaluate(
+      ([windowId, targetUrl, decoyUrl]) => {
+        const dispatch = (c: unknown) =>
+          (window as unknown as { chord: { state: { dispatch(cmd: unknown): Promise<void> } } }).chord.state.dispatch(c);
+        return Promise.all([
+          dispatch({ t: 'tab.open', windowId, url: targetUrl, background: true }),
+          dispatch({ t: 'tab.open', windowId, url: decoyUrl, background: false }),
+        ]);
+      },
+      [w2Id, `${dataOrigin}/target?view=1#top`, `${dataOrigin}/other?next=/target`] as const,
+    );
+    const targetPage = await pageWhere(app, (url) => url === `${dataOrigin}/target?view=1#top`);
+    const decoyPage = await pageWhere(app, (url) => url === `${dataOrigin}/other?next=/target`);
+    await targetPage.waitForLoadState('load');
+    await decoyPage.waitForLoadState('load');
+
+    // Bring Window 1 back to the front and open the extension's popup there.
+    await app.evaluate(({ BaseWindow }, srcUrl) => {
+      BaseWindow.getAllWindows()
+        .find((w) => w.contentView.children.some((v) => (v as Electron.WebContentsView).webContents?.getURL() === srcUrl))!
+        .focus();
+    }, `${dataOrigin}/source`);
+
+    await shell1.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Only Rules/ }).click();
+    const popup = await pageWhere(app, (url) => url === `chrome-extension://${store.id}/p.html`);
+    await expect
+      .poll(() => popup.evaluate(() => document.documentElement.dataset['checks'] ?? ''), { timeout: 15_000 })
+      .not.toBe('');
+    const checks = JSON.parse(await popup.evaluate(() => document.documentElement.dataset['checks']!));
+    expect(checks).toEqual({
+      hasPort: true,
+      hasHttpsPort: false,
+      currentUrls: [`${dataOrigin}/source`],
+      items: ['alpha', 'beta'],
+    });
+
+    // Send from Window 1's popup: injects into Window 2's target tab, activates it, focuses Window 2, and closes Window 1's popup.
+    await popup.locator('#send').click();
+    await expect(targetPage.locator('#out')).toHaveText('alpha,beta:ready', { timeout: 15_000 });
+    await expect(decoyPage.locator('#out')).toHaveText('decoy');
+    await expect.poll(() => popup.isClosed(), { timeout: 10_000 }).toBe(true);
+    await expect
+      .poll(
+        () =>
+          app.evaluate(({ BaseWindow }, dstUrl) => {
+            const focused = BaseWindow.getFocusedWindow();
+            return Boolean(
+              focused?.contentView.children.some((v) => (v as Electron.WebContentsView).webContents?.getURL() === dstUrl),
+            );
+          }, `${dataOrigin}/target?view=1#top`),
+        { timeout: 10_000 },
+      )
+      .toBe(true);
+  } finally {
+    await app.close();
+    store.close();
+    dataServer.close();
+  }
+});

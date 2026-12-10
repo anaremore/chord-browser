@@ -1538,6 +1538,31 @@ describe('an extension’s popup while it loads', () => {
     expect(it.popup.isClosed).toBe(true);
   });
 
+  it('once shown, stays open when focus leaves Chord entirely and closes when focus moves to another Chord window', () => {
+    const s = world();
+    s.tab.page.focus();
+    const it = open(s);
+    it.says();
+    settled();
+    expect(it.popup.isClosed).toBe(false);
+
+    // Focus leaves Chord entirely (another app): stays open.
+    FakeWindow.focused = null;
+    keys.now = null;
+    it.view.page.emit('blur');
+    settled();
+    expect(it.popup.isClosed).toBe(false);
+
+    // Focus moves to another Chord window: closes on blur.
+    const other = world();
+    FakeWindow.focused = other.window;
+    other.tab.page.focus();
+    it.view.page.emit('blur');
+    settled();
+    expect(it.popup.isClosed).toBe(true);
+    expect(it.closed).toHaveBeenCalledWith('blur');
+  });
+
   it('closes as you press a page’s card', () => {
     const s = world();
     s.tab.page.focus();

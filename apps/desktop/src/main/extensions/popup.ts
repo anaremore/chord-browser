@@ -270,7 +270,7 @@ export class ExtensionPopup implements FloatingView {
     const contents = this.view.webContents;
     setImmediate(() => {
       if (this.closed || this.host.window.isDestroyed() || contents.isDestroyed() || contents.isFocused() || this.options.cardHasKeys()) return;
-      if (this.host.window.isFocused() && !devtoolsOpen(contents, true)) this.close('blur');
+      if ((this.host.window.isFocused() || BaseWindow.getFocusedWindow() !== null) && !devtoolsOpen(contents, true)) this.close('blur');
     });
   }
 

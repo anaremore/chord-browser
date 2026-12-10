@@ -24,7 +24,7 @@ export declare class ExtensionStore extends EventEmitter {
     constructor(impl: ChromeExtensionImpl);
     getWindowById(windowId: number): Electron.BaseWindow | undefined;
     getLastFocusedWindow(): Electron.BaseWindow | null | undefined;
-    getCurrentWindow(): Electron.BaseWindow | null | undefined;
+    getCurrentWindow(event?: ExtensionEvent): Electron.BaseWindow | Electron.BrowserWindow | null | undefined;
     addWindow(window: Electron.BaseWindow): void;
     createWindow(event: ExtensionEvent, details: chrome.windows.CreateData): Promise<Electron.BaseWindow>;
     /** Chord (#849): asks the app to close it, which its page may stop. It's forgotten once it has closed (`forgetWindow`). */
@@ -34,10 +34,10 @@ export declare class ExtensionStore extends EventEmitter {
     getTabById(tabId: number): Electron.WebContents | undefined;
     addTab(tab: Electron.WebContents, window: Electron.BaseWindow): void;
     removeTab(tab: Electron.WebContents): void;
-    createTab(details: chrome.tabs.CreateProperties): Promise<Electron.WebContents>;
+    createTab(details: chrome.tabs.CreateProperties, event?: ExtensionEvent): Promise<Electron.WebContents>;
     getActiveTabFromWindow(win: Electron.BaseWindow): Electron.WebContents | undefined;
     getActiveTabFromWebContents(wc: Electron.WebContents): Electron.WebContents | undefined;
-    getActiveTabOfCurrentWindow(): Electron.WebContents | undefined;
+    getActiveTabOfCurrentWindow(event?: ExtensionEvent): Electron.WebContents | undefined;
     /** Chord (#745): which tab its window shows, as the app says. It never has the app show one: `showTab` does. */
     setActiveTab(tab: Electron.WebContents): void;
     /** Chord (#745): an extension asks for this tab to be shown. */

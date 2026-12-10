@@ -1,7 +1,7 @@
 // Chord (#743): a tab's address, title and icon are for an extension with `tabs`, or access to that site. The whole library,
 // with a made-up Electron under it: every answer, and every event, as each kind of extension gets it.
 import { EventEmitter } from 'node:events'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const live = vi.hoisted(() => ({ contents: new Map<number, unknown>(), windows: [] as unknown[] }))
 vi.mock('electron', () => ({
@@ -504,4 +504,118 @@ it('every handler that needs no permission, and every event: nothing of a tab fo
   expect(told(TABS)).toEqual(withTabs(rules.events))
   expect(told(NONE)).toEqual([])
   expect(x.heard[NONE]!.length).toBeGreaterThan(5)
+})
+
+describe('permissions.contains with ports and invalid patterns', () => {
+  const PORTS = 'p'.repeat(32)
+  const ext = {
+    id: PORTS,
+    name: 'x-p',
+    path: '/nowhere',
+    url: `chrome-extension://${PORTS}/`,
+    manifest: {
+      manifest_version: 3,
+      name: 'p',
+      action: {},
+      permissions: ['storage'],
+      host_permissions: ['http://127.0.0.1/*', 'https://*.have.test:8443/*'],
+    },
+  }
+  beforeEach(() => {
+    extensions.push(ext)
+    ;(x.library as unknown as Inside).ctx.session.extensions.emit('extension-loaded', {}, ext)
+  })
+  afterEach(() => {
+    const idx = extensions.indexOf(ext)
+    if (idx >= 0) extensions.splice(idx, 1)
+  })
+
+  it.each<[string, string[], boolean]>([
+    [PORTS, ['http://127.0.0.1:8765/*'], true],
+    [PORTS, ['http://127.0.0.1/*'], true],
+    [PORTS, ['https://127.0.0.1:8765/*'], false],
+    [PORTS, ['https://api.have.test:8443/*'], true],
+    [PORTS, ['https://have.test:8443/*'], true],
+    [PORTS, ['https://have.test/*'], false],
+    [PORTS, ['https://have.test:9443/*'], false],
+    [ALL, ['http://127.0.0.1:8765/*'], true],
+    [ALL, ['http://[0:0::1]:8765/*'], true],
+    [ALL, ['http://user@127.0.0.1/*'], false],
+    [ALL, ['chord://settings/*'], false],
+    [ALL, ['http://*.0.0.1/*'], false],
+    [ALL, ['not-a-pattern'], false],
+  ])('%s contains %j: %s', async (id, origins, expected) => {
+    expect(await x.call<boolean>(id, 'permissions.contains', { origins })).toBe(expected)
+  })
+})
+
+describe('multi-window currentWindow, lastFocusedWindow and windows.update', () => {
+  it('resolves currentWindow for tabs and attached popup views separately from lastFocusedWindow, and focuses windows on update', async () => {
+    let focused2 = true
+    let minimized1 = true
+    const focus1 = vi.fn(() => {
+      focused2 = false
+    })
+    const show1 = vi.fn()
+    const restore1 = vi.fn(() => {
+      minimized1 = false
+    })
+    const popupSender = { id: 2000, isDestroyed: () => false }
+    Object.assign(x.window, {
+      contentView: { children: [{ webContents: popupSender }] },
+      isFocused: () => !focused2,
+      isMinimized: () => minimized1,
+      focus: focus1,
+      show: show1,
+      restore: restore1,
+    })
+    const window2 = Object.assign(new EventEmitter(), {
+      id: 2,
+      isDestroyed: () => false,
+      isFocused: () => focused2,
+      isMaximized: () => false,
+      isMinimized: () => false,
+      isFullScreen: () => false,
+      isAlwaysOnTop: () => false,
+      getSize: () => [900, 700],
+      getPosition: () => [20, 20],
+      blur: vi.fn(() => {
+        focused2 = false
+      }),
+    })
+    live.windows.push(window2)
+    const inTwo = x.tab()
+    x.library.addTab(inTwo as never, window2 as never)
+    inTwo.went('https://sub.have.test/chart?symbol=1#top', 'Chart')
+    x.library.selectTab(inTwo as never)
+    window2.emit('focus')
+
+    // Service worker / unparented sender: currentWindow falls back to lastFocusedWindow (window 2).
+    expect((await x.call<Got[]>(TABS, 'tabs.query', { active: true, currentWindow: true })).map((t) => t.id)).toEqual([inTwo.id])
+    expect((await x.call<Got[]>(TABS, 'tabs.query', { active: true, lastFocusedWindow: true })).map((t) => t.id)).toEqual([inTwo.id])
+
+    // Calling from window 1's tab or window 1's attached popup view: currentWindow is window 1, while lastFocusedWindow stays window 2.
+    for (const sender of [have, popupSender]) {
+      expect((await x.callFrom<Got[]>(sender, TABS, 'tabs.query', { active: true, currentWindow: true })).map((t) => t.id)).toEqual([have.id])
+      expect((await x.callFrom<Got[]>(sender, TABS, 'tabs.query', { active: true, currentWindow: false })).map((t) => t.id)).toEqual([inTwo.id])
+      expect((await x.callFrom<Got[]>(sender, TABS, 'tabs.query', { windowId: -2, active: true })).map((t) => t.id)).toEqual([have.id])
+      expect((await x.callFrom<Got[]>(sender, TABS, 'tabs.query', { active: true, lastFocusedWindow: true })).map((t) => t.id)).toEqual([inTwo.id])
+      expect(await x.callFrom<{ id: number }>(sender, TABS, 'windows.getCurrent')).toMatchObject({ id: 1 })
+      expect(await x.callFrom<{ id: number }>(sender, TABS, 'windows.getLastFocused')).toMatchObject({ id: 2 })
+    }
+
+    // Spec-compliant URL match pattern in tabs.query respects seenBy permissions first.
+    expect((await x.call<Got[]>(SITE, 'tabs.query', { url: 'https://*.have.test/chart*' })).map((t) => t.id)).toEqual([inTwo.id])
+    expect((await x.call<Got[]>(SITE, 'tabs.query', { url: 'https://*.have.test/*' })).map((t) => t.id)).toEqual([have.id, inTwo.id])
+    expect(await x.call<Got[]>(NONE, 'tabs.query', { url: 'https://*.have.test/*' })).toEqual([])
+
+    // windows.update({ focused: true }) restores a minimized window, focuses it, updates lastFocusedWindow, and omits tabs.
+    const updated = await x.call<{ id: number; focused: boolean; state: string; tabs?: unknown }>(NONE, 'windows.update', 1, { focused: true })
+    expect(restore1).toHaveBeenCalledTimes(1)
+    expect(show1).toHaveBeenCalledTimes(1)
+    expect(focus1).toHaveBeenCalledTimes(1)
+    expect(updated).toMatchObject({ id: 1, focused: true, state: 'normal' })
+    expect(updated.tabs).toBeUndefined()
+    expect((await x.call<Got[]>(NONE, 'tabs.query', { active: true, lastFocusedWindow: true })).map((t) => t.id)).toEqual([have.id])
+  })
 })

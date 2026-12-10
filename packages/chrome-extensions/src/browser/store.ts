@@ -43,7 +43,26 @@ export class ExtensionStore extends EventEmitter {
     return this.lastFocusedWindowId ? this.getWindowById(this.lastFocusedWindowId) : null
   }
 
-  getCurrentWindow() {
+  getCurrentWindow(event?: ExtensionEvent) {
+    if (event?.type === 'frame') {
+      const sender = event.sender
+      const tabWindow = this.tabToWindow.get(sender)
+      if (tabWindow && this.windows.has(tabWindow) && !tabWindow.isDestroyed()) {
+        return tabWindow
+      }
+      const browserWindow = BrowserWindow.fromWebContents(sender)
+      if (browserWindow && this.windows.has(browserWindow) && !browserWindow.isDestroyed()) {
+        return browserWindow
+      }
+      const hasSender = (view: Electron.View | undefined): boolean => {
+        if (!view) return false
+        if ((view as Electron.WebContentsView).webContents === sender) return true
+        return Array.isArray(view.children) && view.children.some(hasSender)
+      }
+      for (const win of this.windows) {
+        if (!win.isDestroyed() && hasSender(win.contentView)) return win
+      }
+    }
     return this.getLastFocusedWindow()
   }
 
@@ -128,14 +147,14 @@ export class ExtensionStore extends EventEmitter {
     this.emit('tab-removed', tabId)
   }
 
-  async createTab(details: chrome.tabs.CreateProperties) {
+  async createTab(details: chrome.tabs.CreateProperties, event?: ExtensionEvent) {
     if (typeof this.impl.createTab !== 'function') {
       throw new Error('createTab is not implemented')
     }
 
     // Fallback to current window
-    if (!details.windowId) {
-      details.windowId = this.lastFocusedWindowId
+    if (!details.windowId || details.windowId === -2) {
+      details.windowId = this.getCurrentWindow(event)?.id ?? this.lastFocusedWindowId
     }
 
     const result = await this.impl.createTab(details)
@@ -168,8 +187,8 @@ export class ExtensionStore extends EventEmitter {
     return activeTab
   }
 
-  getActiveTabOfCurrentWindow() {
-    const win = this.getCurrentWindow()
+  getActiveTabOfCurrentWindow(event?: ExtensionEvent) {
+    const win = this.getCurrentWindow(event)
     return win ? this.getActiveTabFromWindow(win) : undefined
   }
 

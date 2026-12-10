@@ -23,8 +23,13 @@ export declare const matchSize: (imageSet: {
 export declare const getIconPath: (extension: Electron.Extension, iconSize?: number, resizeType?: ResizeType) => string | undefined;
 export declare const getIconImage: (extension: Electron.Extension) => Electron.NativeImage | undefined;
 /**
+ * Linear-time wildcard matcher (`*` matches any sequence of characters, including newlines).
+ * Avoids regex backtracking on patterns with repeated `*` wildcards against long URLs or titles.
+ */
+export declare const matchesGlob: (pattern: string, text: string) => boolean;
+/**
  * @see https://developer.chrome.com/extensions/match_patterns
  */
-export declare const matchesPattern: (pattern: string, url: string) => true | RegExpMatchArray | null;
-export declare const matchesTitlePattern: (pattern: string, title: string) => RegExpMatchArray | null;
+export declare const matchesPattern: (pattern: string, url: string) => boolean;
+export declare const matchesTitlePattern: (pattern: string, title: string) => boolean;
 export declare const getAllWindows: () => (Electron.BaseWindow | Electron.BrowserWindow)[];
