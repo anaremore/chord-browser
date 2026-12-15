@@ -68,6 +68,7 @@ import {
   type SearchEngineId,
   type Settings,
   type SettingsPatch as CoreSettingsPatch,
+  type PermissionDecision,
   type SitePermission,
   type SitePermissions,
   type ChordThemeSpec,
@@ -1065,6 +1066,13 @@ export interface PageDialogState {
  */
 export type PopoverCover = 'yours' | 'beside' | null;
 
+export interface SitePermissionsCard {
+  origin: string;
+  host: string;
+  decisions: Partial<Record<SitePermission, PermissionDecision>>;
+  private: boolean;
+}
+
 export interface PopoverState {
   /** Goes up as the cards are moved or come out from under something: they take no clicks for a moment, as when one comes or goes (#765). */
   moves: number;
@@ -1093,6 +1101,8 @@ export interface PopoverState {
   drm: DrmNotice | null;
   /** The Effects card for the site on screen (DESIGN.md §7.15); `opened` changes each time it opens, and it takes the keyboard. */
   effects: { host: string; opened: number } | null;
+  /** Per-site permissions card opened from the address bar's site permissions button. */
+  sitePermissions: SitePermissionsCard | null;
   /** An outside agent asks to use Chord (S18 M1d): centered at the top of the page, never taking the keyboard. */
   agentCard: AgentConnectCard | AgentSiteCard | AgentStepCard | null;
 }
@@ -2274,6 +2284,8 @@ export const invokeChannels = {
   'mini:promote': { roles: ['mini'], request: z.void(), response: z.void() },
   /** "Open in ▾": the chords, below this rect; picking one moves the page there. */
   'mini:chooseChord': { roles: ['mini'], request: Rect, response: z.void() },
+  /** Site permissions menu, below the mini window's site pill. */
+  'mini:sitePermissions': { roles: ['mini'], request: Rect, response: z.void() },
   'mini:copyLink': { roles: ['mini'], request: z.void(), response: z.void() },
   /** Peek's "Open in Today": the page becomes a tab, history and all. Closing goes through overlay:close. */
   'peek:expand': { roles: ['overlay'], request: z.void(), response: z.void() },
@@ -2327,6 +2339,19 @@ export const invokeChannels = {
     request: z.object({ id: z.number().int().min(1), decision: z.enum(['allow', 'block', 'dismiss']) }),
     response: z.void(),
   },
+  /** Toggle the per-site permissions card in the popover for the active tab's http(s) origin. */
+  'site-permissions:open': { roles: ['shell'], request: z.void(), response: z.void() },
+  'site-permissions:close': { roles: ['popover'], request: z.void(), response: z.void() },
+  'site-permissions:set': {
+    roles: ['popover'],
+    request: z.strictObject({
+      origin: z.string().min(1).max(2048),
+      permission: z.enum(SITE_PERMISSIONS),
+      decision: z.enum(['allow', 'block']).nullable(),
+    }),
+    response: z.void(),
+  },
+  'site-permissions:settings': { roles: ['popover'], request: z.void(), response: z.void() },
   /** The answer to the card as you add an extension. `store` opens its page in the Chrome Web Store, and the card stays. */
   'extensionAdd:respond': { roles: ['popover'], request: z.strictObject({ id: z.number().int().min(1), answer: z.enum(['add', 'cancel', 'store']) }), response: z.void() },
   /** The answer to a held update's card: *Update*, or *Keep the old version*. */
@@ -2519,6 +2544,7 @@ export interface ShellApi {
   };
   state: StateApi;
   nav: { command(action: NavAction): Promise<void> };
+  sitePermissions: { open(): Promise<void> };
   overlay: { open(mode: OverlayOpen['mode'], anchor?: Rect): Promise<void> };
   downloads: DownloadsApi;
   layout: {
@@ -2836,6 +2862,7 @@ export interface MiniApi {
     onState(listener: (state: MiniState) => void): () => void;
     promote(): Promise<void>;
     chooseChord(anchor: Rect): Promise<void>;
+    sitePermissions(anchor: Rect): Promise<void>;
     copyLink(): Promise<void>;
   };
 }
@@ -2931,6 +2958,11 @@ export interface PopoverApi {
     close(): Promise<void>;
   };
   permission: { respond(id: number, decision: 'allow' | 'block' | 'dismiss'): Promise<void> };
+  sitePermissions: {
+    set(origin: string, permission: SitePermission, decision: 'allow' | 'block' | null): Promise<void>;
+    close(): Promise<void>;
+    openSettings(): Promise<void>;
+  };
   appLink: { respond(id: number, open: boolean, always?: boolean): Promise<void> };
   extensionAdd: { respond(id: number, answer: 'add' | 'cancel' | 'store'): Promise<void> };
   extensionUpdate: { respond(id: number, update: boolean): Promise<void> };

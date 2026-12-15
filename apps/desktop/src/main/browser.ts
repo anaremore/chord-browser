@@ -53,6 +53,8 @@ import {
   nodeList,
   patchTouchesNode,
   type ActionId,
+  type PermissionDecision,
+  type SitePermission,
   type ArchiveReason,
   type Command,
   type Effect,
@@ -72,7 +74,7 @@ import {
 import type { ArchiveEntry, HistoryEvent, NavState } from '@chord/data';
 import { GesturePhases } from './gesture-phases';
 import type { MenuRefusal } from './menu-open';
-import type { AgentConnectCard, AgentSiteCard, AgentStepCard, ArchiveSnapshot, DevtoolsAction, DrmNotice, GesturePhase, MediaAction, NowPlaying, OtherBrowserId, PageDialogState, PopoverState, PreviewTarget, ReaderLook, Rect, SettingsSnapshot, SyncView, Toast, UpdateReady } from '@chord/ipc';
+import type { AgentConnectCard, AgentSiteCard, AgentStepCard, ArchiveSnapshot, DevtoolsAction, DrmNotice, GesturePhase, MediaAction, NowPlaying, OtherBrowserId, PageDialogState, PopoverState, PreviewTarget, ReaderLook, Rect, SettingsSnapshot, SitePermissionsCard, SyncView, Toast, UpdateReady } from '@chord/ipc';
 import { THEME_VARS, type KeyReport, type Theme } from '@chord/player-protocol';
 import { createChordTheme, durations, hexToRgb, rgbToOklch, size } from '@chord/tokens';
 import { homedir } from 'node:os';
@@ -284,6 +286,8 @@ export class Browser {
   private readonly finders = new Map<WindowId, FindInPage>();
   /** The last popover state sent to each window, so unchanged state isn't re-sent on every engine event. */
   private readonly popoverSent = new Map<WindowId, string>();
+  /** Per-window open Site permissions card: the origin it was opened for (clears when the tab changes origin). */
+  private readonly sitePermissionsOpen = new Map<WindowId, string>();
   /** The same, for each window's menu view (the menu under a field). */
   private readonly menuSent = new Map<WindowId, string>();
   /** When the command bar last had each server connected ahead of Enter, by profile and origin (`preconnect`). */
@@ -764,6 +768,7 @@ export class Browser {
           refused: (why) => this.menuRefused(this.windowFor(contents) ?? this.windowOfId(this.peeks.windowOf(nodeId) ?? this.windowShowing(nodeId)), why),
           scriptless: (url, background) => this.openScriptless(nodeId, url, background),
           adBlocking: this.blockingMenu(contents),
+          sitePermissions: this.sitePermissionsMenu(contents),
           screenshot: () => {
             const w = this.windowFor(contents);
             if (w) this.options.screenshots.start(w);
@@ -858,6 +863,7 @@ export class Browser {
           marked: () => false,
           refused: (why) => this.menuRefused(this.windowOfId(this.windowShowing(openerNodeId)), why),
           scriptless: (url, background) => this.openScriptless(openerNodeId, url, background),
+          sitePermissions: this.sitePermissionsMenu(contents),
         });
       },
     });
@@ -989,6 +995,7 @@ export class Browser {
         });
       },
       rememberSize: (width, height) => this.store.dispatch({ t: 'settings.set', settings: { miniWindowSize: { width, height } } }),
+      sitePermissions: (page) => this.sitePermissionsMenu(page),
       shownChanged: () => this.syncAppLinks(),
       focused: (nodeId) => this.appLinks.refocused(nodeId),
     });
@@ -2023,6 +2030,7 @@ export class Browser {
       // A tab whose service plays in Chord Player says so in its frame instead.
       drm: state.settings.onboarded || w.isPrivate ? (this.tabInPlayer(w) ? null : this.drmNotice(w)) : null,
       effects: this.effects.cardFor(w.id),
+      sitePermissions: this.sitePermissionsCardFor(w),
       // An outside agent asking to use Chord (S18): never in a private window.
       agentCard: w.isPrivate ? null : (this.agentCardFor?.(w.id) ?? null),
     };
@@ -2957,6 +2965,7 @@ export class Browser {
       safeBrowsingOffer: false,
       drm: null,
       effects: null,
+      sitePermissions: null,
       agentCard: null,
     };
   }
@@ -2964,6 +2973,76 @@ export class Browser {
   /** The state for whichever of the window's popover pages asks: the menu's view gets only the menu's. */
   popoverStateFor(sender: WebContents, w: AppWindow): PopoverState {
     return sender === w.menuPage ? this.menuState(w) : this.popoverState(w);
+  }
+
+  /** Context-menu / mini-window site permissions hook for a web page. */
+  private sitePermissionsMenu(contents: WebContents): {
+    forUrl(url: string): { origin: string; decisions: Partial<Record<SitePermission, PermissionDecision>> } | null;
+    set(origin: string, permission: SitePermission, decision: PermissionDecision | null): void;
+    openSettings?(): void;
+  } {
+    const scope = () => this.options.permissions.scopeOf(contents);
+    return {
+      forUrl: (url) => {
+        const s = scope();
+        return s === undefined ? null : this.options.permissions.decisionsFor(s, url);
+      },
+      set: (origin, permission, decision) => {
+        const s = scope();
+        if (s !== undefined) this.options.permissions.setDecision(s, origin, permission, decision);
+      },
+      openSettings: () => this.openSettings('sites'),
+    };
+  }
+
+  /** The Site permissions popover card for `w`, or null if closed or the active tab moved to another origin. */
+  private sitePermissionsCardFor(w: AppWindow): SitePermissionsCard | null {
+    const want = this.sitePermissionsOpen.get(w.id);
+    if (!want) return null;
+    const contents = w.activeTabContents;
+    if (!contents || contents.isDestroyed()) {
+      this.sitePermissionsOpen.delete(w.id);
+      return null;
+    }
+    const scope = this.options.permissions.scopeOf(contents);
+    const info = scope === undefined ? null : this.options.permissions.decisionsFor(scope, contents.getURL());
+    if (!info || info.origin !== want) {
+      this.sitePermissionsOpen.delete(w.id);
+      return null;
+    }
+    return { origin: info.origin, host: info.host, decisions: info.decisions, private: w.isPrivate };
+  }
+
+  /** Toggle the Site permissions popover card for the active tab's http(s) origin. */
+  toggleSitePermissions(w: AppWindow): void {
+    const contents = w.activeTabContents;
+    if (!contents || contents.isDestroyed()) return;
+    const scope = this.options.permissions.scopeOf(contents);
+    const info = scope === undefined ? null : this.options.permissions.decisionsFor(scope, contents.getURL());
+    if (!info) return;
+    if (this.sitePermissionsOpen.get(w.id) === info.origin) this.sitePermissionsOpen.delete(w.id);
+    else this.sitePermissionsOpen.set(w.id, info.origin);
+    this.syncPopover(w);
+  }
+
+  closeSitePermissions(w: AppWindow): void {
+    if (!this.sitePermissionsOpen.delete(w.id)) return;
+    this.syncPopover(w);
+  }
+
+  setSitePermissionFromPopover(w: AppWindow, origin: string, permission: SitePermission, decision: PermissionDecision | null): void {
+    if (this.sitePermissionsOpen.get(w.id) !== origin) return;
+    const contents = w.activeTabContents;
+    if (!contents || contents.isDestroyed()) return;
+    const scope = this.options.permissions.scopeOf(contents);
+    if (scope === undefined) return;
+    this.options.permissions.setDecision(scope, origin, permission, decision);
+  }
+
+  openSitePermissionsSettings(w: AppWindow): void {
+    this.sitePermissionsOpen.delete(w.id);
+    this.syncPopover(w);
+    this.openSettings('sites');
   }
 
   /** The vault changed: popovers show the unlock card or don't, and Settings asks for its view again. */

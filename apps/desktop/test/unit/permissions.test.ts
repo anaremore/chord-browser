@@ -7,6 +7,7 @@ import { emptyState, type State } from '@chord/core';
 import type { Session, WebContents } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import { PermissionBroker } from '../../src/main/permissions';
+import { sitePermissionMenuItems } from '../../src/main/context-menu';
 import { mayOpenPopup, watchGestures, WINDOW_MANAGEMENT_POPUPS_PER_GESTURE } from '../../src/main/popup-cap';
 
 /** #939: pages Chord is closing now (control/leased-close.ts). */
@@ -36,7 +37,8 @@ function setup() {
     mini: { id: undefined, session: ses, getURL: () => 'https://meet.test/room', isDestroyed: () => false, forcefullyCrashRenderer: vi.fn() },
   };
   const onChange = vi.fn();
-  broker.connect({ state: () => state, dispatch: vi.fn(), nodeFor: (c) => (c as unknown as { id?: string }).id as never, onChange, agentTab: (nodeId) => nodeId === 'agent' });
+  const dispatch = vi.fn();
+  broker.connect({ state: () => state, dispatch, nodeFor: (c) => (c as unknown as { id?: string }).id as never, onChange, agentTab: (nodeId) => nodeId === 'agent' });
   let request!: RequestHandler;
   let check!: CheckHandler;
   Object.assign(ses, { setPermissionRequestHandler: (h: RequestHandler) => (request = h), setPermissionCheckHandler: (h: CheckHandler) => (check = h) });
@@ -47,7 +49,7 @@ function setup() {
     return granted;
   };
   const has = (page: keyof typeof pages, permission: string, origin = 'https://meet.test') => check(pages[page] as unknown as WebContents, permission, origin, {});
-  return { broker, ask, has, onChange, pages, state, ses };
+  return { broker, ask, has, onChange, dispatch, pages, state, ses };
 }
 
 describe('an outside agent’s tab asks for a permission', () => {
@@ -162,5 +164,41 @@ describe('window-management permission and mini windows', () => {
     expect(mayOpenPopup(page, root, refused, now, WINDOW_MANAGEMENT_POPUPS_PER_GESTURE)).toBe(true);
     expect(mayOpenPopup(page, root, refused, now, WINDOW_MANAGEMENT_POPUPS_PER_GESTURE)).toBe(false);
     expect(refused).toHaveBeenCalledTimes(1);
+  });
+
+  it('pre-grants and clears decisions per scope via setDecision and sitePermissionMenuItems', () => {
+    const t = setup();
+    expect(t.broker.decisionsFor(null, 'https://meet.test/room')?.decisions['window-management']).toBe('allow');
+    expect(t.broker.decisionsFor(null, 'chord://archive')).toBeNull();
+
+    // Normal scope dispatches permission.set to the store.
+    t.broker.setDecision(null, 'https://charts.test', 'window-management', 'allow');
+    expect(t.dispatch).toHaveBeenCalledWith({ t: 'permission.set', origin: 'https://charts.test', permissions: ['window-management'], decision: 'allow' });
+
+    // Private scope keeps answers in memory and never dispatches to the store.
+    t.dispatch.mockClear();
+    t.broker.setDecision('private-1', 'https://charts.test', 'window-management', 'allow');
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.broker.decisionsFor('private-1', 'https://charts.test/app')?.decisions['window-management']).toBe('allow');
+    t.broker.forgetScope('private-1');
+    expect(t.broker.decisionsFor('private-1', 'https://charts.test/app')?.decisions['window-management']).toBeUndefined();
+
+    // Menu items toggle allow <-> null and wire Site settings.
+    const calls: Array<[string, string | null]> = [];
+    const openSettings = vi.fn();
+    const items = sitePermissionMenuItems('https://charts.test', { 'window-management': 'allow' }, (p, d) => calls.push([p, d]), openSettings);
+    const wm = items.find((i) => i.label === 'Window management');
+    const notif = items.find((i) => i.label === 'Notifications');
+    const settings = items.find((i) => i.label === 'Site settings…');
+    expect(wm?.checked).toBe(true);
+    expect(notif?.checked).toBe(false);
+    (wm?.click as (() => void) | undefined)?.();
+    (notif?.click as (() => void) | undefined)?.();
+    (settings?.click as (() => void) | undefined)?.();
+    expect(calls).toEqual([
+      ['window-management', null],
+      ['notifications', 'allow'],
+    ]);
+    expect(openSettings).toHaveBeenCalledTimes(1);
   });
 });

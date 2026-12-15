@@ -265,6 +265,47 @@ export class PermissionBroker {
     return rememberedDecision(this.answers(scope), origin, [permission]) === 'allow';
   }
 
+  /** The session scope for `contents`: private profile id, null for saved answers, or undefined if not attached. */
+  scopeOf(contents: WebContents): string | null | undefined {
+    if (contents.isDestroyed() || !this.scopes.has(contents.session)) return undefined;
+    return this.scopes.get(contents.session) ?? null;
+  }
+
+  /** Saved (or private-window) permission decisions for an http(s) URL in `scope`. */
+  decisionsFor(scope: string | null, url: string): { origin: string; host: string; decisions: Partial<Record<SitePermission, PermissionDecision>> } | null {
+    if (!/^https?:/i.test(url)) return null;
+    const origin = originOf(url);
+    if (!origin) return null;
+    return { origin, host: new URL(origin).host, decisions: { ...(this.answers(scope)[origin] ?? {}) } };
+  }
+
+  /** Set or clear one permission for `origin` in `scope`, resolving any matching pending prompts. */
+  setDecision(scope: string | null, origin: string, permission: SitePermission, decision: PermissionDecision | null): void {
+    if (!this.deps) return;
+    if (scope) {
+      const sites = this.privateAnswers.get(scope) ?? {};
+      const site = { ...(sites[origin] ?? {}) };
+      if (decision) site[permission] = decision;
+      else delete site[permission];
+      if (Object.keys(site).length > 0) sites[origin] = site;
+      else delete sites[origin];
+      this.privateAnswers.set(scope, sites);
+    } else {
+      this.deps.dispatch({ t: 'permission.set', origin, permissions: [permission], decision });
+    }
+    if (decision) {
+      for (const other of this.pending.filter((p) => p.origin === origin && p.scope === scope)) {
+        const remembered = rememberedDecision(this.answers(other.scope), other.origin, other.permissions);
+        if (remembered) {
+          this.pending.splice(this.pending.indexOf(other), 1);
+          if (remembered === 'allow') this.granted(other.nodeId, other.permissions);
+          other.answer(remembered === 'allow');
+        }
+      }
+    }
+    this.deps.onChange();
+  }
+
   private granted(nodeId: NodeId, permissions: readonly SitePermission[]): void {
     if (permissions.some((p) => CAPTURE.includes(p))) this.capturing.add(nodeId);
   }

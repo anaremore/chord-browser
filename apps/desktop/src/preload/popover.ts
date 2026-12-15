@@ -15,6 +15,11 @@ const api: PopoverApi = {
     close: () => invoke('find:close'),
   },
   permission: { respond: (id, decision) => invoke('permission:respond', { id, decision }) },
+  sitePermissions: {
+    set: (origin, permission, decision) => invoke('site-permissions:set', { origin, permission, decision }),
+    close: () => invoke('site-permissions:close'),
+    openSettings: () => invoke('site-permissions:settings'),
+  },
   extensionAdd: { respond: (id, answer) => invoke('extensionAdd:respond', { id, answer }) },
   extensionUpdate: { respond: (id, update) => invoke('extensionUpdate:respond', { id, update }) },
   extensionAsk: { respond: (id, allow) => invoke('extensionAsk:respond', { id, allow }), seen: (id) => invoke('extensionAsk:seen', { id }) },

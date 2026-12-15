@@ -65,6 +65,7 @@ const api: ShellApi = {
   defaultBrowser: { status: () => invoke('settings:defaultBrowser'), make: () => invoke('settings:makeDefaultBrowser') },
   share: { stop: (nodeId) => invoke('share:stop', { nodeId }) },
   tab: { reload: (nodeId) => invoke('tab:reload', { nodeId }) },
+  sitePermissions: { open: () => invoke('site-permissions:open') },
   passwords: { reopen: (nodeId) => invoke('passwords:reopenCard', { nodeId }), revert: (id) => invoke('passwords:revert', { id }) },
   appLink: { toast: (token) => invoke('appLink:toast', { token }) },
   extensionReload: { toast: (token) => invoke('extensions:reloadFromToast', { token }) },
