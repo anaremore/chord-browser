@@ -1399,12 +1399,9 @@ export class AppWindow extends WindowKeyboard {
     for (const { view, surface } of views) void pageOf(view)?.loadURL(uiUrl(surface));
   }
 
-  /** Start loading the popover immediately if launch still had it deferred. */
+  /** Start loading deferred chrome views immediately if launch still had the popover deferred. */
   ensurePopoverLoaded(): void {
-    const index = this.deferred.findIndex((entry) => entry.surface === 'popover');
-    if (index < 0) return;
-    const [entry] = this.deferred.splice(index, 1);
-    if (entry) void pageOf(entry.view)?.loadURL(uiUrl(entry.surface));
+    if (this.deferred.length > 0) this.loadDeferred();
   }
 
   /**
