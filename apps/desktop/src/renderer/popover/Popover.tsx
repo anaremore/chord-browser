@@ -181,7 +181,7 @@ const SITE_ANSWERS: readonly { value: 'allow' | 'block' | 'ask'; label: string }
 
 function SitePermissionsCardView({ card }: { card: SitePermissionsCard }) {
   return (
-    <div className={styles.card} role="dialog" aria-label={`Site permissions for ${card.host}`} data-yours>
+    <div className={`${styles.card} ${styles.sitePermCard}`} role="dialog" aria-label={`Site permissions for ${card.host}`} data-yours>
       <div className={styles.permissionHead}>
         <p className={styles.permissionTitle}>
           <span className={styles.host}>{card.host}</span>
