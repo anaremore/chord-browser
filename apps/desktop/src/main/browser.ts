@@ -2392,7 +2392,9 @@ export class Browser {
     // Whether it has a card at all, from here, not from the size the popover reports late (#245, Neon's B1). The
     // password menu is the menu's own view, not a card.
     const { passwordMenu: _menu, ...cards } = others;
-    w.setCards(Boolean(agentCard) || Object.values(cards).some(Boolean));
+    const hasCards = Boolean(agentCard) || Object.values(cards).some(Boolean);
+    if (hasCards) w.ensurePopoverLoaded();
+    w.setCards(hasCards);
     const json = JSON.stringify(popover);
     if (this.popoverSent.get(w.id) === json) return;
     this.popoverSent.set(w.id, json);
@@ -3022,12 +3024,12 @@ export class Browser {
     if (!info) return;
     if (this.sitePermissionsOpen.get(w.id) === info.origin) this.sitePermissionsOpen.delete(w.id);
     else this.sitePermissionsOpen.set(w.id, info.origin);
-    this.syncPopover(w);
+    this.drawPopover(w);
   }
 
   closeSitePermissions(w: AppWindow): void {
     if (!this.sitePermissionsOpen.delete(w.id)) return;
-    this.syncPopover(w);
+    this.drawPopover(w);
   }
 
   setSitePermissionFromPopover(w: AppWindow, origin: string, permission: SitePermission, decision: PermissionDecision | null): void {
@@ -3041,7 +3043,7 @@ export class Browser {
 
   openSitePermissionsSettings(w: AppWindow): void {
     this.sitePermissionsOpen.delete(w.id);
-    this.syncPopover(w);
+    this.drawPopover(w);
     this.openSettings('sites');
   }
 
