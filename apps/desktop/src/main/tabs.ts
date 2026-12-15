@@ -35,7 +35,7 @@ const faviconSites = (): Promise<typeof PasswordSites | null> =>
   })).catch(() => null);
 import { pageOf } from './view-page';
 import { hearSandboxReports, isMenuIntent, refuseMenuIntent, sameUrl, takeMenuIntent, topIsClean } from './menu-open';
-import { mayOpenPopup, watchGestures } from './popup-cap';
+import { mayOpenPopup, watchGestures, WINDOW_MANAGEMENT_POPUPS_PER_GESTURE } from './popup-cap';
 import { hearLinkClicks, takeLinkClick } from './link-intent';
 import { defaultHost, remakeGuest } from './sandbox-remake';
 import { iconOn, TabIconIndex } from './site-icons';
@@ -551,6 +551,8 @@ export interface TabManagerDeps {
    * `flood`, the page opened too many on its own (#621, said once a burst).
    */
   onPopupRefused?(windowId: WindowId | undefined, url: string, why?: PopupRefusal): void;
+  /** Whether the page's origin is allowed `window-management`, letting one click restore a multi-window layout. */
+  windowManagementAllowed?(contents: WebContents): boolean;
   /**
    * An outside agent's tab (S18): its page gets no dialogs (Electron's `disableDialogs`, so none is ever a native
    * modal and no read hangs on one), its preloads know it (they ask main, AGENT_TAB_ASK: they hold them, and file pickers), and it
@@ -2039,7 +2041,8 @@ export class TabManager {
   private capped(nodeId: NodeId, contents: WebContents, details: HandlerDetails, agentPage: boolean, open: () => WindowOpenHandlerResponse): WindowOpenHandlerResponse {
     if (agentPage || isMenuIntent(contents, details)) return open();
     const said = () => this.deps.onPopupRefused?.(this.deps.windowFor(nodeId) ?? this.deps.floatingHome?.(nodeId)?.windowId, details.url, 'flood');
-    return mayOpenPopup(contents, openerRoot(contents), said) ? open() : { action: 'deny' };
+    const perGesture = this.deps.windowManagementAllowed?.(contents) ? WINDOW_MANAGEMENT_POPUPS_PER_GESTURE : undefined;
+    return mayOpenPopup(contents, openerRoot(contents), said, undefined, perGesture) ? open() : { action: 'deny' };
   }
 
   /** Whether this tab's page, or its floating page, is a sandboxed popup's (pending or marked), as the page menu asks (#606). */

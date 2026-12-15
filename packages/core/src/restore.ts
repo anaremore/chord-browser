@@ -170,7 +170,7 @@ function restoreRulesets(r: Partial<NonNullable<InstalledExtension['rulesets']>>
   return { rulesets: { version: r.version, owed: ids(r.owed), ...(Array.isArray(r.restore) ? { restore: ids(r.restore) } : {}), ...(Number.isInteger(r.unasked) ? { unasked: r.unasked } : {}) } };
 }
 
-const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read'];
+const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read', 'window-management'];
 
 /** What's whole of a site's *Always* (#899): `isWholeAlways`, and nothing else. */
 function restoreAlways(saved: AppLinksAlways | undefined): AppLinksAlways {

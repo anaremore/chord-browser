@@ -26,6 +26,7 @@ import {
 } from '@chord/ipc';
 import { durations, type Appearance } from '@chord/tokens';
 import {
+  AppWindow,
   Bell,
   Camera,
   Check,
@@ -124,6 +125,7 @@ const PERMISSION_COPY: Record<SitePermission, { icon: typeof Camera; label: stri
   location: { icon: MapPin, label: 'Know your location' },
   notifications: { icon: Bell, label: 'Show notifications' },
   'clipboard-read': { icon: Clipboard, label: 'See what you’ve copied' },
+  'window-management': { icon: AppWindow, label: 'Manage windows across your screens' },
 };
 
 function PermissionCard({ prompt }: { prompt: PermissionPrompt }) {

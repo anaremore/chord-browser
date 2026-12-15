@@ -1301,7 +1301,7 @@ export interface AdBlockingStatus {
 }
 
 /** The permissions a site can be asked for, in Settings' order. */
-const SITE_PERMISSIONS = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read'] as const satisfies readonly SitePermission[];
+const SITE_PERMISSIONS = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read', 'window-management'] as const satisfies readonly SitePermission[];
 const _permissionsMatch = (p: SitePermission): (typeof SITE_PERMISSIONS)[number] => p;
 void _permissionsMatch;
 const siteOrigin = z.string().max(300).regex(/^https?:[/][/][^/]+$/);

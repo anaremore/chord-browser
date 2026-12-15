@@ -796,6 +796,7 @@ export class Browser {
         }[why];
         (this.windowOfId(windowId) ?? this.lastNormalWindow())?.toast({ id: `popup:${Date.now()}`, message });
       },
+      windowManagementAllowed: (contents) => options.permissions.isAllowed(contents, 'window-management'),
       onPeek: (openerNodeId, url, origin) => {
         const windowId = this.windowShowing(openerNodeId);
         const w = windowId ? this.windows.get(windowId) : undefined;

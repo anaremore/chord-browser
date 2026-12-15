@@ -216,7 +216,7 @@ interface Thing {
 /** Facts (icons) have no stamp: older than anything. */
 const NO_STAMP: Stamp = [0, 0, ''];
 const NODE_TYPES: ReadonlySet<string> = new Set(['folder', 'tab', 'split']);
-const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read'];
+const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read', 'window-management'];
 
 function gather(records: readonly DataRecord[]): Map<string, Thing> {
   const out = new Map<string, Thing>();
