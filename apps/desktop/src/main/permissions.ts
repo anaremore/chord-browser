@@ -44,6 +44,7 @@ const NOT_WHILE_ACTING: ReadonlyMap<string, string> = new Map([
   ['automatic-fullscreen', 'go fullscreen'],
   ['pointerLock', 'lock the pointer'],
   ['display-capture', 'share your screen'],
+  ['window-management', 'manage windows across your screens'],
 ]);
 
 /** What a Chromium permission request asks Chord's user for. Null means deny without asking. */
@@ -62,6 +63,8 @@ function sitePermissionsFor(permission: string, mediaTypes: readonly string[] = 
       return ['notifications'];
     case 'clipboard-read':
       return ['clipboard-read'];
+    case 'window-management':
+      return ['window-management'];
     default:
       return null;
   }
@@ -121,6 +124,8 @@ export class PermissionBroker {
   private readonly capturing = new Set<NodeId>();
   /** Private windows' answers, by their profile; forgotten when the window closes. */
   private readonly privateAnswers = new Map<string, SitePermissions>();
+  /** Each attached session's private-window scope, or null for saved answers. */
+  private readonly scopes = new WeakMap<Session, string | null>();
 
   /** Called once Browser exists; sessions can be attached before that. */
   connect(deps: PermissionDeps): void {
@@ -129,6 +134,7 @@ export class PermissionBroker {
 
   /** `scope`: a private window's profile, whose answers stay in memory and apart from your saved ones. */
   attach(ses: Session, scope: string | null = null): void {
+    this.scopes.set(ses, scope);
     ses.setPermissionRequestHandler((contents, permission, callback, details) => {
       // #939: a page Chord is closing is given nothing.
       if (contents && pageGoing(contents)) return callback(false);
@@ -163,12 +169,13 @@ export class PermissionBroker {
       const wanted = sitePermissionsFor(permission, mediaTypes);
       const origin = originOf('requestingUrl' in details ? details.requestingUrl : undefined);
       const nodeId = this.deps?.nodeFor(contents);
-      if (!wanted || !origin || !nodeId || !this.deps || this.quiet(wanted)) return callback(false);
+      if (!wanted || !origin || !this.deps || this.quiet(wanted)) return callback(false);
       const remembered = rememberedDecision(this.answers(scope), origin, wanted);
       if (remembered) {
-        if (remembered === 'allow') this.granted(nodeId, wanted);
+        if (remembered === 'allow' && nodeId) this.granted(nodeId, wanted);
         return callback(remembered === 'allow');
       }
+      if (!nodeId) return callback(false);
       this.pending.push({ id: this.nextId++, nodeId, origin, scope, host: new URL(origin).host, permissions: wanted, answer: callback });
       this.deps.onChange();
     });
@@ -247,6 +254,56 @@ export class PermissionBroker {
   /** Whether the tab's page was given the camera or microphone. */
   isCapturing(nodeId: NodeId): boolean {
     return this.capturing.has(nodeId);
+  }
+
+  /** Whether `contents`'s current origin has a remembered 'allow' for `permission` in its session scope. */
+  isAllowed(contents: WebContents, permission: SitePermission): boolean {
+    if (contents.isDestroyed() || pageGoing(contents) || this.isAgent(contents) || userTabCatching(contents)) return false;
+    const origin = originOf(contents.getURL());
+    if (!origin || !this.deps || !this.scopes.has(contents.session)) return false;
+    const scope = this.scopes.get(contents.session) ?? null;
+    return rememberedDecision(this.answers(scope), origin, [permission]) === 'allow';
+  }
+
+  /** The session scope for `contents`: private profile id, null for saved answers, or undefined if not attached. */
+  scopeOf(contents: WebContents): string | null | undefined {
+    if (contents.isDestroyed() || !this.scopes.has(contents.session)) return undefined;
+    return this.scopes.get(contents.session) ?? null;
+  }
+
+  /** Saved (or private-window) permission decisions for an http(s) URL in `scope`. */
+  decisionsFor(scope: string | null, url: string): { origin: string; host: string; decisions: Partial<Record<SitePermission, PermissionDecision>> } | null {
+    if (!/^https?:/i.test(url)) return null;
+    const origin = originOf(url);
+    if (!origin) return null;
+    return { origin, host: new URL(origin).host, decisions: { ...(this.answers(scope)[origin] ?? {}) } };
+  }
+
+  /** Set or clear one permission for `origin` in `scope`, resolving any matching pending prompts. */
+  setDecision(scope: string | null, origin: string, permission: SitePermission, decision: PermissionDecision | null): void {
+    if (!this.deps) return;
+    if (scope) {
+      const sites = this.privateAnswers.get(scope) ?? {};
+      const site = { ...(sites[origin] ?? {}) };
+      if (decision) site[permission] = decision;
+      else delete site[permission];
+      if (Object.keys(site).length > 0) sites[origin] = site;
+      else delete sites[origin];
+      this.privateAnswers.set(scope, sites);
+    } else {
+      this.deps.dispatch({ t: 'permission.set', origin, permissions: [permission], decision });
+    }
+    if (decision) {
+      for (const other of this.pending.filter((p) => p.origin === origin && p.scope === scope)) {
+        const remembered = rememberedDecision(this.answers(other.scope), other.origin, other.permissions);
+        if (remembered) {
+          this.pending.splice(this.pending.indexOf(other), 1);
+          if (remembered === 'allow') this.granted(other.nodeId, other.permissions);
+          other.answer(remembered === 'allow');
+        }
+      }
+    }
+    this.deps.onChange();
   }
 
   private granted(nodeId: NodeId, permissions: readonly SitePermission[]): void {

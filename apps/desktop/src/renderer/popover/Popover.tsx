@@ -22,10 +22,12 @@ import {
   type PopoverState,
   type SharePrompt,
   type ShareSource,
+  type SitePermissionsCard,
   type SystemInfo,
 } from '@chord/ipc';
 import { durations, type Appearance } from '@chord/tokens';
 import {
+  AppWindow,
   Bell,
   Camera,
   Check,
@@ -124,6 +126,7 @@ const PERMISSION_COPY: Record<SitePermission, { icon: typeof Camera; label: stri
   location: { icon: MapPin, label: 'Know your location' },
   notifications: { icon: Bell, label: 'Show notifications' },
   'clipboard-read': { icon: Clipboard, label: 'See what you’ve copied' },
+  'window-management': { icon: AppWindow, label: 'Manage windows across your screens' },
 };
 
 function PermissionCard({ prompt }: { prompt: PermissionPrompt }) {
@@ -156,6 +159,75 @@ function PermissionCard({ prompt }: { prompt: PermissionPrompt }) {
         <button type="button" className={styles.primary} onClick={() => respond('allow')}>
           Allow
         </button>
+      </div>
+    </div>
+  );
+}
+
+const SITE_PERMISSION_ORDER: readonly SitePermission[] = ['window-management', 'notifications', 'clipboard-read', 'camera', 'microphone', 'location'];
+const SITE_PERMISSION_LABELS: Record<SitePermission, string> = {
+  'window-management': 'Window management',
+  notifications: 'Notifications',
+  'clipboard-read': 'Clipboard',
+  camera: 'Camera',
+  microphone: 'Microphone',
+  location: 'Location',
+};
+const SITE_ANSWERS: readonly { value: 'allow' | 'block' | 'ask'; label: string }[] = [
+  { value: 'allow', label: 'Allow' },
+  { value: 'block', label: 'Block' },
+  { value: 'ask', label: 'Ask' },
+];
+
+function SitePermissionsCardView({ card }: { card: SitePermissionsCard }) {
+  return (
+    <div className={`${styles.card} ${styles.sitePermCard}`} role="dialog" aria-label={`Site permissions for ${card.host}`} data-yours>
+      <div className={styles.permissionHead}>
+        <p className={styles.permissionTitle}>
+          <span className={styles.host}>{card.host}</span>
+        </p>
+        <button type="button" className={styles.iconButton} aria-label="Close" data-cancel onClick={() => void api.sitePermissions.close()}>
+          <X {...ICON} />
+        </button>
+      </div>
+      <ul className={styles.sitePermList}>
+        {SITE_PERMISSION_ORDER.map((permission) => {
+          const current: 'allow' | 'block' | 'ask' = card.decisions[permission] ?? 'ask';
+          const { icon: Icon } = PERMISSION_COPY[permission];
+          const label = SITE_PERMISSION_LABELS[permission];
+          return (
+            <li key={permission} className={styles.sitePermRow}>
+              <span className={styles.sitePermName}>
+                <Icon {...ICON} aria-hidden />
+                {label}
+              </span>
+              <div className={styles.sitePermSeg} role="radiogroup" aria-label={`${label} for ${card.host}`}>
+                {SITE_ANSWERS.map((choice) => (
+                  <button
+                    key={choice.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={current === choice.value}
+                    className={styles.sitePermOption}
+                    data-active={current === choice.value || undefined}
+                    data-allow={(current === 'allow' && choice.value === 'allow') || undefined}
+                    onClick={() => void api.sitePermissions.set(card.origin, permission, choice.value === 'ask' ? null : choice.value)}
+                  >
+                    {choice.label}
+                  </button>
+                ))}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <div className={styles.sitePermFoot}>
+        <span className={styles.sitePermHint}>{card.private ? 'Private window only' : 'Applies to this site’s windows'}</span>
+        {!card.private && (
+          <button type="button" className={styles.link} onClick={() => void api.sitePermissions.openSettings()}>
+            All sites
+          </button>
+        )}
       </div>
     </div>
   );
@@ -1458,7 +1530,24 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
   const menu = menuOnly ? state.passwordMenu : null;
   const hasCards = menuOnly
     ? Boolean(menu)
-    : Boolean(state.find || state.agentCard || state.permission || state.appLink || state.extensionAdd || state.extensionUpdate || state.extensionAsk || state.share || state.auth || state.passkey || state.passwordsUnlock || state.passwordSave || state.safeBrowsingOffer || state.drm || state.effects);
+    : Boolean(
+        state.find ||
+          state.agentCard ||
+          state.permission ||
+          state.appLink ||
+          state.extensionAdd ||
+          state.extensionUpdate ||
+          state.extensionAsk ||
+          state.share ||
+          state.auth ||
+          state.passkey ||
+          state.passwordsUnlock ||
+          state.passwordSave ||
+          state.safeBrowsingOffer ||
+          state.drm ||
+          state.effects ||
+          state.sitePermissions,
+      );
 
   // Main fits the view to the cards; with none, the view hides.
   useLayoutEffect(() => {
@@ -1525,6 +1614,7 @@ export function Popover({ info: infoSource, state: stateSource, menuOnly = false
       {state.safeBrowsingOffer && <SafeBrowsingOffer />}
       {state.drm && <DrmNoticeCard key={`drm:${state.drm.service}`} notice={state.drm} />}
       {state.effects && <EffectsCard key={`effects:${state.effects.host}`} opened={state.effects.opened} />}
+      {state.sitePermissions && <SitePermissionsCardView key={`site-permissions:${state.sitePermissions.origin}`} card={state.sitePermissions} />}
     </div>
   );
 }

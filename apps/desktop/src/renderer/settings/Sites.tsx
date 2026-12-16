@@ -19,6 +19,7 @@ const LABELS: Record<SitePermission, string> = {
   location: 'Location',
   notifications: 'Notifications',
   'clipboard-read': 'See what you’ve copied',
+  'window-management': 'Window management',
 };
 
 /** In this order, as in the permission prompt. */

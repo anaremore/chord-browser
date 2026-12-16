@@ -12,6 +12,8 @@ import { isAgentInput } from './control/input';
 const POPUP_GESTURE_MS = 1500;
 /** Popups one gesture of yours may open (#632 r1, the planner's call): Chrome allows one; a sign-in or payment flow, two. */
 const POPUPS_PER_GESTURE = 2;
+/** Popups one gesture may open on a site granted window-management (e.g. restoring a multi-window layout). */
+export const WINDOW_MANAGEMENT_POPUPS_PER_GESTURE = 16;
 /** Popups a page (with what it opened) may open on its own (no click of yours just before) in POPUP_WINDOW_MS. */
 const POPUP_CAP = 3;
 const POPUP_WINDOW_MS = 10_000;
@@ -49,9 +51,9 @@ export const lastGestureIn = (contents: WebContents): number => gestures.get(con
  * always; else while what it belongs to (`root`: the page that opened it, and so on up: #632 r1, B1, so popups that
  * open popups share one count) is under the cap. `refused` is called when it isn't, once a burst.
  */
-export function mayOpenPopup(contents: WebContents, root: object, refused: () => void, now = Date.now()): boolean {
+export function mayOpenPopup(contents: WebContents, root: object, refused: () => void, now = Date.now(), perGesture = POPUPS_PER_GESTURE): boolean {
   const g = gestures.get(contents);
-  if (g && now - g.at <= POPUP_GESTURE_MS && g.used < POPUPS_PER_GESTURE) {
+  if (g && now - g.at <= POPUP_GESTURE_MS && g.used < perGesture) {
     g.used++;
     said.delete(root);
     return true;

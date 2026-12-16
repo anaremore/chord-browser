@@ -17,7 +17,7 @@ import {
 } from '@chord/core';
 import type { ChordEdit, AssistantView, PlayerFrame, SystemInfo } from '@chord/ipc';
 import { durations } from '@chord/tokens';
-import { Archive, ArrowLeft, ArrowRight, Blend, BookOpenText, Ellipsis, Globe, KeyRound, Lock, PanelLeft, RotateCw, Volume2, VolumeX, X } from 'lucide-react';
+import { Archive, ArrowLeft, ArrowRight, Blend, BookOpenText, Ellipsis, Globe, KeyRound, Lock, PanelLeft, RotateCw, SlidersHorizontal, Volume2, VolumeX, X } from 'lucide-react';
 import { AssistantIcon } from '../shared/icons';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
@@ -299,6 +299,15 @@ function PasswordOfferButton({ live, nodeId }: { live: LiveTab | undefined; node
   return (
     <button type="button" className={styles.iconButton} aria-label="Save password" title="Save password" onClick={() => void api.passwords.reopen(nodeId)}>
       <KeyRound {...ICON} />
+    </button>
+  );
+}
+
+/** Per-site permissions card, beside the address on web pages. */
+function SitePermissionsButton() {
+  return (
+    <button type="button" className={styles.iconButton} aria-label="Site permissions" title="Site permissions" onClick={() => void api.sitePermissions.open()}>
+      <SlidersHorizontal {...ICON} />
     </button>
   );
 }
@@ -716,6 +725,7 @@ export function App({ info: infoSource, mirror, toasts }: { info: Live<SystemInf
                 <kbd className={styles.pillKeycap}>{keycap('address.edit')}</kbd>
               </button>
               {/* Beside the address when there's no bar to hold it (macOS, docked). */}
+              {!overlayChrome && !collapsed && active && /^https?:/i.test(active.url) && <SitePermissionsButton />}
               {!overlayChrome && !collapsed && <ReaderButton live={live} info={info} />}
               {!overlayChrome && !collapsed && <EffectsButton live={live} info={info} />}
               {!overlayChrome && !collapsed && <PasswordOfferButton live={live} nodeId={activeId ?? null} />}
@@ -837,6 +847,7 @@ export function App({ info: infoSource, mirror, toasts }: { info: Live<SystemInf
                   <span className={styles.addressMuted}>Search or enter address</span>
                 )}
               </button>
+              {active && /^https?:/i.test(active.url) && <SitePermissionsButton />}
               <ReaderButton live={live} info={info} />
               <EffectsButton live={live} info={info} />
               <PasswordOfferButton live={live} nodeId={activeId ?? null} />

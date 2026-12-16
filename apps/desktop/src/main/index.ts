@@ -614,6 +614,7 @@ function registerIpc(): void {
   });
   handle('mini:promote', (_request, sender) => browser!.minis.promote(sender));
   handle('mini:chooseChord', (anchor, sender) => browser!.minis.chooseChord(sender, anchor));
+  handle('mini:sitePermissions', (anchor, sender) => browser!.minis.sitePermissions(sender, anchor));
   handle('mini:copyLink', (_request, sender) => browser!.minis.copyLink(sender));
   handle('overlay:ready', (_request, sender) => {
     const w = senderWindow(sender);
@@ -715,6 +716,10 @@ function registerIpc(): void {
   handle('find:query', ({ text, forward }, sender) => browser!.findFor(sender)?.query(text, forward));
   handle('find:close', (_request, sender) => browser!.findFor(sender)?.close());
   handle('permission:respond', ({ id, decision }) => permissions.respond(id, decision));
+  handle('site-permissions:open', (_request, sender) => browser!.toggleSitePermissions(senderWindow(sender)));
+  handle('site-permissions:close', (_request, sender) => browser!.closeSitePermissions(senderWindow(sender)));
+  handle('site-permissions:set', ({ origin, permission, decision }, sender) => browser!.setSitePermissionFromPopover(senderWindow(sender), origin, permission, decision));
+  handle('site-permissions:settings', (_request, sender) => browser!.openSitePermissionsSettings(senderWindow(sender)));
   handle('extensionAdd:respond', ({ id, answer }, sender) => browser!.answerExtensionAdd(sender, id, answer));
   handle('extensionUpdate:respond', ({ id, update }, sender) => browser!.answerExtensionUpdate(sender, id, update));
   handle('appLink:respond', ({ id, open, always }, sender) => browser!.answerAppLink(sender, id, open, always));

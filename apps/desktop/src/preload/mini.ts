@@ -13,6 +13,7 @@ const api: MiniApi = {
     onState: (listener) => subscribe('mini:state', listener),
     promote: () => invoke('mini:promote'),
     chooseChord: (anchor) => invoke('mini:chooseChord', anchor),
+    sitePermissions: (anchor) => invoke('mini:sitePermissions', anchor),
     copyLink: () => invoke('mini:copyLink'),
   },
 };

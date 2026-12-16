@@ -39,6 +39,25 @@
   font: var(--text-label);
 }
 
+.siteButton {
+  block-size: var(--size-icon-button);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: start;
+  -webkit-app-region: no-drag;
+  transition: background var(--duration-fade-fast) var(--ease-standard);
+}
+
+.siteButton:hover {
+  background: var(--color-item-hover);
+}
+
+.siteButton:focus-visible {
+  outline: var(--size-focus-ring) solid var(--color-focus-ring);
+  outline-offset: var(--size-hairline);
+}
+
 .siteIcon {
   flex: none;
   color: var(--color-fg-subtle);
