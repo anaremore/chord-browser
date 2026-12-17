@@ -379,21 +379,58 @@ jobs:
           Set-Content -LiteralPath $marker -Value 'A stand-in for an installed Chord Player'
           "Stand-in Chord Player: $marker"
 
+          $updateFailed = Join-Path $env:LOCALAPPDATA 'Chord\User Data\Update Failed'
+          Remove-Item -LiteralPath $updateFailed -Force -ErrorAction SilentlyContinue
+
+          function Show-UninstallDiagnostics {
+            param([string]$Stage)
+            Write-Output "=== Diagnostics ($Stage) ==="
+            $procs = @(Get-CimInstance -ClassName Win32_Process | Where-Object {
+              ($_.Path -and $_.Path.StartsWith("$installed\", 'OrdinalIgnoreCase')) -or
+              ($_.Name -match '^(Chord|Uninstall|Au_)')
+            })
+            if ($procs.Count -eq 0) { Write-Output 'Running Chord/uninstaller processes: none' }
+            else { $procs | ForEach-Object { Write-Output "Process $($_.ProcessId) $($_.Name): $($_.Path) | $($_.CommandLine)" } }
+            if (Test-Path -LiteralPath $updateFailed) {
+              Write-Output "Update Failed marker: $(Get-Content -LiteralPath $updateFailed -Raw)"
+            }
+            if (Test-Path -LiteralPath $installed) {
+              Write-Output "icacls $installed :"
+              & icacls.exe $installed
+              Write-Output "Remaining items in $installed :"
+              Get-ChildItem -LiteralPath $installed -Force | Select-Object -First 20 | ForEach-Object { Write-Output "  $($_.Name)" }
+            }
+          }
+
           "Updating: $(Split-Path -Leaf $installer) --updated /S"
           $update = Start-Process -FilePath $installer -ArgumentList '--updated', '/S' -Wait -PassThru
-          if ($update.ExitCode -ne 0) { throw "The update exited with $($update.ExitCode)" }
-          if (-not (Test-Path -LiteralPath $env:CHORD_APP)) { throw "Chord.exe is gone after the update" }
+          if ($update.ExitCode -ne 0 -or (Test-Path -LiteralPath $updateFailed)) {
+            Show-UninstallDiagnostics 'update'
+            throw "The update failed (exit=$($update.ExitCode), marker=$(Test-Path -LiteralPath $updateFailed))"
+          }
+          if (-not (Test-Path -LiteralPath $env:CHORD_APP)) { Show-UninstallDiagnostics 'after-update'; throw "Chord.exe is gone after the update" }
           if (-not (Test-Path -LiteralPath $marker)) { throw "Updating Chord removed Chord Player ($player)" }
           'After the update: Chord.exe is installed and Chord Player is still there.'
 
+          # Run a temp copy with _?=$installed (what NSIS's own stub does) so we get its real exit code synchronously
+          # while still letting it delete Uninstall Chord.exe and the whole install folder.
           $uninstaller = Join-Path $installed 'Uninstall Chord.exe'
-          "Uninstalling: $(Split-Path -Leaf $uninstaller) /S"
-          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
-          if ($uninstall.ExitCode -ne 0) { throw "The uninstaller exited with $($uninstall.ExitCode)" }
-          # NSIS's uninstaller runs a copy of itself from the temp folder; wait for that copy to finish.
-          $deadline = (Get-Date).AddMinutes(3)
-          while (((Test-Path -LiteralPath $env:CHORD_APP) -or (Test-Path -LiteralPath $player)) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-          if (Test-Path -LiteralPath $env:CHORD_APP) { throw "Chord.exe is still there after uninstalling" }
+          $uninstallerCopy = Join-Path $env:TEMP "Uninstall-Chord-$([guid]::NewGuid().ToString('N')).exe"
+          Copy-Item -LiteralPath $uninstaller -Destination $uninstallerCopy
+          try {
+            "Uninstalling: $(Split-Path -Leaf $uninstaller) /S _?=$installed"
+            $uninstall = Start-Process -FilePath $uninstallerCopy -ArgumentList '/S', "_?=$installed" -Wait -PassThru
+          } finally {
+            Remove-Item -LiteralPath $uninstallerCopy -Force -ErrorAction SilentlyContinue
+          }
+          if ($uninstall.ExitCode -ne 0) {
+            Show-UninstallDiagnostics 'uninstall-exit'
+            throw "The uninstaller exited with $($uninstall.ExitCode)"
+          }
+          if (Test-Path -LiteralPath $env:CHORD_APP) {
+            Show-UninstallDiagnostics 'after-uninstall'
+            throw "Chord.exe is still there after uninstalling"
+          }
           if (Test-Path -LiteralPath $player) { throw "Uninstalling Chord left Chord Player behind ($player)" }
           'After uninstalling: Chord and Chord Player are both gone.'
 
