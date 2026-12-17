@@ -2,6 +2,13 @@
 
 Newest first. Entries are only ever added, never rewritten. Each release's GitHub page links here.
 
+## 0.19.4 · security · 2026-12-17
+
+- **Security.** Chord is now on Electron 45.8.0, with Chromium 156.0.8078.149, which fixes security issues in Chromium. Update soon. (0.19.3 was not published.)
+- **Window management for multi-window web apps.** Sites can ask to manage windows across your screens, remember your answer in mini windows and popups, and restore a multi-window layout from a single click.
+- **Site permissions from the page you're on.** Click the **Site permissions** button beside the address (or the site pill in a mini window, or right-click → **Site permissions**) to allow, block, or reset any permission for that site right away—without waiting for a prompt. Hidden popovers stay ready so the card opens right away.
+- **Extensions:** multi-window tab queries, window focus updates, and port checks in permission lookups now match Chrome.
+
 ## 0.19.3 · security · 2026-12-17
 
 - **Security.** Chord is now on Electron 45.8.0, with Chromium 156.0.8078.149, which fixes security issues in Chromium. Update soon.
