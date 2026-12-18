@@ -119,6 +119,7 @@ Find the heading with `grep -n "^## " <file>` and read that section.
 | Command bar and search | ARCHITECTURE.md §10; DESIGN.md §7.3, §8.3 |
 | The assistant (panel, tools, forms) | ARCHITECTURE.md §11; DESIGN.md §7.8; S10 records |
 | Outside agents (MCP, acting, the Fetch hold) | `docs/decisions/S18-agent-mcp.md`: *M2: plan*, the latest *as built*, *M2e: threat checklist*; DESIGN.md §7.17 |
+| A shared tab an agent may act in | `docs/decisions/S20-share-and-act/`: `plan.md`, `threat-checklist.md` |
 | Passwords | `docs/decisions/S17-passwords.md` §4–§8, §12, §13 and the *as built* sections; DESIGN.md §8.9 |
 | Your data (export, import, sync) | `docs/decisions/S15-your-data.md` §1–§7; DESIGN.md §8.8; `docs/testing/sync.md` |
 | Extensions | ARCHITECTURE.md §12; `docs/decisions/S9-extensions.md` |
