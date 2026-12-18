@@ -9,9 +9,9 @@
 // that failed because a number grew still counts: that's when you'd be here.
 // Commit the file with the change that moved the numbers.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { testTempBase } from '../../../scripts/test-temp.mjs';
 import { withMeasured } from '../test/e2e/baselines.ts';
 
 const appDir = resolve(import.meta.dirname, '..');
@@ -59,15 +59,21 @@ if (args.length === 0) {
 } else if (args[0] === '--run') {
   const id = args[1];
   if (!/^\d+$/.test(id ?? '')) fail('--run takes a CI run ID (gh run list --workflow ci.yml)');
-  const dir = mkdtempSync(join(tmpdir(), 'chord-perf-baseline-'));
-  const downloaded = spawnSync('gh', ['run', 'download', id, '--pattern', 'perf-*', '--dir', dir], { stdio: 'inherit' }).status === 0;
-  if (downloaded) {
-    for (const path of reportsIn(dir)) {
-      const measured = measuredIn(path);
-      if (measured) runs.push({ measured, from: `CI run ${id}` });
+  const base = testTempBase();
+  mkdirSync(base, { recursive: true });
+  const dir = mkdtempSync(join(base, 'chord-perf-baseline-'));
+  let downloaded = false;
+  try {
+    downloaded = spawnSync('gh', ['run', 'download', id, '--pattern', 'perf-*', '--dir', dir], { stdio: 'inherit' }).status === 0;
+    if (downloaded) {
+      for (const path of reportsIn(dir)) {
+        const measured = measuredIn(path);
+        if (measured) runs.push({ measured, from: `CI run ${id}` });
+      }
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  rmSync(dir, { recursive: true, force: true });
   if (!downloaded) fail(`Couldn't download run ${id}'s perf-* artifacts`);
 } else {
   for (const arg of args) {

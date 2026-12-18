@@ -354,7 +354,9 @@ export function EffectsCard({ opened }: { opened: number }) {
     setDraft(text);
     pauseCss(() => {
       sent.current = text;
-      act({ do: 'css', css: text });
+      void api.effects.act({ do: 'css', css: text }).catch(() => {
+        if (sent.current === text) sent.current = null;
+      });
     });
   };
 
@@ -500,6 +502,7 @@ export function EffectsCard({ opened }: { opened: number }) {
             className={styles.css}
             data-off={view.cssOn ? undefined : ''}
             value={draft}
+            maxLength={EFFECTS_LIMITS.css}
             rows={6}
             spellCheck={false}
             placeholder="body { font-size: 18px }"

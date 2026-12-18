@@ -166,11 +166,15 @@ export class Screenshots {
     } catch (error) {
       console.warn('[chord] Screenshot failed:', error instanceof Error ? error.message : error);
     }
-    void pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: FORGET_SCRIPT }]), null);
+    if (!c.contents.isDestroyed()) {
+      void pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: FORGET_SCRIPT }]), null);
+    }
     if (!shot) {
       w.toast({ id: 'screenshot', whilePresenting: true, message: 'Couldn’t take the screenshot' });
       return;
     }
+    const title = c.contents.isDestroyed() ? '' : c.contents.getTitle().slice(0, 300);
+    const url = c.contents.isDestroyed() ? '' : c.contents.getURL().slice(0, 2048);
     const entry: ScreenshotEntry = {
       id: newShotId(),
       kind: choice.kind satisfies ScreenshotKind,
@@ -178,8 +182,8 @@ export class Screenshots {
       width: shot.width,
       height: shot.height,
       bytes: shot.png.byteLength + shot.thumb.byteLength + (shot.ask?.byteLength ?? 0),
-      title: c.contents.getTitle().slice(0, 300),
-      url: c.contents.getURL().slice(0, 2048),
+      title,
+      url,
     };
     const copied = await copyPng(shot.png);
     this.last.set(w.id, { entry, png: shot.png, thumb: shot.thumb, ask: shot.ask });
@@ -217,6 +221,7 @@ export class Screenshots {
   async act(w: AppWindow, id: string, action: 'copy' | 'save' | 'delete' | 'assistant'): Promise<void> {
     const store = this.store(w);
     if (action === 'delete') {
+      if (this.last.get(w.id)?.entry.id === id) this.last.delete(w.id);
       await store.remove(id);
       return;
     }
@@ -242,11 +247,13 @@ export class Screenshots {
   }
 
   async clear(w: AppWindow): Promise<void> {
+    this.last.delete(w.id);
     await this.store(w).clear();
   }
 
   /** "Keep recent screenshots" turned off: every kept one goes. */
   async forgetAll(): Promise<void> {
+    this.last.clear();
     await this.deps.disk.clear();
     for (const store of this.memory.values()) await store.clear();
   }
