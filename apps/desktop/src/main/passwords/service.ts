@@ -763,7 +763,18 @@ export class PasswordService {
    * (with a code after it or not), nothing is written; an update keeps what was typed; only a new one is saved without
    * the code. A card offered while locked thus never shortens a saved password that really ends in digits.
    */
-  async saveCandidate(candidate: { origin: string; username: string; password: string; typed?: string; chordId: string | null; passphrase?: string; proxy?: boolean; realm?: string }): Promise<SaveAnswer> {
+  async saveCandidate(candidate: {
+    origin: string;
+    username: string;
+    password: string;
+    typed?: string;
+    chordId: string | null;
+    passphrase?: string;
+    proxy?: boolean;
+    realm?: string;
+    /** Insert a new sign-in even when the username already exists ("Save as new" on a change card). */
+    asNew?: boolean;
+  }): Promise<SaveAnswer> {
     const page = this.pageOf(candidate.origin, candidate.chordId);
     if (!page) return { ok: false, problem: 'off' };
     const extensions = this.installed();
@@ -794,6 +805,10 @@ export class PasswordService {
       case 'same':
         return { ok: true, id: kind.id, kind: 'same' };
       case 'update': {
+        if (candidate.asNew) {
+          const saved = await this.save(request, extensions);
+          return saved.ok ? { ok: true, id: saved.id, kind: 'new' } : saved;
+        }
         const saved = await this.save({ ...request, replace: kind.id }, extensions);
         return saved.ok ? { ok: true, id: saved.id, kind: 'update', ...(saved.changedAt !== undefined ? { changedAt: saved.changedAt } : {}) } : saved;
       }

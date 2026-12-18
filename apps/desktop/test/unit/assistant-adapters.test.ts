@@ -267,6 +267,18 @@ describe('Codex adapter', () => {
     session.close();
   });
 
+  it('honors stop() called before startup finishes, ending as interrupted without starting the turn', async () => {
+    const { seen, events, turnEnded } = recorder();
+    const session = new CodexSession(options(fakeCodex), events);
+    const ended = turnEnded();
+    session.send('hello');
+    session.stop();
+    await ended;
+    expect(seen.ends).toEqual([{ status: 'interrupted' }]);
+    expect(seen.text).toBe('');
+    session.close();
+  });
+
   it('maps usage limits, including when they reset', () => {
     const error = codexError('usageLimitExceeded', 'You’ve hit your usage limit. Upgrade to Plus to continue using Codex, or try again at Nov 16th, 2026 5:07 PM.');
     expect(error.kind).toBe('usage-limit');

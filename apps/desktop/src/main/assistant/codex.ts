@@ -129,7 +129,7 @@ export class CodexSession implements AssistantSession {
         if (!this.turnRunning) return;
         if (r.error) this.endTurn('error', codexError('', r.error.message ?? ''));
         else {
-          this.turnId = (r.result?.['turn'] as { id?: string } | undefined)?.id ?? null;
+          this.turnId = (r.result?.['turn'] as { id?: string } | undefined)?.id ?? this.turnId;
           if (this.interrupting && this.threadId && this.turnId) {
             void this.call('turn/interrupt', { threadId: this.threadId, turnId: this.turnId });
           }

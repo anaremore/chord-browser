@@ -48,10 +48,8 @@ export class EffectsCompiler {
       if (!waiter) return;
       this.waiting.delete(reply.id);
       clearTimeout(waiter.timer);
-      if (reply.ok) {
-        this.starts = 0;
-        waiter.resolve(reply.result);
-      } else waiter.reject(new Error(reply.error));
+      if (reply.ok) waiter.resolve(reply.result);
+      else waiter.reject(new Error(reply.error));
       this.rest();
     });
     const gone = () => {

@@ -1579,9 +1579,9 @@ export class PasswordAssist {
     } else if (card.presaved) {
       ok = await vault.presaved('confirm', card.presaved, card.origin, card.tab.chordId, { username: details.username ?? values.username, password: values.password }).catch(() => false);
     } else {
-      // *Save as new*, with a password you typed: another sign-in for the site, as the save card would.
+      // *Save as new*, with a password you typed: always insert a new sign-in (never overwrite an existing account).
       const saved = await vault
-        .saveCandidate({ origin: card.origin, username: details.username ?? values.username, password: values.password, chordId: card.tab.chordId })
+        .saveCandidate({ origin: card.origin, username: values.username, password: values.password, chordId: card.tab.chordId, asNew: true })
         .catch(() => ({ ok: false as const }));
       ok = saved.ok;
     }

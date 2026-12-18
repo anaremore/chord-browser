@@ -195,6 +195,7 @@ export class NodeFolder implements SyncFs {
       if (existing?.isSymbolicLink()) throw new Error('Sync won’t write through a link');
       if (existing?.isDirectory()) continue;
       if (existing) throw new Error('Sync expected a folder');
+      live();
       await mkdir(at).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') throw new FolderMissing();
         if (error.code !== 'EEXIST') throw error;

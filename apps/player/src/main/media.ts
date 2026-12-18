@@ -188,7 +188,7 @@ export class MediaWatch {
     if (src?.startsWith('data:image/')) data = src.length <= MAX_ARTWORK_CHARS && /^data:image\/(png|jpeg|webp|gif|avif);base64,/.test(src) ? src : null;
     else if (src && /^https?:/i.test(src)) {
       try {
-        const response = await this.contents.session.fetch(src, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
+        const response = await this.contents.session.fetch(src, { credentials: 'omit', signal: AbortSignal.timeout(8000) });
         const type = (response.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
         if (!response.ok || !/^image\/(png|jpeg|webp|gif|avif)$/.test(type)) {
           await response.body?.cancel().catch(() => undefined);
