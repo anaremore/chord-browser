@@ -641,6 +641,8 @@ export class Browser {
         else {
           this.pageDialogs.attach(contents);
           this.leaveGuard.attach(contents);
+          // Now-playing cards are for your tabs only: an agent's tab never fetches artwork outside the Fetch hold.
+          this.media.attach(contents, nodeId);
         }
         options.passwordDetector.attachPage(contents);
         this.tabOfPage.set(contents, nodeId);
@@ -648,7 +650,6 @@ export class Browser {
         this.extensions.tabCreated(contents, nodeId);
         this.safeBrowsing.attach(contents, nodeId);
         this.autoPip.attach(contents, nodeId);
-        this.media.attach(contents, nodeId);
         this.siteZoom.attach(contents);
         this.readers.attach(contents, nodeId);
         options.adBlocking.attachPage(contents);

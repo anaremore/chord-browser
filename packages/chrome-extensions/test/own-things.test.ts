@@ -144,6 +144,19 @@ describe('an action’s popup', () => {
     expect(opened()(B)).toBeUndefined()
     extensions[B]!.manifest = own
   })
+
+  it('rejects non-integer tabIds such as __proto__ without polluting Object.prototype', () => {
+    const api = new BrowserActionAPI(ctx)
+    for (const bad of ['__proto__', 'constructor', 'prototype', -1, 1.5, NaN]) {
+      expect(() => call(A, 'browserAction.setTitle', { tabId: bad, title: 'pwned' })).toThrow('Invalid tabId')
+      expect(() => call(A, 'browserAction.getTitle', { tabId: bad })).toThrow('Invalid tabId')
+    }
+    expect(({} as Record<string, unknown>)['title']).toBeUndefined()
+    call(A, 'browserAction.setTitle', { tabId: 7, title: 'tab seven' })
+    expect(call(A, 'browserAction.getTitle', { tabId: 7 })).toBe('tab seven')
+    store.emit('tab-removed', 7)
+    expect(api.getState().actions.find((a) => a.id === A)?.tabs).toEqual({})
+  })
 })
 
 describe('tabs and windows', () => {

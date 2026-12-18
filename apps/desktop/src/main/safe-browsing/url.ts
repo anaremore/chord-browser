@@ -43,29 +43,23 @@ const hexValue = (b: number | undefined): number => {
   return -1;
 };
 
-function unescapeOnce(bytes: readonly number[]): number[] {
+/**
+ * "Repeatedly percent-unescape … until it has no more percent-escapes."
+ * Single-pass stack reduction: strictly O(n) even on nested `%2525…` escapes.
+ */
+function unescapeFully(bytes: readonly number[]): number[] {
   const out: number[] = [];
   for (let i = 0; i < bytes.length; i++) {
-    const hi = bytes[i] === PERCENT ? hexValue(bytes[i + 1]) : -1;
-    const lo = hi >= 0 ? hexValue(bytes[i + 2]) : -1;
-    if (lo >= 0) {
+    out.push(bytes[i]!);
+    while (out.length >= 3 && out[out.length - 3] === PERCENT) {
+      const hi = hexValue(out[out.length - 2]);
+      const lo = hi >= 0 ? hexValue(out[out.length - 1]) : -1;
+      if (lo < 0) break;
+      out.length -= 3;
       out.push(hi * 16 + lo);
-      i += 2;
-    } else {
-      out.push(bytes[i]!);
     }
   }
   return out;
-}
-
-/** "Repeatedly percent-unescape … until it has no more percent-escapes." Each pass that changes anything shortens it. */
-function unescapeFully(bytes: readonly number[]): number[] {
-  let current = [...bytes];
-  for (;;) {
-    const next = unescapeOnce(current);
-    if (next.length === current.length) return next;
-    current = next;
-  }
 }
 
 /** Escape what's ≤ 0x20, ≥ 0x7f, `#` or `%`, in uppercase hex. */
@@ -106,9 +100,18 @@ export function parseIPv4(host: string): string | null {
 
 const isDottedQuad = (host: string): boolean => /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
 
+/** Leading and trailing dots go, in linear time (a regex with `\.+$` backtracks quadratically on long runs of dots). */
+function trimDots(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text.charCodeAt(start) === 0x2e) start++;
+  while (end > start && text.charCodeAt(end - 1) === 0x2e) end--;
+  return text.slice(start, end);
+}
+
 function canonicalHost(raw: string): string | null {
   let host = latin1(unescapeFully(toBytes(raw)));
-  host = host.replace(/^\.+|\.+$/g, '').replace(/\.{2,}/g, '.');
+  host = trimDots(host).replace(/\.{2,}/g, '.');
   if (!host) return null;
   const ip = parseIPv4(host);
   if (ip) return ip;

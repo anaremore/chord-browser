@@ -12,7 +12,7 @@
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import type { AssistantCli } from '@chord/core';
 
 /** A CLI installed only inside WSL, as Chord's probe found it. */
@@ -84,9 +84,9 @@ export function spawnSpec(launch: Launch, args: readonly string[], options: { cw
   };
 }
 
-/** One argument on a Windows command line, quoted the way wsl.exe (and the C runtime) reads it back. */
+/** One argument on a Windows command line, quoted the way wsl.exe (and the C runtime) reads it back (and safe from cmd.exe metacharacters). */
 export function quoteWindowsArg(arg: string): string {
-  if (arg && !/[\s"]/.test(arg)) return arg;
+  if (arg && !/[\s"&|<>^()!%]/.test(arg)) return arg;
   return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
 }
 
@@ -96,12 +96,13 @@ const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
  * Sign in for a WSL install: the CLI's own login, inside the distro, through
  * the user's login shell (so it finds node and can open the browser), shown
  * in a terminal. Returns wsl.exe's arguments, or null if a part can't be
- * written safely on a cmd.exe line (a `"` or `%`).
+ * written safely on a cmd.exe line (a `"`, `%`, `!`, control char, or unvalidated distro/shell).
  */
 export function wslSignInArgs(target: WslTarget, loginArgs: readonly string[]): string[] | null {
+  if (!/^[\w.-]{1,64}$/.test(target.distro) || !isSafeWslPath(target.shell)) return null;
   const inner = `exec ${[...target.argv, ...loginArgs].map(shQuote).join(' ')}`;
   const args = ['-d', target.distro, '--cd', '~', '-e', target.shell, '-lic', inner];
-  return args.some((a) => /["%\r\n]/.test(a)) ? null : args;
+  return args.some((a) => /["%!\r\n\0]/.test(a)) ? null : args;
 }
 
 /* ---------- Finding a CLI inside WSL ---------- */
@@ -207,24 +208,47 @@ export function probeWsl(distro: string, timeout = WSL_PROBE_MS): Promise<WslPro
 
 /** The target for a CLI found by the probe (or a development stand-in for it). */
 export function wslTarget(probe: WslProbe, argv: string[]): WslTarget {
+  const claudeConfigDir = posix.normalize(probe.claudeConfigDir ?? `${probe.home.replace(/\/$/, '')}/.claude`);
+  const shell = posix.normalize(probe.shell);
   return {
     distro: probe.distro,
     argv,
     path: probe.path,
-    env: probe.claudeConfigDir ? { CLAUDE_CONFIG_DIR: probe.claudeConfigDir } : {},
-    mountRoot: probe.mountRoot,
-    claudeConfigDir: probe.claudeConfigDir ?? `${probe.home.replace(/\/$/, '')}/.claude`,
-    shell: probe.shell,
+    env: probe.claudeConfigDir ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {},
+    mountRoot: posix.normalize(probe.mountRoot),
+    claudeConfigDir,
+    shell,
   };
 }
 
 export const wslLaunch = (target: WslTarget, env: NodeJS.ProcessEnv = process.env): Launch => ({ command: wslExe(), prefix: [], env: { ...env }, wsl: target });
 
+const isSafeWslPath = (p: string): boolean =>
+  p.startsWith('/') && !/[\r\n\0]/.test(p) && !p.split('/').includes('..');
+
 /** A target as saved in the assistant's panel.json, checked field by field; null if it isn't one. */
 export function asWslTarget(value: unknown): WslTarget | null {
   const t = value as Partial<WslTarget> | null;
-  const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
-  if (!t || !text(t.distro) || !Array.isArray(t.argv) || !t.argv.length || !t.argv.every(text) || !text(t.path) || !text(t.mountRoot) || !text(t.claudeConfigDir) || !text(t.shell)) return null;
+  const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !/[\r\n\0]/.test(v);
+  if (
+    !t ||
+    !text(t.distro) ||
+    !/^[\w.-]{1,64}$/.test(t.distro) ||
+    !Array.isArray(t.argv) ||
+    !t.argv.length ||
+    !t.argv.every(text) ||
+    !text(t.path) ||
+    !text(t.mountRoot) ||
+    !/^\/(.*\/)?$/.test(t.mountRoot) ||
+    t.mountRoot.split('/').includes('..') ||
+    !text(t.claudeConfigDir) ||
+    !isSafeWslPath(t.claudeConfigDir) ||
+    t.claudeConfigDir.replace(/\/+$/, '') === '' ||
+    !text(t.shell) ||
+    !isSafeWslPath(t.shell)
+  ) {
+    return null;
+  }
   const env = Object.fromEntries(Object.entries(t.env ?? {}).filter((e): e is [string, string] => /^[A-Z_][A-Z0-9_]*$/.test(e[0]) && text(e[1])));
   return { distro: t.distro, argv: t.argv, path: t.path, env, mountRoot: t.mountRoot, claudeConfigDir: t.claudeConfigDir, shell: t.shell };
 }
