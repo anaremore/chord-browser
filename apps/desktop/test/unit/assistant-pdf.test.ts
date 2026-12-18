@@ -88,8 +88,12 @@ describe('PDF download', () => {
     const url = 'https://docs.example/guide.pdf';
     const readable = (address: string) => !address.startsWith('https://private.example/');
     expect(await fetchPdf(tab(url, () => new Response(pdf)), url, readable)).toEqual(pdf);
-    // The user's cookies apply: it's the tab's session, with credentials.
-    expect(asked[0]).toMatchObject({ url, init: { credentials: 'include' } });
+    // The user's cookies apply, and redirects are refused (Electron's session.fetch leaves response.url empty on redirects).
+    expect(asked[0]).toMatchObject({ url, init: { credentials: 'include', redirect: 'error' } });
+    // A Never-read initial URL is refused without touching the session at all.
+    const countBefore = asked.length;
+    await expect(fetchPdf(tab('https://private.example/guide.pdf', () => new Response(pdf)), 'https://private.example/guide.pdf', readable)).rejects.toMatchObject({ problem: 'never' });
+    expect(asked.length).toBe(countBefore);
     await expect(fetchPdf(tab('https://private.example/guide.pdf', () => new Response(pdf)), url, readable)).rejects.toMatchObject({ problem: 'never' });
     await expect(fetchPdf(tab(url, () => new Response('sign in first', { status: 403 })), url, readable)).rejects.toMatchObject({ problem: 'unreachable', detail: 'the site answered 403' });
     await expect(fetchPdf(tab(url, () => new Response('<!doctype html><title>Sign in</title>')), url, readable)).rejects.toMatchObject({ problem: 'not-pdf' });

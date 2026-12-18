@@ -25,6 +25,7 @@ vi.mock('../../src/main/app-icon', () => ({ windowIcon: () => undefined }));
 // An agent's page's hold (the debugger) isn't what's tested here.
 vi.mock('../../src/main/agents/pickers', async (actual) => ({ ...(await actual<Record<string, unknown>>()), holdFilePickers: vi.fn(() => null) }));
 const { TabManager } = await import('../../src/main/tabs');
+const { fetchArtwork } = await import('../../src/main/media');
 
 const NODE = 'n1' as NodeId;
 const PAGE = 'https://shop.test/a';
@@ -195,5 +196,41 @@ describe('an agent’s tab’s favicon (#322)', () => {
     await t.settle();
     expect(t.remember).toHaveBeenCalledTimes(1);
     expect(t.dispatch).toHaveBeenCalledWith(expect.objectContaining({ t: 'tab.updated', favicon: expect.stringMatching(/^data:image\/png;base64,/) }));
+  });
+});
+
+describe('media artwork fetch', () => {
+  it('fetches without credentials or redirects, and refuses oversized streams', async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const makeContents = (respond: () => Response) =>
+      ({
+        isDestroyed: () => false,
+        session: {
+          fetch: async (url: string, init?: RequestInit) => {
+            calls.push({ url, ...(init ? { init } : {}) });
+            return respond();
+          },
+        },
+      }) as never;
+
+    const small = await fetchArtwork(
+      makeContents(() => new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/png' } })),
+      'https://cdn.example/art.png',
+    );
+    expect(small).toMatch(/^data:image\/png;base64,/);
+    expect(calls[0]).toMatchObject({ url: 'https://cdn.example/art.png', init: { credentials: 'omit', redirect: 'error' } });
+
+    const oversized = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < 6; i++) controller.enqueue(new Uint8Array(64 * 1024));
+        controller.close();
+      },
+    });
+    expect(
+      await fetchArtwork(
+        makeContents(() => new Response(oversized, { headers: { 'content-type': 'image/png' } })),
+        'https://cdn.example/huge.png',
+      ),
+    ).toBeNull();
   });
 });

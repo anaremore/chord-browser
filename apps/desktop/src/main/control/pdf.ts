@@ -89,10 +89,12 @@ export function looksLikePdf(bytes: Uint8Array): boolean {
  * asked about the address the fetch ended at, after any redirects.
  */
 export async function fetchPdf(contents: WebContents, url: string, readable: (finalUrl: string) => boolean, maxBytes = ASSISTANT_PDF_MAX_BYTES): Promise<Uint8Array> {
+  if (!readable(url)) throw new PdfError('never');
   let response: Response;
   try {
-    // The viewer just loaded it, so the HTTP cache usually has it; if not, it's downloaded with the tab's cookies.
-    response = await contents.session.fetch(url, { credentials: 'include', cache: 'force-cache', signal: AbortSignal.timeout(30_000) });
+    // The viewer just loaded it at its final URL, so the HTTP cache usually has it; if not, it's downloaded with the tab's cookies.
+    // Refuse redirects: Electron's session.fetch leaves response.url empty on redirects, so following one would skip `readable`.
+    response = await contents.session.fetch(url, { credentials: 'include', cache: 'force-cache', redirect: 'error', signal: AbortSignal.timeout(30_000) });
   } catch (error) {
     throw new PdfError((error as { name?: string })?.name === 'TimeoutError' ? 'timeout' : 'unreachable');
   }

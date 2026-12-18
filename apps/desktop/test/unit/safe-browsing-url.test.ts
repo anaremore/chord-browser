@@ -74,6 +74,16 @@ describe('canonicalize', () => {
     expect(canonicalize('http://.../')).toBeNull();
   });
 
+  it('canonicalizes deeply nested percent-escapes in linear time', () => {
+    // 20,000 nested %2525... layers (~40 KB): quadratic unescaping took >4 s; single-pass stack unescaping is O(n).
+    const deep = `http://example.com/${'%25'.repeat(10_000)}41`;
+    const c = canonicalize(deep);
+    expect(c).not.toBeNull();
+    expect(canonicalString(c!)).toBe('http://example.com/%25'.repeat(1).replace('%25', `${'%25'.repeat(9_999)}A`));
+    const nested = `http://example.com/%${'25'.repeat(20_000)}41`;
+    expect(canonicalString(canonicalize(nested)!)).toBe('http://example.com/A');
+  });
+
   it('reads IPv4 addresses in every legal form', () => {
     expect(parseIPv4('3279880203')).toBe('195.127.0.11');
     expect(parseIPv4('0xc37f000b')).toBe('195.127.0.11');

@@ -43,29 +43,23 @@ const hexValue = (b: number | undefined): number => {
   return -1;
 };
 
-function unescapeOnce(bytes: readonly number[]): number[] {
+/**
+ * "Repeatedly percent-unescape … until it has no more percent-escapes."
+ * Single-pass stack reduction: strictly O(n) even on nested `%2525…` escapes.
+ */
+function unescapeFully(bytes: readonly number[]): number[] {
   const out: number[] = [];
   for (let i = 0; i < bytes.length; i++) {
-    const hi = bytes[i] === PERCENT ? hexValue(bytes[i + 1]) : -1;
-    const lo = hi >= 0 ? hexValue(bytes[i + 2]) : -1;
-    if (lo >= 0) {
+    out.push(bytes[i]!);
+    while (out.length >= 3 && out[out.length - 3] === PERCENT) {
+      const hi = hexValue(out[out.length - 2]);
+      const lo = hi >= 0 ? hexValue(out[out.length - 1]) : -1;
+      if (lo < 0) break;
+      out.length -= 3;
       out.push(hi * 16 + lo);
-      i += 2;
-    } else {
-      out.push(bytes[i]!);
     }
   }
   return out;
-}
-
-/** "Repeatedly percent-unescape … until it has no more percent-escapes." Each pass that changes anything shortens it. */
-function unescapeFully(bytes: readonly number[]): number[] {
-  let current = [...bytes];
-  for (;;) {
-    const next = unescapeOnce(current);
-    if (next.length === current.length) return next;
-    current = next;
-  }
 }
 
 /** Escape what's ≤ 0x20, ≥ 0x7f, `#` or `%`, in uppercase hex. */

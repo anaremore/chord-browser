@@ -60,7 +60,15 @@ const getBrowserActionDefaults = (extension: Electron.Extension): ExtensionActio
 }
 
 interface ExtensionActionStore extends Partial<ExtensionAction> {
-  tabs: { [key: string]: ExtensionAction }
+  tabs: Map<number, ExtensionAction>
+}
+
+const parseTabId = (tabId: unknown): number | undefined => {
+  if (tabId === undefined || tabId === null) return undefined
+  if (typeof tabId !== 'number' || !Number.isInteger(tabId) || tabId < 0) {
+    throw new Error('Invalid tabId')
+  }
+  return tabId
 }
 
 export class BrowserActionAPI {
@@ -77,14 +85,15 @@ export class BrowserActionAPI {
     const getter =
       (propName: ExtensionActionKey) =>
       ({ extension }: ExtensionEvent, details: chrome.browserAction.TabDetails = {}) => {
-        const { tabId } = details
+        const tabId = parseTabId(details.tabId)
         const action = this.getAction(extension.id)
 
         let result
 
-        if (tabId) {
-          if (action.tabs[tabId]) {
-            result = action.tabs[tabId][propName]
+        if (tabId !== undefined) {
+          const tabAction = action.tabs.get(tabId)
+          if (tabAction) {
+            result = tabAction[propName]
           } else {
             result = action[propName]
           }
@@ -100,7 +109,7 @@ export class BrowserActionAPI {
       details: any,
       propName: ExtensionActionKey,
     ) => {
-      const { tabId } = details
+      const tabId = parseTabId(details?.tabId)
       let value = details[propName]
 
       // Chord: its own page only, refused as it's set (an empty one means none).
@@ -123,8 +132,12 @@ export class BrowserActionAPI {
       const valueObj = { [propName]: value }
       const action = this.getAction(extension.id)
 
-      if (tabId) {
-        const tabAction = action.tabs[tabId] || (action.tabs[tabId] = {})
+      if (tabId !== undefined) {
+        let tabAction = action.tabs.get(tabId)
+        if (!tabAction) {
+          tabAction = {}
+          action.tabs.set(tabId, tabAction)
+        }
         Object.assign(tabAction, valueObj)
       } else {
         Object.assign(action, valueObj)
@@ -175,9 +188,7 @@ export class BrowserActionAPI {
     // Clear out tab details when removed
     this.ctx.store.on('tab-removed', (tabId: number) => {
       for (const [, actionDetails] of this.actionMap) {
-        if (actionDetails.tabs[tabId]) {
-          delete actionDetails.tabs[tabId]
-        }
+        actionDetails.tabs.delete(tabId)
       }
       this.onUpdate()
     })
@@ -213,7 +224,8 @@ export class BrowserActionAPI {
 
     const action = this.actionMap.get(extensionId)
     if (action) {
-      iconDetails = (tabId != null && action.tabs[tabId]?.icon) || action.icon
+      const numericTabId = typeof tabId === 'number' ? tabId : typeof tabId === 'string' && /^\d+$/.test(tabId) ? Number(tabId) : undefined
+      iconDetails = (numericTabId !== undefined && action.tabs.get(numericTabId)?.icon) || action.icon
     }
 
     let iconImage
@@ -253,7 +265,7 @@ export class BrowserActionAPI {
   private getAction(extensionId: string) {
     let action = this.actionMap.get(extensionId)
     if (!action) {
-      action = { tabs: {} }
+      action = { tabs: new Map() }
       this.actionMap.set(extensionId, action)
       this.onUpdate()
     }
@@ -272,7 +284,7 @@ export class BrowserActionAPI {
 
   private getPopupUrl(extensionId: string, tabId: number) {
     const action = this.getAction(extensionId)
-    const tabPopupValue = action.tabs[tabId]?.popup
+    const tabPopupValue = action.tabs.get(tabId)?.popup
     const actionPopupValue = action.popup
 
     let popupPath: string | undefined
@@ -309,9 +321,9 @@ export class BrowserActionAPI {
 
       const tabsInfo: { [key: string]: any } = {}
 
-      for (const tabId of Object.keys(tabs)) {
-        const { icon, ...rest } = tabs[tabId]
-        tabsInfo[tabId] = rest
+      for (const [tabId, tabAction] of tabs) {
+        const { icon, ...rest } = tabAction
+        tabsInfo[String(tabId)] = rest
       }
 
       return {

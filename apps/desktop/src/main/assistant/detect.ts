@@ -254,7 +254,9 @@ export function openSignIn(provider: AssistantCli, launch: Launch): void {
     const wslArgs = wslSignInArgs(launch.wsl, args);
     if (!wslArgs) return;
     const line = `start "Sign in" ${[launch.command, ...wslArgs].map(quoteWindowsArg).join(' ')}`;
-    spawn('cmd.exe', ['/d', '/s', '/c', line], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    const child = spawn('cmd.exe', ['/d', '/s', '/c', line], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', () => undefined);
+    child.unref();
     return;
   }
   const path = launch.prefix.at(-1) ?? launch.command;
