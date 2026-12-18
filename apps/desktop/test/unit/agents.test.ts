@@ -387,11 +387,11 @@ describe('chord mcp and the endpoint: M0’s paths', () => {
   it('no token, or a wrong one: the endpoint sends nothing and hangs up', async () => {
     const ud = profile();
     const service = await chord(ud);
-    for (const hello of [null, { type: 'hello', token: '00' }, { type: 'hello', token: 'f'.repeat(64) }]) {
+    for (const hello of [undefined, null, [], { type: 'hello', token: '00' }, { type: 'hello', token: 'f'.repeat(64) }]) {
       const got = await new Promise<string>((done) => {
         let bytes = '';
         const s = connect(service.serving!.path);
-        s.on('connect', () => hello && s.write(`${JSON.stringify(hello)}\n`));
+        s.on('connect', () => hello !== undefined && s.write(`${JSON.stringify(hello)}\n`));
         s.on('data', (d) => (bytes += d));
         s.on('close', () => done(bytes));
         s.on('error', () => done(bytes));

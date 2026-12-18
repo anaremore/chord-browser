@@ -45,12 +45,12 @@ export class PasskeyBroker {
   }
 
   private select(details: Electron.SelectWebauthnAccountDetails, answer: Answer): void {
-    const accounts = details.accounts.slice(0, 50).map((a) => ({ credentialId: a.credentialId, name: clip(a.name), displayName: clip(a.displayName) }));
-    if (accounts.length === 0) return answer();
-    if (accounts.length === 1) return answer(accounts[0]!.credentialId);
     const contents = details.frame ? webContents.fromFrame(details.frame) : undefined;
     const nodeId = contents && !contents.isDestroyed() ? this.deps?.nodeFor(contents) : undefined;
     if (!nodeId || !this.deps) return answer();
+    const accounts = details.accounts.slice(0, 50).map((a) => ({ credentialId: a.credentialId, name: clip(a.name), displayName: clip(a.displayName) }));
+    if (accounts.length === 0) return answer();
+    if (accounts.length === 1) return answer(accounts[0]!.credentialId);
     this.pending.push({ id: this.nextId++, nodeId, site: clip(details.relyingPartyId, 253), accounts, answer });
     this.deps.onChange();
   }

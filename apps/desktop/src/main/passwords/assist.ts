@@ -313,7 +313,8 @@ function changeCard(
   if (matches.length === 1) return { kind: 'update', values: { username: matches[0]!.username, password: values.password }, accounts: [matches[0]!] };
   const among = matches.length > 1 ? matches : found.accounts.filter(own);
   if (!among.length) return { kind: 'new', values: { username: values.username, password: values.password } };
-  return { kind: 'change', values: { username: among[0]!.username, password: values.password }, accounts: [...among] };
+  // Keep the form's own username (not among[0]'s) so "Save as new" never overwrites the first listed account.
+  return { kind: 'change', values: { username: values.username, password: values.password }, accounts: [...among] };
 }
 
 /** The menu's accounts with the one a first step was submitted with first (by username, ignoring case), else as they were. */
@@ -1579,7 +1580,9 @@ export class PasswordAssist {
       ok = await vault.presaved('confirm', card.presaved, card.origin, card.tab.chordId, { username: details.username ?? values.username, password: values.password }).catch(() => false);
     } else {
       // *Save as new*, with a password you typed: another sign-in for the site, as the save card would.
-      const saved = await vault.saveCandidate({ origin: card.origin, username: values.username, password: values.password, chordId: card.tab.chordId }).catch(() => ({ ok: false as const }));
+      const saved = await vault
+        .saveCandidate({ origin: card.origin, username: details.username ?? values.username, password: values.password, chordId: card.tab.chordId })
+        .catch(() => ({ ok: false as const }));
       ok = saved.ok;
     }
     if (this.cards.get(card.tab.nodeId) !== card) return;

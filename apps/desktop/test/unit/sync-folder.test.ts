@@ -41,6 +41,9 @@ describe('sync’s folder on the disk', () => {
     await expect(fs.create('1/00000000000000aa/000001.chordlog', bytes('x'))).rejects.toThrow();
     await expect(fs.append('1/00000000000000aa/000001.chordlog', bytes('x'))).rejects.toThrow();
     await expect(fs.remove('1/00000000000000aa')).rejects.toThrow();
+    // An intermediate segment that's a link must never be traversed to create a child folder outside `Chord sync`.
+    symlinkSync(elsewhere, join(root, '2'), process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(fs.mkdir('2/00000000000000aa')).rejects.toThrow();
     expect(readdirSync(elsewhere)).toEqual([]);
     expect(existsSync(join(root, '1', '00000000000000aa'))).toBe(true);
   });

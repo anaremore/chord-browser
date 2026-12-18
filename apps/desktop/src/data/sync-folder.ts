@@ -188,12 +188,19 @@ export class NodeFolder implements SyncFs {
     if (!own?.isDirectory()) throw new FolderMissing();
     let at = this.root;
     for (const part of path.split('/')) {
+      if (!part || part === '.' || part === '..') throw new Error('Sync won’t write outside its folder');
       at = join(at, part);
       live();
+      const existing = await lstat(at).catch(() => null);
+      if (existing?.isSymbolicLink()) throw new Error('Sync won’t write through a link');
+      if (existing?.isDirectory()) continue;
+      if (existing) throw new Error('Sync expected a folder');
       await mkdir(at).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') throw new FolderMissing();
         if (error.code !== 'EEXIST') throw error;
       });
+      const made = await lstat(at).catch(() => null);
+      if (made?.isSymbolicLink()) throw new Error('Sync won’t write through a link');
     }
     await this.writable(`${path}/.`);
   }

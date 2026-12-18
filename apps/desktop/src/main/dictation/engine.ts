@@ -167,7 +167,7 @@ export class DictationEngine implements Writer {
   /** You've stopped talking, and the session's last piece has been given: what's left of it has a minute, whatever goes wrong. */
   finish(session: number): void {
     this.talked(session);
-    if (!this.has(session)) return this.run ? this.forget(this.run) : undefined;
+    if (!this.has(session)) return this.run && !this.job ? this.forget(this.run) : undefined;
     if (!this.over.has(session)) this.limitAfter(session);
   }
 
