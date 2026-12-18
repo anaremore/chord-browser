@@ -396,8 +396,9 @@ async function readPage(contents: WebContents): Promise<PageMedia | null> {
 
 /**
  * The artwork as a data: URL: fetched through the tab's own session without
- * credentials or redirects, only an image of a type the card shows, and capped
- * while streaming. Null when it can't be had; the card shows the site's icon instead.
+ * credentials (redirects allowed without cookies, matching favicon fallback),
+ * only an image of a type the card shows, and capped while streaming. Null when
+ * it can't be had; the card shows the site's icon instead.
  */
 export async function fetchArtwork(contents: WebContents, src: string): Promise<string | null> {
   if (src.startsWith('data:')) {
@@ -406,7 +407,7 @@ export async function fetchArtwork(contents: WebContents, src: string): Promise<
   }
   if (!/^https?:/i.test(src) || contents.isDestroyed()) return null;
   try {
-    const response = await contents.session.fetch(src, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(8000) });
+    const response = await contents.session.fetch(src, { credentials: 'omit', signal: AbortSignal.timeout(8000) });
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       return null;

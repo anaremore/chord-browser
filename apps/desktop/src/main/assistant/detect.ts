@@ -252,7 +252,10 @@ export function openSignIn(provider: AssistantCli, launch: Launch): void {
   if (launch.wsl) {
     // Inside WSL, through the user's login shell, in a console window of its own.
     const wslArgs = wslSignInArgs(launch.wsl, args);
-    if (!wslArgs) return;
+    if (!wslArgs) {
+      console.warn('[chord] the WSL sign-in command can’t be launched safely through cmd.exe');
+      return;
+    }
     const line = `start "Sign in" ${[launch.command, ...wslArgs].map(quoteWindowsArg).join(' ')}`;
     const child = spawn('cmd.exe', ['/d', '/s', '/c', line], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore', windowsHide: true });
     child.on('error', () => undefined);

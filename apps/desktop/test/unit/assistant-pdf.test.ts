@@ -94,6 +94,15 @@ describe('PDF download', () => {
     const countBefore = asked.length;
     await expect(fetchPdf(tab('https://private.example/guide.pdf', () => new Response(pdf)), 'https://private.example/guide.pdf', readable)).rejects.toMatchObject({ problem: 'never' });
     expect(asked.length).toBe(countBefore);
+    // A redirect refused by Electron's `redirect: 'error'` surfaces as `unreachable`.
+    const redirectingTab = {
+      session: {
+        fetch: async () => {
+          throw new TypeError("Attempted to redirect, but redirect policy was 'error'");
+        },
+      },
+    } as unknown as WebContents;
+    await expect(fetchPdf(redirectingTab, url, readable)).rejects.toMatchObject({ problem: 'unreachable' });
     await expect(fetchPdf(tab('https://private.example/guide.pdf', () => new Response(pdf)), url, readable)).rejects.toMatchObject({ problem: 'never' });
     await expect(fetchPdf(tab(url, () => new Response('sign in first', { status: 403 })), url, readable)).rejects.toMatchObject({ problem: 'unreachable', detail: 'the site answered 403' });
     await expect(fetchPdf(tab(url, () => new Response('<!doctype html><title>Sign in</title>')), url, readable)).rejects.toMatchObject({ problem: 'not-pdf' });

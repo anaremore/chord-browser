@@ -200,7 +200,7 @@ describe('an agent’s tab’s favicon (#322)', () => {
 });
 
 describe('media artwork fetch', () => {
-  it('fetches without credentials or redirects, and refuses oversized streams', async () => {
+  it('fetches without credentials, and refuses oversized streams', async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const makeContents = (respond: () => Response) =>
       ({
@@ -218,7 +218,7 @@ describe('media artwork fetch', () => {
       'https://cdn.example/art.png',
     );
     expect(small).toMatch(/^data:image\/png;base64,/);
-    expect(calls[0]).toMatchObject({ url: 'https://cdn.example/art.png', init: { credentials: 'omit', redirect: 'error' } });
+    expect(calls[0]).toMatchObject({ url: 'https://cdn.example/art.png', init: { credentials: 'omit' } });
 
     const oversized = new ReadableStream<Uint8Array>({
       start(controller) {

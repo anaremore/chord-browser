@@ -100,9 +100,18 @@ export function parseIPv4(host: string): string | null {
 
 const isDottedQuad = (host: string): boolean => /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
 
+/** Leading and trailing dots go, in linear time (a regex with `\.+$` backtracks quadratically on long runs of dots). */
+function trimDots(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text.charCodeAt(start) === 0x2e) start++;
+  while (end > start && text.charCodeAt(end - 1) === 0x2e) end--;
+  return text.slice(start, end);
+}
+
 function canonicalHost(raw: string): string | null {
   let host = latin1(unescapeFully(toBytes(raw)));
-  host = host.replace(/^\.+|\.+$/g, '').replace(/\.{2,}/g, '.');
+  host = trimDots(host).replace(/\.{2,}/g, '.');
   if (!host) return null;
   const ip = parseIPv4(host);
   if (ip) return ip;

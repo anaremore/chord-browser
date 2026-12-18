@@ -6,7 +6,8 @@
  * in a utility process of its own (src/pdf/worker.ts), off main.
  *
  * Every rule for reading a tab is checked before this runs (service.ts); this
- * adds the PDF's own: where the fetch ended up must still be readable, and
+ * adds the PDF's own: `readable` is checked before fetching, redirects are
+ * refused (Electron's `session.fetch` always leaves `response.url` empty), and
  * the size and page caps hold.
  */
 import { join } from 'node:path';
@@ -86,14 +87,15 @@ export function looksLikePdf(bytes: Uint8Array): boolean {
 
 /**
  * The PDF a tab shows, fetched through that tab's session. `readable` is
- * asked about the address the fetch ended at, after any redirects.
+ * checked before fetching, and redirects are refused because Electron's
+ * `session.fetch` always leaves `response.url` empty.
  */
 export async function fetchPdf(contents: WebContents, url: string, readable: (finalUrl: string) => boolean, maxBytes = ASSISTANT_PDF_MAX_BYTES): Promise<Uint8Array> {
   if (!readable(url)) throw new PdfError('never');
   let response: Response;
   try {
     // The viewer just loaded it at its final URL, so the HTTP cache usually has it; if not, it's downloaded with the tab's cookies.
-    // Refuse redirects: Electron's session.fetch leaves response.url empty on redirects, so following one would skip `readable`.
+    // Refuse redirects: Electron's session.fetch always leaves response.url empty, so following one would skip `readable`.
     response = await contents.session.fetch(url, { credentials: 'include', cache: 'force-cache', redirect: 'error', signal: AbortSignal.timeout(30_000) });
   } catch (error) {
     throw new PdfError((error as { name?: string })?.name === 'TimeoutError' ? 'timeout' : 'unreachable');

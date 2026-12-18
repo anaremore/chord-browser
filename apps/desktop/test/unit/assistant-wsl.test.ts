@@ -169,6 +169,9 @@ describe('Finding a CLI inside WSL', () => {
     expect(wslTarget(probe, [probe.bins.claude!])).toMatchObject({ claudeConfigDir: '/home/me/.claude', env: {} });
     const custom = parseWslProbe(out.replace('@chord-ccd=', '@chord-ccd=/data/claude'))!;
     expect(wslTarget(custom, ['claude'])).toMatchObject({ claudeConfigDir: '/data/claude', env: { CLAUDE_CONFIG_DIR: '/data/claude' } });
+    // A probed CLAUDE_CONFIG_DIR containing `..` normalizes in wslTarget and round-trips through asWslTarget.
+    const dotdot = parseWslProbe(out.replace('@chord-ccd=', '@chord-ccd=/home/me/../shared/.claude'))!;
+    expect(asWslTarget(wslTarget(dotdot, ['claude']))).toMatchObject({ claudeConfigDir: '/home/shared/.claude' });
     // Incomplete (WSL broke off): nothing.
     expect(parseWslProbe('@chord-distro=Ubuntu\n')).toBeNull();
   });

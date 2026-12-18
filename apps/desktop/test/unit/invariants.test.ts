@@ -287,7 +287,7 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
       "the assistant's lease on a tab of yours (S18 M2e-2a): attached through the debugger queue right before its action, which arms the Fetch hold (sends.ts) before anything goes in; let go at the lease's end, detached unless another client had it",
     ],
   ],
-  'control/pdf.ts': [['fetch', 'contents.session', "the PDF a tab shows, for a read tool: `readable` (isNeverReadable) is checked before the fetch, and `redirect: 'error'` refuses redirects (Electron's session.fetch leaves response.url empty)"]],
+  'control/pdf.ts': [['fetch', 'contents.session', "the PDF a tab shows, for a read tool: `readable` (isNeverReadable) is checked before the fetch, and `redirect: 'error'` refuses redirects (Electron's session.fetch always leaves response.url empty)"]],
   'devtools.ts': [['window-open', 'contents', 'DevTools: denied']],
   'dictation/walls.ts': [['window-open', 'contents', "dictation's own pages, the speech engine's and the microphone's (S21): denied"]],
   'extensions/index.ts': [['window-open', 'win.webContents', "an extension's own window: links become tabs of yours"]],
@@ -304,7 +304,7 @@ const AUDITED: Record<string, [Site['kind'], string, string][]> = {
     [
       'fetch',
       'contents.session',
-      "now-playing artwork for a tab of yours only (browser.ts skips media.attach on agent tabs), with credentials: 'omit', redirect: 'error', and a streamed byte cap",
+      "now-playing artwork for a tab of yours only (browser.ts skips media.attach on agent tabs), with credentials: 'omit' and a streamed byte cap",
     ],
   ],
   'player/installer.ts': [

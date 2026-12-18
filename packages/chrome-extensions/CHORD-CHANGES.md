@@ -24,6 +24,8 @@ the commit "Vendor electron-chrome-extensions 4.9.5 (iamEvanYT fork), unmodified
     pixels (`src/browser/api/pixels.ts` makes them a PNG), picks the closest size from a set, and falls back to the
     extension's own icon when one it set can't be read, rather than none. Upstream dropped `imageData` from
     Manifest V3 extensions, so Tampermonkey, which draws its icon in its service worker, showed no icon at all.
+  - *(2026-12-18)* Per-tab action state is stored in a `Map<number, ExtensionAction>` and `tabId` is validated as a
+    non-negative integer so an extension cannot pollute `Object.prototype` via `tabId: '__proto__'`.
 - **`src/browser/api/pixels.ts`** *(new, 2026-10-25)*: pixels to PNG (RGBA, no filter, Node's `zlib`), with
   the checks on what an extension sends (sizes add up, at most 512 px a side).
 - **`src/browser/router.ts`**: `queueAndSendEvent()` waits for the *target* extension's listener. Before,

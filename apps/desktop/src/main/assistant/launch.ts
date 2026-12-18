@@ -12,7 +12,7 @@
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import type { AssistantCli } from '@chord/core';
 
 /** A CLI installed only inside WSL, as Chord's probe found it. */
@@ -208,14 +208,16 @@ export function probeWsl(distro: string, timeout = WSL_PROBE_MS): Promise<WslPro
 
 /** The target for a CLI found by the probe (or a development stand-in for it). */
 export function wslTarget(probe: WslProbe, argv: string[]): WslTarget {
+  const claudeConfigDir = posix.normalize(probe.claudeConfigDir ?? `${probe.home.replace(/\/$/, '')}/.claude`);
+  const shell = posix.normalize(probe.shell);
   return {
     distro: probe.distro,
     argv,
     path: probe.path,
-    env: probe.claudeConfigDir ? { CLAUDE_CONFIG_DIR: probe.claudeConfigDir } : {},
-    mountRoot: probe.mountRoot,
-    claudeConfigDir: probe.claudeConfigDir ?? `${probe.home.replace(/\/$/, '')}/.claude`,
-    shell: probe.shell,
+    env: probe.claudeConfigDir ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {},
+    mountRoot: posix.normalize(probe.mountRoot),
+    claudeConfigDir,
+    shell,
   };
 }
 
