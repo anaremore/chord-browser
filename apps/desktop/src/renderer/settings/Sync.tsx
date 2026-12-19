@@ -509,7 +509,14 @@ function On({ view, onUpdates }: { view: SyncView; onUpdates(): void }) {
           ) : (
             <>
               {asking && (
-                <button type="button" className={styles.linkButton} onClick={() => setStartingOver(true)}>
+                <button
+                  type="button"
+                  className={styles.linkButton}
+                  onClick={() => {
+                    setProblem(null);
+                    setStartingOver(true);
+                  }}
+                >
                   Lost it? Start over…
                 </button>
               )}

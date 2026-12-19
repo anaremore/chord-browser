@@ -3,7 +3,7 @@
  * - Screenshots: evicting `last` on delete, clear, and forgetAll
  * - AutoPip: skipping crashed tabs before touching `contents.mainFrame`
  * - MiniWindows.closeIn: using `pageOf` so destroyed macOS views don't throw
- * - DevTools: `close` and `toggle` cancelling a queued reopen in `waiting`
+ * - DevTools: `close` cancelling a queued reopen in `waiting`
  */
 import type { NodeId, State } from '@chord/core';
 import type { Session, WebContents } from 'electron';
