@@ -368,7 +368,7 @@ export class DevTools {
 
   /** Open them, or close them if they're open (F12). */
   toggle(nodeId: NodeId): void {
-    if (this.open.has(nodeId) || this.waiting.has(nodeId)) this.close(nodeId);
+    if (this.open.has(nodeId)) this.close(nodeId);
     else this.show(nodeId);
   }
 

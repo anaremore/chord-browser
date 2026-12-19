@@ -66,7 +66,7 @@ describe('MiniWindows.closeIn destroyed view safety', () => {
 });
 
 describe('DevTools waiting cancellation', () => {
-  it('clears a queued reopen in waiting on close() and toggle()', () => {
+  it('clears a queued reopen in waiting on close()', () => {
     const dt = new DevTools({
       settings: () => ({ side: 'right', window: false }),
       page: () => undefined,
@@ -78,10 +78,6 @@ describe('DevTools waiting cancellation', () => {
     internals.waiting.set('n1' as NodeId, {});
     dt.close('n1' as NodeId);
     expect(internals.waiting.has('n1' as NodeId)).toBe(false);
-
-    internals.waiting.set('n2' as NodeId, {});
-    dt.toggle('n2' as NodeId);
-    expect(internals.waiting.has('n2' as NodeId)).toBe(false);
   });
 });
 
