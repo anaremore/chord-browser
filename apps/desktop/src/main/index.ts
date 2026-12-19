@@ -498,7 +498,7 @@ function registerIpc(): void {
     // The bar's Stop is Ctrl+. / ⌘.: every agent, and every assistant reply.
     if (command.t === 'agents.stopAll') return browser!.stopAll?.();
     if (command.t === 'agents.continue') return agents?.service?.chords?.continue(command.chordId);
-    if (command.t === 'agents.keep') return agents?.service?.chords?.keep(command.windowId, command.chordId);
+    if (command.t === 'agents.keep') return agents?.service?.chords?.keep(w.id, command.chordId);
     if (command.t === 'agents.closeAll') return agents?.service?.chords?.closeAll(command.chordId);
     if (command.t === 'agents.undoClose') return agents?.service?.chords?.undoClose(command.token);
     if (command.t === 'agents.unshare') return agents?.service?.shares?.unshare(command.nodeId);

@@ -1182,12 +1182,13 @@ export class Browser {
         this.windows.get(windowId)?.toast({ id: `passwords:updated:${id}`, message: `Password updated for ${host}`, action: { label: 'Undo', passwordRevert: id } });
       },
     });
-    // Choosing a passkey, over the same tab or Peek a sign-in box would show over.
+    // Choosing a passkey, over the same tab or Peek a sign-in box would show over. Agent pages are always declined.
     options.passkeys.connect({
       nodeFor: (contents) => {
         const floating = this.tabs.floatingNodeFor(contents);
         return this.tabs.nodeFor(contents) ?? (floating && this.peeks.windowOf(floating) ? floating : undefined);
       },
+      isAgentPage: (contents) => this.isAgentPage(contents),
       onChange: () => this.syncPopovers(),
     });
     options.screenShare.connect({

@@ -117,21 +117,33 @@ export class CodexSession implements AssistantSession {
 
   send(text: string, images: readonly SessionImage[] = []): void {
     this.turnRunning = true;
+    this.turnId = null;
+    this.interrupting = false;
     this.turnError = null;
     void this.ready.then((ok) => {
+      if (!this.turnRunning) return;
+      if (this.interrupting) return this.endTurn('interrupted');
       if (!ok || !this.threadId) return this.endTurn('error', { kind: 'other', message: errorCopy('codex', 'other') });
       const pictures = images.map((image) => ({ type: 'image', url: `data:${image.mime};base64,${image.data}` }));
       void this.call('turn/start', { threadId: this.threadId, input: [...pictures, { type: 'text', text, text_elements: [] }] }).then((r) => {
+        if (!this.turnRunning) return;
         if (r.error) this.endTurn('error', codexError('', r.error.message ?? ''));
-        else this.turnId = ((r.result?.['turn'] as { id?: string } | undefined)?.id ?? this.turnId) || null;
+        else {
+          this.turnId = (r.result?.['turn'] as { id?: string } | undefined)?.id ?? this.turnId;
+          if (this.interrupting && this.threadId && this.turnId) {
+            void this.call('turn/interrupt', { threadId: this.threadId, turnId: this.turnId });
+          }
+        }
       });
     });
   }
 
   stop(): void {
-    if (!this.turnRunning || !this.threadId || !this.turnId) return;
+    if (!this.turnRunning) return;
     this.interrupting = true;
-    void this.call('turn/interrupt', { threadId: this.threadId, turnId: this.turnId });
+    if (this.threadId && this.turnId) {
+      void this.call('turn/interrupt', { threadId: this.threadId, turnId: this.turnId });
+    }
   }
 
   close(): void {
@@ -231,6 +243,7 @@ export class CodexSession implements AssistantSession {
   private endTurn(status: 'done' | 'interrupted' | 'error', error?: ProviderError): void {
     if (!this.turnRunning) return;
     this.turnRunning = false;
+    this.turnId = null;
     this.interrupting = false;
     this.events.onTurnEnd({ status, ...(error ? { error } : {}) });
   }
