@@ -1557,4 +1557,23 @@ describe('the Never read list', () => {
     expect(copyOf('mail.example').at(-1)!.set['deleted']).toBe(false);
     expect(sites(state)).toEqual(['mail.example', 'work.example']);
   });
+
+  it('removing an ephemeral agent chord never tags a sync tombstone (took is false)', () => {
+    const base = seedState({ now: 1000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' });
+    const withAgent: State = {
+      ...base,
+      chords: {
+        ...base.chords,
+        'agent-c1': {
+          ...Object.values(base.chords)[0]!,
+          id: 'agent-c1',
+          name: 'Agent',
+          agent: { name: 'Agent' },
+        },
+      },
+    };
+    const ops = opsFromPatches([{ path: ['chords', 'agent-c1'] }], base, withAgent);
+    const chordOp = ops.find((op) => op.k === 'chord' && op.id === 'agent-c1');
+    expect(chordOp).toMatchObject({ k: 'chord', id: 'agent-c1', value: null, took: false });
+  });
 });
