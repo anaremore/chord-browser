@@ -1086,17 +1086,18 @@ const FolderRow = memo(function FolderRow({ folder, unread, index, depth, pos, s
             // The tree's keys stay out of the name being typed.
             e.stopPropagation();
             if (e.key === 'Enter') {
+              e.currentTarget.dataset['done'] = '1';
               commit(e.currentTarget.value);
               e.currentTarget.closest<HTMLElement>('[data-row]')?.focus();
             } else if (e.key === 'Escape') {
-              // Mark cancelled before moving focus so the synchronous onBlur doesn't commit the typed text.
-              e.currentTarget.dataset['cancelled'] = '1';
+              // Mark done before moving focus so the synchronous onBlur doesn't commit the typed text.
+              e.currentTarget.dataset['done'] = '1';
               setRenaming(null);
               e.currentTarget.closest<HTMLElement>('[data-row]')?.focus();
             }
           }}
           onBlur={(e) => {
-            if (e.currentTarget.dataset['cancelled']) return;
+            if (e.currentTarget.dataset['done']) return;
             commit(e.currentTarget.value);
           }}
         />

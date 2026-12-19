@@ -160,6 +160,8 @@ export class Screenshots {
     this.capturing.delete(w.id);
     w.closeOverlay();
     if (!c) return;
+    const title = c.contents.isDestroyed() ? '' : c.contents.getTitle().slice(0, 300);
+    const url = c.contents.isDestroyed() ? '' : c.contents.getURL().slice(0, 2048);
     let shot: { png: Buffer; thumb: Buffer; ask: Buffer | null; width: number; height: number } | null = null;
     try {
       shot = await this.capture(c, choice);
@@ -169,12 +171,11 @@ export class Screenshots {
     if (!c.contents.isDestroyed()) {
       void pageCall(c.contents.executeJavaScriptInIsolatedWorld(SHOT_WORLD, [{ code: FORGET_SCRIPT }]), null);
     }
+    if (w.window.isDestroyed()) return;
     if (!shot) {
       w.toast({ id: 'screenshot', whilePresenting: true, message: 'Couldn’t take the screenshot' });
       return;
     }
-    const title = c.contents.isDestroyed() ? '' : c.contents.getTitle().slice(0, 300);
-    const url = c.contents.isDestroyed() ? '' : c.contents.getURL().slice(0, 2048);
     const entry: ScreenshotEntry = {
       id: newShotId(),
       kind: choice.kind satisfies ScreenshotKind,
@@ -186,6 +187,7 @@ export class Screenshots {
       url,
     };
     const copied = await copyPng(shot.png);
+    if (w.window.isDestroyed()) return;
     this.last.set(w.id, { entry, png: shot.png, thumb: shot.thumb, ask: shot.ask });
     if (this.deps.keep()) {
       const saving = this.store(w).add(entry, shot.png, shot.thumb, shot.ask ?? undefined);

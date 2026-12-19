@@ -1558,7 +1558,7 @@ describe('the Never read list', () => {
     expect(sites(state)).toEqual(['mail.example', 'work.example']);
   });
 
-  it('removing an ephemeral agent chord never tags a sync tombstone (took is false)', () => {
+  it('removing an ephemeral agent chord or its pinned node never tags a sync tombstone (took is false)', () => {
     const base = seedState({ now: 1000, newId: ctx.newId, theme: THEME, homeUrl: 'https://home.test/' });
     const withAgent: State = {
       ...base,
@@ -1571,9 +1571,28 @@ describe('the Never read list', () => {
           agent: { name: 'Agent' },
         },
       },
+      nodes: nodesFrom([
+        ...nodeList(base),
+        {
+          id: 'agent-n1',
+          kind: 'tab',
+          chordId: 'agent-c1',
+          parentId: null,
+          section: 'pinned',
+          rank: 'a0',
+          url: 'https://example.com/',
+          pinnedUrl: null,
+          title: 'Agent tab',
+          customTitle: null,
+          favicon: null,
+          muted: false,
+          createdAt: 1000,
+          lastActiveAt: 1000,
+        },
+      ]),
     };
-    const ops = opsFromPatches([{ path: ['chords', 'agent-c1'] }], base, withAgent);
-    const chordOp = ops.find((op) => op.k === 'chord' && op.id === 'agent-c1');
-    expect(chordOp).toMatchObject({ k: 'chord', id: 'agent-c1', value: null, took: false });
+    const ops = opsFromPatches([{ path: ['chords', 'agent-c1'] }, { path: ['nodes', 'pinned', 'agent-n1'] }], base, withAgent);
+    expect(ops.find((op) => op.k === 'chord' && op.id === 'agent-c1')).toMatchObject({ k: 'chord', id: 'agent-c1', value: null, took: false });
+    expect(ops.find((op) => op.k === 'node' && op.id === 'agent-n1')).toMatchObject({ k: 'node', id: 'agent-n1', value: null, took: false });
   });
 });

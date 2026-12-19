@@ -486,7 +486,7 @@ function On({ view, onUpdates }: { view: SyncView; onUpdates(): void }) {
             action={{ label: 'Undo', run: () => void api.sync.undo(pending.token) }}
           />
         )}
-        {problem && (changing || startingOver || !asking) && <ProblemCard text={problem} />}
+        {problem && (startingOver || !asking) && <ProblemCard text={problem} />}
         <div className={local.buttons}>
           {changing || startingOver ? (
             <>
@@ -519,7 +519,14 @@ function On({ view, onUpdates }: { view: SyncView; onUpdates(): void }) {
                 </button>
               )}
               {view.state === 'on' && (
-                <button type="button" className={styles.linkButton} onClick={() => setChanging(true)}>
+                <button
+                  type="button"
+                  className={styles.linkButton}
+                  onClick={() => {
+                    setProblem(null);
+                    setChanging(true);
+                  }}
+                >
                   Change passphrase…
                 </button>
               )}

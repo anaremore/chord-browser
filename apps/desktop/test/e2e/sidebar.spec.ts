@@ -173,6 +173,14 @@ test('folders: made around a tab, dragged into, folded, renamed and deleted with
     await name.press('Enter');
     const folder = pinned.getByRole('treeitem', { name: 'Reading' });
     await expect(folder).toHaveAttribute('aria-expanded', 'true');
+    // Double-clicking to rename and pressing Escape cancels without committing the typed text.
+    await folder.locator('[data-activate]').dblclick();
+    const rename = shell.getByRole('textbox', { name: 'Folder name' });
+    await expect(rename).toBeFocused();
+    await rename.fill('Not saved');
+    await rename.press('Escape');
+    await expect(pinned.getByRole('treeitem', { name: 'Reading' })).toHaveCount(1);
+    await expect(pinned.getByRole('treeitem', { name: 'Not saved' })).toHaveCount(0);
     await expect(pinned.getByRole('treeitem', { name: 'Third page', exact: true })).toHaveAttribute('data-parent', /.+/);
 
     // Drag Second (in Today) into the folder, just above Third: it's pinned there.
