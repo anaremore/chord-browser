@@ -831,7 +831,6 @@ export function planMerge({ local: localRecords, file: fileRecords, here, choice
   const own = new Map<string, number>();
   for (const t of localFavorites) if (rowOf(t) !== null) own.set(rowOf(t)!, (own.get(rowOf(t)!) ?? 0) + 1);
   const full = (chordId: string | null) => shared + (chordId ? (own.get(chordId) ?? 0) : Math.max(0, ...own.values())) >= MAX_FAVORITES;
-  const knownChords = new Set([...ofType(local, 'chord').map((t) => t.id), ...things('chord').map((t) => t.id)]);
   for (const thing of things('favorite')) {
     const url = thing.fields.get('url')?.value;
     const mine = mineOf(thing) ?? (typeof url === 'string' ? byUrl.get(url) : undefined);
@@ -848,7 +847,7 @@ export function planMerge({ local: localRecords, file: fileRecords, here, choice
     // One chord's own, of a chord left out (past the limit): left out with it. Of a chord neither here nor in the file: in every chord.
     const chordId = read.favorite.chordId;
     if (chordId && cappedChords.has(chordId)) continue;
-    if (chordId && !knownChords.has(chordId)) delete read.favorite.chordId;
+    if (chordId && !chordsAfter.has(chordId)) delete read.favorite.chordId;
     if (!mine && full(read.favorite.chordId ?? null)) {
       plan.favoritesFull++;
       continue;

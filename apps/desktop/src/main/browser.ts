@@ -684,6 +684,7 @@ export class Browser {
           options.permissions.forgetTab(nodeId);
           options.screenShare.forgetTab(nodeId);
           options.httpAuth.forgetTab(nodeId, true);
+          options.passkeys.forgetTab(nodeId);
         });
         // Clicking into a split's pane focuses it: the address, buttons and keys act on it from then on. Not a click Chord
         // sends for an agent (control/input.ts), should the page take focus from it.

@@ -341,8 +341,8 @@ export class MiniWindows {
   closeIn(ses: Session): { nodeId: NodeId; chordId: ChordId | null; url: string }[] {
     const gone: { nodeId: NodeId; chordId: ChordId | null; url: string }[] = [];
     for (const mini of [...this.open.values()]) {
-      const page = mini.page.webContents;
-      if (page.isDestroyed() || page.session !== ses || mini.promoted) continue;
+      const page = pageOf(mini.page);
+      if (!page || page.session !== ses || mini.promoted) continue;
       mini.promoted = true;
       // Before its first page came, its address is where it's going (Carbon's SF-R2-3, as promote's NSF2).
       gone.push({ nodeId: mini.nodeId, chordId: mini.target, url: this.deps.tabs.floatingAddress(mini.nodeId) ?? page.getURL() });

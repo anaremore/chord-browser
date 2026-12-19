@@ -504,7 +504,7 @@ export class ScreenShareBroker {
     // No answer (no preload, a hung page), or no track of this share told of yet: keep showing it.
     const now = await askFrame(share.frame, 'count');
     share.checking = false;
-    if (this.tainted(nodeId)) return;
+    if (this.sharing.get(nodeId) !== share || this.tainted(nodeId)) return;
     if (now && now.live === 0 && now.heard > share.heardBefore) this.ended(nodeId);
   }
 

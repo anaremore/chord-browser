@@ -208,7 +208,13 @@ test('folders: made around a tab, dragged into, folded, renamed and deleted with
     await shell.keyboard.press('ArrowLeft');
     await expect(folder).toHaveAttribute('aria-expanded', 'false');
 
-    // F2 renames.
+    // F2 renames; Escape cancels without committing the typed text.
+    await shell.keyboard.press('F2');
+    await expect(name).toBeFocused();
+    await name.fill('Not saved');
+    await name.press('Escape');
+    await expect(folder).toBeVisible();
+    await expect(pinned.getByRole('treeitem', { name: 'Not saved' })).toHaveCount(0);
     await shell.keyboard.press('F2');
     await expect(name).toBeFocused();
     await name.fill('Later');
