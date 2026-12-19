@@ -2,6 +2,18 @@
 
 Newest first. Entries are only ever added, never rewritten. Each release's GitHub page links here.
 
+## 0.19.5 · security · 2026-12-19
+
+- **Security.** Chord is now on Electron 45.8.2, with Chromium 156.0.8078.159, which fixes security issues in Chromium. Update soon.
+- **Security hardening across Chord.** Tightened checks on extensions, redirected PDF downloads, media artwork, Safe Browsing addresses, passkeys in agents' tabs, local agent connections, WSL sign-in, sync folders, and Chord Player.
+- **Passwords, Sync, and Effects:**
+  - Choosing **Save as new** on a password change card saves a new sign-in instead of replacing an existing account's password.
+  - Sync keeps your current key intact if rekeying fails, preserves queued local Effects edits when another device deletes them, and no longer records deletions for temporary agent chords.
+  - Effects keep working after idle periods instead of stopping after five cycles.
+- **Assistant, dictation, and windows:**
+  - Stopping a Codex reply right after sending stops it reliably, and dictation handles missing model files and short recordings cleanly.
+  - Pressing Escape while renaming a folder cancels the rename without saving, closing a private window drops any in-flight screenshot, and auto-PiP, mini windows, screen sharing, and DevTools clean up properly when tabs or windows close.
+
 ## 0.19.4 · security · 2026-12-17
 
 - **Security.** Chord is now on Electron 45.8.0, with Chromium 156.0.8078.149, which fixes security issues in Chromium. Update soon. (0.19.3 was not published.)
