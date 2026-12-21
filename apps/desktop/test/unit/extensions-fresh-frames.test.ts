@@ -397,6 +397,23 @@ describe('a frame sent to an extension’s own document', () => {
     expect(refused(second)).toEqual([]);
   });
 
+  it('its extension’s newer address fails, or a site’s navigation takes its place and fails: not sent on to the older one (#974)', () => {
+    const newer = raced();
+    newer.go('did-start-navigation', `${EXT}/b.html`);
+    expect(refused(newer, `${EXT}/b.html`)).toEqual([]);
+    const replaced = raced();
+    replaced.go('did-start-navigation', `${EXT}/b.html`);
+    replaced.go('did-start-navigation', `${EXT}/echo.html?b1`, { initiator: { origin: SITE } });
+    expect(refused(replaced)).toEqual([]);
+  });
+
+  it('its own step on, redirected, fails where that led: not asked for again (#974)', () => {
+    const p = raced();
+    p.go('did-start-navigation', `${EXT}/plain.html`, { initiator: p.frame });
+    p.go('will-redirect', `${SITE}/elsewhere`, { initiator: p.frame });
+    expect(refused(p, `${SITE}/elsewhere`)).toEqual([]);
+  });
+
   it('its first blank document, reported only once it’s held: the hold goes on, and it’s sent on from its blank page (#974)', async () => {
     // As measured on macOS CI: held, then the frame's first document starts and comes, of no one's.
     const first = (between?: (p: ReturnType<typeof page>) => void, initiator: object | null = null) => {
@@ -441,6 +458,27 @@ describe('a frame sent to an extension’s own document', () => {
     await tick();
     ran.committed('about:blank');
     expect([ran.holds(), kinds(ran.ran)]).toEqual([false, ['hold', 'other']]);
+    // So too if its blank page is on its way already.
+    const leaving = page();
+    leaving.go('will-frame-navigate', `${EXT}/a.html`);
+    leaving.go('did-start-navigation', leaving.blank(), { initiator: leaving.frame });
+    leaving.go('did-start-navigation', 'about:blank', { initiator: null });
+    leaving.committed('about:blank');
+    expect([leaving.holds(), kinds(leaving.ran)]).toEqual([false, ['hold', 'other']]);
+  });
+
+  it('its first blank document, reported only once it’s held, isn’t a page of its own: its next document is held too (#974)', async () => {
+    const p = page();
+    p.setSlow(true);
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', 'about:blank', { initiator: null });
+    p.committed('about:blank');
+    // Its hold's step can't run: it's not held any more.
+    p.reject();
+    await tick();
+    expect(p.holds()).toBe(false);
+    expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(true);
+    expect(p.holds()).toBe(true);
   });
 
   it('its blank page comes over the page its extension sent it to, both having begun to commit: on to there again (#974)', () => {

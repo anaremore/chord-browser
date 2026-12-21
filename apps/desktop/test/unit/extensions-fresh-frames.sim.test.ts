@@ -347,7 +347,7 @@ async function run(sim: Sim, measured?: 'lost' | 'first' | 'over') {
   // Its page sends it to one of its documents first, as it's put in the page.
   asked.add(`${EXT}/a.html`);
   start(`${EXT}/a.html`, EXT, false);
-  // As measured on macOS CI (#974), then fewer steps of all sorts.
+  // As measured on macOS CI (#974), then fewer steps of all sorts. (Random orders alone don't notice one of these three gone.)
   if (measured === 'lost') {
     // Its blank page begins to commit, a site's navigation of the frame starts after it, the blank page comes and loads, main's step
     // on is asked for while the site's is on its way (and never starts), and the site's then fails.
