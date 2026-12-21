@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { failOnMainErrors } from './main-errors';
-import { isShell, pageWhere, runAction } from './a11y-kit';
+import { isShell, pageWhere, popupFrom, runAction } from './a11y-kit';
 import { CODEX, agents, answer, appDir, launch, relay, startAgentSite } from './agents-shared';
 
 failOnMainErrors();
@@ -185,8 +185,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     const [yours, theirs] = [await idOf(`${site.origin}/notes`), await idOf(`${site.origin}/act`)];
     const button = shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Chord Test/ });
     await expect(button).toBeVisible({ timeout: 20_000 });
-    await button.click();
-    const popup = await pageWhere(app, (url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html'));
+    const popup = await popupFrom(app, () => button.click(), (url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html'));
     /** Each way an extension's page could ask, with what came of it. */
     const tries = await popup.evaluate(
       async ([yours, theirs]) => {
@@ -842,7 +841,8 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       })`;
       expect(await app.evaluate(({ webContents }, [u, code]) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript(code), [host, sends] as const), 'the site sent it').toBe('sent');
     }
-    const warFrames = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.mainFrame.framesInSubtree.filter((f) => f.parent && f.parent !== f.top).map((f) => f.url.replace(/^chrome-extension:\/\/[a-p]+/, '')), host);
+    // A page refused there leaves Chromium's error page, of no origin, at the refused page's own address (#1012).
+    const warFrames = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.mainFrame.framesInSubtree.filter((f) => f.parent && f.parent !== f.top).map((f) => (f.origin === 'null' ? 'chrome-error' : f.url.replace(/^chrome-extension:\/\/[a-p]+/, ''))), host);
     await expect.poll(async () => (await warFrames()).filter((u) => /\/plain\.html$|^about:blank$|^chrome-error/.test(u)).length).toBe(3);
     expect(await warFrames(), 'the non-web-accessible page never stayed in the inner frames').not.toContain('/echo.html?b1');
     const echoStarts = (await app.evaluate(() => (globalThis as Record<string, unknown>).echoStarts)) as { by: string | undefined }[];
@@ -1672,8 +1672,7 @@ test('a website opens an extension’s page at a window’s top only where web_a
     await pageWhere(app, (url) => url === `${site.origin}/notes`);
     const button = shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Chord Test/ });
     await expect(button).toBeVisible({ timeout: 20_000 });
-    await button.click();
-    const firstPopup = await pageWhere(app, (url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html'));
+    const firstPopup = await popupFrom(app, () => button.click(), (url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html'));
     await expect(firstPopup.locator('#hello')).toBeVisible({ timeout: 15_000 });
     const popupUrl = firstPopup.url();
     const ext = /^chrome-extension:\/\/[a-p]{32}/.exec(popupUrl)![0];
