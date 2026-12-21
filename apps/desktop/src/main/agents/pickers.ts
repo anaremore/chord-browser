@@ -62,11 +62,11 @@ export function agentTabClosing(contents: WebContents): UserTabClosing | null {
   closingTabs.add(contents);
   lost.add(contents);
   const debug = contents.debugger;
-  const worker = (sessionId: string) => (sessions.get(contents)?.has(sessionId) ?? false) && !(frameSessions.get(contents)?.has(sessionId) ?? false);
   return {
     host: contents,
     top: undefined,
-    pageSession: (sessionId) => !sessionId || !worker(sessionId),
+    // Every session on its debugger is the tab's own, its dedicated workers' too (never a service worker's): all of it goes.
+    pageSession: () => true,
     frames: () => framesOfTab(contents).sessions(),
     held: async (sessionId) => sendsAreOn(contents, sessionId) || sendsOn(contents, sessionId),
     send: (method, params = {}, sessionId) => {

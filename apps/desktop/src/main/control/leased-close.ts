@@ -573,9 +573,10 @@ function closeHeld(contents: WebContents, closing: UserTabClosing, cap: number, 
       // A frame session's own frame (its root), or the page's top.
       if (sessionId || p.frame.parentId === undefined) commits.set(sessionId || undefined, p.frame.url);
     }
-    // A frame found running once main's steps began (#959: not held at its start, its Fetch not on): fail closed.
+    // An agent's tab armed again finds its frames running (#959), and one found once main's steps began isn't held yet:
+    // fail closed. Never a tab of yours: its lease is handed out only with every frame there held.
     const came = params as { targetInfo?: { type?: unknown }; waitingForDebugger?: unknown };
-    if (method === 'Target.attachedToTarget' && going.stepping && came.targetInfo?.type === 'iframe' && came.waitingForDebugger === false) failNow();
+    if (closing.held && method === 'Target.attachedToTarget' && going.stepping && came.targetInfo?.type === 'iframe' && came.waitingForDebugger === false) failNow();
     // A frame of the page that left while main was sending them away, not by main's doing: fail closed.
     if (method === 'Target.detachedFromTarget' && going.stepping && typeof p.sessionId === 'string' && startFrames.has(p.sessionId) && !sent.has(p.sessionId)) failNow();
   };

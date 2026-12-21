@@ -56,7 +56,7 @@ async function heldTab(armed = true) {
 const attach = (tab: Tab, sessionId: string, type: string) => tab.debugger.emit('message', {}, 'Target.attachedToTarget', { sessionId, targetInfo: { type, targetId: `t-${sessionId}` }, waitingForDebugger: true });
 
 describe('an agent’s tab, closed by main (#959)', () => {
-  it('its hold on: closed on its own debugger, its frames the hold’s, its workers never the page’s', async () => {
+  it('its hold on: closed on its own debugger, its frames the hold’s, every session the page’s own', async () => {
     const { pickers, tab } = await heldTab();
     attach(tab, 'frame-1', 'iframe');
     attach(tab, 'worker-1', 'worker');
@@ -65,7 +65,7 @@ describe('an agent’s tab, closed by main (#959)', () => {
     expect(closing.host).toBe(tab);
     expect(closing.top).toBeUndefined();
     expect(closing.frames().map(([session]) => session)).toEqual(['frame-1']);
-    expect([undefined, 'frame-1', 'worker-1'].map((s) => closing.pageSession(s))).toEqual([true, true, false]);
+    expect([undefined, 'frame-1', 'worker-1'].map((s) => closing.pageSession(s))).toEqual([true, true, true]);
     closing.unpin();
   });
 

@@ -273,6 +273,18 @@ describe('a held page’s close (#939): let go of gently', () => {
     expect(own.prevented).toBe(false);
     expect(log.filter((l) => l === 'beforeunload passed')).toHaveLength(2);
   });
+
+  it('a tab of yours told of a frame already running as it goes: still let go of gently (only an agent’s tab is ended for it, #959)', async () => {
+    frames = { a: { url: 'https://a.example/', origin: 'https://a.example' } };
+    const p = page([[1, 101]]);
+    renderers(101);
+    all = [p];
+    const { closeLeasedPage, leasedClosesForTests } = await import('../../src/main/control/leased-close');
+    const done = closeLeasedPage(p as unknown as WebContents);
+    p.debugger.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'late', targetInfo: { type: 'iframe', targetId: 't-late' }, waitingForDebugger: false });
+    await done;
+    expect(leasedClosesForTests().at(-1)).toEqual({ graceful: true, killed: 0 });
+  });
 });
 
 describe('a held page’s close (#939): otherwise, its processes ended', () => {

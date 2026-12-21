@@ -102,9 +102,9 @@ import { closedBy, type UsedPage } from './closed-by';
 import { LeaveGuard } from './leave-guard';
 import { extensionAmong, leavingPages, PageDialogs, startsAfresh, type DialogCard } from './page-dialogs';
 import { lastGestureIn, watchGestures } from './popup-cap';
-import { noteUserTab, userTabCatching } from './control/user-watch';
+import { noteUserTab, userTabCatching, userTabHeld } from './control/user-watch';
 import { yourLoadStarting } from './control/frame-sends';
-import { closeLeasedPage, closesThroughMain, pageGoing, pageGoingClosed } from './control/leased-close';
+import { closeLeasedPage, pageGoing, pageGoingClosed } from './control/leased-close';
 import { attachShortcuts, takenByChord, watchYourHands, type KeyboardHandlers } from './keyboard';
 import { setShortcutOverrides, shortcutOverrides } from './shortcut-overrides';
 import { IdleKeeper, keptAwake, type IdleTiming } from './idle';
@@ -2616,8 +2616,7 @@ export class Browser {
       }
       // A window of a group the assistant is acting in: Chord closes its page first, so nothing it sends as it goes is
       // sent; the window, out of sight meanwhile, goes with it.
-      // Or an agent's held tab, or one windows of its group close through (#959): the same.
-      if (closesThroughMain(contents)) {
+      if (userTabHeld(contents)) {
         event.preventDefault();
         window.hide();
         void closeLeasedPage(contents).finally(() => void (window.isDestroyed() || window.destroy()));
@@ -3817,7 +3816,7 @@ export class Browser {
       const windowId = shown ?? other?.id;
       // Closed whatever its page says; one of a group the assistant is acting in, its page by Chord first (#939).
       const window = BrowserWindow.fromWebContents(contents);
-      if (closesThroughMain(contents)) {
+      if (userTabHeld(contents)) {
         window?.hide();
         void closeLeasedPage(contents).finally(() => void (window?.isDestroyed() || window?.destroy()));
       } else window?.destroy();
