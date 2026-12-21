@@ -68,10 +68,8 @@ export function agentTabClosing(contents: WebContents): UserTabClosing | null {
     top: undefined,
     pageSession: (sessionId) => !sessionId || !worker(sessionId),
     frames: () => framesOfTab(contents).sessions(),
-    send: async (method, params = {}, sessionId) => {
-      // A frame still being armed (found running after a detach): sent away only once what it sends is held; else its
-      // step fails, and it's ended unasked.
-      if (method === 'Page.navigate' && sessionId && !sendsAreOn(contents, sessionId) && !(await sendsOn(contents, sessionId))) throw new Error('its sends are not held');
+    held: async (sessionId) => sendsAreOn(contents, sessionId) || sendsOn(contents, sessionId),
+    send: (method, params = {}, sessionId) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const limit = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new Error(`${method} took too long`)), COMMAND_MS);

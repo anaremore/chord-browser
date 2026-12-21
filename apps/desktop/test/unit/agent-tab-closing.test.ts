@@ -172,7 +172,7 @@ describe('an agent’s tab, closed by main (#959)', () => {
     expect(pickers.agentTabHeld(tab as unknown as WebContents)).toBe(true);
   });
 
-  it.each([true, false])('a frame still being armed is sent away only once what it sends is held (its Fetch answers: %s)', async (answers) => {
+  it.each([true, false])('a frame still being armed: its Fetch put on as the close asks, and said if it can’t be (it answers: %s)', async (answers) => {
     const { pickers, tab, debug } = await heldTab();
     // Its arming waits on its first command: its Fetch isn't on yet.
     debug.answer = (method, _params, session) => {
@@ -185,13 +185,10 @@ describe('an agent’s tab, closed by main (#959)', () => {
     await vi.waitFor(() => expect(debug.sent).toContainEqual(['Runtime.runIfWaitingForDebugger', 'armed']));
     const closing = pickers.agentTabClosing(tab as unknown as WebContents)!;
     debug.sent.length = 0;
-    await closing.send('Page.navigate', { url: 'about:blank' }, 'armed');
-    expect(debug.sent).toEqual([['Page.navigate', 'armed']]);
-    debug.sent.length = 0;
-    const step = closing.send('Page.navigate', { url: 'about:blank' }, 'arming');
-    if (answers) await step;
-    else await expect(step).rejects.toThrow('not held');
-    expect(debug.sent).toEqual([['Fetch.enable', 'arming'], ...(answers ? [['Page.navigate', 'arming']] : [])]);
+    expect(await closing.held!('armed')).toBe(true);
+    expect(debug.sent).toEqual([]);
+    expect(await closing.held!('arming')).toBe(answers);
+    expect(debug.sent).toEqual([['Fetch.enable', 'arming']]);
     closing.unpin();
   });
 
@@ -269,5 +266,87 @@ describe('an agent’s tab, closed by main (#959)', () => {
     expect(leasedClosesForTests()).toEqual(held ? [{ graceful: true, killed: 0 }] : []);
     expect(debug.sent.filter(([m]) => m === 'Page.navigate').map(([, s]) => s)).toEqual(held ? ['running', undefined] : []);
     expect(failed).toEqual(held ? ['running', 'top'] : []);
+  });
+
+  /** What the real close needs of the tab, and a page that sends as each of its documents goes; what got out, and what was navigated. */
+  function closable(tab: Tab, debug: Tab['debugger'], own: Answer) {
+    const frame = { processId: 1, osProcessId: 0, origin: 'https://a.example', url: 'https://a.example/' };
+    Object.assign(tab, { stop: () => undefined, session: { serviceWorkers: { getAllRunning: () => ({}) } }, mainFrame: { ...frame, framesInSubtree: [frame] } });
+    Object.assign(tab, { close: () => ((tab.destroy as () => void)(), tab.emit('destroyed')) });
+    const navigated: (string | undefined)[] = [];
+    debug.answer = (method, params, session) => {
+      const first = own(method, params, session);
+      if (first) return first;
+      if (method === 'Page.getFrameTree') return Promise.resolve({ frameTree: { frame: { url: `https://${session ?? 'a'}.example/`, securityOrigin: `https://${session ?? 'a'}.example` } } });
+      if (method === 'Target.getTargets') return Promise.resolve({ targetInfos: [] });
+      if (method !== 'Page.navigate') return undefined;
+      navigated.push(session);
+      const url = String(params?.url);
+      setTimeout(() => {
+        if (session) debug.emit('message', {}, 'Fetch.requestPaused', { requestId: `d-${session}`, request: { method: 'GET', url }, resourceType: 'Document' }, session);
+        debug.emit('message', {}, 'Page.frameNavigated', { frame: { url } }, session);
+      }, 1);
+      return Promise.resolve({});
+    };
+    return navigated;
+  }
+
+  it.each([false, true])('a frame found running under one being armed, once its close began: nothing is sent away, and it isn’t called graceful (the control, one held at its start: %s)', async (paused) => {
+    const { tab, debug } = await heldTab();
+    let nestedCame = false;
+    let armed = () => undefined as void;
+    const navigated = closable(tab, debug, (method, _params, session) => {
+      // The frame's own auto-attach answers only as its Fetch does, its nested frame said just before (as Chromium's order is).
+      if (session === 'outer' && method === 'Target.setAutoAttach') return new Promise((done) => (armed = () => done({})));
+      if (session === 'outer' && method === 'Fetch.enable' && !nestedCame) {
+        nestedCame = true;
+        tab.debugger.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'nested', targetInfo: { type: 'iframe', targetId: 't-nested' }, waitingForDebugger: paused }, 'outer');
+        armed();
+      }
+      return undefined;
+    });
+    attach(tab, 'outer', 'iframe');
+    const { closeLeasedPage, leasedClosesForTests } = await import('../../src/main/control/leased-close');
+    await closeLeasedPage(tab as unknown as WebContents);
+    expect(nestedCame).toBe(true);
+    expect(navigated).toEqual(paused ? ['outer', undefined] : []);
+    expect(leasedClosesForTests()).toEqual([{ graceful: paused, killed: 0 }]);
+  });
+
+  it('a frame whose Fetch answers only once the close’s time is up: never sent away', async () => {
+    const { tab, debug } = await heldTab();
+    const navigated = closable(tab, debug, (method, _params, session) => {
+      if (session !== 'slow') return undefined;
+      if (method === 'Target.setAutoAttach') return new Promise(() => undefined);
+      return method === 'Fetch.enable' ? new Promise((done) => setTimeout(() => done({}), 120)) : undefined;
+    });
+    attach(tab, 'slow', 'iframe');
+    const { closeLeasedPage, leasedClosesForTests } = await import('../../src/main/control/leased-close');
+    await closeLeasedPage(tab as unknown as WebContents, 60);
+    await new Promise((done) => setTimeout(done, 100));
+    expect(navigated).toEqual([]);
+    expect(leasedClosesForTests()).toEqual([{ graceful: false, killed: 0 }]);
+  });
+
+  it('a frame whose Fetch can’t be put on: nothing is sent away', async () => {
+    const { tab, debug } = await heldTab();
+    const navigated = closable(tab, debug, (method, _params, session) => (session === 'bad' && method === 'Fetch.enable' ? Promise.reject(new Error('no')) : undefined));
+    attach(tab, 'bad', 'iframe');
+    const { closeLeasedPage, leasedClosesForTests } = await import('../../src/main/control/leased-close');
+    await closeLeasedPage(tab as unknown as WebContents);
+    expect(navigated).toEqual([]);
+    expect(leasedClosesForTests()).toEqual([{ graceful: false, killed: 0 }]);
+  });
+
+  it('its debugger let go of while a send of its is held: the card comes down', async () => {
+    const { tab, debug } = await heldTab();
+    const sends = await import('../../src/main/control/sends');
+    let card: AbortSignal | undefined;
+    sends.sendHoldDeps(tab as unknown as WebContents, { siteOf: (u: string) => new URL(u).origin, whose: () => 'agent', ask: (_s: unknown, _w: unknown, signal: AbortSignal) => ((card = signal), new Promise(() => undefined)), note: () => undefined } as never);
+    debug.emit('message', {}, 'Fetch.requestPaused', { requestId: 'r', request: { method: 'POST', url: 'https://a.example/send', hasPostData: true }, resourceType: 'Fetch' });
+    await vi.waitFor(() => expect(card).toBeDefined());
+    expect(card!.aborted).toBe(false);
+    debug.emit('detach', {}, 'target closed');
+    expect(card!.aborted).toBe(true);
   });
 });

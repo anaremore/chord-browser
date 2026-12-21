@@ -373,6 +373,9 @@ async function byMain(going: Going, step: () => Promise<boolean>): Promise<boole
  */
 async function letGoOfFrames(contents: WebContents, going: Going, closing: UserTabClosing, deadline: number, failed: () => boolean, sent: Set<string>, commits: Map<string | undefined, string>): Promise<boolean> {
   const frames = closing.frames();
+  // What each sends held first (#959: one still being armed has its Fetch put on now). Its answer comes after the word of
+  // any frame running under it, which fails the steps (closeHeld's onMessage): so none is unloaded unheld with its parent.
+  if (closing.held && !(await Promise.all(frames.map(([session]) => closing.held!(session)))).every(Boolean)) return false;
   const parentOf = new Map(frames);
   const depth = (session: string) => {
     let d = 0;
@@ -570,6 +573,9 @@ function closeHeld(contents: WebContents, closing: UserTabClosing, cap: number, 
       // A frame session's own frame (its root), or the page's top.
       if (sessionId || p.frame.parentId === undefined) commits.set(sessionId || undefined, p.frame.url);
     }
+    // A frame found running once main's steps began (#959: not held at its start, its Fetch not on): fail closed.
+    const came = params as { targetInfo?: { type?: unknown }; waitingForDebugger?: unknown };
+    if (method === 'Target.attachedToTarget' && going.stepping && came.targetInfo?.type === 'iframe' && came.waitingForDebugger === false) failNow();
     // A frame of the page that left while main was sending them away, not by main's doing: fail closed.
     if (method === 'Target.detachedFromTarget' && going.stepping && typeof p.sessionId === 'string' && startFrames.has(p.sessionId) && !sent.has(p.sessionId)) failNow();
   };
