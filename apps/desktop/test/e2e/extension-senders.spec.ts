@@ -489,3 +489,50 @@ test('an extension’s own window opens websites, its own pages, and what anothe
     },
   );
 });
+
+test('storage.sync is one store for its page, its worker and its content scripts, and each hears its changes', async () => {
+  const listen = `const heard = []; chrome.storage.onChanged.addListener((c, area) => { for (const k of Object.keys(c)) heard.push('onChanged ' + area + ' ' + k); });
+    chrome.storage.sync.onChanged.addListener((c) => { for (const k of Object.keys(c)) heard.push('sync.onChanged ' + k); });`;
+  // It writes once its page has said, over storage.local (one store for all), that it's listening.
+  const content = `${listen} const who = 'content-' + location.hostname + (top === self ? '-top' : '-frame'); let wrote = false;
+    const look = async () => {
+      const local = await chrome.storage.local.get();
+      if (local.go && !wrote) { wrote = true; await chrome.storage.sync.set({ [who]: 1 }); }
+      const say = { sync: Object.keys(await chrome.storage.sync.get()).sort(), local: Object.keys(local).sort(), heard };
+      document.documentElement.dataset.sync = JSON.stringify(say);
+    };
+    look(); setInterval(look, 100);`;
+  const worker = `chrome.runtime.onMessage.addListener((m, s, answer) => { (async () => {
+      if (m === 'write') await chrome.storage.sync.set({ worker: 1 });
+      answer(Object.keys(await chrome.storage.sync.get()).sort());
+    })(); return true; });`;
+  const manifest = { permissions: ['storage'], background: { service_worker: 'sw.js' }, content_scripts: [{ matches: ['http://127.0.0.1/*', 'http://localhost/*'], js: ['c.js'], all_frames: true }] };
+  await world({ One: { manifest, files: { 'c.js': content, 'sw.js': worker } } }, async ({ app, origin, ids, inPage }) => {
+    const page = app.windows().find((p) => p.url() === `${origin}/`)!;
+    await page.reload();
+    await page.evaluate((urls) => {
+      for (const src of urls) document.body.append(Object.assign(document.createElement('iframe'), { src }));
+    }, [`${origin}/same`, `${origin.replace('127.0.0.1', 'localhost')}/cross`]);
+    type Said = { sync: string[]; local: string[]; heard: string[] };
+    const said = () => Promise.all(page.frames().map((f) => f.evaluate(() => JSON.parse(document.documentElement.dataset['sync'] ?? 'null') as Said | null)));
+    await expect.poll(async () => (await said()).filter(Boolean).length, { timeout: 15_000 }).toBe(3);
+    const own = await inPage(
+      `chrome-extension://${ids['One']}/page.html`,
+      `${listen} await chrome.storage.sync.set({ page: 1 }); await chrome.runtime.sendMessage('write'); await chrome.storage.local.set({ go: 1 });
+       await new Promise((r) => setTimeout(r, 3000));
+       return { page: { sync: Object.keys(await chrome.storage.sync.get()).sort(), local: Object.keys(await chrome.storage.local.get()).sort(), heard }, worker: await chrome.runtime.sendMessage('read') };`,
+    );
+    const { page: inOwn, worker: inWorker } = own as { page: Said; worker: string[] };
+    const frames = page.frames().map((f) => new URL(f.url()).host + new URL(f.url()).pathname);
+    const contents = await said();
+    console.log(`storage.sync: ${JSON.stringify({ page: inOwn, worker: inWorker, contents: contents.map((c, i) => ({ frame: frames[i], ...c })) }, null, 1)}`);
+    const keys = ['content-127.0.0.1-frame', 'content-127.0.0.1-top', 'content-localhost-frame', 'page', 'worker'];
+    for (const [who, sync] of [['page', inOwn.sync], ['worker', inWorker], ...contents.map((c, i) => [frames[i], c?.sync])] as [string, string[]][]) {
+      expect.soft(keys.filter((k) => !sync.includes(k)), `${who} can't read`).toEqual([]);
+    }
+    for (const [who, heard] of [['page', inOwn.heard], ...contents.map((c, i) => [frames[i], c?.heard])] as [string, string[]][]) {
+      expect.soft(keys.filter((k) => !heard.includes(`onChanged sync ${k}`)), `${who} doesn't hear, as sync's`).toEqual([]);
+      expect.soft(keys.filter((k) => !heard.includes(`sync.onChanged ${k}`)), `${who} doesn't hear by sync.onChanged`).toEqual([]);
+    }
+  });
+});
