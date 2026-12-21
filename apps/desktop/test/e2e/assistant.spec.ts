@@ -2033,12 +2033,16 @@ test('the assistant acting: a download its click starts is saved only once you a
       const log = join(setup.config, 'acting.jsonl');
       return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').length : 0;
     };
-    const click = (name: string) => send(panel, `Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name }])}`);
+    const click = (name: string) => send(panel, `Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name, again: true }])}`);
     const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
     const sendCard = panel.getByRole('group', { name: /^Send data to / });
     const saveCard = (name: string) => panel.getByRole('group', { name: new RegExp(`^Save ${name} from `) });
-    /** Pressed once it can be; then the card is answered. */
+    /** Pressed once it can be; then the card is answered. One that doesn't come fails with what the clicks were told. */
     const answer = async (card: Locator, button: string) => {
+      const log = join(setup.config, 'acting.jsonl');
+      await card.waitFor({ timeout: 20_000 }).catch(() => {
+        throw new Error(`no card for ${button}; its turns so far: ${existsSync(log) ? readFileSync(log, 'utf8') : 'none'}`);
+      });
       await card.getByRole('button', { name: button, exact: true }).click();
       await expect(card).toHaveCount(0);
     };
