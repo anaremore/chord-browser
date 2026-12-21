@@ -4,3 +4,6 @@ packages:
 
 # electron-builder cannot follow pnpm's symlinked layout.
 nodeLinker: hoisted
+
+patchedDependencies:
+  playwright-core@1.66.1: patches/pw-spike.patch

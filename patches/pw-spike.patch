@@ -1,0 +1,14 @@
+diff --git a/lib/coreBundle.js b/lib/coreBundle.js
+--- a/lib/coreBundle.js
++++ b/lib/coreBundle.js
+@@ -40219,8 +40219,8 @@
+         return session && session !== this && !session._swappedIn;
+       }
+       _onFrameAttached(frameId, parentFrameId) {
+-        const frameSession = this._crPage.localRootSession(frameId);
+-        if (frameSession && frameSession !== this) {
++        const frameSession = this._crPage._sessions.get(frameId);
++        if (frameSession && frameId !== this._targetId) {
+           frameSession._swappedIn = true;
+           const frame = this._page.frameManager.frame(frameId);
+           if (frame)
