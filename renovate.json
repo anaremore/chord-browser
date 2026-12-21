@@ -77,6 +77,11 @@
       "matchCurrentVersion": "<1.0.0",
       "matchUpdateTypes": ["minor"],
       "groupName": null
+    },
+    {
+      "description": "Playwright stays below 1.65: from there its own handling of frames throws after a renderer crash, and from 1.66 also when a frame moves between processes, which fails our E2E. #1025 has the versions tried and when to lift this.",
+      "matchPackageNames": ["@playwright/test"],
+      "allowedVersions": "<1.65.0"
     }
   ]
 }
