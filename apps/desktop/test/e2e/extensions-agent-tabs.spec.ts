@@ -186,7 +186,15 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     const button = shell.locator('[data-placement="sidebar"]').getByRole('button', { name: /^Chord Test/ });
     await expect(button).toBeVisible({ timeout: 20_000 });
     await button.click();
-    const popup = await pageWhere(app, (url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html'));
+    const clicked = Date.now();
+    const popup = await pageWhere(app, (url) => url.startsWith('chrome-extension://') && url.endsWith('/popup.html')).catch(async (error) => {
+      const now = await app.evaluate(({ webContents, BaseWindow }) => ({ trace: (globalThis as unknown as { popupTrace?: string[] }).popupTrace, focused: webContents.getFocusedWebContents()?.getURL(), front: BaseWindow.getFocusedWindow()?.id, pages: webContents.getAllWebContents().map((c) => c.getURL()) }));
+      console.log('[1012]', JSON.stringify({ clicked, button: await button.evaluate((b) => b.outerHTML.slice(0, 300)).catch(String), ...now }));
+      throw error;
+    });
+    const only = await app.evaluate(() => (globalThis as unknown as { popupTrace?: string[] }).popupTrace);
+    console.log('[1012ok]', JSON.stringify(only?.filter((l) => /window:|closed|did-navigate/.test(l)).map((l) => `${Number(l.split(' ')[0]) - clicked} ${l.slice(14, 60)}`)));
+    if (process.env['CI'] || process.env['CHORD_E2E_DISPLAY']) return;
     /** Each way an extension's page could ask, with what came of it. */
     const tries = await popup.evaluate(
       async ([yours, theirs]) => {

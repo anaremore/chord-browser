@@ -897,6 +897,7 @@ export class Extensions {
 
   /** A click on an extension's button in this window. */
   activate(w: AppWindow, extensionId: string, anchor: Rect): void {
+    ((globalThis as unknown as { popupTrace?: string[] }).popupTrace ??= []).push(`${Date.now()} activate: open ${Boolean(this.popups.get(w.id))} blurClose ${JSON.stringify(this.lastBlurClose)} tab ${w.activeTabContents?.getURL()} sameSession ${w.activeTabContents?.session === this.host(this.profileOfWindow(w), false)?.session}`);
     const open = this.popups.get(w.id);
     if (open && open.extensionId === extensionId) {
       open.close();

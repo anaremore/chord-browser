@@ -461,7 +461,11 @@ export class AppWindow extends WindowKeyboard {
       if (this.popover.getVisible()) this.popoverMoved();
       setTimeout(() => this.settleKeys(), 0);
     });
-    this.window.on('blur', () => this.leaveLoadingPopup());
+    this.window.on('blur', () => {
+      ((globalThis as unknown as { popupTrace?: string[] }).popupTrace ??= []).push(`${Date.now()} window: blur`);
+      this.leaveLoadingPopup();
+    });
+    this.window.on('focus', () => void ((globalThis as unknown as { popupTrace?: string[] }).popupTrace ??= []).push(`${Date.now()} window: focus`));
     // The cards' focus is watched from the start (#200): a click in them owns it; focus they didn't ask for goes back.
     this.watchFloating(
       pageOf(this.popover),

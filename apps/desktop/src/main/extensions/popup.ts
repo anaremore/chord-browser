@@ -103,6 +103,9 @@ export class ExtensionPopup implements FloatingView {
     host.showFloating(this);
 
     const contents = this.view.webContents;
+    const say = (what: string): void => void ((globalThis as unknown as { popupTrace?: string[] }).popupTrace ??= []).push(`${Date.now()} popup: ${what}`);
+    say(`made, focused ${webContents.getFocusedWebContents()?.getURL()}, front ${BaseWindow.getFocusedWindow()?.id}`);
+    for (const e of ['did-start-loading', 'did-start-navigation', 'did-navigate', 'dom-ready', 'did-finish-load', 'did-fail-load', 'render-process-gone', 'destroyed', 'focus', 'blur']) contents.on(e as 'dom-ready', () => say(e));
     // Until it's shown, a press anywhere else in the window says what it says once it is: you've moved on (#413). One in a page that
     // hadn't the keyboard moves it there, which `show` sees.
     this.from = webContents.getFocusedWebContents();
@@ -220,6 +223,7 @@ export class ExtensionPopup implements FloatingView {
     };
     const arrived = (): void => void (came = true);
     contents.once('did-navigate', arrived);
+    ((globalThis as unknown as { popupTrace?: string[] }).popupTrace ??= []).push(`${Date.now()} popup: asked for its page`);
     contents.loadURL(this.options.url).catch(() => {
       refused = true;
       // Closing refuses it too. That says nothing of the extension, which is got going for the next press.
@@ -355,6 +359,7 @@ export class ExtensionPopup implements FloatingView {
   close(reason: 'blur' | 'other' = 'other'): void {
     if (this.closed) return;
     this.closed = true;
+    ((globalThis as unknown as { popupTrace?: string[] }).popupTrace ??= []).push(`${Date.now()} popup: closed (${reason}) shown ${this.shown} ${new Error().stack?.split('\n').slice(2, 7).join(' < ')}`);
     for (const stop of this.unheard.splice(0)) stop();
     clearTimeout(this.showTimer);
     clearTimeout(this.roomTimer);
