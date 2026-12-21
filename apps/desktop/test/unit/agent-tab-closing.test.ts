@@ -315,15 +315,19 @@ describe('an agent’s tab, closed by main (#959)', () => {
 
   it('a frame whose Fetch answers only once the close’s time is up: never sent away', async () => {
     const { tab, debug } = await heldTab();
+    let late: (() => void) | undefined;
     const navigated = closable(tab, debug, (method, _params, session) => {
       if (session !== 'slow') return undefined;
       if (method === 'Target.setAutoAttach') return new Promise(() => undefined);
-      return method === 'Fetch.enable' ? new Promise((done) => setTimeout(() => done({}), 120)) : undefined;
+      return method === 'Fetch.enable' ? new Promise((done) => (late = () => done({}))) : undefined;
     });
     attach(tab, 'slow', 'iframe');
     const { closeLeasedPage, leasedClosesForTests } = await import('../../src/main/control/leased-close');
     await closeLeasedPage(tab as unknown as WebContents, 60);
-    await new Promise((done) => setTimeout(done, 100));
+    // Asked, and answered only now, its close over: what waited on it goes on, and sends nothing away.
+    expect(late).toBeDefined();
+    late!();
+    await new Promise((done) => setTimeout(done, 0));
     expect(navigated).toEqual([]);
     expect(leasedClosesForTests()).toEqual([{ graceful: false, killed: 0 }]);
   });

@@ -92,24 +92,20 @@ for (const how of ['agent', 'you', 'quit'] as const) {
           return;
         }
         const shell = await pageWhere(app, isShell);
-        const from = Date.now();
         if (how === 'agent') expect((await mcp.call('close_tab', { tab_id: opened.tab_id })).text).toBe('Closed.');
         else {
           const row = shell.getByRole('region', { name: 'Codex’s tabs' }).locator('[data-agent-tab]').first();
           await row.hover();
           await row.locator('button[aria-label^="Close"]').click();
         }
-        await expect.poll(() => host('alive'), { timeout: 15_000, intervals: [100] }).toBe(false);
-        const took = Date.now() - from;
+        await expect.poll(() => host('alive'), { timeout: 15_000 }).toBe(false);
         await app.evaluate(async (_e, url) => void (await ((globalThis as Record<string, unknown>)['hostSession'] as Electron.Session).fetch(url, { method: 'POST', body: 'x' })), `${O}/after`);
         await expect.poll(() => arrived.includes('/after'), { timeout: 10_000 }).toBe(true);
         expect(arrived).toEqual(['/after']);
         type Hooks = { leasedCloses(): { graceful: boolean; killed: number }[] };
         const ended = await app.evaluate(() => ((globalThis as Record<string, unknown>)['chordTestHooks'] as Hooks).leasedCloses().at(-1));
         expect(ended).toBeDefined();
-        // On a machine too slow to let go of it within the close's own time (CLOSE_MS), it's ended: said, not failed.
-        if (kind.graceful && !ended!.graceful && took >= 2500) test.info().annotations.push({ type: 'slow close', description: `ended after ${took} ms` });
-        else expect(ended!.graceful).toBe(kind.graceful);
+        expect(ended!.graceful).toBe(kind.graceful);
         if (kind.graceful) expect(await app.evaluate(() => (globalThis as Record<string, unknown>)['asked'])).toBe(true);
         if (!kind.graceful) expect(ended!.killed).toBeGreaterThan(0);
         // No card asked whether to leave it.
@@ -124,3 +120,63 @@ for (const how of ['agent', 'you', 'quit'] as const) {
     });
   }
 }
+
+/**
+ * #959: what the close of an agent's tab armed again stands on (control/leased-close.ts' letGoOfFrames), of Chromium
+ * itself: a frame running under a frame of another site is said to be there before its parent's Fetch, asked after its
+ * auto-attach, answers. So once every frame's Fetch is on, none is running that main hasn't heard of. On a page of its
+ * own, never shown, let go of and attached anew each time as a tab armed again is.
+ */
+test('a frame running under another is announced before its parent’s Fetch answers (#959)', async () => {
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+  let port = 0;
+  // The page's site holds a frame of a second, which holds one of a third: each its own process.
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    const under = req.url === '/top' ? `http://127.0.0.1:${port}/a` : req.url === '/a' ? `http://s2.localhost:${port}/b` : null;
+    res.end(`<p>${req.url}</p>${under ? `<iframe src="${under}"></iframe>` : ''}`);
+  });
+  await new Promise<void>((done) => server.listen(0, '0.0.0.0', done));
+  port = (server.address() as AddressInfo).port;
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const app = await launch(profile, {});
+  try {
+    const orders = await app.evaluate(async ({ WebContentsView }, url) => {
+      const view = new WebContentsView({ webPreferences: { partition: 'attach-order' } });
+      const contents = view.webContents;
+      const seen: string[][] = [];
+      try {
+        await contents.loadURL(url);
+        for (let i = 0; i < 5; i++) {
+          const order: string[] = [];
+          const debug = contents.debugger;
+          const attaching = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'iframe' }] };
+          debug.attach('1.3');
+          const answered = new Promise<void>((done) => {
+            debug.on('message', (_event, method, params: { sessionId: string; waitingForDebugger: boolean; targetInfo: { url: string } }) => {
+              if (method !== 'Target.attachedToTarget') return;
+              const frame = new URL(params.targetInfo.url).pathname;
+              order.push(`${frame} ${params.waitingForDebugger ? 'held' : 'running'}`);
+              if (frame !== '/a') return;
+              void debug.sendCommand('Target.setAutoAttach', attaching, params.sessionId);
+              void debug.sendCommand('Fetch.enable', {}, params.sessionId).then(() => (order.push('/a Fetch on'), done()));
+            });
+          });
+          await debug.sendCommand('Target.setAutoAttach', attaching);
+          await Promise.race([answered, new Promise((done) => setTimeout(done, 5000))]);
+          debug.removeAllListeners('message');
+          debug.detach();
+          seen.push(order);
+        }
+      } finally {
+        contents.close();
+      }
+      return seen;
+    }, `http://localhost:${port}/top`);
+    expect(orders).toEqual(Array.from({ length: 5 }, () => ['/a running', '/b running', '/a Fetch on']));
+  } finally {
+    await app.close();
+    server.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
