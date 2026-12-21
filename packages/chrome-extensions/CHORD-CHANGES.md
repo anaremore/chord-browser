@@ -135,7 +135,7 @@ its open pages go on.
   `permissionsChanged()` sends `permissions.onAdded` and `onRemoved`.
 - **`src/renderer/index.ts`**: `bringBack()`. An extension's page goes on after that load, but its `chrome.*` is dead. The page makes a hidden frame of Chromium's own
   empty page for the extension, whose APIs live, and its own calls go there. `chrome`, `chrome.tabs` and the events stay the objects they are. What the
-  page listens for on Chromium's events is listened for again, each event once: `storage.local`, `managed` and `sync` are one object here, with one `onChanged`. The library's own
+  page listens for on Chromium's events is listened for again, each event once: `storage.local` and `managed` are one object here, with one `onChanged`. The library's own
   events are main's, and go on; the page says them again all the same, as main forgets them if the extension went as ever before this. An API that came is added. One that was
   taken back goes, with what listened there, and so does what it added to another (`runtime.connectNative`): given again, it's as in a page that's just opened. What
   the page itself put on `chrome` stays.
@@ -268,3 +268,38 @@ window, whether it's active, loading or playing) is every extension's.
   active tabs); `tabs.query` supports `currentWindow`, `lastFocusedWindow`, `windowId: WINDOW_ID_CURRENT` and `index`;
   `windows.getCurrent` resolves the caller's window; and `windows.update` handles `focused`, `drawAttention` and
   `state: 'fullscreen'`.
+
+## 2026-12-21
+
+### `storage.sync` is one store everywhere (#1017)
+
+`storage.sync` was the `local` object wherever the library runs, but a content script in a page's frame had Electron's own `sync`, another store:
+neither saw what the other wrote, and a change made through `sync` said it was `local`'s.
+
+- **`src/renderer/sync-view.ts`** (new): `sync` is a view of `local`, in an extension's pages, its worker and its content scripts, frames' too. Every write
+  through it puts a key of Chord's, `__chord_sync__`, in `local` in the same call, with a new value each time: a change that comes with it is `sync`'s, any other
+  is `local`'s. `local.get()` of everything, `local.getKeys()` and the events don't show the key (`local.get('__chord_sync__')` or `sync.get({ __chord_sync__: … })`, by name, does). No data moves: `sync` still
+  reads what's in `local`, so an older Chord has it too. What Electron's own `sync` holds is read under it (`local`'s wins) and goes as it's removed through `sync`.
+- **`src/preload.ts`, `src/renderer/index.ts`**: a content script in a page's frame gets the view, and nothing else of the library's. It's made before the script
+  runs, whether or not it looks at `storage`: Chromium gives each world a `browser` of its own, whose `storage` is the same object as `chrome`'s, and nothing
+  says when that's looked at.
+- **`sync`'s constants:** `QUOTA_BYTES` is `local`'s, as `getBytesInUse()` counts all of `local`. `MAX_ITEMS` isn't there, as `local`'s items would be counted too. Both are as
+  they were in pages and workers. An item's size and how often it may write are Chrome's: a script that cuts what it writes by one needs a number, and one in a
+  frame had it.
+- **Limits:**
+  - A blank frame (`about:blank`) has no preload: a script there has Electron's own `sync`, sees `__chord_sync__` in `local` and its events, and hears a change made
+    through `sync` as `local`'s.
+  - A frame that's there as its extension is given `storage` has Electron's own `sync` until it's loaded again (by the code).
+  - Removing a key that only Electron's own `sync` had fires no event. `local.clear()` or `local.remove()` can uncover a value it had. More than 120
+    `sync.remove()` or `clear()` calls a minute may be past Electron's own limit on writes to it: a value it had is then still read.
+  - Removing through `sync` with `local` too full for the key says `local`, if the key isn't there already.
+  - A removal through `sync` that Chromium began and then refused leaves the key marked: the next `local.clear()` says `sync`.
+  - One context's `sync.remove()` or `clear()` in the middle of another's write can say the other area. `sync.get()` around another's
+    `sync.remove()` can answer with a value Electron's own `sync` had.
+  - An older Chord shows `__chord_sync__` in `local.get(null)` and `local.getKeys()`, and in a page's frames its `sync` has what was there before this, not what's saved since.
+  - A write through `sync` that changes nothing fires no event a script hears, but Chromium's own fires, and can wake the extension's worker.
+  - `getBytesInUse()` is `local`'s: it counts `__chord_sync__` for an extension that uses `sync`, and not what's in Electron's own.
+  - `local` closed to content scripts (`setAccessLevel`) closes `sync` to them too. A `sync.remove()` or `clear()` refused so has still removed what Electron's own `sync` had.
+  - A `sync.get()` that Electron's own `sync` refuses asks `local` twice, and can mix two moments.
+  - As before in pages, workers and top frames, and new to a page's frames, which had a `sync` of their own: both areas share their keys, `sync.clear()` empties `local`,
+    and `sync`'s quotas aren't enforced. `managed` is `local`, as before.
