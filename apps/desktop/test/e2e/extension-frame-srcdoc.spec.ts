@@ -101,8 +101,11 @@ window.once = async (gap) => {
           // As tabs are made.
           const win = new BrowserWindow({ show: false, webPreferences: { session: contents.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true } });
           const url = `${extension.url.replace(/\/$/, '')}/srcdoc.html`;
-          await win.loadURL(url);
-          return url;
+          // Listed a moment before its pages can load.
+          const loaded = await win.loadURL(url).then(() => true, () => false);
+          if (loaded) return url;
+          win.destroy();
+          break;
         }
         await new Promise((done) => setTimeout(done, 50));
       }
