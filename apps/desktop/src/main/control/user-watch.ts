@@ -363,6 +363,11 @@ export interface UserTabClosing {
   sessions?: () => Set<string>;
   /** The page's frame sessions in other processes now, each with its parent's (the page's own: undefined). */
   frames: () => [string, string | undefined][];
+  /**
+   * #959: whether what that frame sends is held, its Fetch put on if it isn't yet (an agent's tab armed again finds its
+   * frames running); none where every frame's is on before the page can be going (a lease, handed out only then).
+   */
+  held?: (sessionId: string) => Promise<boolean>;
   /** A command on the host's debugger, sent at once (never behind the debugger queue), within COMMAND_MS; no session: the page's top. */
   send: (method: string, params?: object, sessionId?: string) => Promise<unknown>;
   unpin: () => void;
