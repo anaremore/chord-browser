@@ -80,17 +80,50 @@ async function run(sim: Sim, measured = false) {
   /** The last place its extension sent it, and whether a site, a stop or a failure came after. */
   let lastAsk = `${EXT}/a.html`;
   let disturbed = false;
-  /** Whether the frame may be left on a blank page of main's: a stop, a navigation gone with no event (a download), main's own failing, or a site sending it to that very address. */
+  /** How many times its extension has sent it somewhere. */
+  let lastAsks = 0;
+  /**
+   * Whether the frame may be left on a blank page of main's: a stop; main's step on failing, or replaced once it had started;
+   * its extension's own navigation failing or gone with no event (a download); or a site sending it to that very address.
+   */
   let mayStayBlank = false;
   /** The blank page's address in main's latest hold (a site sometimes knows it). */
   let leaked: string | undefined;
   /** The next step on, asked for while another navigation is on its way, never starts (the measured run). */
   let loseStep = false;
+  /** The blank pages a step on from was lost in: it's sent again once, so a second one lost may leave the frame there. */
+  const lostIn = new Set<string>();
   /** Main's scripts on their way to the frame. */
   let scripts = 0;
+  /** The extension's document it's in: main sends it on from there, if it can't from the frame. */
+  const parent = {
+    origin: EXT,
+    frames: [] as object[],
+    executeJavaScript: (code: string) =>
+      new Promise<void>((done) => {
+        const asks = lastAsks;
+        setTimeout(() => {
+          const location = {
+            get href() {
+              if (doc.origin !== EXT) throw new Error('SecurityError');
+              return doc.url;
+            },
+            replace: (url: string) => {
+              invariant(asked.has(url), `main sends the frame to ${url} from its parent, which wasn't allowed`);
+              // Its extension sent it elsewhere while main's script was on its way: main can't tell, so it may end where main sent it.
+              if (lastAsks !== asks) disturbed = true;
+              start(url, EXT, false);
+            },
+          };
+          new Function('frames', code)({ length: 1, 0: { location } });
+          done();
+        }, sim.rng.latency(30));
+      }),
+  };
   const frame = {
     frameTreeNodeId: 7,
     detached: false,
+    parent,
     get origin() {
       return doc.origin;
     },
@@ -107,11 +140,13 @@ async function run(sim: Sim, measured = false) {
           scripts--;
           if (doc === sentTo || (sentTo.initial && doc.window === 'first')) runScript(code);
           else sim.log(`  main's script for ${sentTo.url} is lost (now ${doc.url})`);
-          done();
+          // Main hears it ran a moment later: other events can come first.
+          setTimeout(done, sim.rng.latency(20));
         }, sim.rng.latency(30));
       });
     },
   };
+  parent.frames.push(frame);
   frames.clear();
   frames.set('1:2', frame);
   freshExtensionFrames(contents as never);
@@ -131,6 +166,8 @@ async function run(sim: Sim, measured = false) {
     for (const old of navs.filter((o) => !o.committing)) {
       sim.log(`  abort #${old.n} ${old.url}`);
       if (old.byMain) doc.navigateError?.();
+      // Main's step on, started, then replaced: it goes where that one does, or nowhere.
+      if (old.byMain && !old.url.startsWith('about:')) mayStayBlank = true;
       // Its extension's, aborted by the blanking of a disallowed document: not where it ends.
       if (!old.byMain && byMain && url === 'about:blank') disturbed = true;
     }
@@ -174,6 +211,8 @@ async function run(sim: Sim, measured = false) {
         // starts (measured on macOS CI, #974).
         if (!url.startsWith('about:') && navs.some((o) => !o.byMain) && (loseStep || sim.rng.chance(0.5))) {
           loseStep = false;
+          if (lostIn.has(at.url)) mayStayBlank = true;
+          lostIn.add(at.url);
           return void sim.log(`  main's ${url} never starts (another is on its way)`);
         }
         start(url, at.origin, true);
@@ -218,8 +257,16 @@ async function run(sim: Sim, measured = false) {
     if (!nav) return;
     disturbed = true;
     sim.log(`fail #${nav.n} ${nav.url}`);
-    // Main's own failing, or any while it's on its blank page (it stays where it is): it may stay.
-    if (nav.byMain || doc.url.startsWith(FRESH_FRAME)) mayStayBlank = true;
+    // Main's own failing, or its extension's: it may stay. A site's doesn't excuse it (#974).
+    if (nav.byMain || nav.initiator === EXT) mayStayBlank = true;
+    // One refused leaves its error page there, with no commit told (measured on macOS CI), then fails.
+    else if (!nav.url.startsWith('about:') && sim.rng.chance(0.5)) {
+      const old = doc;
+      doc = { url: nav.url, origin: 'null', window: 'own' };
+      initial = false;
+      navs = navs.filter((o) => o.fromDoc !== old);
+      sim.log(`  its error page is in ${old.url}'s place`);
+    }
     contents.emit('did-fail-provisional-load', {}, -105, 'FAILED', nav.url, false, 1, 2);
     if (nav.byMain) doc.navigateError?.();
   };
@@ -250,7 +297,7 @@ async function run(sim: Sim, measured = false) {
     if (!nav || nav.url.startsWith('about:')) return;
     navs.shift();
     disturbed = true;
-    mayStayBlank = true;
+    if (nav.byMain || nav.initiator === EXT) mayStayBlank = true;
     sim.log(`#${nav.n} ${nav.url} vanishes (a download, a 204)`);
   };
   /** The next navigation is redirected (a site's, or its extension's). */
@@ -282,6 +329,7 @@ async function run(sim: Sim, measured = false) {
     const url = sim.rng.pick([`${EXT}/a.html`, `${EXT}/b.html?x`, `${SITE}/elsewhere`, 'about:blank']);
     asked.add(url);
     lastAsk = url;
+    lastAsks++;
     disturbed = false;
     start(url, EXT, false);
   };
@@ -306,12 +354,19 @@ async function run(sim: Sim, measured = false) {
     start(`${EXT}/not-for-sites.html`, SITE, false);
     commit();
     finish();
-    await sim.advance(100);
+    for (let i = 0; i < 100 && loseStep; i++) await sim.advance(1);
     invariant(!loseStep, 'the measured run lost no step on');
-    fail();
-    // The site's failing says its step on never started: sent once more, from its blank page.
-    await sim.advance(100);
-    invariant(navs.some((o) => o.byMain && o.url === `${EXT}/a.html`), `after the measured race, main's step on isn't sent again (the frame is on ${doc.url})`);
+    // The site's failing comes before main hears its step has run, or after.
+    if (sim.rng.chance(0.5)) await sim.advance(60);
+    if (sim.rng.chance(0.5)) fail();
+    else {
+      vanish();
+      await sim.settle(200);
+      idle();
+    }
+    // It never started: sent once more, from its blank page (or its parent, from the site's error page).
+    await sim.settle(1_000);
+    invariant(navs.some((o) => o.url === `${EXT}/a.html`), `after the measured race, main's step on isn't sent again (the frame is on ${doc.url})`);
   }
   for (let step = 0; step < (measured ? 10 : 40); step++) {
     const op = sim.rng.pick([commit, commit, ready, finish, finish, fail, vanish, redirect, idle, extensionGoes, extensionGoes, siteGoes, stop, () => sim.advance(sim.rng.latency(40))]);
