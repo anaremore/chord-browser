@@ -2033,7 +2033,7 @@ test('the assistant acting: a download its click starts is saved only once you a
       const log = join(setup.config, 'acting.jsonl');
       return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').length : 0;
     };
-    const click = (name: string) => send(panel, `Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name }])}`);
+    const click = (name: string) => send(panel, `Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name, again: true }])}`);
     const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
     const sendCard = panel.getByRole('group', { name: /^Send data to / });
     const saveCard = (name: string) => panel.getByRole('group', { name: new RegExp(`^Save ${name} from `) });
