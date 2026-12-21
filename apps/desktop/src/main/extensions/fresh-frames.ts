@@ -13,6 +13,11 @@ import { webFrameMain, type Session, type WebContents, type WebFrameMain } from 
 import { isSandboxPage } from './background-frames';
 import { isFrameReachable } from './links';
 import { isExtensionAddress } from './opened-by';
+import { notePageAction } from './page-log';
+const T = (what: () => string): void => notePageAction('fresh', '-', what);
+const O = (f: { origin?: string } | null | undefined): string => { try { return f ? String(f.origin) : 'null'; } catch { return '?'; } };
+const I = (f: { frameTreeNodeId?: number } | null | undefined): number => { try { return Number(f?.frameTreeNodeId); } catch { return -1; } };
+const U = (f: { url?: string } | null | undefined): string => { try { return String(f?.url); } catch { return '?'; } };
 
 /**
  * The blank page such a frame shows first, with a fragment of its own for each frame held (`#` and a random ID): nothing
@@ -182,6 +187,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   const stale = new Map<number, Set<string>>();
   // How many navigations have started in each frame followed (to tell whether one has since the page stopped loading).
   const starts = new Map<number, number>();
+  const S = (id: number): string => `{owed ${JSON.stringify(owed.get(id) ?? null)} sent ${sent.get(id)?.to} dropped ${dropped.get(id)?.to} since ${since.get(id)} latest ${latest.get(id)} ${Object.entries({ started, stepRan, retried, leaving, replaced, moved, otherInFlight, firstBlank, firstBlankRivalled, shown, came, stale, endedBlank }).filter(([, k]) => k.has(id)).map(([n]) => n).join(' ')}}`;
   const isLoading = (): boolean => {
     try {
       return contents.isLoading();
@@ -307,6 +313,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   });
   /** Its parent's load needn't wait for `frame`: it stays where it is. */
   const stays = (frame: WebFrameMain): void => {
+    T(() => `stays #${I(frame)} at ${U(frame)} ${S(I(frame))}`);
     try {
       if (told.has(frame.frameTreeNodeId)) return;
       told.add(frame.frameTreeNodeId);
@@ -333,6 +340,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
    * A frame inside a shadow root is among main's frames but not its parent's `frames`: the counts differ, and it isn't sent again.
    */
   const sendAgain = (frame: WebFrameMain, id: number, held: { to: string; origin: string }): void => {
+    T(() => `sendAgain #${id} to ${held.to} at ${U(frame)}`);
     let parent: WebFrameMain | null;
     let at: number;
     let count: number;
@@ -359,13 +367,16 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       });
   };
   /** From its blank page, on to where it goes. Somewhere its parent's load doesn't wait for (not one of the extension's documents): it needn't wait now. */
-  const sendOn = (frame: WebFrameMain, id: number, held: { to: string; blank: string }): void =>
+  const sendOn = (frame: WebFrameMain, id: number, held: { to: string; blank: string }): void => {
+    T(() => `sendOn #${id} to ${held.to} at ${U(frame)} ${S(id)}`);
+    void frame.executeJavaScript(`new Promise((r) => { navigation?.addEventListener('navigateerror', (e) => r('navigateerror ' + e.message)); setTimeout(() => r('none in 200'), 200); })`).then((r) => T(() => `sendOn #${id} heard ${String(r)}`)).catch((e: unknown) => T(() => `sendOn #${id} heard nothing ${String(e)}`));
     void frame
       .executeJavaScript(onward(held.to, held.blank) + (looksAfter(held.to) ? '' : `; ${tell(STAYS_EVENT)}`))
       // Its step has run (whether or not its navigation then started): only now can one that never started be told from one
       // that hasn't run yet.
-      .then(() => void (sent.get(id) === held && stepRan.add(id)))
-      .catch(() => undefined);
+      .then(() => { T(() => `sendOn ran #${id}`); if (sent.get(id) === held) stepRan.add(id); })
+      .catch(() => T(() => `sendOn threw #${id}`));
+  };
   /**
    * Sent on from its blank page, still there, and its step on never started: run once more (#974). A navigation another frame
    * started in it (a site's, which Chromium then refuses) can still be on its way as the blank page loads, and the blank
@@ -375,6 +386,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
    * blank page's place (measured on macOS CI: the frame is at `failedUrl`, of no origin, as it fails), from its parent instead.
    */
   const sendOnAgain = (frame: WebFrameMain, id: number, failedUrl: string): void => {
+    T(() => `sendOnAgain? #${id} failed ${failedUrl} at ${U(frame)} origin ${O(frame)} ${S(id)}`);
     const out = sent.get(id);
     if (!out || started.has(id) || since.has(id) || retried.has(id)) return;
     const at = urlOf(frame);
@@ -398,6 +410,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const frame = frameOf(processId, routingId);
     if (!frame) return;
     const id = frame.frameTreeNodeId;
+    T(() => `did-frame-navigate #${id} ${_url} origin ${O(frame)} ${S(id)}`);
     const blockedSet = disallowed.get(id);
     const blocked = blockedSet?.has(_url) === true;
     // The blank page of a hold given up, come after a new hold took its place: the new hold goes on. If the new one's blank page hasn't started, its step
@@ -504,6 +517,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const frame = frameOf(processId, routingId);
     if (!frame) return;
     const id = frame.frameTreeNodeId;
+    T(() => `failed #${id} ${_code} ${url} at ${U(frame)} origin ${O(frame)} ${S(id)}`);
     const wasLast = lastUrl.get(id) === url;
     if (url === 'about:blank') firstBlank.delete(id);
     if (wasLast) {
@@ -551,6 +565,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (isMainFrame || !owed.size) return;
     const frame = frameOf(processId, routingId);
     const held = frame && owed.get(frame.frameTreeNodeId);
+    T(() => `did-frame-finish-load #${I(frame)} ${U(frame)} ${S(I(frame))}`);
     if (!frame || !held) return;
     // A load that isn't its blank page's: one before it, finishing late, or a blank page of the same address that isn't
     // its extension's (another origin sent it there). It's still owed.
@@ -570,6 +585,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // didn't come (a download, say): it stays, and isn't held. Where its extension sent it after it was sent on is
   // forgotten: that didn't come either.
   const quiet = (): void => {
+    T(() => `quiet loading ${isLoading()}`);
     const then = new Map(starts);
     const ran = new Set([...owed].filter(([, held]) => held.ran).map(([id]) => id));
     setTimeout(() => {
@@ -613,6 +629,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // navigation wins. One sent there after it's shown a document goes there as any other.
   contents.on('did-start-navigation', (details: FrameNavigation) => {
     if (details.isMainFrame || details.isSameDocument) return;
+    T(() => `did-start-navigation #${I(details.frame)} ${details.url} by ${O(details.initiator)} (#${I(details.initiator)}) at ${U(details.frame)} ${S(I(details.frame))}`);
     let id: number | undefined;
     try {
       id = details.frame?.frameTreeNodeId;
@@ -752,6 +769,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   };
   /** Refused: if it isn't on its way already, it stays where it is. */
   const refuse = (frame: WebFrameMain, details: FrameNavigation): void => {
+    T(() => `refuse #${I(frame)} ${details.url} at ${U(frame)} ${S(I(frame))}`);
     details.preventDefault();
     try {
       const id = frame.frameTreeNodeId;
@@ -773,6 +791,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     stays(frame);
   };
   const hold = (frame: WebFrameMain, to: string, details: FrameNavigation): void => {
+    T(() => `hold #${I(frame)} to ${to} at ${U(frame)} ${S(I(frame))}`);
     details.preventDefault();
     let id: number;
     try {
@@ -806,6 +825,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       .executeJavaScript(`(() => { if (navigation.currentEntry) return; ${tell(HELD_EVENT)}; location.replace(${JSON.stringify(blank)}); })()`)
       .then(() => {
         const held = owed.get(id);
+        T(() => `hold ran #${id} ${held?.blank === blank} at ${U(frame)}`);
         if (held?.blank !== blank) return;
         held.ran = true;
         // Nothing loading (it was the page's only load, and the page stopped before this came back): the page has stopped loading already.
@@ -845,6 +865,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   // document; a site's redirect to a web-accessible page goes on to that page.
   contents.on('will-redirect', (details: FrameNavigation) => {
     if (details.isMainFrame || details.isSameDocument) return;
+    T(() => `will-redirect #${I(details.frame)} ${details.url} by ${O(details.initiator)} at ${U(details.frame)} ${S(I(details.frame))}`);
     let id: number | undefined;
     try {
       id = details.frame?.frameTreeNodeId;
