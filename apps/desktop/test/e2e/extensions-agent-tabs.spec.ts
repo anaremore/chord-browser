@@ -509,6 +509,8 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
         };
         for (let i = 0; i < 10 && missed(); i++) {
           delete said[key];
+          const tried = ((globalThis as unknown as { tried980?: Record<string, number> }).tried980 ??= {});
+          tried[key] = (tried[key] ?? 0) + 1;
           add((f) => (f.src = url));
           await wait(() => key in said);
         }
@@ -518,6 +520,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       out.inBlank = [await settled(inBlank, '/echo.html?in-blank'), apis(inBlank)];
       return out;
     }, site.origin);
+    const tried980: Record<string, number> = { ...(await popup.evaluate(() => (globalThis as unknown as { tried980?: Record<string, number> }).tried980 ?? {})) };
     // A navigation asked for as the site's page is coming, at once, sometimes never starts: Chromium drops it, and main hears of
     // none (measured on macOS CI, #980), so there's nothing of Chord's in it. Only then, another frame; one that started must arrive.
     for (const [row, to] of [
@@ -526,6 +529,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     ] as const) {
       const started = () => app.evaluate((_, t) => ((globalThis as Record<string, unknown>).popupStarts as string[]).some((u) => u.endsWith(`/${t}`)), to);
       for (let i = 0; i < 5 && routes[row] === 'another origin' && !(await started()); i++) {
+        tried980[row] = (tried980[row] ?? 0) + 1;
         routes[row] = await popup.evaluate(
           async ([notes, row, to, name]) => {
             const f = document.createElement('iframe');
@@ -555,6 +559,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
         );
       }
     }
+    console.log(`[#980 retries] ${JSON.stringify(tried980)}`);
     const popupFrames = await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().endsWith('/popup.html'))!.mainFrame.framesInSubtree.map((f) => f.url.replace(/^chrome-extension:\/\/[a-p]+/, '')));
     const none = { scripting: 'undefined', tabs: 'undefined', userScripts: 'undefined', runtime: 'undefined' };
     const own = 'chord/string';
