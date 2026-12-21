@@ -708,6 +708,8 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     // #115 (M4): a send that goes after the action's answer (a timer), so its card comes between actions.
     '/later-send': '<title>Later</title><main><button onclick="setTimeout(() => fetch(location.origin.replace(\'127.0.0.1\', \'localhost\') + \'/later-post\', { method: \'POST\', body: \'x\', keepalive: true }).catch(() => {}), 1500)">Save later</button></main>',
     // #322 (Opus's N1): a page that sends as it's clicked: held by the click's own card, mid-action.
+    // A form whose answer is a file, sent by a script as its button is clicked.
+    '/file-form': '<title>Files</title><main><button onclick="document.forms[0].submit()">Prepare file</button><form method=post action="/file-answer"><input type=hidden name=kind value=all></form></main>',
     '/now-send': '<title>Now</title><main><button onclick="fetch(location.origin.replace(\'127.0.0.1\', \'localhost\') + \'/now-post\', { method: \'POST\', body: \'x\', keepalive: true }).catch(() => {})">Save now</button></main>',
     // #210: same-origin frames (frames.md's fixtures; F1 to F12). Each frame page logs what's pressed in it.
     // F1: a form in a frame, with what the snapshot never shows (hidden, aria-hidden, inert), and a region (no box ref).
@@ -1291,6 +1293,13 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end('<title>Done</title><p>done POST /frame-plain-inner</p>');
       }, 1200);
+      return;
+    }
+    if (sends && req.url === '/file-answer') {
+      reached.push('POST /file-answer');
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="answer.zip"' });
+      res.end('PK');
       return;
     }
     if (sends || /\/delete(\b|$)/.test(req.url ?? '')) {
