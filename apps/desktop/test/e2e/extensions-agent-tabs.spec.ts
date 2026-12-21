@@ -842,7 +842,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       expect(await app.evaluate(({ webContents }, [u, code]) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.executeJavaScript(code), [host, sends] as const), 'the site sent it').toBe('sent');
     }
     // A page refused there leaves Chromium's error page, of no origin, at the refused page's own address (#1012).
-    const warFrames = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.mainFrame.framesInSubtree.filter((f) => f.parent && f.parent !== f.top).map((f) => (f.origin === 'null' ? 'chrome-error' : f.url.replace(/^chrome-extension:\/\/[a-p]+/, ''))), host);
+    const warFrames = () => app.evaluate(({ webContents }, u) => webContents.getAllWebContents().find((c) => c.getURL() === u)!.mainFrame.framesInSubtree.filter((f) => f.parent && f.parent !== f.top).map((f) => (f.origin === 'null' && f.url.startsWith('chrome-extension://') ? 'chrome-error' : f.url.replace(/^chrome-extension:\/\/[a-p]+/, ''))), host);
     await expect.poll(async () => (await warFrames()).filter((u) => /\/plain\.html$|^about:blank$|^chrome-error/.test(u)).length).toBe(3);
     expect(await warFrames(), 'the non-web-accessible page never stayed in the inner frames').not.toContain('/echo.html?b1');
     const echoStarts = (await app.evaluate(() => (globalThis as Record<string, unknown>).echoStarts)) as { by: string | undefined }[];
