@@ -688,6 +688,7 @@ export class SyncService {
         nodes: hold(apply.gone.nodes, (n) => `node:${n.id}`).filter((n) => !heldChords.has(chordOf(n)) || (later.set(`node:${n.id}`, `chord:${chordOf(n)}`), false)),
         favorites: hold(apply.gone.favorites, (id) => `favorite:${id}`),
         routes: hold(apply.gone.routes, (host) => `linkRoute:${host}`),
+        effects: hold(apply.gone.effects, (host) => `effect:${host}`),
       },
       effects: hold(apply.effects, (s) => `effect:${s.host}`),
     };

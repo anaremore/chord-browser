@@ -96,7 +96,14 @@ describe('the control channel', () => {
 
   it('drops malformed lines, a line over the cap, and messages before the handshake', async () => {
     const h = await host(newSecret());
-    for (const bad of ['not json\n', '[1,2]\n', '{"t":"media","title":"x"}\n', `{"t":"${'x'.repeat(600_000)}`]) {
+    for (const bad of [
+      'not json\n',
+      '[1,2]\n',
+      '{"t":"media","title":"x"}\n',
+      // 64 multi-byte UTF-8 chars (128 bytes): must not throw RangeError in timingSafeEqual.
+      `${JSON.stringify({ t: 'hello', n: '0'.repeat(32), protocol: 1, app: '0.1.0', ecs: '', pid: 1, mac: 'é'.repeat(64) })}\n`,
+      `{"t":"${'x'.repeat(600_000)}`,
+    ]) {
       const client = await raw(h.address.path);
       client.socket.write(bad);
       await client.closed;

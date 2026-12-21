@@ -229,7 +229,7 @@ export class AutoPip {
     const answers = await Promise.all(
       others.map((id) => {
         const contents = this.deps.contents(id);
-        return contents && !contents.isDestroyed() ? this.run(contents, contents.mainFrame, IN_PIP, false) : false;
+        return contents && !contents.isDestroyed() && !contents.isCrashed() ? this.run(contents, contents.mainFrame, IN_PIP, false) : false;
       }),
     );
     return answers.some(Boolean);
@@ -251,7 +251,7 @@ export class AutoPip {
    * Chord forget, two seconds in, which video it had popped out).
    */
   private run(contents: WebContents, frame: WebFrameMain, code: string, userGesture: boolean, ms: number | null = PAGE_CALL_MS): Promise<unknown> {
-    if (contents.isDestroyed() || frame.isDestroyed()) return Promise.resolve(null);
+    if (contents.isDestroyed() || contents.isCrashed() || frame.isDestroyed()) return Promise.resolve(null);
     const done = frame === contents.mainFrame ? contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }], userGesture) : frame.executeJavaScript(code, userGesture);
     return ms === null ? done.catch(() => null) : pageCall<unknown>(done, null, ms);
   }

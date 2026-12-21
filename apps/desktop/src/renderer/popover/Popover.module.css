@@ -1077,3 +1077,92 @@
 .offerIconWarn {
   color: var(--color-danger);
 }
+
+/* Per-site permissions card opened from the address bar's site permissions button. */
+.sitePermCard {
+  inline-size: max-content;
+  min-inline-size: var(--size-popover-card);
+}
+
+.sitePermList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding: 0 var(--space-4);
+  list-style: none;
+}
+
+.sitePermRow {
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sitePermName {
+  display: inline-flex;
+  min-inline-size: 0;
+  gap: var(--space-2);
+  align-items: center;
+  overflow: hidden;
+  color: var(--color-fg);
+  font: var(--text-label);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sitePermName svg {
+  flex: none;
+  color: var(--color-fg-muted);
+}
+
+.sitePermSeg {
+  display: inline-flex;
+  flex: none;
+  gap: var(--size-hairline);
+  padding: var(--size-hairline);
+  border: var(--size-hairline) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-item-hover);
+}
+
+.sitePermOption {
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}
+
+.sitePermOption[data-active] {
+  background: var(--color-surface);
+  color: var(--color-fg);
+  font-weight: 600;
+}
+
+.sitePermOption[data-allow] {
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+}
+
+.sitePermOption:focus-visible {
+  outline: var(--size-focus-ring) solid var(--color-focus-ring);
+  outline-offset: var(--size-hairline);
+}
+
+.sitePermFoot {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+  margin-block-start: var(--space-3);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  border-block-start: var(--size-hairline) solid var(--color-border);
+}
+
+.sitePermHint {
+  color: var(--color-fg-muted);
+  font: var(--text-small);
+}

@@ -41,7 +41,12 @@ export function newAddress(platform: NodeJS.Platform = process.platform, base?: 
 export const newSecret = (): string => randomBytes(32).toString('hex');
 
 const hmac = (secret: string, ...parts: string[]) => createHmac('sha256', Buffer.from(secret, 'hex')).update(parts.join('\0')).digest('hex');
-const same = (a: unknown, b: string) => typeof a === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const same = (a: unknown, b: string): boolean => {
+  if (typeof a !== 'string') return false;
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
+};
 const isNonce = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
 
 /** What the player says about itself in the handshake. */

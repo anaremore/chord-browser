@@ -103,7 +103,10 @@ export class EffectsCompiler {
   private rest(): void {
     if (this.waiting.size > 0) return;
     clearTimeout(this.idle);
-    this.idle = setTimeout(() => this.stop(), IDLE_MS);
+    this.idle = setTimeout(() => {
+      this.starts = 0;
+      this.stop();
+    }, IDLE_MS);
     this.idle.unref?.();
   }
 

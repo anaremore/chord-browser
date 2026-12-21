@@ -51,6 +51,22 @@ const LOAD_DELAY_MS = !app.isPackaged ? Number(process.env['CHORD_E2E_AD_BLOCKIN
 const LOAD_FAILS = !app.isPackaged ? process.env['CHORD_E2E_AD_BLOCKING_FAIL'] : undefined;
 let failedLoads = 0;
 
+/** How long other extensions in its session wait for its load (whenBlockerSettled), at most: a blocker that hangs never keeps them out. */
+export const SETTLE_CAP_MS = 2_500;
+
+/** Each chord's session's blocker: others' loads ask it whether it's loading (#958). */
+const blockers = new WeakMap<Session, BlockerExtension>();
+
+/**
+ * #958: what an extension's load in this session waits for first: the blocker being written and loaded, until that's over (it
+ * loaded, failed, or isn't going to load), for at most SETTLE_CAP_MS; null when nothing is under way (a private window's session
+ * has none). Two `loadExtension`s at once in one session, as an extension's worker starts and draws its icon, can leave its
+ * process waiting for itself for good (stuck.ts). The blocker's own load never waits: the first pages do.
+ */
+export function whenBlockerSettled(session: Session): Promise<void> | null {
+  return blockers.get(session)?.settling ?? null;
+}
+
 function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   return Promise.race([promise, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('The blocker didn’t answer')), ms).unref?.())]);
 }
@@ -65,6 +81,38 @@ export class BlockerExtension {
     readonly folder: string,
   ) {
     this.pages = new ExtensionPages(session);
+    blockers.set(session, this);
+    // Its first load is coming: the service brings it in line as it's attached, or says it won't (settled).
+    this.arm();
+  }
+
+  /** While it's being written or loaded: what others' loads wait for (whenBlockerSettled). */
+  settling: Promise<void> | null = null;
+  private settle: () => void = () => {};
+  private settleCap: ReturnType<typeof setTimeout> | null = null;
+
+  /** It's being written or loaded: others' loads wait, for at most SETTLE_CAP_MS from now. */
+  private arm(): void {
+    if (!this.settling) {
+      let done!: () => void;
+      this.settling = new Promise<void>((resolve) => (done = resolve));
+      this.settle = () => {
+        if (this.settleCap) clearTimeout(this.settleCap);
+        this.settleCap = null;
+        done();
+      };
+    } else if (this.settleCap) {
+      clearTimeout(this.settleCap);
+    }
+    this.settleCap = setTimeout(() => this.settled(), SETTLE_CAP_MS);
+    this.settleCap.unref?.();
+  }
+
+  /** Its load is over (in, failed, or not going to be): others' loads go on. */
+  settled(): void {
+    this.settle();
+    this.settle = () => {};
+    this.settling = null;
   }
 
   get loaded(): boolean {
@@ -77,7 +125,9 @@ export class BlockerExtension {
    * written (the service's stale check), so a copy that fails must leave none (Neon's nit on #281).
    */
   async write(setDir: string): Promise<void> {
-    this.unload();
+    // Loaded next (the service's own step), or settled if it isn't: its unload here doesn't let others' loads in meanwhile.
+    this.arm();
+    this.remove();
     await rm(join(this.folder, 'manifest.json'), { force: true });
     await mkdir(join(this.folder, 'rules'), { recursive: true });
     await writeFile(join(this.folder, 'control.html'), CONTROL_PAGE);
@@ -88,16 +138,28 @@ export class BlockerExtension {
 
   /** Load the extension; true if it wasn't loaded. Its rules load a moment later, on Chromium's own threads. */
   async load(): Promise<boolean> {
-    if (this.loaded) return false;
-    // Development only: Chromium slow to add it (CHORD_E2E_AD_BLOCKING_DELAY_MS), as on a slow Windows disk (#189).
-    if (LOAD_DELAY_MS) await new Promise((resolve) => setTimeout(resolve, LOAD_DELAY_MS));
-    if (LOAD_FAILS === 'always' || (LOAD_FAILS === 'once' && failedLoads++ === 0)) throw new Error('Chromium couldn’t add the extension (CHORD_E2E_AD_BLOCKING_FAIL)');
-    this.extension = await within(this.session.extensions.loadExtension(this.folder, { allowFileAccess: false }), LOAD_TIMEOUT_MS);
-    return true;
+    try {
+      if (this.loaded) return false;
+      this.arm();
+      // Development only: Chromium slow to add it (CHORD_E2E_AD_BLOCKING_DELAY_MS), as on a slow Windows disk (#189).
+      if (LOAD_DELAY_MS) await new Promise((resolve) => setTimeout(resolve, LOAD_DELAY_MS));
+      if (LOAD_FAILS === 'always' || (LOAD_FAILS === 'once' && failedLoads++ === 0)) throw new Error('Chromium couldn’t add the extension (CHORD_E2E_AD_BLOCKING_FAIL)');
+      this.extension = await within(this.session.extensions.loadExtension(this.folder, { allowFileAccess: false }), LOAD_TIMEOUT_MS);
+      return true;
+    } finally {
+      // In or failed: never delayed itself, and others' loads go on now.
+      this.settled();
+    }
   }
 
   /** Blocking off in this session at once: Chromium stops applying the rules (and keeps them, and the sites, for next time). */
   unload(): void {
+    this.remove();
+    // Off: no load of it is coming for others to wait for.
+    this.settled();
+  }
+
+  private remove(): void {
     if (this.extension && this.session.extensions.getExtension(this.extension.id)) this.session.extensions.removeExtension(this.extension.id);
     this.extension = null;
   }

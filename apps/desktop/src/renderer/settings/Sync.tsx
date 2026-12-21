@@ -328,9 +328,10 @@ function On({ view, onUpdates }: { view: SyncView; onUpdates(): void }) {
   };
   const change = async () => {
     if (!ready(next)) return setNext({ ...next, touched: true });
+    setProblem(null);
     const result = await (startingOver ? api.sync.startOver(next.passphrase) : api.sync.changePassphrase(next.passphrase)).catch(() => ({ ok: false, problem: 'io' }) as const);
-    setNext(EMPTY);
     if (result.ok) {
+      setNext(EMPTY);
       setChanging(false);
       setStartingOver(false);
     } else setProblem(STEP_PROBLEMS[result.problem]);
@@ -485,7 +486,7 @@ function On({ view, onUpdates }: { view: SyncView; onUpdates(): void }) {
             action={{ label: 'Undo', run: () => void api.sync.undo(pending.token) }}
           />
         )}
-        {problem && !changing && (startingOver || !asking) && <ProblemCard text={problem} />}
+        {problem && (startingOver || !asking) && <ProblemCard text={problem} />}
         <div className={local.buttons}>
           {changing || startingOver ? (
             <>
@@ -496,6 +497,7 @@ function On({ view, onUpdates }: { view: SyncView; onUpdates(): void }) {
                   setChanging(false);
                   setStartingOver(false);
                   setNext(EMPTY);
+                  setProblem(null);
                 }}
               >
                 Cancel
@@ -507,7 +509,14 @@ function On({ view, onUpdates }: { view: SyncView; onUpdates(): void }) {
           ) : (
             <>
               {asking && (
-                <button type="button" className={styles.linkButton} onClick={() => setStartingOver(true)}>
+                <button
+                  type="button"
+                  className={styles.linkButton}
+                  onClick={() => {
+                    setProblem(null);
+                    setStartingOver(true);
+                  }}
+                >
                   Lost it? Start over…
                 </button>
               )}
@@ -517,7 +526,14 @@ function On({ view, onUpdates }: { view: SyncView; onUpdates(): void }) {
                 </button>
               )}
               {view.state === 'on' && (
-                <button type="button" className={styles.linkButton} onClick={() => setChanging(true)}>
+                <button
+                  type="button"
+                  className={styles.linkButton}
+                  onClick={() => {
+                    setProblem(null);
+                    setChanging(true);
+                  }}
+                >
                   Change passphrase…
                 </button>
               )}

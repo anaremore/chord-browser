@@ -105,6 +105,11 @@ describe('Starting a CLI', () => {
     expect(wslSignInArgs({ ...target, argv: ["/home/o'neil/claude"] }, ['login'])![7]).toBe(`exec '/home/o'\\''neil/claude' 'login'`);
     // A part cmd.exe would mangle isn't offered at all.
     expect(wslSignInArgs({ ...target, argv: ['/home/100%/claude'] }, ['login'])).toBeNull();
+    expect(wslSignInArgs({ ...target, distro: 'Ubuntu&calc' }, ['login'])).toBeNull();
+    expect(wslSignInArgs({ ...target, shell: '/bin/sh&calc' }, ['login'])).not.toBeNull();
+    expect(wslSignInArgs({ ...target, shell: '/bin/sh&calc' }, ['login'])!.map(quoteWindowsArg)).toContain('"/bin/sh&calc"');
+    expect(wslSignInArgs({ ...target, shell: 'relative/sh' }, ['login'])).toBeNull();
+    expect(wslSignInArgs({ ...target, argv: ['/home/me/claude!'] }, ['login'])).toBeNull();
   });
 
   it('quotes Windows arguments the way wsl.exe reads them back', () => {
@@ -113,6 +118,7 @@ describe('Starting a CLI', () => {
     expect(quoteWindowsArg('a b')).toBe('"a b"');
     expect(quoteWindowsArg('say "hi"')).toBe('"say \\"hi\\""');
     expect(quoteWindowsArg('C:\\dir with space\\')).toBe('"C:\\dir with space\\\\"');
+    expect(quoteWindowsArg('a&b|c<d>e^f(g)')).toBe('"a&b|c<d>e^f(g)"');
   });
 });
 
@@ -163,6 +169,9 @@ describe('Finding a CLI inside WSL', () => {
     expect(wslTarget(probe, [probe.bins.claude!])).toMatchObject({ claudeConfigDir: '/home/me/.claude', env: {} });
     const custom = parseWslProbe(out.replace('@chord-ccd=', '@chord-ccd=/data/claude'))!;
     expect(wslTarget(custom, ['claude'])).toMatchObject({ claudeConfigDir: '/data/claude', env: { CLAUDE_CONFIG_DIR: '/data/claude' } });
+    // A probed CLAUDE_CONFIG_DIR containing `..` normalizes in wslTarget and round-trips through asWslTarget.
+    const dotdot = parseWslProbe(out.replace('@chord-ccd=', '@chord-ccd=/home/me/../shared/.claude'))!;
+    expect(asWslTarget(wslTarget(dotdot, ['claude']))).toMatchObject({ claudeConfigDir: '/home/shared/.claude' });
     // Incomplete (WSL broke off): nothing.
     expect(parseWslProbe('@chord-distro=Ubuntu\n')).toBeNull();
   });
@@ -180,6 +189,16 @@ describe('Finding a CLI inside WSL', () => {
     expect(asWslTarget({ ...target, argv: [] })).toBeNull();
     expect(asWslTarget({ distro: 'Ubuntu' })).toBeNull();
     expect(asWslTarget(null)).toBeNull();
+    // Rejects unsafe distro names, path traversal, relative paths, and control characters from panel.json.
+    expect(asWslTarget({ ...target, distro: 'Ubuntu&calc' })).toBeNull();
+    expect(asWslTarget({ ...target, claudeConfigDir: '/home/me/../etc' })).toBeNull();
+    expect(asWslTarget({ ...target, claudeConfigDir: '/' })).toBeNull();
+    expect(asWslTarget({ ...target, claudeConfigDir: 'relative/.claude' })).toBeNull();
+    expect(asWslTarget({ ...target, shell: 'bash' })).toBeNull();
+    expect(asWslTarget({ ...target, shell: '/bin/../bin/sh' })).toBeNull();
+    expect(asWslTarget({ ...target, mountRoot: 'mnt/' })).toBeNull();
+    expect(asWslTarget({ ...target, mountRoot: '/mnt/../' })).toBeNull();
+    expect(asWslTarget({ ...target, argv: ['/bin/claude\nrm -rf /'] })).toBeNull();
   });
 });
 

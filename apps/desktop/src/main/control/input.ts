@@ -29,6 +29,7 @@
  */
 import { agentInputAllowed } from '@chord/core';
 import type { KeyboardInputEvent, MouseInputEvent, MouseWheelInputEvent, WebContents } from 'electron';
+import { agentActed } from './frame-response-hold';
 
 export type AgentInputEvent = KeyboardInputEvent | MouseInputEvent | MouseWheelInputEvent;
 
@@ -61,12 +62,18 @@ export function sendAgentInput(contents: Page, events: readonly AgentInputEvent[
     menuOff.add(contents);
   }
   sending.set(contents, (sending.get(contents) ?? 0) + 1);
+  let sent = false;
   try {
-    for (const event of events) contents.sendInputEvent(event);
+    for (const event of events) {
+      contents.sendInputEvent(event);
+      sent = true;
+    }
   } finally {
     const left = (sending.get(contents) ?? 1) - 1;
     if (left > 0) sending.set(contents, left);
     else sending.delete(contents);
+    // #642: a frame's document response is held through its tail (frame-response-hold.ts), even if a later event threw.
+    if (sent) agentActed(contents);
   }
 }
 

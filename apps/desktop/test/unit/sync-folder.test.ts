@@ -41,6 +41,11 @@ describe('sync’s folder on the disk', () => {
     await expect(fs.create('1/00000000000000aa/000001.chordlog', bytes('x'))).rejects.toThrow();
     await expect(fs.append('1/00000000000000aa/000001.chordlog', bytes('x'))).rejects.toThrow();
     await expect(fs.remove('1/00000000000000aa')).rejects.toThrow();
+    // An intermediate segment that's a link must never be traversed to create a child folder outside `Chord sync`.
+    symlinkSync(elsewhere, join(root, '2'), process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(fs.mkdir('2/00000000000000aa')).rejects.toThrow();
+    await expect(fs.mkdir('1/../outside')).rejects.toThrow();
+    await expect(fs.mkdir('1/./a')).rejects.toThrow();
     expect(readdirSync(elsewhere)).toEqual([]);
     expect(existsSync(join(root, '1', '00000000000000aa'))).toBe(true);
   });
@@ -149,6 +154,8 @@ describe('a write the disk didn’t finish', () => {
       writes.mockRestore();
       expect(readFileSync(join(root, '1', '00000000000000aa', '000001.chordlog'), 'utf8')).toBe('head\n');
       await expect(fs.create('1/00000000000000aa/000002.chordlog', bytes('x'))).rejects.toThrow('let this worker go');
+      await expect(fs.mkdir('3/00000000000000bb')).rejects.toThrow('let this worker go');
+      expect(existsSync(join(root, '3'))).toBe(false);
       await expect(fs.cutBack('1/00000000000000aa/000001.chordlog', 0, bytes('head\n'))).rejects.toThrow();
       await expect(fs.remove('1')).rejects.toThrow();
       expect(existsSync(join(root, '1', '00000000000000aa', '000002.chordlog'))).toBe(false);

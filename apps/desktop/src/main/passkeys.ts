@@ -2,19 +2,21 @@
  * Choosing a passkey (ARCHITECTURE.md §9, Passkeys). When an authenticator
  * holds more than one passkey for a site (a security key, say), Electron asks
  * the app which to use (`select-webauthn-account`), and with no one listening
- * it cancels the sign-in, even with a single passkey. Chord answers: one
- * passkey signs in as it is (you already chose a passkey and touched the
- * key), several are offered in the window's popover over the tab that asked,
- * as the sign-in box is, and Cancel or the tab going away declines. On Windows
- * the system's own dialog chooses, and this isn't asked.
+ * it cancels the sign-in, even with a single passkey. Chord answers: outside
+ * agents' tabs are always declined; for your own live pages, one passkey signs
+ * in as it is (including popups and mini windows), several are offered in the
+ * window's popover over the tab that asked, and Cancel or the tab going away
+ * declines. On Windows the system's own dialog chooses, and this isn't asked.
  */
 import type { NodeId } from '@chord/core';
 import type { PasskeyPrompt } from '@chord/ipc';
 import { webContents, type Session, type WebContents } from 'electron';
 
 export interface PasskeyDeps {
-  /** The tab (or Peek) a page belongs to; mini windows and Chord's own UI have none, and can't be asked. */
+  /** The tab (or Peek) a page belongs to; mini windows and Chord's own UI have none, and can't show a chooser. */
   nodeFor(contents: WebContents): NodeId | undefined;
+  /** Whether a page belongs to an outside agent (S18): agent pages are always declined, even for a single passkey. */
+  isAgentPage?(contents: WebContents): boolean;
   /** The prompts changed: refresh every window's popover. */
   onChange(): void;
 }
@@ -45,12 +47,13 @@ export class PasskeyBroker {
   }
 
   private select(details: Electron.SelectWebauthnAccountDetails, answer: Answer): void {
+    const contents = details.frame ? webContents.fromFrame(details.frame) : undefined;
+    if (!this.deps || !contents || contents.isDestroyed() || this.deps.isAgentPage?.(contents)) return answer();
     const accounts = details.accounts.slice(0, 50).map((a) => ({ credentialId: a.credentialId, name: clip(a.name), displayName: clip(a.displayName) }));
     if (accounts.length === 0) return answer();
     if (accounts.length === 1) return answer(accounts[0]!.credentialId);
-    const contents = details.frame ? webContents.fromFrame(details.frame) : undefined;
-    const nodeId = contents && !contents.isDestroyed() ? this.deps?.nodeFor(contents) : undefined;
-    if (!nodeId || !this.deps) return answer();
+    const nodeId = this.deps.nodeFor(contents);
+    if (!nodeId) return answer();
     this.pending.push({ id: this.nextId++, nodeId, site: clip(details.relyingPartyId, 253), accounts, answer });
     this.deps.onChange();
   }

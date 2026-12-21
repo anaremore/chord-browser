@@ -2,6 +2,7 @@
  * #939: what a held page's close (control/leased-close.ts) stands on. The send hold (sends.ts): once the page is going,
  * every pause of its own fails first, whoever's it would have been, and its answers can be awaited. The lease
  * (user-watch.ts): pinned while the page goes, so nothing ends it (Fetch off, the debugger let go) before it's gone.
+ * And #642: a frame's document response on the lease, held through an action and let go of as it ends.
  */
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
@@ -465,5 +466,143 @@ describe('a window of the group as it goes (#965)', () => {
     const closing = watch.userTabClosing(kid.contents)!;
     expect(closing.host).toBe(idle ? t.contents : kid.contents);
     closing.unpin();
+  });
+});
+
+describe('a frame’s document response on the lease (#642)', () => {
+  /** A lease with one frame of another process (f1), each answer to a frame's response by its request id. */
+  async function framed() {
+    const reach = await import('../../src/main/control/reach');
+    const watch = await import('../../src/main/control/user-watch');
+    const { tabTripped } = await import('../../src/main/control/frame-sends');
+    const { agentActed, TAIL_MS } = await import('../../src/main/control/frame-response-hold');
+    reach.setReachGroup(() => []);
+    const t = tab();
+    const action = await watch.beginUserAction(t.contents, 'chat:1', deps);
+    expect(action.begun).toBe('on');
+    t.debug.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'f1', waitingForDebugger: false, targetInfo: { type: 'iframe', targetId: 't-f1' } });
+    await new Promise((done) => setTimeout(done, 10));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    const response = (requestId: string, status = 200, sessionId = 'f1') =>
+      t.debug.emit('message', {}, 'Fetch.requestPaused', { requestId, request: { method: 'GET', url: 'https://other.example/next' }, resourceType: 'Document', responseStatusCode: status, responseHeaders: [] }, sessionId);
+    const answer = (requestId: string) => t.sent.filter(([m, p]) => m.startsWith('Fetch.') && (p as { requestId?: string }).requestId === requestId).map(([m, p, s]) => [m, p, s]);
+    return { watch, t, action, response, answer, acted: () => agentActed(t.contents), tail: TAIL_MS, tabTripped };
+  }
+  afterEach(() => vi.useRealTimers());
+
+  it('pauses a frame’s document response, never the page’s own top’s', async () => {
+    const { t, action } = await framed();
+    const patterns = (session: string | undefined) => t.sent.filter(([m, , s]) => m === 'Fetch.enable' && s === session).map(([, p]) => p);
+    expect(patterns(undefined)).toEqual([{ patterns: [{ urlPattern: '*', requestStage: 'Request' }] }]);
+    expect(patterns('f1')).toEqual([{ patterns: [{ urlPattern: '*', requestStage: 'Request' }, { resourceType: 'Document', requestStage: 'Response' }] }]);
+    action.end();
+  });
+
+  it('held through the input’s tail, and once the step’s done through its end’s, then let go as it came (its own headers)', async () => {
+    const { action, response, answer, acted, tail } = await framed();
+    acted();
+    response('r1');
+    vi.advanceTimersByTime(tail - 1);
+    expect(answer('r1')).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(answer('r1')).toEqual([['Fetch.continueResponse', { requestId: 'r1' }, 'f1']]);
+    // The step's end: what's held from then is the end's tail, as what the page sends is (sendsUntil).
+    action.end();
+    response('r2');
+    vi.advanceTimersByTime(tail - 1);
+    expect(answer('r2')).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(answer('r2')).toEqual([['Fetch.continueResponse', { requestId: 'r2' }, 'f1']]);
+  });
+
+  it('a lone step refused before it acted still holds through sendsUntil so a detach after release never trips the tab', async () => {
+    const { t, action, response, answer, tail, tabTripped } = await framed();
+    response('r1');
+    action.end();
+    vi.advanceTimersByTime(tail - 1);
+    expect(answer('r1')).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(answer('r1')).toEqual([['Fetch.continueResponse', { requestId: 'r1' }, 'f1']]);
+    t.debug.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'f1', targetId: 't-f1' });
+    expect(tabTripped(t.contents)).toBe(false);
+  });
+
+  it('overlapping steps: an acted step ending while another stays open gets its own end tail, and a later refused step holds through sendsUntil', async () => {
+    const { watch, t, action, response, answer, acted, tail, tabTripped } = await framed();
+    const { CAP_MS } = await import('../../src/main/control/frame-response-hold');
+    acted();
+    vi.advanceTimersByTime(200);
+    // Joined action B begins after A's input and never acts; A ends near B's cap so A's end tail outlasts B's cap.
+    const second = await watch.beginUserAction(t.contents, 'chat:1', deps);
+    expect(second.begun).toBe('on');
+    vi.advanceTimersByTime(CAP_MS - 500);
+    action.end();
+    response('r-acted-tail');
+    vi.advanceTimersByTime(600);
+    // Past B's CAP_MS, still inside A's end + TAIL_MS.
+    expect(answer('r-acted-tail')).toEqual([]);
+    vi.advanceTimersByTime(tail - 600);
+    expect(answer('r-acted-tail')).toEqual([['Fetch.continueResponse', { requestId: 'r-acted-tail' }, 'f1']]);
+
+    // Now B ends without acting: sendsUntil starts at B's end and holds r1 through TAIL_MS.
+    second.end();
+    response('r1');
+    vi.advanceTimersByTime(tail - 1);
+    expect(answer('r1')).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(answer('r1')).toEqual([['Fetch.continueResponse', { requestId: 'r1' }, 'f1']]);
+    // Chromium detaches the frame session 1 ms after continueResponse: outside sendsUntil, so the tab isn't tripped.
+    t.debug.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'f1', targetId: 't-f1' });
+    expect(tabTripped(t.contents)).toBe(false);
+  });
+
+  it.each([
+    ['your input: the tab’s yours, so it goes on', (w: typeof UserWatch, t: ReturnType<typeof tab>) => w.endUserLease(t.contents), 'Fetch.continueResponse'],
+    ['the chat revoked (a drain): it fails as an abort', (w: typeof UserWatch, t: ReturnType<typeof tab>) => w.revokeUserLease(t.contents, 'chat:1'), 'Fetch.failRequest'],
+    ['Stop (its chat’s end): it fails as an abort', (w: typeof UserWatch, t: ReturnType<typeof tab>) => w.endUserLease(t.contents, 'chat:1'), 'Fetch.failRequest'],
+  ])('%s', async (_name, end, method) => {
+    const { watch, t, action, response, answer, acted } = await framed();
+    acted();
+    response('r1');
+    end(watch, t);
+    expect(answer('r1')).toEqual([[method, method === 'Fetch.failRequest' ? { requestId: 'r1', errorReason: 'Aborted' } : { requestId: 'r1' }, 'f1']]);
+    action.end();
+  });
+
+  it('a frame response arriving after revokeUserLease (during the drain) fails immediately as an abort', async () => {
+    const { watch, t, action, response, answer, acted } = await framed();
+    acted();
+    watch.revokeUserLease(t.contents, 'chat:1');
+    response('r-drain');
+    expect(answer('r-drain')).toEqual([['Fetch.failRequest', { requestId: 'r-drain', errorReason: 'Aborted' }, 'f1']]);
+    action.end();
+  });
+
+  it('closing a group member window (#939 sendsGoing) fails that member’s held frame response as an abort and leaves the tab’s own held', async () => {
+    const { watch, action, response, answer, acted } = await framed();
+    const { sendsGoing } = await import('../../src/main/control/sends');
+    const { WorkerHold } = await import('../../src/main/control/workers');
+    const kid = tab();
+    vi.spyOn(WorkerHold.prototype, 'member').mockImplementation((page) => (page === kid.contents ? { session: 'kid', frames: { sessions: () => ['kid-f1'] } as never, sessions: () => new Set(['kid', 'kid-f1']) } : undefined));
+    acted();
+    response('r-tab', 200, 'f1');
+    response('r-kid', 200, 'kid-f1');
+    const closing = watch.userTabClosing(kid.contents)!;
+    sendsGoing(closing.host, closing.pageSession, closing.sessions);
+    expect(answer('r-kid')).toEqual([['Fetch.failRequest', { requestId: 'r-kid', errorReason: 'Aborted' }, 'kid-f1']]);
+    expect(answer('r-tab')).toEqual([]);
+    closing.unpin();
+    action.end();
+    vi.restoreAllMocks();
+  });
+
+  it('its session gone: what it held is no one’s to answer', async () => {
+    const { t, action, response, answer, acted, tail } = await framed();
+    acted();
+    response('r1');
+    t.debug.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'f1', targetId: 't-f1' });
+    vi.advanceTimersByTime(tail * 2);
+    expect(answer('r1')).toEqual([]);
+    action.end();
   });
 });

@@ -167,7 +167,9 @@ export class TabsAPI {
   }
 
   private getAllInWindow(event: ExtensionEvent, windowId: number = TabsAPI.WINDOW_ID_CURRENT) {
-    if (windowId === TabsAPI.WINDOW_ID_CURRENT) windowId = this.ctx.store.lastFocusedWindowId!
+    if (windowId === TabsAPI.WINDOW_ID_CURRENT) {
+      windowId = this.ctx.store.getCurrentWindow(event)?.id ?? TabsAPI.WINDOW_ID_NONE
+    }
 
     const tabs = Array.from(this.ctx.store.tabs).filter((tab) => {
       if (tab.isDestroyed()) return false
@@ -190,7 +192,7 @@ export class TabsAPI {
 
   private async create(event: ExtensionEvent, details: chrome.tabs.CreateProperties = {}) {
     const url = details.url ? validateExtensionUrl(details.url, event.extension) : undefined
-    const tab = await this.ctx.store.createTab({ ...details, url })
+    const tab = await this.ctx.store.createTab({ ...details, url }, event)
     const tabDetails = this.seenBy(event, tab)
     if (details.active) {
       queueMicrotask(() => this.onActivated(tab.id))
@@ -215,6 +217,8 @@ export class TabsAPI {
 
   private query(event: ExtensionEvent, info: chrome.tabs.QueryInfo = {}) {
     const isSet = (value: any) => typeof value !== 'undefined'
+    const currentWindowId = this.ctx.store.getCurrentWindow(event)?.id
+    const lastFocusedWindowId = this.ctx.store.getLastFocusedWindow()?.id
 
     const filteredTabs = Array.from(this.ctx.store.tabs)
       // Chord: as it may see them, so an address or a title it asks for finds only those.
@@ -229,8 +233,10 @@ export class TabsAPI {
         if (isSet(info.discarded) && info.discarded !== tab.discarded) return false
         if (isSet(info.autoDiscardable) && info.autoDiscardable !== tab.autoDiscardable)
           return false
-        // if (isSet(info.currentWindow)) return false
-        // if (isSet(info.lastFocusedWindow)) return false
+        if (isSet(info.currentWindow) && info.currentWindow !== (currentWindowId !== undefined && tab.windowId === currentWindowId))
+          return false
+        if (isSet(info.lastFocusedWindow) && info.lastFocusedWindow !== (lastFocusedWindowId !== undefined && tab.windowId === lastFocusedWindowId))
+          return false
         if (isSet(info.frozen) && info.frozen !== tab.frozen) return false
         if (isSet(info.groupId) && info.groupId !== tab.groupId) return false
         if (isSet(info.status) && info.status !== tab.status) return false
@@ -243,21 +249,14 @@ export class TabsAPI {
         }
         if (isSet(info.windowId)) {
           if (info.windowId === TabsAPI.WINDOW_ID_CURRENT) {
-            if (this.ctx.store.lastFocusedWindowId !== tab.windowId) return false
+            if (currentWindowId === undefined || currentWindowId !== tab.windowId) return false
           } else if (info.windowId !== tab.windowId) {
             return false
           }
         }
-        // if (isSet(info.windowType) && info.windowType !== tab.windowType) return false
-        // if (isSet(info.index) && info.index !== tab.index) return false
+        if (isSet(info.index) && info.index !== tab.index) return false
         return true
       })
-    // .map((tab, index) => {
-    //   if (tab) {
-    //     tab.index = index
-    //   }
-    //   return tab
-    // })
     return filteredTabs
   }
 
@@ -268,7 +267,7 @@ export class TabsAPI {
 
     const tab = tabId
       ? this.ctx.store.getTabById(tabId)
-      : this.ctx.store.getActiveTabOfCurrentWindow()
+      : this.ctx.store.getActiveTabOfCurrentWindow(event)
     if (!tab) return
 
     const impl = this.ctx.store.impl
@@ -288,7 +287,7 @@ export class TabsAPI {
 
     const tab = tabId
       ? this.ctx.store.getTabById(tabId)
-      : this.ctx.store.getActiveTabOfCurrentWindow()
+      : this.ctx.store.getActiveTabOfCurrentWindow(event)
     if (!tab) return
 
     tabId = tab.id
@@ -331,7 +330,7 @@ export class TabsAPI {
     const tabId = typeof arg1 === 'number' ? arg1 : undefined
     const tab = tabId
       ? this.ctx.store.getTabById(tabId)
-      : this.ctx.store.getActiveTabOfCurrentWindow()
+      : this.ctx.store.getActiveTabOfCurrentWindow(event)
     if (!tab) return
     if (this.ctx.store.impl.goTab) this.ctx.store.impl.goTab(tab, 'forward')
     else tab.navigationHistory.goForward()
@@ -341,7 +340,7 @@ export class TabsAPI {
     const tabId = typeof arg1 === 'number' ? arg1 : undefined
     const tab = tabId
       ? this.ctx.store.getTabById(tabId)
-      : this.ctx.store.getActiveTabOfCurrentWindow()
+      : this.ctx.store.getActiveTabOfCurrentWindow(event)
     if (!tab) return
     if (this.ctx.store.impl.goTab) this.ctx.store.impl.goTab(tab, 'back')
     else tab.navigationHistory.goBack()
@@ -423,8 +422,11 @@ export class TabsAPI {
 
     this.ctx.store.setActiveTab(tab)
 
-    // invalidate cache since 'active' has changed
+    // invalidate cache for this window since 'active' has changed
     this.ctx.store.tabDetailsCache.forEach((tabInfo, cacheTabId) => {
+      const cachedTab = this.ctx.store.getTabById(cacheTabId)
+      const cacheWindowId = (cachedTab && this.ctx.store.tabToWindow.get(cachedTab)?.id) ?? tabInfo.windowId
+      if (cacheWindowId !== win?.id) return
       tabInfo.active = tabId === cacheTabId
       tabInfo.highlighted = tabInfo.active
     })

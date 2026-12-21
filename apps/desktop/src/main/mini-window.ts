@@ -8,10 +8,11 @@
  * Each link gets its own mini window, cascaded. It remembers the size you
  * last gave one. On Wayland the compositor places it.
  */
-import { hostOf, uuidv7, type ChordId, type NodeId, type State } from '@chord/core';
+import { hostOf, uuidv7, type ChordId, type NodeId, type PermissionDecision, type SitePermission, type State } from '@chord/core';
 import type { MiniState, Rect } from '@chord/ipc';
 import { size } from '@chord/tokens';
 import { type BaseWindow, clipboard, Menu, nativeTheme, screen, type Session, type WebContents, type WebContentsView } from 'electron';
+import { sitePermissionMenuItems } from './context-menu';
 import { send } from './ipc';
 import { atLeastWide, miniMinSize } from './bounds';
 import { ownWindow } from './own-window';
@@ -48,6 +49,12 @@ export interface MiniDeps {
   shownChanged(): void;
   /** A mini window came to the front: a click that brought it there isn't its card's (#904, A3). */
   focused(nodeId: NodeId): void;
+  /** Site permissions menu for a mini window's page (clicking the site pill). */
+  sitePermissions?(page: WebContents): {
+    forUrl(url: string): { origin: string; decisions: Partial<Record<SitePermission, PermissionDecision>> } | null;
+    set(origin: string, permission: SitePermission, decision: PermissionDecision | null): void;
+    openSettings?(): void;
+  };
 }
 
 /** How long promoting takes to fade the window out. */
@@ -334,8 +341,8 @@ export class MiniWindows {
   closeIn(ses: Session): { nodeId: NodeId; chordId: ChordId | null; url: string }[] {
     const gone: { nodeId: NodeId; chordId: ChordId | null; url: string }[] = [];
     for (const mini of [...this.open.values()]) {
-      const page = mini.page.webContents;
-      if (page.isDestroyed() || page.session !== ses || mini.promoted) continue;
+      const page = pageOf(mini.page);
+      if (!page || page.session !== ses || mini.promoted) continue;
       mini.promoted = true;
       // Before its first page came, its address is where it's going (Carbon's SF-R2-3, as promote's NSF2).
       gone.push({ nodeId: mini.nodeId, chordId: mini.target, url: this.deps.tabs.floatingAddress(mini.nodeId) ?? page.getURL() });
@@ -388,6 +395,27 @@ export class MiniWindows {
         checked: chord.id === mini.target,
         click: () => this.promote(contents, chord.id),
       })),
+    );
+    const s = uiScale();
+    menu.popup({ window: mini.window, x: Math.round(anchor.x * s), y: Math.round((anchor.y + anchor.height + 4) * s) });
+  }
+
+  /** Clicking the mini window's site pill: toggle permissions for this site's origin. */
+  sitePermissions(contents: WebContents, anchor: Rect): void {
+    const mini = this.forContents(contents);
+    if (!mini || mini.window.isDestroyed()) return;
+    const page = pageOf(mini.page);
+    if (!page || page.isDestroyed()) return;
+    const perms = this.deps.sitePermissions?.(page);
+    const info = perms?.forUrl(page.getURL());
+    if (!perms || !info) return;
+    const menu = Menu.buildFromTemplate(
+      sitePermissionMenuItems(
+        info.origin,
+        info.decisions,
+        (permission, decision) => perms.set(info.origin, permission, decision),
+        perms.openSettings,
+      ),
     );
     const s = uiScale();
     menu.popup({ window: mini.window, x: Math.round(anchor.x * s), y: Math.round((anchor.y + anchor.height + 4) * s) });

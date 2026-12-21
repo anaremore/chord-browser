@@ -20,6 +20,7 @@ export function MiniBar({ info: infoSource, state: stateSource }: { info: Live<S
   const state = useLive(stateSource);
   const [copied, setCopied] = useState(false);
   const chevron = useRef<HTMLButtonElement>(null);
+  const siteButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(false), COPIED_MS);
@@ -35,16 +36,38 @@ export function MiniBar({ info: infoSource, state: stateSource }: { info: Live<S
     const rect = chevron.current?.getBoundingClientRect();
     if (rect) void api.mini.chooseChord({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
   };
+  const webSite = /^https?:/i.test(state.url);
+  const openSitePermissions = () => {
+    const rect = siteButton.current?.getBoundingClientRect();
+    if (rect) void api.mini.sitePermissions({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+  };
 
   return (
     <div className={styles.bar} style={style} data-platform={info.platform}>
       <div className={styles.tint} aria-hidden />
-      <div className={styles.site} title={state.title ? `${state.title}\n${state.url}` : state.url}>
-        <SiteIcon className={styles.siteIcon} size={12} strokeWidth={2} aria-label={state.secure ? 'Secure' : undefined} aria-hidden={!state.secure} />
-        <span className={styles.host} data-testid="mini-host">
-          {state.host || state.url}
-        </span>
-      </div>
+      {webSite ? (
+        <button
+          ref={siteButton}
+          type="button"
+          className={`${styles.site} ${styles.siteButton}`}
+          aria-label={`Site permissions for ${state.host || state.url}`}
+          aria-haspopup="menu"
+          title={state.title ? `${state.title}\n${state.url}\nClick for site permissions` : `${state.url}\nClick for site permissions`}
+          onClick={openSitePermissions}
+        >
+          <SiteIcon className={styles.siteIcon} size={12} strokeWidth={2} aria-hidden />
+          <span className={styles.host} data-testid="mini-host">
+            {state.host || state.url}
+          </span>
+        </button>
+      ) : (
+        <div className={styles.site} title={state.title ? `${state.title}\n${state.url}` : state.url}>
+          <SiteIcon className={styles.siteIcon} size={12} strokeWidth={2} aria-label={state.secure ? 'Secure' : undefined} aria-hidden={!state.secure} />
+          <span className={styles.host} data-testid="mini-host">
+            {state.host || state.url}
+          </span>
+        </div>
+      )}
       <button
         type="button"
         className={styles.iconButton}

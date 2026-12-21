@@ -223,7 +223,7 @@ it('what asks whether a page’s DevTools are open counts those in a window of C
   // A popup's and an extension's window's loads, and a popup's closing as you look away.
   expect(popup).toContain('onlyOwnLoads(contents, { on: () => !devtoolsOpen(contents) });');
   // Kept open for DevTools on their way too; loads only for those open (r5, N2).
-  expect(popup).toContain("if (this.host.window.isFocused() && !devtoolsOpen(contents, true)) this.close('blur');");
+  expect(popup).toContain("if ((this.host.window.isFocused() || BaseWindow.getFocusedWindow() !== null) && !devtoolsOpen(contents, true)) this.close('blur');");
   expect(index).toContain('onlyOwnLoads(win.webContents, { on: () => !devtoolsOpen(win.webContents) });');
   expect(popup).toMatch(/if \(contents\) \{\n\s+closeDevtoolsWindow\(contents\);/);
   for (const file of ['extensions/popup.ts', 'extensions/index.ts']) expect(read(file).match(/devtoolsOpen\(/g)?.length, file).toBe(file.endsWith('popup.ts') ? 2 : 1);

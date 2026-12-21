@@ -47,6 +47,9 @@ describe('which pages are an agent’s', () => {
     const source = readFileSync(new URL('../../src/main/browser.ts', import.meta.url), 'utf8');
     const made = source.slice(source.indexOf('onContentsCreated: (contents, nodeId) => {'));
     expect(made.slice(0, made.indexOf('else')), 'marked in onContentsCreated, for an agent’s node').toMatch(/if \(this\.isAgentNode\(nodeId\)\) \{\s*this\.agentPages\.mark\(contents\);/);
+    const nonAgent = made.slice(made.indexOf('else'), made.indexOf('options.passwordDetector.attachPage(contents);'));
+    expect(nonAgent, 'media.attach runs only in the non-agent branch').toContain('this.media.attach(contents, nodeId);');
+    expect(made.slice(made.indexOf('options.passwordDetector.attachPage(contents);')), 'media.attach is not attached unconditionally').not.toContain('this.media.attach(');
     expect(source, 'the extensions’ agentPage is AgentPages’ answer').toMatch(/agentPage: \(contents\) => this\.isAgentPage\(contents\),/);
     expect(source).toMatch(/isAgentPage\(contents: WebContents\): boolean \{\s*return this\.agentPages\.has\(contents, /);
     // And each frame's preloads ask the same (#923 r1): main/index.ts answers with it, on each page of a profile's session.

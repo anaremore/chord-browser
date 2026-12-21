@@ -186,12 +186,37 @@ export class MediaWatch {
     this.lastArtworkSrc = src;
     let data: string | null = null;
     if (src?.startsWith('data:image/')) data = src.length <= MAX_ARTWORK_CHARS && /^data:image\/(png|jpeg|webp|gif|avif);base64,/.test(src) ? src : null;
-    else if (src) {
+    else if (src && /^https?:/i.test(src)) {
       try {
-        const response = await this.contents.session.fetch(src, { signal: AbortSignal.timeout(8000) });
+        const response = await this.contents.session.fetch(src, { credentials: 'omit', signal: AbortSignal.timeout(8000) });
         const type = (response.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-        const bytes = response.ok && /^image\/(png|jpeg|webp|gif|avif)$/.test(type) ? Buffer.from(await response.arrayBuffer()) : null;
-        if (bytes && bytes.length > 0 && bytes.length <= MAX_ARTWORK_BYTES) data = `data:${type};base64,${bytes.toString('base64')}`;
+        if (!response.ok || !/^image\/(png|jpeg|webp|gif|avif)$/.test(type)) {
+          await response.body?.cancel().catch(() => undefined);
+        } else {
+          const declared = Number(response.headers.get('content-length') ?? NaN);
+          if (declared > MAX_ARTWORK_BYTES) {
+            await response.body?.cancel().catch(() => undefined);
+          } else {
+            const chunks: Uint8Array[] = [];
+            let total = 0;
+            let tooBig = false;
+            const reader = response.body?.getReader();
+            if (reader) {
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                total += value.byteLength;
+                if (total > MAX_ARTWORK_BYTES) {
+                  tooBig = true;
+                  await reader.cancel().catch(() => undefined);
+                  break;
+                }
+                chunks.push(value);
+              }
+            }
+            if (!tooBig && total > 0) data = `data:${type};base64,${Buffer.concat(chunks, total).toString('base64')}`;
+          }
+        }
       } catch {
         data = null;
       }

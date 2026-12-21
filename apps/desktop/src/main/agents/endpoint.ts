@@ -134,13 +134,18 @@ export async function startEndpoint(options: EndpointOptions): Promise<Endpoint>
     lines(
       socket,
       (line) => {
-        let message: Record<string, unknown>;
+        let parsed: unknown;
         try {
-          message = JSON.parse(line) as Record<string, unknown>;
+          parsed = JSON.parse(line);
         } catch {
           socket.destroy();
           return;
         }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          socket.destroy();
+          return;
+        }
+        const message = parsed as Record<string, unknown>;
         if (handler) return handler.message(message);
         clearTimeout(timer);
         waiting.delete(socket);

@@ -24,7 +24,7 @@ function AddExtension() {
     const text = input.trim();
     if (!text || status.kind === 'busy') return;
     setStatus({ kind: 'busy', text: 'Adding…' });
-    const result = await api.extensions.install(text);
+    const result = await api.extensions.install(text).catch(() => ({ ok: false as const, error: 'Couldn’t add that extension.', canceled: undefined }));
     if (result.ok) {
       setInput('');
       setStatus({ kind: 'done', text: `Added ${result.name}.` });
@@ -136,7 +136,10 @@ function CheckForUpdates({ waiting }: { waiting: boolean }) {
         disabled={status.kind === 'busy'}
         onClick={() => {
           setStatus({ kind: 'busy', text: 'Checking…' });
-          void api.extensions.update().then((n) => setStatus({ kind: 'done', text: n > 0 ? `Updated ${n}.` : 'none' }));
+          void api.extensions
+            .update()
+            .then((n) => setStatus({ kind: 'done', text: n > 0 ? `Updated ${n}.` : 'none' }))
+            .catch(() => setStatus({ kind: 'error', text: 'Couldn’t check for updates.' }));
         }}
       >
         <RefreshCw size={14} strokeWidth={2} aria-hidden /> Check for updates

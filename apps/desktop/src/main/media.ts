@@ -20,6 +20,7 @@
 import { isArtworkType, pickArtwork, usableDataIcon, type MediaImage, type NodeId } from '@chord/core';
 import type { NowPlaying } from '@chord/ipc';
 import type { WebContents } from 'electron';
+import { readCapped } from './control/pdf';
 import { SITE_CONTROLS } from './media-sites';
 import { pageCall } from './page-call';
 
@@ -394,24 +395,31 @@ async function readPage(contents: WebContents): Promise<PageMedia | null> {
 }
 
 /**
- * The artwork as a data: URL: fetched through the tab's own session (as its
- * favicon is), only an image of a type the card shows, and small. Null when
+ * The artwork as a data: URL: fetched through the tab's own session without
+ * credentials (redirects allowed without cookies, matching favicon fallback),
+ * only an image of a type the card shows, and capped while streaming. Null when
  * it can't be had; the card shows the site's icon instead.
  */
-async function fetchArtwork(contents: WebContents, src: string): Promise<string | null> {
+export async function fetchArtwork(contents: WebContents, src: string): Promise<string | null> {
   if (src.startsWith('data:')) {
     const type = /^data:([^;,]+)/i.exec(src)?.[1]?.toLowerCase() ?? '';
     return isArtworkType(type) && usableDataIcon(src, MAX_ARTWORK_BYTES) ? src : null;
   }
   if (!/^https?:/i.test(src) || contents.isDestroyed()) return null;
   try {
-    const response = await contents.session.fetch(src, { signal: AbortSignal.timeout(8000) });
-    if (!response.ok) return null;
+    const response = await contents.session.fetch(src, { credentials: 'omit', signal: AbortSignal.timeout(8000) });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return null;
+    }
     const type = (response.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-    if (!isArtworkType(type)) return null;
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length === 0 || bytes.length > MAX_ARTWORK_BYTES) return null;
-    return `data:${type};base64,${bytes.toString('base64')}`;
+    if (!isArtworkType(type)) {
+      await response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const bytes = await readCapped(response, MAX_ARTWORK_BYTES);
+    if (!bytes || bytes.length === 0) return null;
+    return `data:${type};base64,${Buffer.from(bytes).toString('base64')}`;
   } catch {
     return null;
   }

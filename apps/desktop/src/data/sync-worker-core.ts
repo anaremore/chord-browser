@@ -832,17 +832,18 @@ export function createSyncWorker(env: SyncWorkerEnv): {
         // Its old folder stays until the old generation's file goes (30 days): what it said there, that it moved, is read by the others.
         const r = running;
         if (!r) return failed("rekey-move", "missing");
+        const own = await snapshotTo(
+          r.fs,
+          { generation: message.generation, device: r.device },
+          message.snapshot,
+          message.key,
+          r.app,
+        );
         r.key.fill(0);
         r.generation = message.generation;
         r.key = message.key;
+        r.own = own;
         r.cursors.clear();
-        r.own = await snapshotTo(
-          r.fs,
-          { generation: r.generation, device: r.device },
-          message.snapshot,
-          r.key,
-          r.app,
-        );
         await watchFolder(r);
         send({ t: "rekeyed", own: r.own });
         return;

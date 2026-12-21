@@ -3,7 +3,7 @@
  * Web pages always offer Inspect. Chord's own UI gets editing items only, plus
  * Inspect in development builds.
  */
-import { searchEngine, searchUrl, type ActionId, type Platform, type SearchEngineId } from '@chord/core';
+import { searchEngine, searchUrl, type ActionId, type PermissionDecision, type Platform, type SearchEngineId, type SitePermission } from '@chord/core';
 import { clipboard, Menu, type BaseWindow, type ContextMenuParams, type MenuItem, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import { acceleratorFor } from './menu';
 import { platform } from './platform';
@@ -63,6 +63,39 @@ interface MenuDeps {
   screenshot?(): void;
   /** Effects (DESIGN.md §7.15), for the tab in front: the card, and the picker that hides an element. */
   effects?: { available(): boolean; open(): void; hide(): void };
+  /** "Site permissions" submenu for an http(s) page: toggle any permission or open Settings. */
+  sitePermissions?: {
+    forUrl(url: string): { origin: string; decisions: Partial<Record<SitePermission, PermissionDecision>> } | null;
+    set(origin: string, permission: SitePermission, decision: PermissionDecision | null): void;
+    openSettings?(): void;
+  };
+}
+
+const MENU_PERMISSIONS: readonly { id: SitePermission; label: string }[] = [
+  { id: 'window-management', label: 'Window management' },
+  { id: 'notifications', label: 'Notifications' },
+  { id: 'clipboard-read', label: 'Clipboard' },
+  { id: 'camera', label: 'Camera' },
+  { id: 'microphone', label: 'Microphone' },
+  { id: 'location', label: 'Location' },
+];
+
+/** Native menu items for toggling an origin's site permissions (shared by the page menu and mini windows). */
+export function sitePermissionMenuItems(
+  origin: string,
+  decisions: Partial<Record<SitePermission, PermissionDecision>>,
+  set: (permission: SitePermission, decision: PermissionDecision | null) => void,
+  openSettings?: () => void,
+): MenuItemConstructorOptions[] {
+  return [
+    ...MENU_PERMISSIONS.map(({ id, label }) => ({
+      label,
+      type: 'checkbox' as const,
+      checked: decisions[id] === 'allow',
+      click: () => set(id, decisions[id] === 'allow' ? null : 'allow'),
+    })),
+    ...(openSettings ? [{ type: 'separator' as const }, { label: 'Site settings…', click: openSettings }] : []),
+  ];
 }
 
 type Item = MenuItemConstructorOptions | MenuItem;
@@ -155,6 +188,7 @@ function buildContextMenu(contents: WebContents, params: ContextMenuParams, deps
   if (deps.surface === 'web' && !isWebLink && params.mediaType === 'none' && !params.isEditable && !params.selectionText.trim()) {
     const blocking = deps.adBlocking?.on(params.pageURL) ?? null;
     const effects = deps.effects?.available() ? deps.effects : null;
+    const sitePerms = deps.sitePermissions?.forUrl(params.pageURL) ?? null;
     section(
       {
         label: 'Back',
@@ -194,6 +228,20 @@ function buildContextMenu(contents: WebContents, params: ContextMenuParams, deps
       ...(blocking === null
         ? []
         : [{ type: 'separator' as const }, { label: 'Block ads on this site', type: 'checkbox' as const, checked: blocking, click: () => deps.adBlocking!.set(params.pageURL, !blocking) }]),
+      ...(sitePerms
+        ? [
+            ...(blocking === null ? [{ type: 'separator' as const }] : []),
+            {
+              label: 'Site permissions',
+              submenu: sitePermissionMenuItems(
+                sitePerms.origin,
+                sitePerms.decisions,
+                (permission, decision) => deps.sitePermissions!.set(sitePerms.origin, permission, decision),
+                deps.sitePermissions?.openSettings,
+              ),
+            },
+          ]
+        : []),
     );
   }
 
@@ -238,12 +286,18 @@ export function attachContextMenu(contents: WebContents, deps: ContextMenuDeps):
     const items = buildContextMenu(contents, params, deps);
     if (items.length === 0) return;
     if (observeForTests) {
-      observeForTests(
-        contents,
-        items
-          .filter((item) => item.type !== 'separator')
-          .map((item) => ({ label: item.label ?? '', choose: () => (item.click as (() => void) | undefined)?.() })),
-      );
+      const flat: ObservedItem[] = [];
+      for (const item of items) {
+        if (item.type === 'separator') continue;
+        flat.push({ label: item.label ?? '', choose: () => (item.click as (() => void) | undefined)?.() });
+        if (Array.isArray(item.submenu)) {
+          for (const sub of item.submenu) {
+            if (sub.type === 'separator') continue;
+            flat.push({ label: `${item.label ?? ''} › ${sub.label ?? ''}`, choose: () => (sub.click as (() => void) | undefined)?.() });
+          }
+        }
+      }
+      observeForTests(contents, flat);
       return;
     }
     // At the click (or the focused element, from the keyboard), not wherever the pointer is.

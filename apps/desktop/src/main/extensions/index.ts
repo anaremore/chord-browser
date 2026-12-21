@@ -39,7 +39,7 @@ import { manifestFile, putGiven, stageGiven } from './given';
 import { HeldUpdates, type UpdateOutcome } from './held';
 import { ExtensionHost, within, WORKER_WAIT_MS, type HostCallbacks } from './host';
 import { openableFrom } from './links';
-import { hasOpaqueFrame } from './opened-by';
+import { framesReaching, hasOpaqueFrame, isExtensionAddress } from './opened-by';
 import { packageName } from './package-name';
 import { ExtensionPopup } from './popup';
 import { ExtensionQueue } from './queue';
@@ -584,6 +584,8 @@ export class Extensions {
         const showing = nodeId ? windowsShowing(this.deps.state(), nodeId)[0] : undefined;
         const w = (showing && this.deps.windowById(showing)) || this.windowForBase(base);
         if (!nodeId || !w || activeTabId(this.deps.state(), w.id) === nodeId) return;
+        const popup = this.popups.get(w.id);
+        if (popup && !this.deps.cardHasKeys(popup.view.webContents) && !this.asks.cardFor(w.id)) popup.close();
         this.deps.dispatch({ t: 'tab.activate', windowId: w.id, nodeId });
       },
       closeTab: (contents) => {
@@ -647,31 +649,7 @@ export class Extensions {
           freeIfStuck: async (came) => {
             const host = this.host(profileId, false);
             if (!host) return false;
-            return host.freeIfStuck(extensionId, came, async () => {
-              const key = extensionKey(profileId, extensionId);
-              const loadedSince = host.loadOver(extensionId);
-              try {
-                // In its turn: an install, an update or a load of it under way goes first, and this one looks at what's there then.
-                return await this.turns.run(key, async () => {
-                  // Chord is quitting by now: nothing's touched.
-                  if (host.quitting) return false;
-                  // Loaded again meanwhile (an update, say): that load is in a new process already.
-                  if (loadedSince()) return Boolean(host.get(extensionId));
-                  // Pages that load meanwhile wait for its scripts, as when a session's are all loaded again (restartIn). From its own
-                  // turn only: the wait for one before it would use up the hold, and pages would then load as it's taken out.
-                  let there: () => void = () => undefined;
-                  this.holdForScripts(host, new Promise((resolve) => (there = resolve)));
-                  try {
-                    return await this.loadAgain(host, key, 'after it was stuck', false);
-                  } finally {
-                    there();
-                  }
-                });
-              } finally {
-                this.sync();
-                this.deps.changed();
-              }
-            });
+            return host.freeIfStuck(extensionId, came, () => this.loadAgainAfterStuck(profileId, extensionId, host.loadOver(extensionId)));
           },
           wasEnded: () => this.host(profileId, false)?.wasEnded(extensionId) ?? false,
           stillStuck: () => {
@@ -698,6 +676,7 @@ export class Extensions {
       },
       actionsChanged: () => this.sync(),
       outside: (id, what) => this.loadedItself(profileId, id, what),
+      loadAgainAfterStuck: (id, loadedSince) => this.loadAgainAfterStuck(profileId, id, loadedSince),
       askPermissions: (id, page, called) => {
         let asking: AskingPage | null = null;
         if (page) {
@@ -711,6 +690,37 @@ export class Extensions {
       },
       clicked: (id) => this.asks.clicked(profileId, id),
     };
+  }
+
+  /**
+   * Reload an extension after its stuck process was ended (#836, #958) and its worker wasn't registered yet in the new process:
+   * in its own turn, holding open pages for its scripts and writing its record's given access (`loadAgain`), then syncing the UI.
+   */
+  private async loadAgainAfterStuck(profileId: string, extensionId: string, loadedSince: () => boolean): Promise<boolean> {
+    const host = this.host(profileId, false);
+    if (!host) return false;
+    const key = extensionKey(profileId, extensionId);
+    try {
+      // In its turn: an install, an update or a load of it under way goes first, and this one looks at what's there then.
+      return await this.turns.run(key, async () => {
+        // Chord is quitting by now: nothing's touched.
+        if (host.quitting) return false;
+        // Loaded again meanwhile (an update, say): that load is in a new process already.
+        if (loadedSince()) return Boolean(host.get(extensionId));
+        // Pages that load meanwhile wait for its scripts, as when a session's are all loaded again (restartIn). From its own
+        // turn only: the wait for one before it would use up the hold, and pages would then load as it's taken out.
+        let there: () => void = () => undefined;
+        this.holdForScripts(host, new Promise((resolve) => (there = resolve)));
+        try {
+          return await this.loadAgain(host, key, 'after it was stuck', false);
+        } finally {
+          there();
+        }
+      });
+    } finally {
+      this.sync();
+      this.deps.changed();
+    }
   }
 
   /** Whether this is a window an extension made for a page of its own. */
@@ -748,7 +758,10 @@ export class Extensions {
       const windowId = this.windowOfProfile(profileId);
       const openable = openableFrom(win.webContents, link);
       if (!windowId || !openable) return { action: 'deny' };
-      if (hasOpaqueFrame(win.webContents) && this.deps.tabMoves.adoptWindowOpen) {
+      const reach = isExtensionAddress(openable) ? framesReaching(win.webContents, openable) : 'all';
+      if (reach === 'none') return { action: 'deny' };
+      if (hasOpaqueFrame(win.webContents) || reach !== 'all') {
+        if (!this.deps.tabMoves.adoptWindowOpen) return { action: 'deny' };
         return {
           action: 'allow',
           outlivesOpener: true,

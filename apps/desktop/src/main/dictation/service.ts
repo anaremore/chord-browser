@@ -119,7 +119,13 @@ class Engines {
         cant: () => this.suspect(kind),
         words: (said) => {
           if (!tokens) {
-            const list = readFileSync(join(folder, SPEECH_TOKENS));
+            let list: Buffer;
+            try {
+              list = readFileSync(join(folder, SPEECH_TOKENS));
+            } catch {
+              this.suspect(kind);
+              return null;
+            }
             // The engine's worker checks what it loads, and this is main's own: with another list it would write other words.
             if (createHash('sha256').update(list).digest('hex') !== pinned.files.find(({ name }) => name === SPEECH_TOKENS)!.sha256) {
               this.suspect(kind);

@@ -42,6 +42,10 @@ function startSite(): Promise<{ server: Server; origin: string }> {
       '<title>Unasked</title><div id="stage">A fake browser, say</div>' +
       `<script>setTimeout(() => document.getElementById('stage').requestFullscreen().then(` +
       `() => { document.title = 'Entered ' + navigator.userActivation.hasBeenActive; }, (e) => { document.title = 'Refused ' + navigator.userActivation.hasBeenActive; }), 300);</script>`,
+    '/window-management':
+      '<title>Window management</title><button id="ask">Ask</button>' +
+      `<script>document.getElementById('ask').onclick = () => window.getScreenDetails().then(` +
+      `(d) => { document.title = 'Screens ' + d.screens.length; }, (e) => { document.title = 'Refused ' + e.name; });</script>`,
   };
   const server = createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0]!;
@@ -396,6 +400,73 @@ test('Settings → Site permissions: change an answer, ask again, or forget the 
     await expect(prompt).toBeVisible();
     await prompt.getByRole('button', { name: 'Not now' }).click();
     await third;
+  } finally {
+    await app.close();
+  }
+});
+
+test('window-management permission prompts, resolves getScreenDetails, and can be changed in Settings', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/window-management` });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const tab = await pageWhere(app, (url) => url === `${site.origin}/window-management`);
+    const popover = await pageWhere(app, isPopover);
+    const prompt = popover.getByRole('alertdialog');
+    const state = () => tab.evaluate(async () => (await navigator.permissions.query({ name: 'window-management' as PermissionName })).state);
+
+    await tab.getByRole('button', { name: 'Ask' }).click();
+    await expect(prompt).toContainText('Manage windows across your screens');
+    await prompt.getByRole('button', { name: 'Allow' }).click();
+    await expect.poll(() => tab.title()).toMatch(/^Screens [1-9]/);
+    await expect.poll(state).toBe('granted');
+
+    await runAction(shell, 'app.settings');
+    const settings = await pageWhere(app, isSettings);
+    await settings.getByRole('button', { name: 'Site permissions' }).click();
+    const siteGroup = settings.getByRole('region', { name: site.origin });
+    const answers = siteGroup.getByRole('radiogroup', { name: `Window management for ${site.origin}` });
+    await expect(answers.getByRole('radio', { name: 'Allow' })).toHaveAttribute('aria-checked', 'true');
+
+    await answers.getByRole('radio', { name: 'Block' }).click();
+    await expect.poll(state).toBe('denied');
+    await tab.getByRole('button', { name: 'Ask' }).click();
+    await expect.poll(() => tab.title()).toBe('Refused NotAllowedError');
+  } finally {
+    await app.close();
+  }
+});
+
+test('Site permissions popover and page context menu pre-grant window-management before the site prompts', async () => {
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/window-management`, CHORD_E2E_HOOKS: '1' });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const tab = await pageWhere(app, (url) => url === `${site.origin}/window-management`);
+    const popover = await pageWhere(app, isPopover);
+    const state = () => tab.evaluate(async () => (await navigator.permissions.query({ name: 'window-management' as PermissionName })).state);
+
+    // Before granting, Electron reports denied from permissions.query.
+    await expect.poll(state).toBe('denied');
+
+    // Pre-grant from the address bar's Site permissions popover.
+    await shell.getByRole('button', { name: 'Site permissions' }).click();
+    const card = popover.getByRole('dialog', { name: `Site permissions for ${new URL(site.origin).host}` });
+    await expect(card).toBeVisible();
+    await card.getByRole('radiogroup', { name: `Window management for ${new URL(site.origin).host}` }).getByRole('radio', { name: 'Allow' }).click();
+    await expect.poll(state).toBe('granted');
+    await card.getByRole('button', { name: 'Close' }).click();
+    await expect(card).toHaveCount(0);
+
+    // Clicking Ask now resolves getScreenDetails without prompting.
+    await tab.getByRole('button', { name: 'Ask' }).click();
+    await expect.poll(() => tab.title()).toMatch(/^Screens [1-9]/);
+
+    // Right-click Site permissions submenu toggles it back off (Ask -> denied on query).
+    type Hooks = { chordTestHooks: { contextMenu(id: number): string[] | null; chooseContextMenuItem(id: number, label: string): void } };
+    const id = await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find((c) => c.getURL() === url)!.id, `${site.origin}/window-management`);
+    await tab.locator('body').click({ button: 'right', position: { x: 20, y: 80 } });
+    await expect.poll(() => app.evaluate((_e, i) => (globalThis as unknown as Hooks).chordTestHooks.contextMenu(i), id)).toContain('Site permissions › Window management');
+    await app.evaluate((_e, i) => (globalThis as unknown as Hooks).chordTestHooks.chooseContextMenuItem(i, 'Site permissions › Window management'), id);
+    await expect.poll(state).toBe('denied');
   } finally {
     await app.close();
   }

@@ -311,7 +311,7 @@ export function zoomFromRecord(r: DataRecord): { host: string; factor: number } 
   return { host: r.id, factor };
 }
 
-const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read'];
+const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read', 'window-management'];
 
 /** A site's remembered decisions, one field each. Exported, never synced; an import takes only `block` (S15 §5). */
 export function permissionRecord(origin: string, decisions: SitePermissions[string], at: Stamp): DataRecord | null {

@@ -15,6 +15,7 @@ export declare class WindowsAPI {
     private windowFor;
     private getWindowFromId;
     private get;
+    private getCurrent;
     private getLastFocused;
     private getAll;
     private create;

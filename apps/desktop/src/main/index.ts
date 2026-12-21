@@ -110,6 +110,7 @@ import { DiskShots } from './screenshots/store';
 import { openFirstPagesGate } from './first-pages-gate';
 import { mark, watchLaunch } from './launch-timeline';
 import { chromiumUserAgent } from './user-agent';
+import { giveGoogleSignInAgent } from './google-sign-in-agent';
 import { targetFor } from '@chord/player-protocol';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
@@ -497,7 +498,7 @@ function registerIpc(): void {
     // The bar's Stop is Ctrl+. / ⌘.: every agent, and every assistant reply.
     if (command.t === 'agents.stopAll') return browser!.stopAll?.();
     if (command.t === 'agents.continue') return agents?.service?.chords?.continue(command.chordId);
-    if (command.t === 'agents.keep') return agents?.service?.chords?.keep(command.windowId, command.chordId);
+    if (command.t === 'agents.keep') return agents?.service?.chords?.keep(w.id, command.chordId);
     if (command.t === 'agents.closeAll') return agents?.service?.chords?.closeAll(command.chordId);
     if (command.t === 'agents.undoClose') return agents?.service?.chords?.undoClose(command.token);
     if (command.t === 'agents.unshare') return agents?.service?.shares?.unshare(command.nodeId);
@@ -613,6 +614,7 @@ function registerIpc(): void {
   });
   handle('mini:promote', (_request, sender) => browser!.minis.promote(sender));
   handle('mini:chooseChord', (anchor, sender) => browser!.minis.chooseChord(sender, anchor));
+  handle('mini:sitePermissions', (anchor, sender) => browser!.minis.sitePermissions(sender, anchor));
   handle('mini:copyLink', (_request, sender) => browser!.minis.copyLink(sender));
   handle('overlay:ready', (_request, sender) => {
     const w = senderWindow(sender);
@@ -714,6 +716,10 @@ function registerIpc(): void {
   handle('find:query', ({ text, forward }, sender) => browser!.findFor(sender)?.query(text, forward));
   handle('find:close', (_request, sender) => browser!.findFor(sender)?.close());
   handle('permission:respond', ({ id, decision }) => permissions.respond(id, decision));
+  handle('site-permissions:open', (_request, sender) => browser!.toggleSitePermissions(senderWindow(sender)));
+  handle('site-permissions:close', (_request, sender) => browser!.closeSitePermissions(senderWindow(sender)));
+  handle('site-permissions:set', ({ origin, permission, decision }, sender) => browser!.setSitePermissionFromPopover(senderWindow(sender), origin, permission, decision));
+  handle('site-permissions:settings', (_request, sender) => browser!.openSitePermissionsSettings(senderWindow(sender)));
   handle('extensionAdd:respond', ({ id, answer }, sender) => browser!.answerExtensionAdd(sender, id, answer));
   handle('extensionUpdate:respond', ({ id, update }, sender) => browser!.answerExtensionUpdate(sender, id, update));
   handle('appLink:respond', ({ id, open, always }, sender) => browser!.answerAppLink(sender, id, open, always));
@@ -1108,9 +1114,13 @@ if (!app.requestSingleInstanceLock()) {
 
     // Standard Chromium user agent (decision S2). Development builds can set
     // CHORD_UA=electron to compare against Electron's default.
+    const electronUserAgent = app.userAgentFallback;
     if (app.isPackaged || process.env['CHORD_UA'] !== 'electron') {
       app.userAgentFallback = chromiumUserAgent(app.userAgentFallback, app.getName());
     }
+    // Except on Google's sign-in pages, which get Electron's own, naming Chord (S2). Development builds' E2E can name a
+    // stand-in origin for them (google-sign-in-agent.spec.ts); a packaged build only ever has Google's.
+    giveGoogleSignInAgent(app, electronUserAgent, (!app.isPackaged && process.env['CHORD_TEST_GOOGLE_SIGNIN_ORIGIN']) || undefined);
 
     // No dictionary downloads until the saved settings say whether Google-free mode is on.
     setDictionarySource(true);

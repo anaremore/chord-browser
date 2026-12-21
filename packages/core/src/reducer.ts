@@ -700,7 +700,7 @@ function changeProfile(draft: Draft<State>, chord: Draft<Chord>, profileId: Prof
 /** A plain copy of a draft's value, for an Undo to put back later. */
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
-const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read'];
+const PERMISSIONS: readonly SitePermission[] = ['camera', 'microphone', 'location', 'notifications', 'clipboard-read', 'window-management'];
 
 /**
  * Tabs that move to another chord (an import's move, or its Undo putting one

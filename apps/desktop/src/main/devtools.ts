@@ -422,6 +422,7 @@ export class DevTools {
 
   /** Close a tab's DevTools: their view goes, and their window if they have one. */
   close(nodeId: NodeId): void {
+    this.waiting.delete(nodeId);
     const entry = this.open.get(nodeId);
     if (!entry) return;
     this.open.delete(nodeId);

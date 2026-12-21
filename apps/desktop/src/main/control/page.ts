@@ -25,6 +25,7 @@ import { frameSessionsOf, tabTripped } from './frame-sends';
 import { pageCall } from '../page-call';
 import { windowShown } from '../window-shown';
 import { sendAgentInput, type AgentInputEvent } from './input';
+import { agentActed } from './frame-response-hold';
 import { pageShows, readBoxPage, snapshotPage, waitInPage, type BoxAnswer, type OthersRead, type WaitAnswer, type WaitFor } from './snapshot';
 
 export interface ControlPage {
@@ -376,10 +377,11 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
     readBox: (owner, token, box) => readBoxPage(contents, owner, token, box),
     waitFor: (want, ms) => waitInPage(contents, want, ms),
     shows: (waitMs) => pageShows(contents, waitMs),
-    fillForm: (args) => fillFormPage(contents, args),
-    undoFill: (undo) => undoFillPage(contents, undo),
+    // #642: a step that acts by script (a fill, an undo, act's mutating ops: never read-only describe/focused/values) starts its tail as it's done.
+    fillForm: (args) => afterActed(contents, fillFormPage(contents, args)),
+    undoFill: (undo) => afterActed(contents, undoFillPage(contents, undo)),
     fetchPdf: (url, readable) => fetchPdf(contents, url, readable),
-    act: (owner, token, key, op) => actOnPage(contents, owner, token, key, op),
+    act: (owner, token, key, op) => (op.op === 'describe' || op.op === 'focused' || op.op === 'values' ? actOnPage(contents, owner, token, key, op) : afterActed(contents, actOnPage(contents, owner, token, key, op))),
     pointer: (x, y) => sendAgentInput(contents, [{ type: 'mouseMove', ...viewPoint(contents, x, y) }]),
     watchPress: async () => {
       const mark = await inPreload(contents, `globalThis[Symbol.for('__chordAgentGuard')] && globalThis[Symbol.for('__chordAgentGuard')].pressMark ? globalThis[Symbol.for('__chordAgentGuard')].pressMark() : null`);
@@ -445,13 +447,21 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
     droppedAfter: () => takeDroppedAfter(contents),
     // Within a moment, as every step: a hung page doesn't hold the action (the guard comes down after it anyway).
     insertText: async (text) => {
-      if (!contents.isDestroyed()) await pageCall(contents.insertText(text), undefined, 3000);
+      if (!contents.isDestroyed()) await afterActed(contents, pageCall(contents.insertText(text), undefined, 3000));
     },
     afterActing: (act, acted, inFrame) => afterActing(contents, act, acted, inFrame),
     navigate: async (url, how) => {
       const yours = await focusedPage();
       try {
-        return await gatedLoad(contents, gate, () => () => contents.loadURL(url).catch(() => undefined), how);
+        return await gatedLoad(
+          contents,
+          gate,
+          () => () => {
+            agentActed(contents);
+            return contents.loadURL(url).catch(() => undefined);
+          },
+          how,
+        );
       } finally {
         await giveBackFocus(contents, yours);
       }
@@ -469,7 +479,18 @@ export function controlPage(contents: WebContents, gate: LoadGate): ControlPage 
       if (!still()) return null;
       const yours = await focusedPage();
       try {
-        return await gatedLoad(contents, gate, () => (still() ? () => contents.navigationHistory.goToIndex(entry.index) : null), how);
+        return await gatedLoad(
+          contents,
+          gate,
+          () =>
+            still()
+              ? () => {
+                  agentActed(contents);
+                  return contents.navigationHistory.goToIndex(entry.index);
+                }
+              : null,
+          how,
+        );
       } finally {
         await giveBackFocus(contents, yours);
       }
@@ -488,6 +509,15 @@ const PRELOAD_TIMEOUT = Symbol('timeout');
 function inPreload(contents: WebContents, code: string): Promise<unknown> {
   if (contents.isDestroyed()) return Promise.resolve(PRELOAD_TIMEOUT);
   return pageCall(contents.executeJavaScriptInIsolatedWorld(PRELOAD_WORLD, [{ code }]), PRELOAD_TIMEOUT, 3000);
+}
+
+/** #642: once `done` settles (either way), Chord acted in the page: its tail starts then. */
+async function afterActed<T>(contents: WebContents, done: Promise<T>): Promise<T> {
+  try {
+    return await done;
+  } finally {
+    agentActed(contents);
+  }
 }
 
 /** The page's CSS pixels to the view's: sendInputEvent's points are the view's, the page zoomed in them. */

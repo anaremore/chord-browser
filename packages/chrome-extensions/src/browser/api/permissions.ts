@@ -1,6 +1,6 @@
 import { ExtensionContext } from '../context'
 import { ExtensionEvent } from '../router'
-import type { TabContents } from './common'
+import { matchesGlob, type TabContents } from './common'
 import { hasHostAccess, siteAddress } from './site-access'
 import { ClickedTabs, tabFor } from './tab-access'
 
@@ -13,12 +13,37 @@ type StoredPermissions = {
   declaredScriptableOrigins: string[]
 }
 
-const explicitOriginRegexp = /^(\*|http|https|file|ftp):\/\/([^/]*)(?:\/.*)?$/
-const matchPatternRegexp = /^(\*|http|https|file|ftp):\/\/([^/]*)(\/.*)?$/
+const explicitOriginRegexp = /^(\*|http|https|file|ftp):\/\/([^/]*)(?:\/.*)?$/i
+const matchPatternRegexp = /^(\*|http|https|file|ftp):\/\/([^/]*)(\/.*)?$/i
+const authorityRegexp = /^(\[[^\]/]+\]|[^:/@\s]*)(?::(\*|\d+))?$/
+
+const isIpAddress = (host: string) => /^\d+(\.\d+){3}$/.test(host) || host.startsWith('[')
+const hasNumericTld = (host: string) => /(?:^|\.)\d+$/.test(host)
+
+const canonicalizeHost = (host: string): string | null => {
+  if (!host.startsWith('[')) return host
+  try {
+    return new URL(`http://${host}/`).hostname.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+const isValidHostPattern = (host: string) => {
+  if (host === '') return false
+  if (host === '*') return true
+  const bare = host.startsWith('*.') ? host.slice(2) : host
+  return (
+    bare !== '' &&
+    !bare.includes('*') &&
+    (!host.startsWith('*.') || (!isIpAddress(bare) && !hasNumericTld(bare)))
+  )
+}
+
+const isValidPortPattern = (port: string) =>
+  port === '*' || (/^(0|[1-9]\d{0,4})$/.test(port) && Number(port) <= 65535)
 
 const unique = <T>(values: T[]) => [...new Set(values)]
-
-const escapePattern = (pattern: string) => pattern.replace(/[\\^$+?.()|[\]{}]/g, '\\$&')
 
 const isOriginPermission = (permission: string) =>
   permission === '<all_urls>' || explicitOriginRegexp.test(permission)
@@ -31,8 +56,21 @@ const parseMatchPattern = (pattern: string) => {
   const match = pattern.match(matchPatternRegexp)
   if (!match) return
 
-  const [, scheme, host, path = '/'] = match
-  return { scheme, host, path }
+  const [, rawScheme, authority = '', path = '/'] = match
+  const scheme = rawScheme!.toLowerCase()
+
+  if (scheme === 'file') {
+    if (authority.includes(':') || /[@\s]/.test(authority)) return
+    return { scheme, host: authority.toLowerCase(), port: '*', path }
+  }
+
+  const authMatch = authority.match(authorityRegexp)
+  if (!authMatch) return
+  const host = canonicalizeHost(authMatch[1]!.toLowerCase())
+  const port = authMatch[2] ?? '*'
+  if (!host || !isValidHostPattern(host) || !isValidPortPattern(port)) return
+
+  return { scheme, host, port, path }
 }
 
 const normalizeExplicitOrigin = (pattern: string) => {
@@ -40,7 +78,8 @@ const normalizeExplicitOrigin = (pattern: string) => {
   if (!parsedPattern) return
   if ('allUrls' in parsedPattern) return pattern
 
-  return `${parsedPattern.scheme}://${parsedPattern.host}/*`
+  const portPart = parsedPattern.port === '*' ? '' : `:${parsedPattern.port}`
+  return `${parsedPattern.scheme}://${parsedPattern.host}${portPart}/*`
 }
 
 const schemeContains = (granted: string, requested: string) =>
@@ -48,24 +87,24 @@ const schemeContains = (granted: string, requested: string) =>
 
 const hostContains = (granted: string, requested: string) => {
   if (granted === '*' || granted === requested) return true
+  if (requested === '*') return false
 
   if (!granted.startsWith('*.')) return false
 
   const suffix = granted.slice(2)
+  if (suffix === '' || isIpAddress(suffix)) return false
   if (requested.startsWith('*.')) {
     const requestedSuffix = requested.slice(2)
-    return requestedSuffix === suffix || requestedSuffix.endsWith(`.${suffix}`)
+    return !isIpAddress(requestedSuffix) && (requestedSuffix === suffix || requestedSuffix.endsWith(`.${suffix}`))
   }
 
-  return requested === suffix || requested.endsWith(`.${suffix}`)
+  return !isIpAddress(requested) && (requested === suffix || requested.endsWith(`.${suffix}`))
 }
+
+const portContains = (granted: string, requested: string) =>
+  granted === '*' || granted === requested
 
 const stripTrailingWildcard = (path: string) => (path.endsWith('*') ? path.slice(0, -1) : path)
-
-const matchesGlob = (pattern: string, test: string) => {
-  const regexp = new RegExp(`^${pattern.split('*').map(escapePattern).join('.*')}$`)
-  return regexp.test(test)
-}
 
 const pathContains = (granted: string, requested: string) => {
   const requestedPath = stripTrailingWildcard(requested)
@@ -83,24 +122,6 @@ const pathContains = (granted: string, requested: string) => {
 }
 
 const explicitOriginContains = (granted: string, requested: string) => {
-  if (granted === requested || granted === '<all_urls>') return true
-
-  const grantedPattern = parseMatchPattern(granted)
-  const requestedPattern = parseMatchPattern(requested)
-  if (!grantedPattern || !requestedPattern) return false
-
-  if ('allUrls' in grantedPattern) return true
-  if ('allUrls' in requestedPattern) return false
-
-  return (
-    schemeContains(grantedPattern.scheme, requestedPattern.scheme) &&
-    hostContains(grantedPattern.host, requestedPattern.host)
-  )
-}
-
-const scriptableOriginContains = (granted: string, requested: string) => {
-  if (granted === requested || granted === '<all_urls>') return true
-
   const grantedPattern = parseMatchPattern(granted)
   const requestedPattern = parseMatchPattern(requested)
   if (!grantedPattern || !requestedPattern) return false
@@ -111,6 +132,22 @@ const scriptableOriginContains = (granted: string, requested: string) => {
   return (
     schemeContains(grantedPattern.scheme, requestedPattern.scheme) &&
     hostContains(grantedPattern.host, requestedPattern.host) &&
+    portContains(grantedPattern.port, requestedPattern.port)
+  )
+}
+
+const scriptableOriginContains = (granted: string, requested: string) => {
+  const grantedPattern = parseMatchPattern(granted)
+  const requestedPattern = parseMatchPattern(requested)
+  if (!grantedPattern || !requestedPattern) return false
+
+  if ('allUrls' in grantedPattern) return true
+  if ('allUrls' in requestedPattern) return false
+
+  return (
+    schemeContains(grantedPattern.scheme, requestedPattern.scheme) &&
+    hostContains(grantedPattern.host, requestedPattern.host) &&
+    portContains(grantedPattern.port, requestedPattern.port) &&
     pathContains(grantedPattern.path, requestedPattern.path)
   )
 }

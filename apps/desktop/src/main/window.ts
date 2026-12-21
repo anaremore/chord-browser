@@ -225,6 +225,8 @@ export function createUiView(uiSession: Session, surface: UiSurface, hash?: stri
       zoomFactor: uiScale(),
       // A view that loads out of sight never takes the keyboard with it (#848): Chord gives it where it's wanted.
       focusOnNavigation: surface !== 'popover' && surface !== 'preview' && surface !== 'overlay',
+      // Hidden Chord chrome views wait to render and report their size before becoming visible: never throttle them.
+      backgroundThrottling: surface !== 'popover' && surface !== 'preview' && surface !== 'overlay',
     },
   });
   view.setBackgroundColor('#00000000');
@@ -1395,6 +1397,11 @@ export class AppWindow extends WindowKeyboard {
     const views = this.deferred;
     this.deferred = [];
     for (const { view, surface } of views) void pageOf(view)?.loadURL(uiUrl(surface));
+  }
+
+  /** Start loading deferred chrome views immediately if launch still had the popover deferred. */
+  ensurePopoverLoaded(): void {
+    if (this.deferred.length > 0) this.loadDeferred();
   }
 
   /**

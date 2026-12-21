@@ -425,7 +425,7 @@ export type ExtensionButtons = 'sidebar' | 'titleBar';
 export const extensionKey = (profileId: string, id: string): string => `${profileId}:${id}`;
 
 /** Permissions a site has to ask for (ARCHITECTURE.md §9). Camera and microphone are separate decisions. */
-export type SitePermission = 'camera' | 'microphone' | 'location' | 'notifications' | 'clipboard-read';
+export type SitePermission = 'camera' | 'microphone' | 'location' | 'notifications' | 'clipboard-read' | 'window-management';
 export type PermissionDecision = 'allow' | 'block';
 /** Remembered decisions, by site origin. */
 export type SitePermissions = Record<string, Partial<Record<SitePermission, PermissionDecision>>>;

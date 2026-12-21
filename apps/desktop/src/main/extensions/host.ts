@@ -7,6 +7,7 @@
  */
 import { ElectronChromeExtensions } from '@chord/chrome-extensions';
 import { app, webContents, type BaseWindow, type ContextMenuParams, type MenuItem, type Session, type WebContents, type WebFrameMain } from 'electron';
+import { whenBlockerSettled } from '../ad-blocking/extension';
 import { ExtensionPages } from '../extension-page';
 import { proxies } from '../proxy';
 import { endIfStuck, waited, whileRunning } from './stuck';
@@ -39,6 +40,11 @@ export interface HostCallbacks {
   actionsChanged(): void;
   /** The extension went out, or came in, and it wasn't Chord's doing: it loaded itself again (`chrome.runtime.reload()`). */
   outside(extensionId: string, what: 'loaded' | 'unloaded'): void;
+  /**
+   * Loaded again in its turn (with its record's given access, the page-script hold, and UI sync) when its process was ended for being
+   * stuck as it started (#958) and its worker wasn't registered yet in the new process.
+   */
+  loadAgainAfterStuck(extensionId: string, loadedSince: () => boolean): Promise<boolean>;
   /**
    * `permissions.request` (#732): true once it has all of it. `page` is the top page of the frame that asked (with that frame), or null for its worker.
    * It throws what the extension is to hear.
@@ -152,6 +158,11 @@ const FIRST_PAGE_MS = 15_000;
 const GONE_MS = 60_000;
 const WORKER_MS = 15_000;
 const LOAD_AGAIN_MS = 30_000;
+/**
+ * How long the next load in a session waits for the last one's worker to start (#958): two extensions' workers starting at once, each
+ * drawing its icon, as another load goes on, can leave one's process waiting for itself for good (stuck.ts).
+ */
+export const NEXT_LOAD_MS = 1_000;
 /** How long an extension's open pages wait for its worker and its scripts in pages, as it's loaded again. */
 const AGAIN_READY_MS = 3_000;
 
@@ -382,7 +393,53 @@ export class ExtensionHost {
     if ((ext.manifest as { background?: { service_worker?: string } } | undefined)?.background?.service_worker) {
       const load = this.loads.get(id);
       // Nor once its process was ended for being stuck (freeIfStuck): that starts it itself, after a page of it is there.
-      this.workers.set(id, startWorker(() => this.startWorkerOf(id), undefined, () => !this.get(id) || this.ended.get(id) === load));
+      const start = startWorker(() => this.startWorkerOf(id), undefined, () => !this.get(id) || this.ended.get(id) === load);
+      this.workers.set(id, start);
+      // #958: a worker can be stuck as it starts, with nothing of it asked for yet (its popup is what looked, #836): its icon and
+      // badge stay as they were, and nothing of it answers until Chord quits. Looked at as it starts too, once its start is late.
+      if (this.quitting) return;
+      let started = false;
+      void start.then((ran) => void (started = ran));
+      const loadedSince = this.loadOver(id);
+      void this.freeIfStuck(id, () => started, () => this.loadAgainAfterStuck(id, loadedSince));
+    }
+  }
+
+  /**
+   * Loaded again after its process was ended for being stuck as it started (`came`): its worker was still being registered, and
+   * couldn't be started in the page's process. Through `callbacks.loadAgainAfterStuck` (`Extensions`'s own turn queue, `putGiven`,
+   * script hold, `unloadable` and UI sync).
+   */
+  private async loadAgainAfterStuck(id: string, loadedSince: () => boolean): Promise<boolean> {
+    if (this.quitting || loadedSince() || !this.get(id)) return false;
+    return await this.callbacks.loadAgainAfterStuck(id, loadedSince);
+  }
+
+  /**
+   * Run one `loadExtension` step in this session's serialized load turn (#958): after the previous turn's worker start (at most
+   * `NEXT_LOAD_MS`), the session's proxy gate, and Chord's ad-blocking gate.
+   */
+  private async inLoadTurn<T>(step: () => Promise<{ value: T; worker?: Promise<boolean> }>): Promise<T>;
+  private async inLoadTurn<T extends { worker?: Promise<boolean> } | null>(step: () => Promise<T>): Promise<T>;
+  private async inLoadTurn(step: () => Promise<{ worker?: Promise<boolean> } | null>): Promise<unknown> {
+    const before = this.lastLoad;
+    let next!: () => void;
+    const turn = new Promise<void>((resolve) => (next = resolve));
+    this.lastLoad = turn;
+    let worker: Promise<boolean> | undefined;
+    try {
+      await before;
+      const waiting = this.ready();
+      if (waiting) await waiting;
+      const blocker = whenBlockerSettled(this.session);
+      if (blocker) await blocker;
+      const out = await step();
+      worker = out?.worker;
+      return out && 'value' in out ? out.value : out;
+    } finally {
+      // The next one's turn: at once if this one has no worker, or failed; else once its start is over (it's gone, say), or late.
+      if (worker) void within(worker, NEXT_LOAD_MS).finally(next);
+      else next();
     }
   }
 
@@ -394,19 +451,22 @@ export class ExtensionHost {
    * `id`: the extension that's to be in the folder. Any other there by now is taken out again, and the load fails.
    */
   async load(path: string, id?: string): Promise<Electron.Extension> {
-    const waiting = this.ready();
-    if (waiting) await waiting;
-    const ext = await this.electronLoads(path);
-    if (id !== undefined && ext.id !== id) {
-      this.unload(ext.id);
-      this.mine.delete(ext.id);
-      throw new Error('The extension in its folder has another ID.');
-    }
-    // Its worker started now, however it was loaded (the store's, unpacked, at launch): one that doesn't come up by
-    // itself would leave the extension without its listeners, its action's icon and its install step (#528, #413).
-    this.came(ext);
-    return ext;
+    return await this.inLoadTurn(async () => {
+      const ext = await this.electronLoads(path);
+      if (id !== undefined && ext.id !== id) {
+        this.unload(ext.id);
+        this.mine.delete(ext.id);
+        throw new Error('The extension in its folder has another ID.');
+      }
+      // Its worker started now, however it was loaded (the store's, unpacked, at launch): one that doesn't come up by
+      // itself would leave the extension without its listeners, its action's icon and its install step (#528, #413).
+      this.came(ext);
+      return { value: ext, worker: this.workers.get(ext.id) };
+    });
   }
+
+  /** The last of Chord's loads in this session, over once the next may go (load). */
+  private lastLoad: Promise<void> = Promise.resolve();
 
   /** Each extension's loads and unloads, counted: a send for one load is never retried into the next (#564). */
   private readonly loads = new Map<string, number>();
@@ -701,26 +761,26 @@ export class ExtensionHost {
    * finish (not within PRESET_MS, say): some may be set then, and nothing more is asked once this answers.
    */
   async presetRulesets(id: string, folder: string, ask: Pick<RulesetsAsk, 'enable' | 'others' | 'before'>): Promise<string[] | null> {
-    const waiting = this.ready();
-    if (waiting) await waiting;
-    let refused: string[] | null = null;
-    const stop = new AbortController();
-    this.standIns.add(id);
-    try {
-      const ext = await this.electronLoads(folder);
+    return await this.inLoadTurn(async () => {
+      let refused: string[] | null = null;
+      const stop = new AbortController();
+      this.standIns.add(id);
       try {
-        if (ext.id === id) await within(this.setRulesets(id, { ...ask, how: 'exactly', signal: stop.signal, set: (left) => void (refused = left) }), PRESET_MS);
-        if (PRESET_HOLD_MS) await new Promise((resolve) => setTimeout(resolve, PRESET_HOLD_MS));
+        const ext = await this.electronLoads(folder);
+        try {
+          if (ext.id === id) await within(this.setRulesets(id, { ...ask, how: 'exactly', signal: stop.signal, set: (left) => void (refused = left) }), PRESET_MS);
+          if (PRESET_HOLD_MS) await new Promise((resolve) => setTimeout(resolve, PRESET_HOLD_MS));
+        } finally {
+          // Its page first, then the stand-in: a call already made is dropped with it, and can't change the real one's.
+          stop.abort();
+          // Unless it's been removed meanwhile.
+          if (this.session.extensions.getExtension(ext.id)?.path === ext.path) this.electronUnloads(ext.id);
+        }
       } finally {
-        // Its page first, then the stand-in: a call already made is dropped with it, and can't change the real one's.
-        stop.abort();
-        // Unless it's been removed meanwhile.
-        if (this.session.extensions.getExtension(ext.id)?.path === ext.path) this.electronUnloads(ext.id);
+        this.standIns.delete(id);
       }
-    } finally {
-      this.standIns.delete(id);
-    }
-    return refused;
+      return { value: refused };
+    });
   }
 
   /** Extensions whose stand-in is in, or on its way: never shown as the extension (`get`). */
