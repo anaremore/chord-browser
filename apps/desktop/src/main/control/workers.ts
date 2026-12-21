@@ -251,7 +251,6 @@ export class WorkerHold {
   private serviceWorkersCounted = false;
   /** Discovery's cascade for targets already there, during the begin: they're the begin's, not late. */
   private beginning = true;
-  private serviceWorkers = false;
   /** ServiceWorker's lists (the tab's, shared by its leases). */
   private get registrations(): Map<string, string> {
     return counts(this.deps.key).registrations;
@@ -345,12 +344,8 @@ export class WorkerHold {
   start(): void {
     counts(this.deps.key).serviceWorkers++;
     this.serviceWorkersCounted = true;
-    this.track(
-      this.deps.send('ServiceWorker.enable').then(
-        () => void (this.serviceWorkers = true),
-        () => undefined,
-      ),
-    );
+    // One that can't be turned on sends no lists, and the begin refuses without them (startStopped).
+    this.track(this.deps.send('ServiceWorker.enable').catch(() => undefined));
   }
 
   /**

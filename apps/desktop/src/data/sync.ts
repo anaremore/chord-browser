@@ -157,7 +157,6 @@ export class SyncController {
   /** The folder stopped answering: the worker was let go, another starts later and later, and Settings says so until one answers. */
   private stalled = false;
   private stallMs = 0;
-  private lastStall = 0;
   private stallRetry: ReturnType<typeof setTimeout> | undefined;
   private problem: SyncProblem | null = null;
   /** Writing's own problem (it couldn't write, or keeps finding another computer writing as this one): a look that finds the folder doesn't clear it. */
@@ -482,7 +481,6 @@ export class SyncController {
     // The wait starts over only after HEALTHY_MS of work done since a worker last started well: never the waiting itself.
     if (this.healthySince !== null && now - this.healthySince > HEALTHY_MS) this.stallMs = 0;
     this.healthySince = null;
-    this.lastStall = now;
     this.stallMs = Math.min(STALL_RETRY_MAX, Math.max(STALL_RETRY_MS, this.stallMs * 2));
     this.restartLater(this.stallMs);
     this.pushStatus();
@@ -1447,7 +1445,9 @@ export class SyncController {
     await read;
     // More of the folder to look through (a big one, or junk): the passes that go on from there, so joining gets the
     // whole setup; a folder full of junk is said in Settings instead.
-    for (let pass = 1; pass < JOIN_PASSES && this.unfinished && !this.cluttered && !this.problem && !this.stalled; pass++) {
+    let passes = 1;
+    while (passes < JOIN_PASSES && this.unfinished && !this.cluttered && !this.problem && !this.stalled) {
+      passes++;
       read = new Promise<void>((resolve) => (this.passDone = resolve));
       await read;
     }
