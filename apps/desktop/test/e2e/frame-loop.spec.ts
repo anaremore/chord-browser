@@ -12,11 +12,12 @@ test.describe.configure({ retries: 0 });
 const PER_LAUNCH = 300;
 const SIZES = [1, 1, 3, 8];
 
-type Kind = 'site' | 'first';
+/** `site`: thenSite's; `first`: accessible-redirect-new's; `direct`: accessible-new's. */
+type Kind = 'site' | 'first' | 'direct';
 interface Tally { tries: number; order: number; stuck: number; stuckInOrder: number; elsewhere: Record<string, number> }
 
-for (const kind of ['site', 'first'] as const satisfies readonly Kind[])
-  for (const [length, MINUTES] of [['smoke', 1.5], ['long', 40]] as const) test(`loop ${kind} ${length}: where a held frame ends (#974)`, async () => {
+for (const kind of ['site', 'first', 'direct'] as const satisfies readonly Kind[])
+  for (const [length, MINUTES] of [['smoke', 1], ['long', 25]] as const) test(`loop ${kind} ${length}: where a held frame ends (#974)`, async () => {
     test.setTimeout((MINUTES + 8) * 60_000);
     const server = createServer((req, res) => {
       const url = new URL(req.url!, 'http://x');
@@ -40,7 +41,8 @@ for (const kind of ['site', 'first'] as const satisfies readonly Kind[])
     writeFileSync(join(folder, 'host.html'), '<!doctype html><p>host</p>');
     writeFileSync(join(folder, 'plain.html'), '<!doctype html><p>plain</p>');
     writeFileSync(join(folder, 'end.html'), '<!doctype html><p>end</p>');
-    writeFileSync(join(folder, 'outer.html'), '<!doctype html><iframe></iframe>');
+    writeFileSync(join(folder, 'outer.html'), '<!doctype html><html><body><script src="outer.js"></script></body></html>');
+    writeFileSync(join(folder, 'outer.js'), "document.body.append(document.createElement('iframe'));");
 
     const tally: Tally = { tries: 0, order: 0, stuck: 0, stuckInOrder: 0, elsewhere: {} };
     const paths: Record<string, number> = {};
@@ -63,7 +65,7 @@ for (const kind of ['site', 'first'] as const satisfies readonly Kind[])
             const ext = extension.url.replace(/\/$/, '');
             const win = new BrowserWindow({ show: false, webPreferences: { session: contents.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, nodeIntegrationInSubFrames: true } });
             if (!(await win.loadURL(`${ext}/host.html`).then(() => true, () => false))) { win.destroy(); break; }
-            if (kind === 'first') await win.loadURL(`${site}/host`);
+            if (kind !== 'site') await win.loadURL(`${site}/host`);
             // What happened to each frame, in order.
             const events = new Map<number, string[]>();
             g.last = Date.now();
@@ -90,7 +92,7 @@ for (const kind of ['site', 'first'] as const satisfies readonly Kind[])
                   ? `for (let i = 0; i < ${size}; i++) { const f = document.createElement('iframe'); f.src = 'plain.html?' + i; document.body.append(f); f.src = '${site}/notes?d=${d}&i=' + i; } 0`
                   : `Promise.all(Array.from({ length: ${size} }, (_, i) => new Promise((done) => {
                       const f = document.createElement('iframe'); f.src = '${ext}/outer.html?' + i; document.body.append(f); let n = 0;
-                      const t = () => { try { if (f.contentWindow.frames.length) return void ((f.contentWindow.frames[0].location = '${site}/302?d=${d}&to=' + encodeURIComponent('${ext}/end.html?' + i)), done()); } catch {} if (++n > 20000) return done(); setTimeout(t, 0); };
+                      const t = () => { try { if (f.contentWindow.frames.length) return void ((f.contentWindow.frames[0].location = ${kind === 'direct' ? `'${ext}/end.html?' + i` : `'${site}/302?d=${d}&to=' + encodeURIComponent('${ext}/end.html?' + i)`}), done()); } catch {} if (++n > 20000) return done(); setTimeout(t, 0); };
                       t();
                     }))).then(() => 0)`,
               );
@@ -128,7 +130,7 @@ for (const kind of ['site', 'first'] as const satisfies readonly Kind[])
           const order =
             kind === 'site'
               ? came.some((e, i) => e === 'c SITE/notes' && came[i + 1] === 'c about:blank?standin')
-              : came.some((e, i) => /^(will|redirect) EXT\/end/.test(e) && came.slice(i).includes('c about:blank') && came.slice(i).some((x) => x === 's about:blank by no one'));
+              : came.some((e, i) => /^(will|redirect) EXT\/end/.test(e) && came.slice(i).includes('c about:blank'));
           const stuck = url.startsWith('about:blank');
           if (order) tally.order++;
           if (stuck) tally.stuck++;
@@ -136,7 +138,7 @@ for (const kind of ['site', 'first'] as const satisfies readonly Kind[])
           if (url !== (kind === 'site' ? 'SITE/notes' : 'EXT/end.html')) tally.elsewhere[url] = (tally.elsewhere[url] ?? 0) + 1;
           const key = came.join(' > ');
           orders[key] = (orders[key] ?? 0) + 1;
-          if ((stuck || order) && tally.order + tally.stuck < 12) console.log(`[#974 loop] ${kind} ${stuck ? 'STUCK' : 'ok'} at ${url}: ${key}`);
+          if ((stuck && tally.stuck <= 60) || (order && tally.order < 8)) console.log(`[#974 loop] ${kind} ${stuck ? 'STUCK' : 'ok'} at ${url}: ${key}`);
         }
         if (batch % 40 === 0) console.log(`[#974 loop] ${kind} so far ${JSON.stringify(tally)}`);
       }
