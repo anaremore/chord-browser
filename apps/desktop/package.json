@@ -32,7 +32,7 @@
     "@axe-core/playwright": "4.14.0",
     "@babel/core": "^8.0.7",
     "@electron/fuses": "1.8.0",
-    "@playwright/test": "1.64.1",
+    "@playwright/test": "1.65.2",
     "@rolldown/plugin-babel": "0.2.4",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
