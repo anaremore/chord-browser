@@ -55,6 +55,7 @@ const probes = (to, tag) => {
 
 const listen = (port) => {
   port.onmessage = async ({ data }) => {
+    console.log('probe told to run');
     if (!data.run) return;
     const all = probes(data.to, data.tag);
     for (const probe of data.run) {
@@ -76,6 +77,8 @@ const listen = (port) => {
     port.postMessage({ tried: data.run, read, isolated: crossOriginIsolated, node: typeof require + typeof process, document: typeof document });
   };
 };
+console.log('probe up');
+addEventListener('message', (event) => console.log('probe has port', event.ports.length));
 addEventListener('message', (event) => event.ports[0] && listen(event.ports[0]), { once: true });
 // In the worker: up (renderer/dictation-engine/start.ts).
 if (typeof document === 'undefined') postMessage('up');
