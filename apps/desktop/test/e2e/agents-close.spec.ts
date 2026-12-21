@@ -158,8 +158,10 @@ test('a frame running under another is announced before its parent’s Fetch ans
               const frame = new URL(params.targetInfo.url).pathname;
               order.push(`${frame} ${params.waitingForDebugger ? 'held' : 'running'}`);
               if (frame !== '/a') return;
-              void debug.sendCommand('Target.setAutoAttach', attaching, params.sessionId);
-              void debug.sendCommand('Fetch.enable', {}, params.sessionId).then(() => (order.push('/a Fetch on'), done()));
+              // Both answered before it's let go of: the auto-attach may answer after Fetch, and a command left waiting is refused.
+              const attached = debug.sendCommand('Target.setAutoAttach', attaching, params.sessionId);
+              const fetching = debug.sendCommand('Fetch.enable', {}, params.sessionId).then(() => void order.push('/a Fetch on'));
+              void Promise.allSettled([attached, fetching]).then(() => done());
             });
           });
           await debug.sendCommand('Target.setAutoAttach', attaching);
