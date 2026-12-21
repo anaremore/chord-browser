@@ -136,24 +136,15 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
   const shown = new Set<number>();
   // Frames on their way through their blank page: the address they go on to, their extension's origin, and their blank
   // page's own address; and whether its hold's script has run (with nothing started by the time the page stops loading,
-  // it was stopped); and whether another navigation started in it after its blank page did.
-  const owed = new Map<number, { to: string; origin: string; blank: string; ran?: boolean; blankStarted?: boolean; rival?: boolean }>();
+  // it was stopped); and whether the last navigation started in it since is its first blank document's (`first`: no one's; Chromium
+  // reports a new frame's so, and on macOS CI sometimes only once it's held, #974).
+  const owed = new Map<number, { to: string; origin: string; blank: string; ran?: boolean; blankStarted?: boolean; first?: boolean }>();
   // Frames sent on from their blank page, until another document commits: where to, and the hold it was (its blank page
-  // reloaded meanwhile is sent on again); whether another navigation had started in it since it was held
-  // (`rival`), and the address of one that failed before its step had run.
-  const sent = new Map<number, { to: string; origin: string; blank: string; rival?: boolean; rivalFailed?: string }>();
-  // Frames sent on from their blank page whose step there has been run again (#974), until another document commits: once.
-  const retried = new Set<number>();
-  // Of the frames sent on from their blank page, those whose step on has run (its script came back), until that's forgotten.
-  const stepRan = new Set<number>();
-  // Frames that have shown nothing, whose first blank document's commit has started (no one's navigation: Chromium reports a new
-  // frame's first document so, and on macOS CI sometimes only after a hold has begun, #974), until a document commits.
-  const firstBlank = new Set<number>();
-  // Of those, the ones another navigation has started in since, until it's known whether that one goes on (and aborts it) or is held
-  // or refused (and doesn't): only Chromium's will-frame-navigate, after did-start-navigation, says.
-  const firstBlankRivalled = new Set<number>();
-  // Holds ended by an earlier same-extension commit (initial `about:blank`, say) while their blank page was already in flight.
-  const endedBlank = new Map<number, { to: string; origin: string; blank: string }>();
+  // reloaded meanwhile is sent on again); and whether its extension sent it elsewhere since, and that didn't come (`left`).
+  const sent = new Map<number, { to: string; origin: string; blank: string; left?: boolean }>();
+  // Holds ended by an earlier same-extension commit (initial `about:blank`, say) while their blank page was already in flight; or by the
+  // very document they'd go on to (`over`: until anything newer starts in it).
+  const endedBlank = new Map<number, { to: string; origin: string; blank: string; over?: boolean }>();
   // Of those, the ones whose navigation there has started: if the page stops loading and it hasn't come (a download, say),
   // it stays where it is.
   const started = new Set<number>();
@@ -228,7 +219,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       } catch {
         gone = true;
       }
-      if (gone) for (const kept of [shown, owed, sent, retried, stepRan, firstBlank, firstBlankRivalled, endedBlank, started, since, leaving, replaced, told, latest, moved, starts, began, startedBy, lastUrl, hopOrigins, disallowed, blockedCommitted, blockedBlanking, onwardAbout, otherInFlight, allowedInFlight, followed, came, dropped, stale]) kept.delete(known);
+      if (gone) for (const kept of [shown, owed, sent, endedBlank, started, since, leaving, replaced, told, latest, moved, starts, began, startedBy, lastUrl, hopOrigins, disallowed, blockedCommitted, blockedBlanking, onwardAbout, otherInFlight, allowedInFlight, followed, came, dropped, stale]) kept.delete(known);
     }
   };
   const shouldFollow = (id: number, frame: WebFrameMain, url: string): boolean =>
@@ -359,46 +350,6 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
         if (!isLoading()) quiet();
       });
   };
-  /** From its blank page, on to where it goes. Somewhere its parent's load doesn't wait for (not one of the extension's documents): it needn't wait now. */
-  const sendOn = (frame: WebFrameMain, id: number, held: { to: string; blank: string }): void =>
-    void frame
-      .executeJavaScript(onward(held.to, held.blank) + (looksAfter(held.to) ? '' : `; ${tell(STAYS_EVENT)}`))
-      // Its step has run (whether or not its navigation then started): only now can one that never started be told from one
-      // that hasn't run yet.
-      .then(() => {
-        const out = sent.get(id);
-        if (out !== held) return;
-        stepRan.add(id);
-        // Another navigation failed before it had run: its failing said nothing then.
-        if (out.rivalFailed !== undefined) sendOnAgain(frame, id, out.rivalFailed);
-        // Nothing loading: the page has stopped loading already.
-        else if (out.rival && !isLoading()) quiet();
-      })
-      .catch(() => undefined);
-  /**
-   * Sent on from its blank page, still there, and its step on never started: run once more (#974). A navigation another frame
-   * started in it can still be on its way as the blank page loads, and the blank page's own navigation, asked for meanwhile,
-   * never starts (measured on macOS CI). Told by that other one failing (`failedUrl`), or, as one that's replaced has no event,
-   * by the page having stopped loading. Only once its step has run (one slow to run isn't sent twice), and not once its
-   * extension has sent it elsewhere since (that's on its way). If that navigation, refused, left an error page in its blank
-   * page's place (measured on macOS CI: the frame is at `failedUrl`, of no origin, as it fails), from its parent instead.
-   */
-  const sendOnAgain = (frame: WebFrameMain, id: number, failedUrl?: string): void => {
-    const out = sent.get(id);
-    if (!out) return;
-    const again = !started.has(id) && !since.has(id) && !retried.has(id);
-    const at = urlOf(frame);
-    if (failedUrl !== undefined && at === failedUrl && originOf(frame) === 'null') {
-      // (Its blank page is gone, and an error page's commit isn't told: let go of here.)
-      for (const kept of [sent, retried, stepRan, started, since]) kept.delete(id);
-      return again ? sendAgain(frame, id, out) : undefined;
-    }
-    if (!again) return;
-    if (at !== out.blank || originOf(frame) !== out.origin) return;
-    if (!stepRan.has(id)) return void (out.rivalFailed = failedUrl);
-    retried.add(id);
-    sendOn(frame, id, out);
-  };
   const frameOf = (processId: number, routingId: number): WebFrameMain | undefined => {
     try {
       return webFrameMain.fromId(processId, routingId) ?? undefined;
@@ -436,11 +387,10 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const then = since.get(id);
     const last = latest.get(id);
     const movedSince = moved.has(id);
-    const rival = replaced.has(id);
     if (!lastUrl.has(id) || lastUrl.get(id) === _url) {
       for (const kept of [began, startedBy, lastUrl, hopOrigins, otherInFlight, allowedInFlight]) kept.delete(id);
     }
-    for (const kept of [onwardAbout, sent, retried, stepRan, endedBlank, started, since, leaving, replaced, told, latest, blockedBlanking]) kept.delete(id);
+    for (const kept of [onwardAbout, sent, endedBlank, started, since, leaving, replaced, told, latest, blockedBlanking]) kept.delete(id);
     if (blocked) {
       blockedSet!.delete(_url);
       if (blockedSet!.size === 0) disallowed.delete(id);
@@ -487,16 +437,15 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     // there before): on to there.
     const held = owed.get(id);
     const itsBlank = held?.blank === _url && origin === held.origin;
-    if (held && itsBlank && rival) held.rival = true;
-    // Its first blank document, reported only once it's held (#974): no document that ends the hold. Its hold's step, not run yet,
-    // runs there (it has no entry), and its blank page comes as ever.
-    firstBlankRivalled.delete(id);
-    const firstDoc = firstBlank.delete(id) && held !== undefined && !itsBlank && _url === 'about:blank' && origin === held.origin && !held.ran;
-    if (firstDoc) {
-      // Nothing changes: what's started in it since it was held still counts.
-    } else if (((held || out) && !itsBlank) || came.has(id)) came.set(id, { frame, ready: true });
-    if (held && !itsBlank && !firstDoc) {
+    // Its first blank document, reported only once it's held (#974), ends no hold: its hold's step, not run yet, runs there (it
+    // has no entry), and its blank page comes as ever.
+    const first = held?.first === true && !held.ran && _url === 'about:blank' && origin === held.origin;
+    if (!first && (((held || out) && !itsBlank) || came.has(id))) came.set(id, { frame, ready: true });
+    if (held && !itsBlank && !first) {
       owed.delete(id);
+      // Where its extension sent it came, and its blank page may still come over it (both had begun to commit: measured on macOS
+      // CI, #974): sent on from there again, then, unless something newer has started in it.
+      if (held.blankStarted && held.to === _url) endedBlank.set(id, { to: held.to, origin: held.origin, blank: held.blank, over: true });
       if (held.to !== _url && last !== _url && !isFresh(_url) && origin === held.origin) {
         endedBlank.set(id, { to: held.to, origin: held.origin, blank: held.blank });
         goOn(held.to);
@@ -521,7 +470,6 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (!frame) return;
     const id = frame.frameTreeNodeId;
     const wasLast = lastUrl.get(id) === url;
-    if (url === 'about:blank') firstBlank.delete(id);
     if (wasLast) {
       began.delete(id);
       startedBy.delete(id);
@@ -552,19 +500,22 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       replaced.delete(id);
       return stays(frame);
     }
-    // Another navigation in it failed while it's held, and its error page took the place its blank page was to come or load in: held
-    // no longer, and sent on from its parent.
-    const held = owed.get(id);
-    if (held && urlOf(frame) === url && originOf(frame) === 'null') {
-      owed.delete(id);
-      return sendAgain(frame, id, held);
-    }
-    // Another navigation in it failed, after it was sent on from its blank page: if its step on never started, once more.
-    if (sent.get(id)?.to !== url) return sendOnAgain(frame, id, url);
     // Where it was sent on from its blank page failed: it stays, unless its extension has sent it elsewhere since (that's
     // on its way).
+    const out = sent.get(id);
+    if (out?.to !== url) {
+      // Another's failed (a site's, refused, say), and its error page is in its blank page's place (Electron reports a failure only
+      // once that has come). Main's step on, asked for while that one was on its way, never started (measured on macOS CI, #974): sent
+      // on from its parent. Not over another navigation on its way (that step, say, or its extension's since), nor once one of its
+      // extension's since didn't come.
+      if (!out || out.left || allowedInFlight.has(id)) return;
+      sent.delete(id);
+      return sendAgain(frame, id, out);
+    }
     const goesOn = since.has(id);
-    for (const kept of [sent, retried, stepRan, started, since]) kept.delete(id);
+    sent.delete(id);
+    started.delete(id);
+    since.delete(id);
     if (!goesOn) stays(frame);
   };
   contents.on('did-fail-load', failed);
@@ -583,17 +534,10 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       return;
     }
     owed.delete(frame.frameTreeNodeId);
-    const rival = held.rival === true || moved.has(frame.frameTreeNodeId);
-    const out = { to: held.to, origin: held.origin, blank: held.blank, rival };
-    sent.set(frame.frameTreeNodeId, out);
-    // Another origin's is on its way in it: that's where it goes. Its step on isn't run, unless that one fails or goes with no
-    // event (as for a step that never started: sendOnAgain).
-    if (otherInFlight.delete(frame.frameTreeNodeId)) {
-      out.rival = true;
-      stepRan.add(frame.frameTreeNodeId);
-      return stays(frame);
-    }
-    sendOn(frame, frame.frameTreeNodeId, out);
+    if (otherInFlight.delete(frame.frameTreeNodeId)) return stays(frame);
+    sent.set(frame.frameTreeNodeId, held);
+    // Somewhere its parent's load doesn't wait for (not one of the extension's documents): it needn't wait now.
+    void frame.executeJavaScript(onward(held.to, held.blank) + (looksAfter(held.to) ? '' : `; ${tell(STAYS_EVENT)}`)).catch(() => undefined);
   });
   // The page stopped loading, and still has a moment later (it also stops between one navigation of a frame and the
   // next that takes its place: measured in the container). A frame where nothing has started since, whose blank page
@@ -605,12 +549,6 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     const ran = new Set([...owed].filter(([, held]) => held.ran).map(([id]) => id));
     setTimeout(() => {
       if (isLoading()) return;
-      // Sent on from its blank page, its step run, and nothing started in it, where another navigation had since it was held:
-      // that one's gone, with no event (replaced), and took its step with it. (With no other one, a stop is what kept it there.)
-      for (const [id, out] of [...sent]) {
-        const frame = followed.get(id);
-        if (frame && out.rival && starts.get(id) === then.get(id)) sendOnAgain(frame, id);
-      }
       // Held, its script run, and nothing started in it (its blank page stopped before it started): it stays, not held.
       for (const id of ran) {
         const held = owed.get(id);
@@ -622,13 +560,14 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       }
       for (const id of new Set([...leaving, ...started, ...since.keys(), ...disallowed.keys(), ...onwardAbout])) {
         if (starts.get(id) !== then.get(id)) continue;
-        since.delete(id);
+        const out = sent.get(id);
+        if (since.delete(id) && out) out.left = true;
         disallowed.delete(id);
         onwardAbout.delete(id);
         if (!leaving.has(id) && !started.has(id)) continue;
         const held = owed.get(id);
         if (held) dropped.set(id, held);
-        for (const kept of [owed, sent, retried, stepRan, endedBlank, started, leaving, replaced, otherInFlight, allowedInFlight]) kept.delete(id);
+        for (const kept of [owed, sent, endedBlank, started, leaving, replaced, otherInFlight, allowedInFlight]) kept.delete(id);
         const frame = followed.get(id);
         if (frame) stays(frame);
       }
@@ -654,12 +593,8 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     try {
       id = details.frame?.frameTreeNodeId;
       if (id !== undefined && followed.has(id)) starts.set(id, (starts.get(id) ?? 0) + 1);
-      // Its first blank document's commit, started: another navigation that goes on aborts it (one held or refused doesn't).
-      if (id !== undefined) {
-        firstBlankRivalled.delete(id);
-        if (details.url === 'about:blank' && !details.initiator && !shown.has(id) && originOf(details.frame)?.startsWith('chrome-extension://')) firstBlank.add(id);
-        else if (firstBlank.delete(id) && !details.url.startsWith('about:')) firstBlankRivalled.add(id);
-      }
+      const waits = id === undefined ? undefined : owed.get(id);
+      if (waits) waits.first = details.url === 'about:blank' && !details.initiator;
       if (id !== undefined && isFresh(details.url)) {
         // A hold given up as the page stopped loading, whose blank page starts after all: held again.
         const late = dropped.get(id);
@@ -719,10 +654,11 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     }
     // The latest navigation in it, of those not stopped or disallowed (not main's own step there, from the frame's own document;
     // nor its first blank document's: no one sent it there).
-    if (!stopped && id !== undefined && followed.has(id) && !firstBlank.has(id)) {
+    if (!stopped && id !== undefined && followed.has(id) && !owed.get(id)?.first) {
       if (!sameFrame(details.initiator, id)) latest.set(id, details.url);
       // Any, from its own document too; a redirect isn't one (it may be of a navigation that began before the hold).
       moved.add(id);
+      if (endedBlank.get(id)?.over) endedBlank.delete(id);
     }
     if (!details.frame || id === undefined) return;
     try {
@@ -793,10 +729,10 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     details.preventDefault();
     try {
       const id = frame.frameTreeNodeId;
-      if (firstBlankRivalled.delete(id)) firstBlank.add(id);
       allowedInFlight.delete(id);
       if (owed.has(id)) return;
-      for (const kept of [sent, retried, stepRan, started]) kept.delete(id);
+      sent.delete(id);
+      started.delete(id);
     } catch {
       return;
     }
@@ -818,7 +754,6 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     } catch {
       return; // Gone as it's asked: refused.
     }
-    if (firstBlankRivalled.delete(id)) firstBlank.add(id);
     allowedInFlight.delete(id);
     const origin = originOf(frame);
     if (origin === undefined) return; // Gone as it's asked: refused.
