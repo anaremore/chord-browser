@@ -398,13 +398,36 @@ describe('a frame sent to an extension’s own document', () => {
   });
 
   it('its extension’s newer address fails, or a site’s navigation takes its place and fails: not sent on to the older one (#974)', () => {
+    // Step was lost; the extension's newer one goes to a missing page of its own.
     const newer = raced();
-    newer.go('did-start-navigation', `${EXT}/b.html`);
-    expect(refused(newer, `${EXT}/b.html`)).toEqual([]);
+    newer.go('did-start-navigation', `${EXT}/missing.html`);
+    expect(refused(newer, `${EXT}/missing.html`)).toEqual([]);
+    // Step was lost; a site's navigation takes its place and fails.
     const replaced = raced();
     replaced.go('did-start-navigation', `${EXT}/b.html`);
     replaced.go('did-start-navigation', `${EXT}/echo.html?b1`, { initiator: { origin: SITE } });
     expect(refused(replaced)).toEqual([]);
+    // Step was lost; an allowed site's newer navigation to a web-accessible page fails.
+    const war = page({ webAccessible: [{ resources: ['war.html'], matches: [`${SITE}/*`] }] });
+    war.go('will-frame-navigate', `${EXT}/plain.html`);
+    war.go('did-start-navigation', war.blank(), { initiator: war.frame });
+    war.go('did-start-navigation', `${EXT}/echo.html?b1`, { initiator: { origin: SITE } });
+    war.committed(war.blank());
+    war.loaded();
+    war.go('did-start-navigation', `${EXT}/war.html`, { initiator: { origin: SITE } });
+    expect(refused(war, `${EXT}/war.html`)).toEqual([]);
+    // A site's newer navigation fails after the step started.
+    const afterStep = raced();
+    afterStep.go('did-start-navigation', `${EXT}/plain.html`, { initiator: afterStep.frame });
+    afterStep.go('did-start-navigation', `${SITE}/later`, { initiator: { origin: SITE } });
+    expect(refused(afterStep, `${SITE}/later`)).toEqual([]);
+  });
+
+  it('its extension sends it elsewhere, then a reachable site’s navigation takes its place and fails before the page stops loading: not sent back to the older one (#974)', () => {
+    const p = raced();
+    p.go('did-start-navigation', `${EXT}/b.html`);
+    p.go('did-start-navigation', `${SITE}/later`, { initiator: { origin: SITE } });
+    expect(refused(p, `${SITE}/later`)).toEqual([]);
   });
 
   it('its own step on, redirected, fails where that led: not asked for again (#974)', () => {
@@ -509,6 +532,8 @@ describe('a frame sent to an extension’s own document', () => {
     expect(over({ between: (p) => p.go('did-start-navigation', `${EXT}/b.html`) })).toEqual([]);
     expect(over({ between: (p) => p.go('did-start-navigation', `${SITE}/newer`, { initiator: { origin: SITE } }) })).toEqual([]);
     expect(over({ between: (p) => p.go('did-start-navigation', `${SITE}/own`, { initiator: p.frame }) })).toEqual([]);
+    expect(over({ between: (p) => p.go('did-start-navigation', FRESH_FRAME, { initiator: { origin: SITE } }) })).toEqual([]);
+    expect(over({ between: (p) => p.go('did-start-navigation', `${FRESH_FRAME}#other`, { initiator: { origin: SITE } }) })).toEqual([]);
     expect(over({ before: () => `${SITE}/newer` })).toEqual([]);
     // Over an older document of its extension's, main's own step on from there on its way: on from the blank page, as before.
     const older = page();
@@ -521,6 +546,19 @@ describe('a frame sent to an extension’s own document', () => {
     older.committed(blank);
     older.loaded();
     expect(older.ran.slice(before).map((c) => runOnward(c, blank).to)).toEqual([`${EXT}/b.html`]);
+  });
+
+  it('an ended hold keeps refusing what main refuses', () => {
+    const p = page();
+    p.go('did-start-navigation', `${EXT}/plain.html?a`);
+    p.go('will-frame-navigate', `${EXT}/plain.html?a`);
+    const blank = p.blank();
+    p.go('did-start-navigation', `${SITE}/notes`);
+    p.go('did-start-navigation', blank, { initiator: p.frame });
+    p.frame.at = SITE;
+    p.committed(`${SITE}/notes`);
+    p.go('did-start-navigation', blank, { initiator: { origin: SITE } });
+    expect(p.go('will-frame-navigate', `${EXT}/not-for-sites.html`, { initiator: { origin: SITE } })).toBe(true);
   });
 
   it('sent again by its extension before its blank page has started: stopped, the same blank page, on to the latest', () => {

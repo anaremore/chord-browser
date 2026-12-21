@@ -509,7 +509,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
       // once that has come). Main's step on, asked for while that one was on its way, never started (measured on macOS CI, #974): sent
       // on from its parent. Not once that step has started (that's its own redirect's, failed), nor once its extension has sent it
       // elsewhere, come or not; nor over another navigation on its way.
-      if (!out || out.left || started.has(id) || allowedInFlight.has(id)) return;
+      if (!out || out.left || started.has(id) || since.has(id) || allowedInFlight.has(id)) return;
       sent.delete(id);
       return sendAgain(frame, id, out);
     }
@@ -600,15 +600,19 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
         const late = dropped.get(id);
         if (late?.blank === details.url && details.frame && !owed.has(id)) heldAgain(id, details.frame, late, true);
         const held = owed.get(id);
+        const ended = endedBlank.get(id);
         if (held?.blank === details.url) {
           held.blankStarted = true;
           leaving.add(id);
-        } else if (endedBlank.get(id)?.blank === details.url) {
+        } else if (ended?.blank === details.url && !ended.over) {
           leaving.add(id);
-        } else if (details.frame) {
-          startedBy.set(id, originOf(details.initiator) ?? null);
-          lastUrl.set(id, details.url);
-          hopOrigins.delete(id);
+        } else {
+          if (ended?.over) endedBlank.delete(id);
+          if (details.frame) {
+            startedBy.set(id, originOf(details.initiator) ?? null);
+            lastUrl.set(id, details.url);
+            hopOrigins.delete(id);
+          }
         }
         return;
       }
