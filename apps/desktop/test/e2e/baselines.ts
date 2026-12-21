@@ -19,6 +19,8 @@ interface Baseline {
   memoryMb?: Record<string, number>;
   /** What the frame preloads in subframes add to a page with 60 frames, each of another site (61 processes), on − off (#922). */
   framePreloads?: FramePreloads;
+  /** The same, with an extension's script in each frame that uses `chrome.storage` (#1017). */
+  frameScripts?: FramePreloads;
   /** An extension's page with 5 frames of its own pages in its markup: until it hears its load, ms (median; #941). */
   ownFrames?: OwnFrames;
 }
@@ -43,6 +45,7 @@ export interface Measured {
   launch?: number;
   memoryMb?: Record<string, number>;
   framePreloads?: FramePreloads;
+  frameScripts?: FramePreloads;
   ownFrames?: OwnFrames;
 }
 
@@ -93,11 +96,12 @@ export function grew(what: string, value: number, base: number, limit: number, u
 
 /** perf-baseline.json with a run's numbers in: its runner's entry takes what the run measured and keeps the rest; other runners are untouched. */
 export function withMeasured(baselines: Baselines, measured: Measured, from: string, date: string): Baselines {
-  const { runner, launch, memoryMb, framePreloads, ownFrames } = measured;
+  const { runner, launch, memoryMb, framePreloads, frameScripts, ownFrames } = measured;
   const entry: Baseline = { ...baselines[runner], from, date };
   if (launch !== undefined) entry.launch = launch;
   if (memoryMb) entry.memoryMb = memoryMb;
   if (framePreloads) entry.framePreloads = framePreloads;
+  if (frameScripts) entry.frameScripts = frameScripts;
   if (ownFrames) entry.ownFrames = ownFrames;
   return Object.fromEntries(Object.entries({ ...baselines, [runner]: entry }).sort(([a], [b]) => a.localeCompare(b)));
 }

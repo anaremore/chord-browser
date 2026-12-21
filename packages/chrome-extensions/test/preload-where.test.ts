@@ -3,7 +3,7 @@
 import { runInNewContext } from 'node:vm'
 import { afterEach, expect, it, vi } from 'vitest'
 
-const into = vi.hoisted(() => ({ extension: [] as string[], contentScripts: 0, webFrame: {} as object, agentTab: false, frameAllowed: true, mainWorld: [] as (() => void)[] }))
+const into = vi.hoisted(() => ({ extension: [] as string[], contentScripts: 0, syncViews: 0, webFrame: {} as object, agentTab: false, frameAllowed: true, mainWorld: [] as (() => void)[] }))
 vi.mock('electron', () => ({
   contextBridge: { executeInMainWorld: ({ func }: { func: () => void }) => void into.mainWorld.push(func) },
   // Main's answer to whether the frame's page is an agent's tab's (frame-gate.ts), or whether an extension subframe may run (#947).
@@ -16,6 +16,7 @@ vi.mock('electron', () => ({
 vi.mock('../src/renderer', () => ({
   injectIntoExtension: (id: string) => void into.extension.push(id),
   injectIntoContentScripts: () => void into.contentScripts++,
+  injectSyncViewIntoContentScripts: () => void into.syncViews++,
 }))
 
 /** The document's capture listeners for `load`, as the preload adds them. */
@@ -67,6 +68,7 @@ afterEach(() => {
   delete globals['top']
   into.extension = []
   into.contentScripts = 0
+  into.syncViews = 0
   into.webFrame = {}
   into.agentTab = false
   into.frameAllowed = true
@@ -140,19 +142,19 @@ it.each<[string, string, unknown, boolean]>([
 })
 
 // #922: content scripts' worlds get the APIs in a tab's top frame, and in every frame of an agent's tab; in a web page's
-// frame below the top, none (frame-gate.ts), now that the session's frame preloads load in every frame.
-it.each<[string, 'top' | 'frame', boolean, number]>([
-  ['a tab’s top frame', 'top', false, 1],
-  ['a frame below it', 'frame', false, 0],
-  ['an agent’s tab’s frame below its top', 'frame', true, 1],
-])('a content script’s world in %s', async (_what, where, agentTab, worlds) => {
+// frame below the top, only `storage.sync` (#1017; frame-gate.ts), now that the session's frame preloads load in every frame.
+it.each<[string, 'top' | 'frame', boolean, number, number]>([
+  ['a tab’s top frame', 'top', false, 1, 0],
+  ['a frame below it', 'frame', false, 0, 1],
+  ['an agent’s tab’s frame below its top', 'frame', true, 1, 0],
+])('a content script’s world in %s', async (_what, where, agentTab, worlds, syncViews) => {
   globals['location'] = { protocol: 'https:' }
   globals['origin'] = 'https://example.com'
   globals['top'] = where === 'top' ? globalThis : {}
   into.webFrame = { getIsolatedWorlds: () => [1 << 20], on: () => undefined }
   into.agentTab = agentTab
   await import('../src/preload')
-  expect([into.extension, into.contentScripts]).toEqual([[], worlds])
+  expect([into.extension, into.contentScripts, into.syncViews]).toEqual([[], worlds, syncViews])
 })
 
 /** A frame of the page: its element (its address, what's set on it), and its window (its document as the page can read it). */

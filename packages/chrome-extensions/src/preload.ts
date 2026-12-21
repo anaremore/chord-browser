@@ -1,7 +1,7 @@
-// Modified by Chord contributors, 2026-10-22: no debug logging into web pages' consoles, and no printIsolatedWorlds debug global. 2026-12-03: only an extension's own pages and service worker, and content scripts' worlds, get the APIs. 2026-12-05: its blob: and filesystem: documents too, and content scripts' worlds only in the frames they were before (#922). 2026-12-06: a frame's blank page on its way to the extension's document is a load its page doesn't hear, and the document's load waits for such frames (#941). See CHORD-CHANGES.md in this package.
+// Modified by Chord contributors, 2026-10-22: no debug logging into web pages' consoles, and no printIsolatedWorlds debug global. 2026-12-03: only an extension's own pages and service worker, and content scripts' worlds, get the APIs. 2026-12-05: its blob: and filesystem: documents too, and content scripts' worlds only in the frames they were before (#922). 2026-12-06: a frame's blank page on its way to the extension's document is a load its page doesn't hear, and the document's load waits for such frames (#941). 2026-12-21: a frame's content scripts get `storage.sync` as a view of `local` (#1017). See CHORD-CHANGES.md in this package.
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import { contentScriptsHere } from './frame-gate'
-import { injectIntoContentScripts, injectIntoExtension } from './renderer'
+import { injectIntoContentScripts, injectIntoExtension, injectSyncViewIntoContentScripts } from './renderer'
 
 /**
  * Chord: a frame of this document sent to another of the extension's documents shows a blank page of its own first (Chord's
@@ -271,7 +271,9 @@ if (process.type === 'service-worker') {
   // empty object that stays so; if main marked this subframe disallowed while leaving, stop parsing and replace with blank.
   const disallowedSubframe = Boolean(globalThis.top && (globalThis.top as unknown) !== globalThis && ipcRenderer.sendSync('crx-frame-allowed') === false)
   ;(contextBridge as any).executeInMainWorld({ func: disallowedSubframe ? stopDisallowedFrame : noApisHere })
-} else if (webFrame && 'getIsolatedWorlds' in webFrame && contentScriptsHere(globalThis as any, (channel) => ipcRenderer.sendSync(channel))) {
+} else if (webFrame && 'getIsolatedWorlds' in webFrame) {
+  // Chord (#922): the APIs in a tab's top frame, and in an agent's tab's frames. In a frame of yours, `storage.sync` alone (#1017).
+  const inject = contentScriptsHere(globalThis as any, (channel) => ipcRenderer.sendSync(channel)) ? injectIntoContentScripts : injectSyncViewIntoContentScripts
   // Scan for extensions isolated worlds and inject into them
   // Requires Electron 41+ (TBD)
   const injectIntoExtensionIsolatedWorld = (worldId: number) => {
@@ -280,7 +282,7 @@ if (process.type === 'service-worker') {
     if (worldId < EXTENSION_WORLD_START || worldId >= EXTENSION_WORLD_END) {
       return
     }
-    injectIntoContentScripts(worldId)
+    inject(worldId)
   }
 
   // @ts-ignore - APIs may not be available yet
