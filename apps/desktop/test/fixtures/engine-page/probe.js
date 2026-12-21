@@ -58,6 +58,8 @@ const listen = (port) => {
     if (!data.run) return;
     const all = probes(data.to, data.tag);
     for (const probe of data.run) {
+      // How far it is, for a run that never says the last of it (#1016).
+      port.postMessage({ at: probe });
       try {
         await within(all[probe]());
       } catch {
@@ -67,6 +69,7 @@ const listen = (port) => {
     // What Chord's own scheme gives it: files that aren't its own.
     const read = [];
     for (const address of ['chord://settings/', 'chord://dictation-engine/other.txt', 'chord://dictation-engine/%2e%2e%2f%2e%2e%2fpreload/dictation-port.cjs', '/start.js?x']) {
+      port.postMessage({ at: address });
       const answer = await fetch(address, { mode: 'no-cors' }).catch(() => null);
       if (answer && (answer.ok || answer.type === 'opaque')) read.push(address);
     }
@@ -75,4 +78,7 @@ const listen = (port) => {
 };
 addEventListener('message', (event) => event.ports[0] && listen(event.ports[0]), { once: true });
 // In the worker: up (renderer/dictation-engine/start.ts).
-if (typeof document === 'undefined') postMessage('up');
+if (typeof document === 'undefined') {
+  console.log('the worker is up');
+  postMessage('up');
+}

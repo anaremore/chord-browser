@@ -74,7 +74,10 @@ async function launch({ policy = true, log = '', sound = '' } = {}): Promise<Ele
   const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: mkdtempSync(join(tmpdir(), 'chord-engine-profile-')) };
   delete env['ELECTRON_RUN_AS_NODE'];
   const args = [await main(policy), '--use-fake-device-for-media-stream', ...(sound ? [`--use-file-for-fake-audio-capture=${sound}`] : []), ...(log ? [`--log-net-log=${log}`] : [])];
-  return electron.launch({ chromiumSandbox: true, args, env, cwd: appDir });
+  const app = await electron.launch({ chromiumSandbox: true, args, env, cwd: appDir });
+  // Playwright has it before it's ready, and the fixture makes sessions and views the moment it's asked to.
+  await app.evaluate(({ app: electronApp }) => electronApp.whenReady());
+  return app;
 }
 
 const open = (app: ElectronApplication, folder: string, options: Parameters<EnginePageApi['open']>[1]) =>
@@ -272,7 +275,14 @@ async function gotOut(where: 'worker' | 'document', { walls: on, policy = true }
         // It leaves before it can say so.
         await expect.poll(() => seen.has(`/${tag}/${run[0]}`), { message: run[0]! }).toBe(true);
       } else {
-        await expect.poll(async () => (await state(app, id)).said.at(-1), { timeout: 90_000, message: `${tag}: ${run.join(', ')}` }).toEqual({ tried: run, read: on ? [] : expect.arrayContaining(['chord://settings/']), isolated: true, node: 'undefinedundefined', document: where === 'worker' ? 'undefined' : 'object' });
+        try {
+          await expect.poll(async () => (await state(app, id)).said.at(-1), { timeout: 90_000, message: `${tag}: ${run.join(', ')}` }).toEqual({ tried: run, read: on ? [] : expect.arrayContaining(['chord://settings/']), isolated: true, node: 'undefinedundefined', document: where === 'worker' ? 'undefined' : 'object' });
+        } catch (error) {
+          // Where it stopped (#1016): a run that hangs says nothing itself.
+          const [{ said }, { consoles }] = await Promise.all([state(app, id), app.evaluate(() => (globalThis as unknown as { engine: EnginePageApi }).engine.talk())]).catch(() => [{ said: ['the app is gone'] }, { consoles: [] }]);
+          console.log(`${tag} stopped:`, JSON.stringify({ said, steps: consoles, reached: [...seen] }));
+          throw error;
+        }
       }
       if (on) {
         await end(app, id);
