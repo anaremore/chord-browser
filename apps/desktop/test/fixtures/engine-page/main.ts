@@ -239,3 +239,7 @@ const api = {
 };
 (globalThis as unknown as { engine: typeof api }).engine = api;
 export type EnginePageApi = typeof api;
+
+// The spike: the page opened the moment the app is ready.
+const atReady = process.env['CHORD_AT_READY'];
+if (atReady) app.prependOnceListener('ready', () => void api.open(atReady, { walls: false }));
