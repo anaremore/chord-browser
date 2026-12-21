@@ -2082,6 +2082,7 @@ test('the assistant acting: a download its click starts is saved only once you a
     }
     expect(readFileSync(join(downloads, 'answer.zip'), 'utf8')).toBe('PK answer');
   } finally {
+    console.log('[1021a]', existsSync(join(setup.config, 'acting.jsonl')) ? readFileSync(join(setup.config, 'acting.jsonl'), 'utf8').split('\n').map((l) => (l ? (JSON.parse(l) as { tool: string; result: string }[]).filter((r) => r.tool === 'click').map((r) => r.result.slice(0, 160)) : '')).join(' | ') : 'none');
     await app.close();
     server.close();
     rmSync(setup.profile, { recursive: true, force: true });
