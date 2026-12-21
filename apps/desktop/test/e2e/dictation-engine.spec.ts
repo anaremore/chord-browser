@@ -272,7 +272,12 @@ async function gotOut(where: 'worker' | 'document', { walls: on, policy = true }
         // It leaves before it can say so.
         await expect.poll(() => seen.has(`/${tag}/${run[0]}`), { message: run[0]! }).toBe(true);
       } else {
-        await expect.poll(async () => (await state(app, id)).said.at(-1), { timeout: 90_000, message: `${tag}: ${run.join(', ')}` }).toEqual({ tried: run, read: on ? [] : expect.arrayContaining(['chord://settings/']), isolated: true, node: 'undefinedundefined', document: where === 'worker' ? 'undefined' : 'object' });
+        try {
+          await expect.poll(async () => (await state(app, id)).said.at(-1), { timeout: 45_000, message: `${tag}: ${run.join(', ')}` }).toEqual({ tried: run, read: on ? [] : expect.arrayContaining(['chord://settings/']), isolated: true, node: 'undefinedundefined', document: where === 'worker' ? 'undefined' : 'object' });
+        } catch (error) {
+          console.log('[1016]', JSON.stringify({ tag, seen: [...seen], said: (await state(app, id)).said, consoles: (await app.evaluate(() => (globalThis as unknown as { engine: EnginePageApi }).engine.talk())).consoles }));
+          throw error;
+        }
       }
       if (on) {
         await end(app, id);

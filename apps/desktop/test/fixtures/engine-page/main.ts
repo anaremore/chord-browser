@@ -50,18 +50,25 @@ function plain(folder: string): Open {
   ses.setPermissionCheckHandler(() => true);
   ses.protocol.handle('chord', async ({ url }) => {
     const { host, pathname } = new URL(url);
+    consoles.push(`asked ${url}`);
     const headers = { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' };
     if (host !== 'dictation-engine') return new Response('another page', { headers: { ...headers, 'x-other': '1', 'cross-origin-resource-policy': 'cross-origin' } });
     if (pathname === '/') return new Response('<!doctype html><title>x</title><script src="/start.js"></script>', { headers: { ...headers, 'content-type': 'text/html' } });
     const file = join(folder, pathname);
     return existsSync(file) ? new Response(new Uint8Array(await readFile(file)), { headers: { ...headers, 'content-type': 'text/javascript' } }) : new Response('not on the list', { headers });
   });
+  const t0 = Date.now();
+  const log = (what: string) => void consoles.push(`${Date.now() - t0} ${what}`);
   const { port1, port2 } = new MessageChannelMain();
   const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, preload: join(folder, '../../preload/dictation-port.cjs') } });
   view.webContents.setWindowOpenHandler(() => ({ action: 'allow', overrideBrowserWindowOptions: { show: false } }));
   const open: Open = { said: [], ended: 0, pid: 0, send: (m) => port1.postMessage(m), end: () => view.webContents.close() };
   port1.on('message', ({ data }) => open.said.push(data));
+  for (const e of ['did-start-loading', 'did-start-navigation', 'did-navigate', 'dom-ready', 'did-finish-load', 'did-fail-load', 'did-stop-loading', 'render-process-gone', 'unresponsive', 'destroyed'] as const) view.webContents.on(e as 'dom-ready', () => log(e));
+  port1.on('close', () => log('port closed'));
+  log('load');
   void view.webContents.loadURL(`${ORIGIN}/`).then(() => {
+    log('port sent');
     view.webContents.postMessage('port', null, [port2]);
     port1.start();
   });
