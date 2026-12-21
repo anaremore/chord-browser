@@ -389,25 +389,165 @@ describe('a frame sent to an extension’s own document', () => {
     expect(kinds((await run((q) => void q.go('did-start-navigation', `${EXT}/b.html`))).p.ran)).toEqual(['hold', 'other']);
   });
 
-  it('its step on from its blank page not run yet as the other navigation fails: not sent twice; nor sent again as the page stops loading (#974 r1)', async () => {
-    const p = page();
+  /** Held, its blank page started, a site's navigation in it started after (`to`), and its blank page come: loaded, its step on not run yet. */
+  const raced = (to = `${EXT}/echo.html?b1`, options: Options = {}) => {
+    const p = page(options);
     p.go('will-frame-navigate', `${EXT}/plain.html`);
     const blank = p.blank();
     p.go('did-start-navigation', blank, { initiator: p.frame });
+    p.go('did-start-navigation', to, { initiator: { origin: SITE } });
+    p.committed(blank);
+    p.setSlow(true);
+    p.loaded();
+    return { p, blank, onward: () => kinds(p.ran).filter((k) => k === 'other').length };
+  };
+
+  it('its step on from its blank page not run yet as the other navigation fails: once it has run, and never started, sent on once more (#974 r2)', async () => {
+    const { p, blank, onward } = raced();
+    p.failed(`${EXT}/echo.html?b1`, true);
+    p.failed(`${EXT}/echo.html?b1`);
+    // Not before it has run: one slow to run isn't sent twice.
+    expect(onward()).toBe(1);
+    p.setSlow(false);
+    p.release();
+    await tick();
+    expect(onward()).toBe(2);
+    expect(runOnward(p.ran.at(-1)!, blank).to).toBe(`${EXT}/plain.html`);
+    // Once only.
+    p.failed(`${EXT}/echo.html?b1`);
+    p.stopped();
+    expect(onward()).toBe(2);
+    // Its blank page reloaded, and the same again: as the first time, once it has run.
     p.go('did-start-navigation', `${EXT}/echo.html?b1`, { initiator: { origin: SITE } });
     p.committed(blank);
     p.setSlow(true);
     p.loaded();
-    p.failed(`${EXT}/echo.html?b1`, true);
+    p.failed(`${EXT}/echo.html?b1`);
+    expect(onward()).toBe(3);
+    p.setSlow(false);
     p.release();
     await tick();
-    expect(kinds(p.ran)).toEqual(['hold', 'other']);
-    // A stop after its step was sent: kept, nothing sent again.
-    p.stopped();
-    expect(kinds(p.ran).filter((k) => k === 'other')).toEqual(['other']);
+    expect(onward()).toBe(4);
+    // It started as it ran: not again.
+    const q = raced();
+    q.p.failed(`${EXT}/echo.html?b1`);
+    q.p.go('did-start-navigation', `${EXT}/plain.html`, { initiator: q.p.frame });
+    q.p.release();
+    await tick();
+    expect(q.onward()).toBe(1);
   });
 
-  it('a new frame’s first blank document, reported only once it’s held: the hold goes on, and it’s sent on from its blank page (#974)', () => {
+  it('the other navigation’s error page took its blank page’s place before its step on had run, or before it had loaded: sent on from its parent, once (#974 r2)', () => {
+    const at = (p: ReturnType<typeof page>) => void ((p.frame.url = `${EXT}/echo.html?b1`), (p.frame.at = 'null'));
+    const { p, onward } = raced();
+    at(p);
+    p.failed(`${EXT}/echo.html?b1`, true);
+    p.failed(`${EXT}/echo.html?b1`);
+    expect([onward(), p.parentRan, p.holds()]).toEqual([1, [sentAgain(1, 2, `${EXT}/plain.html`)], false]);
+    // Its extension sent it elsewhere since: let go of, and not sent.
+    const since = raced();
+    since.p.go('did-start-navigation', `${EXT}/b.html`);
+    at(since.p);
+    since.p.failed(`${EXT}/echo.html?b1`);
+    expect([since.p.parentRan, since.p.holds()]).toEqual([[], false]);
+    // Still held, its blank page come but not loaded.
+    const held = page();
+    held.go('will-frame-navigate', `${EXT}/plain.html`);
+    const blank = held.blank();
+    held.go('did-start-navigation', blank, { initiator: held.frame });
+    held.go('did-start-navigation', `${EXT}/echo.html?b1`, { initiator: { origin: SITE } });
+    held.committed(blank);
+    at(held);
+    held.failed(`${EXT}/echo.html?b1`, true);
+    held.failed(`${EXT}/echo.html?b1`);
+    expect([held.parentRan, held.holds()]).toEqual([[sentAgain(1, 2, `${EXT}/plain.html`)], false]);
+  });
+
+  it('its step on never started, and the other navigation went with no event: sent on once more as the page has stopped loading; with no other one, a stop is kept (#974 r2)', async () => {
+    const { p, blank, onward } = raced();
+    p.setSlow(false);
+    p.release();
+    await tick();
+    p.stopped();
+    expect(onward()).toBe(2);
+    expect(runOnward(p.ran.filter((c) => kinds([c])[0] === 'other').at(-1)!, blank).to).toBe(`${EXT}/plain.html`);
+    p.stopped();
+    expect(onward()).toBe(2);
+    // Its step hadn't run as the page stopped loading: once it has.
+    const late = raced();
+    late.p.stopped();
+    expect(late.onward()).toBe(1);
+    late.p.setSlow(false);
+    late.p.release();
+    await new Promise((done) => setTimeout(done, 150));
+    expect(late.onward()).toBe(2);
+    // Another navigation started in it as the page stopped loading: that one says.
+    const more = raced();
+    more.p.setSlow(false);
+    more.p.release();
+    await tick();
+    more.p.stopped(() => void more.p.go('did-start-navigation', `${SITE}/more`, { initiator: { origin: SITE } }));
+    expect(more.onward()).toBe(1);
+    // One its extension started before its blank page did (that's where it goes on to): the same.
+    const own = page();
+    own.go('will-frame-navigate', `${EXT}/plain.html`);
+    own.go('did-start-navigation', `${SITE}/notes`);
+    own.go('did-start-navigation', own.blank(), { initiator: own.frame });
+    own.committed(own.blank());
+    own.loaded();
+    await tick();
+    own.stopped();
+    expect(own.ran.filter((c) => c.includes(`location.replace("${SITE}/notes")`))).toHaveLength(2);
+    // Nothing else started in it: a stop came, and it's kept.
+    const alone = page();
+    alone.go('will-frame-navigate', `${EXT}/plain.html`);
+    alone.go('did-start-navigation', alone.blank(), { initiator: alone.frame });
+    alone.committed(alone.blank());
+    alone.loaded();
+    await tick();
+    alone.stopped();
+    expect(kinds(alone.ran)).toEqual(['hold', 'other']);
+  });
+
+  it('a site’s navigation on its way as its blank page loads: that’s where it goes; if it goes with no event, or fails, on to its extension’s (#974 r2)', async () => {
+    const { p, blank, onward } = raced(`${SITE}/302`);
+    expect(onward()).toBe(0);
+    p.setSlow(false);
+    p.stopped();
+    expect(onward()).toBe(1);
+    expect(runOnward(p.ran.at(-1)!, blank).to).toBe(`${EXT}/plain.html`);
+    const fails = raced(`${SITE}/302`);
+    fails.p.failed(`${SITE}/302`, true);
+    expect(fails.onward()).toBe(1);
+    // It came: it stays there.
+    const comes = raced(`${SITE}/302`);
+    comes.p.frame.at = SITE;
+    comes.p.committed(`${SITE}/302`);
+    comes.p.stopped();
+    expect([comes.onward(), comes.p.parentRan]).toEqual([0, []]);
+  });
+
+  it('a site’s navigation started since it was held, then its first blank document reported: the site’s comes, and it isn’t sent again (#974 r2)', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', `${SITE}/own`, { initiator: { origin: SITE } });
+    p.go('did-start-navigation', 'about:blank', { initiator: null });
+    p.committed('about:blank');
+    expect(p.holds()).toBe(true);
+    p.frame.at = SITE;
+    p.committed(`${SITE}/own`);
+    expect([p.holds(), p.parentRan]).toEqual([false, []]);
+    // With no other one since, the first blank document's own start is no one's: a site's page that began before is sent on from.
+    const q = page();
+    q.go('will-frame-navigate', `${EXT}/a.html`);
+    q.go('did-start-navigation', 'about:blank', { initiator: null });
+    q.committed('about:blank');
+    q.frame.at = SITE;
+    q.committed(`${SITE}/before`);
+    expect(q.parentRan).toEqual([sentAgain(1, 2, `${EXT}/a.html`)]);
+  });
+
+  it('a new frame’s first blank document, reported only once it’s held: the hold goes on, and it’s sent on from its blank page (#974)', async () => {
     // As measured on macOS CI: a site's redirect to a web-accessible page is held, then the frame's first document is reported.
     const p = page({ webAccessible: [{ resources: ['war.html'], matches: [`${SITE}/*`] }] });
     const to = `${EXT}/war.html?t=new`;
@@ -430,12 +570,28 @@ describe('a frame sent to an extension’s own document', () => {
     before.go('will-frame-navigate', `${EXT}/a.html`);
     before.committed('about:blank');
     expect(before.holds()).toBe(true);
+    // …or before a site's navigation that's refused (that doesn't abort it either).
+    const refused = page();
+    refused.go('did-start-navigation', 'about:blank', { initiator: null });
+    refused.go('did-start-navigation', `${EXT}/a.html`, { initiator: { origin: SITE } });
+    expect(refused.go('will-frame-navigate', `${EXT}/a.html`, { initiator: { origin: SITE } })).toBe(true);
+    refused.go('did-start-navigation', `${EXT}/a.html`);
+    refused.go('will-frame-navigate', `${EXT}/a.html`);
+    refused.committed('about:blank');
+    expect(refused.holds()).toBe(true);
     // Someone's own about:blank (its extension's, say) still ends the hold, as before.
     const q = page();
     q.go('will-frame-navigate', `${EXT}/a.html`);
     q.go('did-start-navigation', 'about:blank');
     q.committed('about:blank');
     expect(q.holds()).toBe(false);
+    // The hold's step has run already (its blank page didn't start): the hold ends there, and it's sent on from that document.
+    const ran = page();
+    ran.go('will-frame-navigate', `${EXT}/a.html`);
+    ran.go('did-start-navigation', 'about:blank', { initiator: null });
+    await tick();
+    ran.committed('about:blank');
+    expect([ran.holds(), kinds(ran.ran)]).toEqual([false, ['hold', 'other']]);
     // Its first blank document's commit, aborted by a site's navigation that went on, or failed: what commits later isn't it.
     const aborted = page();
     aborted.go('did-start-navigation', 'about:blank', { initiator: null });
