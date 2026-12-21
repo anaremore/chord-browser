@@ -504,6 +504,17 @@ describe('a frame sent to an extension’s own document', () => {
     expect(p.holds()).toBe(true);
   });
 
+  it('its extension’s own about:blank, come while its first blank document starts, or after it, is a page of its own: its next document isn’t stopped (#974)', () => {
+    const p = page();
+    p.go('will-frame-navigate', `${EXT}/a.html`);
+    p.go('did-start-navigation', 'about:blank');
+    p.go('did-start-navigation', 'about:blank', { initiator: null });
+    p.committed('about:blank');
+    expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(false);
+    p.committed('about:blank');
+    expect(p.go('will-frame-navigate', `${EXT}/b.html`)).toBe(false);
+  });
+
   it('its blank page comes over the page its extension sent it to, both having begun to commit: on to there again (#974)', () => {
     // Event for event as measured on macOS CI: held; its extension sends it to a site's page; its blank page starts; the site's page
     // comes, and ends the hold; its blank page comes over it, and loads.
@@ -534,6 +545,7 @@ describe('a frame sent to an extension’s own document', () => {
     expect(over({ between: (p) => p.go('did-start-navigation', `${SITE}/own`, { initiator: p.frame }) })).toEqual([]);
     expect(over({ between: (p) => p.go('did-start-navigation', FRESH_FRAME, { initiator: { origin: SITE } }) })).toEqual([]);
     expect(over({ between: (p) => p.go('did-start-navigation', `${FRESH_FRAME}#other`, { initiator: { origin: SITE } }) })).toEqual([]);
+    expect(over({ between: (p) => p.go('did-start-navigation', p.blank(), { initiator: { origin: SITE } }) })).toEqual([]);
     expect(over({ before: () => `${SITE}/newer` })).toEqual([]);
     // Over an older document of its extension's, main's own step on from there on its way: on from the blank page, as before.
     const older = page();
