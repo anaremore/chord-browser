@@ -182,6 +182,8 @@ interface Hold {
   go(p: Paused): void;
   drop(p: Paused): void;
   answer(method: string, params: object, sessionId?: string): void;
+  /** #959: the sessions (the page's own: '') Fetch answered it's on in, on the debugger's attachment now; a detach empties it. */
+  on: Set<string>;
   /** Stops answering the tab's requests (unholdSends: a lease on a tab of yours ending, S18 M2e-2a). */
   stop(): void;
   /**
@@ -258,6 +260,7 @@ export function holdSends(contents: WebContents, userTab = false): void {
     until: new Set(),
     once: new Set(),
     going: null,
+    on: new Set(),
     stop: () => undefined,
     answer,
     go: (p) => answer('Fetch.continueRequest', { requestId: p.requestId }, p.sessionId),
@@ -273,6 +276,7 @@ export function holdSends(contents: WebContents, userTab = false): void {
   };
   holds.set(contents, hold);
   const onMessage = (_event: unknown, method: string, params: unknown, sessionId?: string) => {
+    if (method === 'Target.detachedFromTarget') hold.on.delete(String((params as { sessionId?: string }).sessionId));
     if (method !== 'Fetch.requestPaused') return;
     const at = params as {
       requestId?: string;
@@ -388,11 +392,16 @@ export function holdSends(contents: WebContents, userTab = false): void {
   // a late answer counts for nothing. Hence the invariant (#322, Opus's S1; invariants.test.ts): Chord never detaches
   // the debugger while it holds something here; failHeld comes first.
   const lost = () => failHeld(contents);
-  debug.on('detach', lost);
+  // A new set, not an emptied one: an answer from before the detach goes to the old (sendsOn).
+  const letGo = () => {
+    hold.on = new Set();
+    lost();
+  };
+  debug.on('detach', letGo);
   contents.on('render-process-gone', lost);
   hold.stop = () => {
     debug.off('message', onMessage);
-    debug.off('detach', lost);
+    debug.off('detach', letGo);
     contents.off('render-process-gone', lost);
     contents.off('destroyed', gone);
     gone();
@@ -726,13 +735,24 @@ export function endUntil(contents: object): void {
 /** Every request the tab makes paused at its start, in the page or a frame or worker (agents/pickers.ts, before it runs). */
 export function sendsOn(contents: WebContents, sessionId?: string): Promise<boolean> {
   if (contents.isDestroyed() || !contents.debugger.isAttached()) return Promise.resolve(false);
+  // This attachment's: one that answers after a detach says nothing of the next (#959).
+  const on = holds.get(contents)?.on;
   return Promise.race([
     contents.debugger.sendCommand('Fetch.enable', { patterns: PATTERNS }, sessionId).then(
-      () => true,
+      () => (on?.add(sessionId ?? ''), true),
       () => false,
     ),
     new Promise<boolean>((done) => setTimeout(() => done(false), COMMAND_MS).unref?.()),
   ]);
+}
+
+/**
+ * #959: whether what that session sends (none: the page's own) is held now: its Fetch answered on this attachment. Not
+ * the same as the tab's hold being on (agents/pickers.ts' `lost`): that's off while a frame, or the pickers, are armed
+ * again, and Fetch stays on in the page all the while.
+ */
+export function sendsAreOn(contents: WebContents, sessionId?: string): boolean {
+  return !contents.isDestroyed() && contents.debugger.isAttached() && (holds.get(contents)?.on.has(sessionId ?? '') ?? false);
 }
 
 /** An address's origin (scheme, host and port), or empty. */
