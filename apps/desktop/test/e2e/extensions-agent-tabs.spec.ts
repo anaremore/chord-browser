@@ -119,12 +119,12 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
   writeFileSync(join(folder, 'stp.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe><script src="stp.js"></script></body></html>');
   writeFileSync(
     join(folder, 'stp.js'),
-    `const f = document.getElementById('f'); let at0 = null; const poll = () => { if (at0 !== null) return; let at; try { at = f.contentWindow.location.href; } catch {} if (String(at).startsWith('about:blank?chord-fresh-frame') && document.readyState === 'complete') { at0 = performance.now(); window.stop(); } else if (!String(at).endsWith('/fn.html')) setTimeout(poll, 0); }; poll(); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { stopped: at0 !== null, within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
+    `const f = document.getElementById('f'); const there = () => { try { return f.contentWindow.location.href.endsWith('/fn.html') && f.contentDocument.readyState === 'complete'; } catch { return false; } }; let at0 = null; const poll = () => { if (at0 !== null) return; let at; try { at = f.contentWindow.location.href; } catch {} if (String(at).startsWith('about:blank?chord-fresh-frame') && document.readyState === 'complete') { at0 = performance.now(); window.stop(); } else if (!String(at).endsWith('/fn.html')) setTimeout(poll, 0); }; poll(); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { stopped: at0 !== null, ...(at0 === null ? { there: there() } : {}), within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
   );
   writeFileSync(join(folder, 'srcb.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe><script src="srcb.js"></script></body></html>');
   writeFileSync(
     join(folder, 'srcb.js'),
-    `const f = document.getElementById('f'); let at0 = null; document.addEventListener('readystatechange', () => { if (document.readyState === 'complete') setTimeout(() => { at0 = performance.now(); f.src = 'about:blank'; }); }); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { changed: at0 !== null, within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
+    `const f = document.getElementById('f'); const there = () => { try { return f.contentWindow.location.href.endsWith('/fn.html') && f.contentDocument.readyState === 'complete'; } catch { return false; } }; let at0 = null; document.addEventListener('readystatechange', () => { if (document.readyState === 'complete') setTimeout(() => { at0 = performance.now(); f.src = 'about:blank'; }); }); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { changed: at0 !== null, ...(at0 === null ? { there: there() } : {}), within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
   );
   // …and one whose frame's load puts another frame of its own in it: its load waits for that one too.
   writeFileSync(join(folder, 'adl.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe><script src="adl.js"></script></body></html>');
@@ -301,7 +301,12 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       out.background = await calls(await frameOf('_generated_background_page.html', touched));
       out.blob = await calls(await frameOf(URL.createObjectURL(new Blob(['<p>made</p>'], { type: 'text/html' })), touched));
       const nest = await frameOf(`nest.html?as=early-nested&tab=${tab}`, () => undefined);
-      for (let i = 0; i < 50 && !(nest.frames[0] as unknown as { document?: Document })?.document?.body; i++) await new Promise((r) => setTimeout(r, 100));
+      // Its own document, loaded: the blank page it shows on the way has a body too, and no APIs.
+      const nestedThere = () => {
+        const w = nest.frames[0];
+        return Boolean(w?.location.href.includes('/frame.html?') && w.document.readyState === 'complete');
+      };
+      for (let i = 0; i < 50 && !nestedThere(); i++) await new Promise((r) => setTimeout(r, 100));
       out.nested = await calls(nest.frames[0] as unknown as { chrome?: Calls });
       // A frame sent to a site, that the extension's own rule redirects to its page.
       const dnr = (globalThis as unknown as { chrome: { declarativeNetRequest: { updateDynamicRules(o: object): Promise<void> } } }).chrome.declarativeNetRequest;
@@ -354,6 +359,12 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     expect({ ...usual, echoed }, 'a frame of its own page, used as extensions do').toEqual({ postedLoads: 1, readLoads: 1, seen: { path: '/echo.html', body: 'echo', id: 'string' }, blankLoads: 1, echoed: { 'echo-on-load': '/echo.html' } });
     // However its page sends a frame on (#941): it ends where it was sent last, a load its page set off on the frame's own
     // document's, and a frame that can run nothing of its own isn't left reachable.
+    // (What starts in its frames, as main hears it: two rows below need the extension's own navigation to have started.)
+    await app.evaluate(({ webContents }) => {
+      const starts: string[] = [];
+      (globalThis as Record<string, unknown>).popupStarts = starts;
+      webContents.getAllWebContents().find((c) => c.getURL().endsWith('/popup.html'))!.on('did-start-navigation', (d) => void starts.push(d.url));
+    });
     const routes = await popup.evaluate(async (siteOrigin) => {
       const wait = async (done: () => boolean) => {
         for (let i = 0; i < 60; i++) {
@@ -485,11 +496,70 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       add((f) => ((f.sandbox.value = ''), (f.src = 'echo.html?sandboxed')));
       add((f) => ((f.sandbox.value = 'allow-same-origin'), (f.src = 'echo.html?same-origin-no-scripts')));
       await wait(() => ['attr-before', 'attr-after', 'manifest', 'fnp-framed', 'ld-framed', 'fnp-object', 'fnp-nested', 'fnp-embed', 'fnp-shadow-open', 'fnp-shadow-closed', 'fnp-stop', 'fnp-src-blank', 'fnp-added-on-load', 'fnp-download'].every((k) => k in said));
+      // These two act once their page is complete while its frame is still on its way. A page whose frame had loaded its own
+      // document by then (measured on macOS CI, #980) has nothing to act on, and says so (`there`): another one, then. One that
+      // didn't act and whose frame wasn't there (its load came too soon) isn't tried again, and fails.
+      for (const [key, url, acted] of [
+        ['fnp-stop', 'stp.html?stop', 'stopped'],
+        ['fnp-src-blank', 'srcb.html?src-blank', 'changed'],
+      ] as const) {
+        const missed = () => {
+          const r = said[key] as Record<string, unknown> | undefined;
+          return r?.[acted] === false && r.there === true;
+        };
+        for (let i = 0; i < 10 && missed(); i++) {
+          delete said[key];
+          const tried = ((globalThis as unknown as { tried980?: Record<string, number> }).tried980 ??= {});
+          tried[key] = (tried[key] ?? 0) + 1;
+          add((f) => (f.src = url));
+          await wait(() => key in said);
+        }
+      }
       out.said = said;
       out.stopped = await settled(stopped, '/echo.html?stopped');
       out.inBlank = [await settled(inBlank, '/echo.html?in-blank'), apis(inBlank)];
       return out;
     }, site.origin);
+    const tried980: Record<string, number> = { ...(await popup.evaluate(() => (globalThis as unknown as { tried980?: Record<string, number> }).tried980 ?? {})) };
+    // A navigation asked for as the site's page is coming, at once, sometimes never starts: Chromium drops it, and main hears of
+    // none (measured on macOS CI, #980), so there's nothing of Chord's in it. Only then, another frame; one that started must arrive.
+    for (const [row, to] of [
+      ['namedTarget', 'echo.html?e'],
+      ['replaceAsSiteAnswers', 'echo.html?f2'],
+    ] as const) {
+      const started = () => app.evaluate((_, t) => ((globalThis as Record<string, unknown>).popupStarts as string[]).some((u) => u.endsWith(`/${t}`)), to);
+      for (let i = 0; i < 5 && routes[row] === 'another origin' && !(await started()); i++) {
+        tried980[row] = (tried980[row] ?? 0) + 1;
+        routes[row] = await popup.evaluate(
+          async ([notes, row, to, name]) => {
+            const f = document.createElement('iframe');
+            f.name = name;
+            f.src = notes;
+            document.body.append(f);
+            if (row === 'namedTarget') {
+              const a = document.createElement('a');
+              a.href = to;
+              a.target = name;
+              document.body.append(a);
+              a.click();
+            } else f.contentWindow!.location.replace(to);
+            // There, and loaded, as `settled` above waits for; one there that never loads says so, and fails.
+            const at = () => {
+              try {
+                return f.contentWindow!.location.href.replace(location.origin, '');
+              } catch {
+                return 'another origin';
+              }
+            };
+            const loaded = () => at() === `/${to}` && f.contentDocument?.readyState === 'complete';
+            for (let n = 0; n < 60 && !loaded(); n++) await new Promise((r) => setTimeout(r, 100));
+            return at() === `/${to}` && !loaded() ? `${at()}, still loading` : at();
+          },
+          [`${site.origin}/notes`, row, to, `${row}-${i}`] as const,
+        );
+      }
+    }
+    console.log(`[#980 retries] ${JSON.stringify(tried980)}`);
     const popupFrames = await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().endsWith('/popup.html'))!.mainFrame.framesInSubtree.map((f) => f.url.replace(/^chrome-extension:\/\/[a-p]+/, '')));
     const none = { scripting: 'undefined', tabs: 'undefined', userScripts: 'undefined', runtime: 'undefined' };
     const own = 'chord/string';
@@ -1047,6 +1117,7 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     mcp.child.stdin!.end();
     await mcp.exited;
   } finally {
+    console.log(`[#974 paths] ${JSON.stringify(await app.evaluate(() => (globalThis as unknown as { paths974?: Record<string, number> }).paths974 ?? {}).catch(() => 'the app is gone'))}`);
     await app.close();
     rmSync(profile, { recursive: true, force: true });
   }
