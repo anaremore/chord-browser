@@ -119,12 +119,12 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
   writeFileSync(join(folder, 'stp.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe><script src="stp.js"></script></body></html>');
   writeFileSync(
     join(folder, 'stp.js'),
-    `const f = document.getElementById('f'); let at0 = null; const poll = () => { if (at0 !== null) return; let at; try { at = f.contentWindow.location.href; } catch {} if (String(at).startsWith('about:blank?chord-fresh-frame') && document.readyState === 'complete') { at0 = performance.now(); window.stop(); } else if (!String(at).endsWith('/fn.html')) setTimeout(poll, 0); }; poll(); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { stopped: at0 !== null, ...(at0 === null ? { there: f.contentWindow.location.href.endsWith('/fn.html') && f.contentDocument.readyState === 'complete' } : {}), within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
+    `const f = document.getElementById('f'); const there = () => { try { return f.contentWindow.location.href.endsWith('/fn.html') && f.contentDocument.readyState === 'complete'; } catch { return false; } }; let at0 = null; const poll = () => { if (at0 !== null) return; let at; try { at = f.contentWindow.location.href; } catch {} if (String(at).startsWith('about:blank?chord-fresh-frame') && document.readyState === 'complete') { at0 = performance.now(); window.stop(); } else if (!String(at).endsWith('/fn.html')) setTimeout(poll, 0); }; poll(); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { stopped: at0 !== null, ...(at0 === null ? { there: there() } : {}), within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
   );
   writeFileSync(join(folder, 'srcb.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe><script src="srcb.js"></script></body></html>');
   writeFileSync(
     join(folder, 'srcb.js'),
-    `const f = document.getElementById('f'); let at0 = null; document.addEventListener('readystatechange', () => { if (document.readyState === 'complete') setTimeout(() => { at0 = performance.now(); f.src = 'about:blank'; }); }); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { changed: at0 !== null, ...(at0 === null ? { there: f.contentWindow.location.href.endsWith('/fn.html') && f.contentDocument.readyState === 'complete' } : {}), within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
+    `const f = document.getElementById('f'); const there = () => { try { return f.contentWindow.location.href.endsWith('/fn.html') && f.contentDocument.readyState === 'complete'; } catch { return false; } }; let at0 = null; document.addEventListener('readystatechange', () => { if (document.readyState === 'complete') setTimeout(() => { at0 = performance.now(); f.src = 'about:blank'; }); }); addEventListener('load', () => parent.postMessage({ fnp: location.search.slice(1), r: { changed: at0 !== null, ...(at0 === null ? { there: there() } : {}), within: at0 === null || performance.now() - at0 < 5000 } }, '*'));`,
   );
   // …and one whose frame's load puts another frame of its own in it: its load waits for that one too.
   writeFileSync(join(folder, 'adl.html'), '<!doctype html><html><body><iframe id="f" src="fn.html"></iframe><script src="adl.js"></script></body></html>');
@@ -301,7 +301,12 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       out.background = await calls(await frameOf('_generated_background_page.html', touched));
       out.blob = await calls(await frameOf(URL.createObjectURL(new Blob(['<p>made</p>'], { type: 'text/html' })), touched));
       const nest = await frameOf(`nest.html?as=early-nested&tab=${tab}`, () => undefined);
-      for (let i = 0; i < 50 && !(nest.frames[0] as unknown as { document?: Document })?.document?.body; i++) await new Promise((r) => setTimeout(r, 100));
+      // Its own document, loaded: the blank page it shows on the way has a body too, and no APIs.
+      const nestedThere = () => {
+        const w = nest.frames[0];
+        return Boolean(w?.location.href.includes('/frame.html?') && w.document.readyState === 'complete');
+      };
+      for (let i = 0; i < 50 && !nestedThere(); i++) await new Promise((r) => setTimeout(r, 100));
       out.nested = await calls(nest.frames[0] as unknown as { chrome?: Calls });
       // A frame sent to a site, that the extension's own rule redirects to its page.
       const dnr = (globalThis as unknown as { chrome: { declarativeNetRequest: { updateDynamicRules(o: object): Promise<void> } } }).chrome.declarativeNetRequest;
@@ -534,16 +539,17 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
               document.body.append(a);
               a.click();
             } else f.contentWindow!.location.replace(to);
-            let at = '';
-            for (let n = 0; n < 60 && at !== `/${to}`; n++) {
-              await new Promise((r) => setTimeout(r, 100));
+            // There, and loaded, as `settled` above waits for; one there that never loads says so, and fails.
+            const at = () => {
               try {
-                at = f.contentWindow!.location.href.replace(location.origin, '');
+                return f.contentWindow!.location.href.replace(location.origin, '');
               } catch {
-                at = 'another origin';
+                return 'another origin';
               }
-            }
-            return at;
+            };
+            const loaded = () => at() === `/${to}` && f.contentDocument?.readyState === 'complete';
+            for (let n = 0; n < 60 && !loaded(); n++) await new Promise((r) => setTimeout(r, 100));
+            return at() === `/${to}` && !loaded() ? `${at()}, still loading` : at();
           },
           [`${site.origin}/notes`, row, to, `${row}-${i}`] as const,
         );
