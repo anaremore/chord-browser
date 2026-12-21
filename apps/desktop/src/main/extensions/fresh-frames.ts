@@ -13,6 +13,7 @@ import { webFrameMain, type Session, type WebContents, type WebFrameMain } from 
 import { isSandboxPage } from './background-frames';
 import { isFrameReachable } from './links';
 import { isExtensionAddress } from './opened-by';
+const P = (what: string): void => { const g = globalThis as { paths974?: Record<string, number> }; (g.paths974 ??= {})[what] = (g.paths974[what] ?? 0) + 1; };
 
 /**
  * The blank page such a frame shows first, with a fragment of its own for each frame held (`#` and a random ID): nothing
@@ -520,6 +521,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     if (otherInFlight.delete(frame.frameTreeNodeId)) return stays(frame);
     sent.set(frame.frameTreeNodeId, held);
     // Somewhere its parent's load doesn't wait for (not one of the extension's documents): it needn't wait now.
+    P('steps on');
     void frame.executeJavaScript(onward(held.to, held.blank) + (looksAfter(held.to) ? '' : `; ${tell(STAYS_EVENT)}`)).catch(() => undefined);
   });
   // The page stopped loading, and still has a moment later (it also stops between one navigation of a frame and the
@@ -725,6 +727,7 @@ export function freshExtensionFrames(contents: Pick<WebContents, 'on' | 'session
     stays(frame);
   };
   const hold = (frame: WebFrameMain, to: string, details: FrameNavigation): void => {
+    P('holds');
     details.preventDefault();
     let id: number;
     try {
