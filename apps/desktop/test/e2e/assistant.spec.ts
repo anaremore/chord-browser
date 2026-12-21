@@ -1807,6 +1807,8 @@ for (const kind of CLOSES) {
         const ended = new Promise<void>((done) => child.once('exit', () => done()));
         await app.evaluate(({ app: electronApp }) => void setTimeout(() => electronApp.quit(), 0));
         await ended;
+        // What it left on its sockets read first: two requests of the test's own, one after the other.
+        for (let i = 0; i < 2; i++) await (await fetch(`${O}/drain`)).text();
         expect(arrived).toEqual([]);
         app = await launch(setup, '/', { CHORD_HOME_URL: `${O}/blank` });
         await expect.poll(() => app.evaluate(({ webContents }, url) => webContents.getAllWebContents().some((w) => w.getURL() === url), `${O}/host`), { timeout: 20_000 }).toBe(true);
