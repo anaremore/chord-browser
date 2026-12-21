@@ -492,7 +492,8 @@ test('an extension’s own window opens websites, its own pages, and what anothe
 
 /** Every way a script hears of a change, as `area key`, by `onChanged`, `local.onChanged` and `sync.onChanged`. */
 const HEARS = `const heard = []; const hear = (by) => (c, area) => { const keys = Object.keys(c); heard.push(...(keys.length ? keys : ['nothing']).map((k) => by + (by === 'any' ? ' ' + area : '') + ' ' + k)); };
-  chrome.storage.onChanged.addListener(hear('any')); chrome.storage.local.onChanged.addListener(hear('local')); chrome.storage.sync.onChanged.addListener(hear('sync'));`;
+  chrome.storage.onChanged.addListener(hear('any')); chrome.storage.local.onChanged.addListener(hear('local')); chrome.storage.sync.onChanged.addListener(hear('sync'));
+  const until = async (yes) => { while (!(await yes())) await new Promise((r) => setTimeout(r, 20)); }; const hasHeard = (k) => heard.includes('any local ' + k) && heard.includes('local ' + k);`;
 interface StorageSaid {
   sync: string[];
   local: string[];
@@ -512,7 +513,7 @@ test('storage.sync is one store for an extension’s page, worker and content sc
       document.documentElement.dataset.said = JSON.stringify({ who, ...(await says()) });
     };
     look(); setInterval(look, 100);`;
-  const worker = `${HEARS} ${SAYS} chrome.runtime.onMessage.addListener((m, _s, answer) => { (async () => { if (m === 'start') heard.length = 0; if (m === 'write') await chrome.storage.sync.set({ worker: 1 }); answer(await says()); })(); return true; });`;
+  const worker = `${HEARS} ${SAYS} chrome.runtime.onMessage.addListener((m, _s, answer) => { (async () => { if (m === 'start') heard.length = 0; if (m === 'write') await chrome.storage.sync.set({ worker: 1 }); if (m === 'end') await until(() => hasHeard('end')); answer(await says()); })(); return true; });`;
   const manifest = {
     permissions: ['storage'],
     background: { service_worker: 'sw.js' },
@@ -547,20 +548,21 @@ test('storage.sync is one store for an extension’s page, worker and content sc
     const first = (await inPage(
       own,
       `${HEARS} ${SAYS} await chrome.runtime.sendMessage('start'); await chrome.storage.sync.set({ page: 1 }); await chrome.runtime.sendMessage('write'); await chrome.storage.local.set({ go: 1 });
-       for (let i = 0; i < 100 && (await chrome.storage.sync.getKeys()).length < 8; i++) await new Promise((r) => setTimeout(r, 50));
-       await chrome.storage.sync.set({ page: 1 }); await new Promise((r) => setTimeout(r, 500));
-       return { page: await says(), worker: await chrome.runtime.sendMessage('read') };`,
+       await until(async () => (await chrome.storage.sync.getKeys()).length === 8);
+       await chrome.storage.sync.set({ page: 1 }); await chrome.storage.local.set({ end: 1 }); await until(() => hasHeard('end'));
+       return { page: await says(), worker: await chrome.runtime.sendMessage('end') };`,
     )) as Record<string, StorageSaid>;
-    // Settled: each has said what it has since the last of it.
-    await page.waitForTimeout(500);
+    // Each hears of `end` after all that came before it.
+    const ended = (one: Said) => one.local.includes('end') && one.heard.includes('any local end') && one.heard.includes('local end');
+    await expect.poll(async () => Object.values(await said()).filter(ended).length, { timeout: 15_000 }).toBe(frames.length);
     const { 'blank-frame': blank, ...all } = { ...first, ...(await said()) };
     console.log(`storage.sync: ${JSON.stringify({ ...all, blank })}`);
     expect(Object.keys(all).sort()).toEqual(wrote);
     const each = (by: 'sync' | 'local', keys: string[]) => keys.flatMap((k) => [`any ${by} ${k}`, `${by} ${k}`]);
     for (const [who, has] of Object.entries(all)) {
-      const kept = ['both', 'go', ...wrote].sort();
+      const kept = ['both', 'end', 'go', ...wrote].sort();
       expect.soft({ sync: has.sync, local: has.local, keys: has.keys, values: has.values }, who).toEqual({ sync: [...kept, 'old'].sort(), local: kept, keys: kept, values: { old: 'frame', both: 'local', none: 'default' } });
-      expect.soft([...has.heard].sort(), `${who} hears each once`).toEqual([...each('sync', wrote), ...each('local', ['go'])].sort());
+      expect.soft([...has.heard].sort(), `${who} hears each once`).toEqual([...each('sync', wrote), ...each('local', ['go', 'end'])].sort());
     }
     // A stated limit: a blank frame has no preload, so it has Electron's own `sync`, and `local` as it's kept.
     expect.soft({ sync: blank!.sync, marked: blank!.local.includes('__chord_sync__') && blank!.keys.includes('__chord_sync__') }).toEqual({ sync: ['both', 'old'], marked: true });
@@ -570,7 +572,9 @@ test('storage.sync is one store for an extension’s page, worker and content sc
     // Refused, emptied, what the answers are made of, and what isn't a call.
     const then = await inPage(
       own,
-      `${HEARS} const { sync, local } = chrome.storage; const settle = () => new Promise((r) => setTimeout(r, 300)); const out = {}; const now = async () => { await settle(); return heard.splice(0).sort(); };
+      `${HEARS} const { sync, local } = chrome.storage; const out = {};
+       // All that's heard before a write of \`local\`'s own, and before that goes again.
+       const now = async () => { const ends = () => heard.filter((h) => h.endsWith(' fence')); await local.set({ fence: 1 }); await local.remove('fence'); await until(() => ends().length === 4); return heard.splice(0).filter((h) => !h.endsWith(' fence')).sort(); };
        const big = { big: 'x'.repeat(11e6) };
        out.refused = [await sync.set(big).then(() => 'set', (e) => e.message), await new Promise((r) => sync.set(big, () => r(chrome.runtime.lastError?.message ?? 'set'))), await now()];
        void sync.set({ a: 1 }); void sync.remove('a'); void sync.set({ a: 2 }); out.inOrder = await sync.get(['a']); await now();
@@ -646,25 +650,30 @@ test('storage.sync is the view for a script that uses only browser.storage, Chro
 });
 
 test('storage closed to content scripts: a frame’s storage.sync says so as storage.local does, by a promise or a callback (#1017)', async () => {
-  const js = `(async () => { const out = {};
+  // Once it's open again, a whole answer from both stores comes after all of theirs before it.
+  const js = `(async () => { const out = {}; const said = document.documentElement.dataset;
     for (const area of ['local', 'sync']) for (const method of ['get', 'getKeys']) {
       const calls = []; chrome.storage[area][method]((v) => calls.push([v === undefined, chrome.runtime.lastError?.message ?? 'no error']));
-      const promise = await chrome.storage[area][method]().then(() => 'answered', (e) => e.message); await new Promise((r) => setTimeout(r, 200));
+      const promise = await chrome.storage[area][method]().then(() => 'answered', (e) => e.message);
       out[area + ' ' + method] = [promise, calls];
     }
-    document.documentElement.dataset.closed = JSON.stringify(out); })();`;
+    said.asked = 'all'; while (!(await chrome.storage.sync.get().then(() => true, () => false))) await new Promise((r) => setTimeout(r, 20));
+    said.closed = JSON.stringify(out); })();`;
   const manifest = { permissions: ['storage'], content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['c.js'], all_frames: true }] };
   await world({ One: { manifest, files: { 'c.js': js } } }, async ({ app, origin, ids, inPage }) => {
-    await inPage(`chrome-extension://${ids['One']}/page.html`, `await chrome.storage.sync.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });`);
+    const level = (accessLevel: string) => inPage(`chrome-extension://${ids['One']}/page.html`, `await chrome.storage.sync.setAccessLevel({ accessLevel: '${accessLevel}' });`);
+    await level('TRUSTED_CONTEXTS');
     const page = app.windows().find((p) => p.url() === `${origin}/`)!;
     await page.reload();
     await page.evaluate((src) => document.body.append(Object.assign(document.createElement('iframe'), { src })), `${origin}/same`);
+    const said = (at: number, what: string) => page.frames()[at]?.evaluate((name) => document.documentElement.dataset[name], what);
+    for (const at of [0, 1]) await expect.poll(() => said(at, 'asked'), { timeout: 15_000 }).toBe('all');
+    await level('TRUSTED_AND_UNTRUSTED_CONTEXTS');
     for (const at of [0, 1]) {
-      const said = () => page.frames()[at]?.evaluate(() => JSON.parse(document.documentElement.dataset['closed'] ?? 'null') as Record<string, unknown> | null);
-      await expect.poll(async () => (await said()) ?? null, { timeout: 15_000 }).not.toBeNull();
+      await expect.poll(() => said(at, 'closed'), { timeout: 15_000 }).toBeTruthy();
       const closed = expect.stringMatching(/access to storage is not allowed/i);
       const refused = [closed, [[true, closed]]];
-      expect(await said()).toEqual({ 'local get': refused, 'local getKeys': refused, 'sync get': refused, 'sync getKeys': refused });
+      expect(JSON.parse((await said(at, 'closed'))!)).toEqual({ 'local get': refused, 'local getKeys': refused, 'sync get': refused, 'sync getKeys': refused });
     }
   });
 });

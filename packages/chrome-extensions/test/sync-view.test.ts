@@ -67,7 +67,7 @@ function world(stores: Stores, viewed = true) {
         const args = [...given]
         if (this !== made) throw new TypeError('Illegal invocation')
         const callback = typeof args.at(-1) === 'function' ? (args.pop() as Fn) : undefined
-        if (args.length > (takes[method] ?? 1) || typeof args[0] === 'number' || (method === 'set' && typeof args[0] !== 'object')) throw new TypeError(`Error in invocation of storage.${method}`)
+        if (args.length > (takes[method] ?? 1) || typeof args[0] === 'number' || (method === 'set' && typeof args[0] !== 'object') || (method === 'remove' && args[0] === undefined)) throw new TypeError(`Error in invocation of storage.${method}`)
         // As it goes to the browser and back: copied now, and its answer copied as it comes.
         const sent = args.map(copy)
         const answered = stores.do(() => {
@@ -206,6 +206,15 @@ describe('whose a change is', () => {
     }
   })
 
+  it('a value of the extension’s own under the key, whatever it is, doesn’t stop what’s heard', async () => {
+    const page = world(stores)
+    const heard = listen(page)
+    await page.chrome['storage'].local.set({ [MARK]: 5, a: 1 })
+    heard()
+    await page.chrome['storage'].local.clear()
+    expect(heard()).toEqual(once('local', { a: { oldValue: 1 } }))
+  })
+
   it('a listener is heard once, asked about, and taken off, on each event', async () => {
     const { chrome } = world(stores)
     for (const on of [chrome['storage'].onChanged, chrome['storage'].local.onChanged, chrome['storage'].sync.onChanged]) {
@@ -222,6 +231,7 @@ describe('whose a change is', () => {
       await chrome['storage'].sync.set({ a: Math.random() })
       expect(callback).toHaveBeenCalledTimes(on === chrome['storage'].onChanged ? 2 : 1)
       expect(() => on.addListener('not one')).toThrow('Error in invocation of addListener')
+      expect(on.hasListeners()).toBe(false)
     }
   })
 })
@@ -327,6 +337,8 @@ describe('how it’s asked', () => {
     for (const area of ['sync', 'local']) {
       await expect(w.chrome['storage'][area][method](...args)).rejects.toThrow('no room')
       expect(await byCallback(w, area, method, ...args)).toEqual([undefined, 'no room'])
+      // Given nothing, not `undefined`, as Chromium does.
+      expect(await new Promise((done) => w.chrome['storage'][area][method](...args, (...answer: unknown[]) => done(answer.length)))).toBe(0)
     }
   })
 
@@ -384,11 +396,15 @@ describe('how it’s asked', () => {
   it('what isn’t a call is Chromium’s to refuse, at once, with nothing done', async () => {
     const { chrome } = world(stores)
     await chrome['storage'].sync.set({ a: 1 })
+    stores.data.sync = { a: 'frame' }
     const before = structuredClone(stores.data)
     for (const [method, arg] of [['get', 5], ['set', 'a'], ['remove', 5], ['getKeys', 5], ['clear', 5]] as const) expect(() => chrome['storage'].sync[method](arg)).toThrow('Error in invocation')
-    expect(() => chrome['storage'].sync.remove('a', 5)).toThrow('Error in invocation')
+    const callback = vi.fn()
+    for (const args of [['a', 5], ['a', undefined, callback], ['a', callback, callback], [callback]]) expect(() => chrome['storage'].sync.remove(...args)).toThrow('Error in invocation')
+    for (const args of [[null, callback], [callback, callback]]) expect(() => chrome['storage'].sync.clear(...args)).toThrow('Error in invocation')
     await stores.settled()
     expect(stores.data).toEqual(before)
+    expect(callback).not.toHaveBeenCalled()
   })
 })
 

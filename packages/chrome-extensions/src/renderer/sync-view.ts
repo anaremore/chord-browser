@@ -9,7 +9,8 @@
  * under it (`local`'s wins), and goes as it's removed through `sync`.
  *
  * Each call makes all of its calls to Chromium at once, before it returns: they're carried out in order, so what the script
- * asks next, without waiting, comes after all of them.
+ * asks next, without waiting, comes after all of them. But a read that Electron's own `sync` refuses is asked of `local`
+ * again then, so its answer can be of two moments.
  *
  * Self-contained: it's sent into the world as text. Before the library's own script there, and before the extension's.
  */
@@ -31,6 +32,8 @@ export function viewSyncOnLocal() {
   const mark = (kind: 'kept' | 'gone' = 'kept') => ({ [MARK]: kind + Math.random().toFixed(16) })
   /** A call with no one waiting: what it can't do isn't the script's to hear. */
   const quietly = (call: any) => void call?.catch?.(() => {})
+  /** The same arguments, callbacks and all, for such a call: refused where the script's would be. */
+  const unheard = (args: any[]) => args.map((arg) => (typeof arg === 'function' ? () => void chrome.runtime.lastError : arg))
 
   const view = (storage: any) => {
     const { local, sync: own } = storage ?? {}
@@ -76,7 +79,7 @@ export function viewSyncOnLocal() {
       if (area === 'sync') changes = Object.fromEntries(Object.entries<any>(changes).filter(([, change]) => change.newValue !== undefined))
       const its = area === 'local' && changes[MARK]
       // `local.clear()` takes MARK too, with no word before it.
-      if (its) [changes, area] = [unmarked(changes), its.newValue === undefined && !its.oldValue.startsWith('gone') ? 'local' : 'sync']
+      if (its) [changes, area] = [unmarked(changes), its.newValue === undefined && !String(its.oldValue).startsWith('gone') ? 'local' : 'sync']
       return Object.keys(changes).length ? [changes, area] : undefined
     }
     /** `event`'s methods, for listeners that hear by `hear`: put on `on`. */
@@ -129,12 +132,12 @@ export function viewSyncOnLocal() {
       // Electron's is asked first: what isn't a call is refused there, with nothing done. Then MARK is put there, to go
       // with what's removed.
       remove: (...args: any[]) => {
-        quietly(N!['remove'](...asked(args)[0]))
+        quietly(N!['remove'](...unheard(args)))
         quietly(L!['set'](mark('gone')))
         return L!['remove']([MARK].concat(args[0]), ...args.slice(1))
       },
       clear: (...args: any[]) => {
-        quietly(N!['clear'](...asked(args)[0]))
+        quietly(N!['clear'](...unheard(args)))
         quietly(L!['set'](mark('gone')))
         return L!['clear'](...args)
       },
