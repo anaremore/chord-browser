@@ -2,6 +2,11 @@ import { join } from 'node:path';
 import { defineConfig } from '@playwright/test';
 import { filesFor } from '../../scripts/ci/e2e-shards.mjs';
 
+// SPIKE (#125): the whole stack of an error no test awaits.
+process.env['PWDEBUGIMPL'] = '1';
+Error.stackTraceLimit = 40;
+process.on('uncaughtExceptionMonitor', (error, origin) => console.log(`[#125 ${origin}] ${error.stack}`));
+
 // CI's shards (scripts/ci/e2e-shards.mjs): CHORD_E2E_SHARD=<index>/<count> runs that shard's spec files, balanced by
 // how long each takes, and CHORD_E2E_SHARD=perf runs perf.spec.ts alone. Unset, every file runs.
 // A repro by hand (ci.yml's workflow_dispatch with a platform) names its own: CHORD_E2E_SPEC (spec files,
