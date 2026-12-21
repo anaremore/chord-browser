@@ -151,10 +151,17 @@ it.each<[string, 'top' | 'frame', boolean, number, number]>([
   globals['location'] = { protocol: 'https:' }
   globals['origin'] = 'https://example.com'
   globals['top'] = where === 'top' ? globalThis : {}
-  into.webFrame = { getIsolatedWorlds: () => [1 << 20], on: () => undefined }
+  let made: (worldId: number) => void = () => undefined
+  // The page's own world, Electron's, and past the last of the extensions': none is a content script's.
+  const others = [0, 999, (1 << 20) - 1, 1 << 29]
+  into.webFrame = { getIsolatedWorlds: () => [...others, 1 << 20], on: (event: string, then: typeof made) => void (event === 'isolated-world-created' && (made = then)) }
   into.agentTab = agentTab
   await import('../src/preload')
-  expect([into.extension, into.contentScripts, into.syncViews]).toEqual([[], worlds, syncViews])
+  const all = () => [into.extension, into.contentScripts, into.syncViews]
+  expect(all()).toEqual([[], worlds, syncViews])
+  // One made later, by another extension or a script run then.
+  for (const id of [...others, (1 << 29) - 1]) made(id)
+  expect(all()).toEqual([[], worlds * 2, syncViews * 2])
 })
 
 /** A frame of the page: its element (its address, what's set on it), and its window (its document as the page can read it). */

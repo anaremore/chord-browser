@@ -14,11 +14,16 @@ type Data = Record<string, unknown>
 type Fn = (...args: Any[]) => Any
 const MARK = '__chord_sync__'
 
+/** As JSON is: what's undefined goes. */
+const copy = (value: Any): Any => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
+
 /** Chromium's side: both stores, one line of work, and everyone who's told. */
 class Stores {
   data: Record<'local' | 'sync', Data> = { local: {}, sync: {} }
   worlds: { tell(area: string, changes: Data): void }[] = []
   fails: Record<string, string> = {}
+  /** The store whose answers come after the other's. */
+  slow?: 'local' | 'sync'
   private line: Promise<unknown> = Promise.resolve()
   do<T>(what: () => T): Promise<T> {
     const done = this.line.then(what)
@@ -56,17 +61,24 @@ const event = () => {
 function world(stores: Stores, viewed = true) {
   const runtime: { lastError?: { message: string } } = {}
   const area = (name: 'local' | 'sync') => {
+    const takes: Record<string, number> = { getKeys: 0, clear: 0 }
     const call = (method: string, work: (...args: Any[]) => unknown) =>
-      function (this: unknown, ...args: Any[]) {
+      function (this: unknown, ...given: Any[]) {
+        const args = [...given]
         if (this !== made) throw new TypeError('Illegal invocation')
         const callback = typeof args.at(-1) === 'function' ? (args.pop() as Fn) : undefined
-        if (typeof args[0] === 'number' || (method === 'set' && typeof args[0] !== 'object')) throw new TypeError(`Error in invocation of storage.${method}`)
-        const done = stores.do(() => {
+        if (args.length > (takes[method] ?? 1) || typeof args[0] === 'number' || (method === 'set' && typeof args[0] !== 'object')) throw new TypeError(`Error in invocation of storage.${method}`)
+        // As it goes to the browser and back: copied now, and its answer copied as it comes.
+        const sent = args.map(copy)
+        const answered = stores.do(() => {
           const why = stores.fails[`${name}.${method}`]
           if (why) throw new Error(why)
-          return work(...args)
+          return copy(work(...sent))
         })
-        if (!callback) return done
+        const late = () => new Promise((then) => setTimeout(then, stores.slow === name ? 5 : 0))
+        const done = stores.slow ? answered.then(async (value) => (await late(), value), async (error) => (await late(), Promise.reject(error))) : answered
+        // One no one else has handled, as the script's is.
+        if (!callback) return done.then((value) => value)
         done.then(
           (value) => (value === undefined ? callback() : callback(value)),
           (error: Error) => {
@@ -81,13 +93,13 @@ function world(stores: Stores, viewed = true) {
     const now = () => stores.data[name]
     const made: Record<string, Any> = {
       QUOTA_BYTES: name === 'local' ? 10485760 : 102400,
-      ...(name === 'sync' ? { QUOTA_BYTES_PER_ITEM: 8192, MAX_ITEMS: 512 } : {}),
+      ...(name === 'sync' ? { QUOTA_BYTES_PER_ITEM: 8192, MAX_ITEMS: 512, MAX_WRITE_OPERATIONS_PER_MINUTE: 120 } : {}),
       onChanged: event(),
       get: call('get', (keys?: Any) => {
         if (keys === null || keys === undefined) return { ...now() }
         const defaults = typeof keys === 'object' && !Array.isArray(keys) ? keys : {}
         const names = Object.keys(defaults).length ? Object.keys(defaults) : Array.isArray(keys) || typeof keys === 'string' ? list(keys) : []
-        return { ...defaults, ...Object.fromEntries(names.filter((key) => key in now()).map((key) => [key, now()[key]])) }
+        return { ...defaults, ...Object.fromEntries(names.filter((key) => Object.hasOwn(now(), key)).map((key) => [key, now()[key]])) }
       }),
       getKeys: call('getKeys', () => Object.keys(now())),
       set: call('set', (items: Data) => stores.change(name, { ...now(), ...items })),
@@ -101,8 +113,7 @@ function world(stores: Stores, viewed = true) {
   const levels: unknown[] = []
   const storage: Record<string, Any> = { local: area('local'), sync: area('sync'), onChanged: event() }
   const natives = { ...storage }
-  let looked = 0
-  const chrome = Object.defineProperty({ runtime } as Record<string, Any>, 'storage', { configurable: true, enumerable: true, get: () => (looked++, storage) })
+  const chrome = Object.defineProperty({ runtime } as Record<string, Any>, 'storage', { configurable: true, enumerable: true, value: storage })
   stores.worlds.push({
     tell: (name, changes) => {
       storage['onChanged'].dispatch(structuredClone(changes), name)
@@ -111,8 +122,7 @@ function world(stores: Stores, viewed = true) {
   })
   const errors: unknown[][] = []
   if (viewed) runInNewContext(`(${viewSyncOnLocal})()`, { chrome, console: { error: (...args: unknown[]) => errors.push(args) } })
-  const looks = () => looked
-  return { chrome, levels, natives, errors, looks }
+  return { chrome, browser: { storage }, levels, natives, errors }
 }
 
 /** What a world hears, by each of the three events. */
@@ -179,6 +189,23 @@ describe('whose a change is', () => {
     }
   })
 
+  it('a removal through `sync` is `sync`’s where `local` is too full for more, once `sync` has written', async () => {
+    const page = world(stores)
+    const heard = listen(page)
+    const lengths: number[] = []
+    stores.worlds.push({ tell: () => void lengths.push(JSON.stringify(stores.data.local).length) })
+    for (let i = 0; i < 30; i++) {
+      await page.chrome['storage'].sync.set({ a: 1 })
+      heard()
+      lengths.length = 0
+      await page.chrome['storage'].sync.set({ a: 1 })
+      await page.chrome['storage'].sync.remove('a')
+      // The removal's mark took the write's place, no longer than it was; then both go.
+      expect(lengths).toEqual([lengths[0], lengths[0], 2])
+      expect(heard()).toEqual(once('sync', { a: { oldValue: 1 } }))
+    }
+  })
+
   it('a listener is heard once, asked about, and taken off, on each event', async () => {
     const { chrome } = world(stores)
     for (const on of [chrome['storage'].onChanged, chrome['storage'].local.onChanged, chrome['storage'].sync.onChanged]) {
@@ -234,6 +261,23 @@ describe('what’s kept', () => {
     expect([plain(await sync.get()), stores.data.sync]).toEqual([{}, {}])
   })
 
+  it('put in a world twice, it’s there once', async () => {
+    const page = world(stores)
+    const { sync } = page.chrome['storage']
+    runInNewContext(`(${viewSyncOnLocal})()`, { chrome: page.chrome, console })
+    expect(page.chrome['storage'].sync).toBe(sync)
+    await sync.set({ a: 1 })
+    const heard = listen(page)
+    await sync.remove('a')
+    expect(heard()).toEqual(once('sync', { a: { oldValue: 1 } }))
+  })
+
+  it('a script that uses only `browser.storage` has the view too', async () => {
+    const [page, frame] = [world(stores), world(stores)]
+    await page.chrome['storage'].sync.set({ theme: 'dark' })
+    expect([plain(await frame.browser.storage['sync'].get()), plain(await frame.browser.storage['local'].get())]).toEqual([{ theme: 'dark' }, { theme: 'dark' }])
+  })
+
   it('what a blank frame writes to Electron’s own `sync` is heard as `sync`’s', async () => {
     const [page, blank] = [world(stores), world(stores, false)]
     const heard = listen(page)
@@ -272,7 +316,8 @@ describe('how it’s asked', () => {
     expect(w.levels).toEqual([['local', { accessLevel: 'sync' }], ['local', { accessLevel: 'local' }]])
     expect(await byCallback(w, 'sync', 'remove', 'a')).toEqual([undefined, undefined])
     expect(await byCallback(w, 'sync', 'clear')).toEqual([undefined, undefined])
-    expect([sync.QUOTA_BYTES, sync.QUOTA_BYTES_PER_ITEM, sync.MAX_ITEMS, w.chrome['storage'].local.QUOTA_BYTES]).toEqual([102400, 8192, 512, 10485760])
+    // Its size is `local`'s, as what `getBytesInUse()` counts is.
+    expect([sync.QUOTA_BYTES, sync.QUOTA_BYTES_PER_ITEM, sync.MAX_ITEMS, sync.MAX_WRITE_OPERATIONS_PER_MINUTE]).toEqual([10485760, 8192, undefined, 120])
   })
 
   it.each(['get', 'getKeys', 'set', 'remove', 'clear', 'getBytesInUse'])('a %s that `local` refuses is refused, either way', async (method) => {
@@ -283,6 +328,45 @@ describe('how it’s asked', () => {
       await expect(w.chrome['storage'][area][method](...args)).rejects.toThrow('no room')
       expect(await byCallback(w, area, method, ...args)).toEqual([undefined, 'no room'])
     }
+  })
+
+  it.each(['local', 'sync'] as const)('answers once, whole, when %s answers last, and `local`’s refusal with its error', async (slow) => {
+    stores.data = { local: { both: 'local' }, sync: { both: 'frame', old: 'frame' } }
+    const w = world(stores)
+    stores.slow = slow
+    const answers = async (method: string, ...args: unknown[]) => {
+      const callback = vi.fn((value: unknown) => void said.push([plain(value), w.chrome['runtime'].lastError?.message]))
+      const said: unknown[] = []
+      w.chrome['storage'].sync[method](...args, callback)
+      await new Promise((then) => setTimeout(then, 40))
+      return said
+    }
+    expect(await answers('get')).toEqual([[{ both: 'local', old: 'frame' }, undefined]])
+    expect(await answers('getKeys')).toEqual([[['both', 'old'], undefined]])
+    // Electron's fails: `local` alone, with nothing said of it.
+    stores.fails = { 'sync.get': 'broken', 'sync.getKeys': 'broken' }
+    expect(await answers('get', { both: 0, none: 1 })).toEqual([[{ both: 'local', none: 1 }, undefined]])
+    expect(await answers('getKeys')).toEqual([[['both'], undefined]])
+    for (const fails of [{}, stores.fails]) {
+      stores.fails = { ...fails, 'local.get': 'closed', 'local.getKeys': 'closed' }
+      expect(await answers('get', 'both')).toEqual([[undefined, 'closed']])
+      expect(await answers('getKeys')).toEqual([[undefined, 'closed']])
+      await expect(w.chrome['storage'].sync.get()).rejects.toThrow('closed')
+    }
+  })
+
+  it('defaults are copied as it’s asked: the script’s own stay as they are, and one that’s undefined isn’t asked for', async () => {
+    const { sync, local } = world(stores).chrome['storage']
+    await sync.set({ kept: 1, unset: 1 })
+    const defaults = { list: ['a'], kept: 0, unset: undefined, toString: 'own' }
+    const asking = sync.get(defaults)
+    defaults.list.push('late')
+    const answer = await asking
+    expect(plain(answer)).toEqual({ list: ['a'], kept: 1, toString: 'own' })
+    answer.list.push('b')
+    expect(defaults.list).toEqual(['a', 'late'])
+    expect('unset' in answer).toBe(false)
+    expect(plain(await local.get(defaults))).toEqual({ list: ['a', 'late'], kept: 1, toString: 'own' })
   })
 
   it('Electron’s own `sync` failing keeps nothing of `local`’s from it', async () => {
@@ -301,7 +385,8 @@ describe('how it’s asked', () => {
     const { chrome } = world(stores)
     await chrome['storage'].sync.set({ a: 1 })
     const before = structuredClone(stores.data)
-    for (const [method, arg] of [['get', 5], ['set', 'a'], ['remove', 5]] as const) expect(() => chrome['storage'].sync[method](arg)).toThrow('Error in invocation')
+    for (const [method, arg] of [['get', 5], ['set', 'a'], ['remove', 5], ['getKeys', 5], ['clear', 5]] as const) expect(() => chrome['storage'].sync[method](arg)).toThrow('Error in invocation')
+    expect(() => chrome['storage'].sync.remove('a', 5)).toThrow('Error in invocation')
     await stores.settled()
     expect(stores.data).toEqual(before)
   })
@@ -318,7 +403,7 @@ describe('an extension that never uses `sync`', () => {
       local.onChanged.addListener((...args: unknown[]) => log.push(['local', plain(args)]))
       const asks: [string, ...unknown[]][] = [
         ['get'], ['set', { a: 1, b: { c: [1] } }], ['set', { a: 1 }], ['set', {}], ['get'], ['get', null], ['get', 'a'], ['get', ['a', 'z']], ['get', { a: 0, z: 9 }], ['get', []], ['getKeys'],
-        ['getBytesInUse'], ['getBytesInUse', 'a'], ['remove', 'z'], ['remove', ['a']], ['setAccessLevel', { accessLevel: 'TRUSTED_CONTEXTS' }], ['clear'], ['clear'], ['get'], ['get', 5], ['set', 'a'],
+        ['getBytesInUse'], ['getBytesInUse', 'a'], ['remove', 'z'], ['remove', ['a']], ['setAccessLevel', { accessLevel: 'TRUSTED_CONTEXTS' }], ['clear'], ['clear'], ['get'], ['get', 5], ['get', null, 5], ['getKeys', 5], ['clear', 5], ['set', 'a'],
       ] // prettier-ignore
       for (const fails of [false, true]) {
         if (fails) for (const [method] of asks) own.fails[`local.${method}`] = 'refused'
@@ -339,14 +424,14 @@ describe('an extension that never uses `sync`', () => {
     expect(viewed).toEqual(without)
   })
 
-  it('pays nothing till it looks at `storage`, and one with none has none', () => {
-    const w = world(stores)
-    expect(w.looks()).toBe(0)
-    const { storage } = w.chrome
-    expect([w.chrome['storage'] === storage, w.looks()]).toEqual([true, 1])
+  it('has nothing where there’s no `storage`, and `local` if the view can’t be made', () => {
     const chrome: Data = { runtime: {} }
     runInNewContext(`(${viewSyncOnLocal})()`, { chrome })
     expect('storage' in chrome).toBe(false)
     expect(() => runInNewContext(`(${viewSyncOnLocal})()`, {})).not.toThrow()
+    const error = vi.fn()
+    const local = { get() {} }
+    runInNewContext(`(${viewSyncOnLocal})()`, { chrome: { storage: { local, get sync() { throw new Error('gone') } } }, console: { error } }) // prettier-ignore
+    expect(error).toHaveBeenCalledOnce()
   })
 })

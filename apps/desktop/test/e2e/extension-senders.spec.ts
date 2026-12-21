@@ -567,7 +567,7 @@ test('storage.sync is one store for an extension’s page, worker and content sc
     expect.soft(blank!.heard.filter((h) => h.startsWith('any sync'))).toEqual([]);
     expect.soft(blank!.heard).toEqual(expect.arrayContaining(['any local page', 'any local __chord_sync__']));
 
-    // Refused, emptied, and a blank frame's own.
+    // Refused, emptied, what the answers are made of, and what isn't a call.
     const then = await inPage(
       own,
       `${HEARS} const { sync, local } = chrome.storage; const settle = () => new Promise((r) => setTimeout(r, 300)); const out = {}; const now = async () => { await settle(); return heard.splice(0).sort(); };
@@ -579,6 +579,8 @@ test('storage.sync is one store for an extension’s page, worker and content sc
        await local.remove(await local.getKeys()); out.localRemoved = [await now(), await local.get(), await local.getKeys()];
        await sync.set({ last: 1 }); await now(); await local.clear(); out.localCleared = [await now(), await local.get()];
        await sync.set({ last: 1 }); await now(); await sync.clear(); out.syncCleared = [await now(), await sync.get(), await local.get()];
+       const defaults = { list: [] }; (await sync.get(defaults)).list.push(1); out.defaults = [defaults, await sync.get({ none: undefined }), sync.QUOTA_BYTES === local.QUOTA_BYTES, sync.QUOTA_BYTES_PER_ITEM, 'MAX_ITEMS' in sync];
+       out.notCalls = [() => local.get(null, 5), () => local.getKeys(5), () => sync.get(5), () => sync.clear(5)].map((f) => { try { f(); return 'taken'; } catch (e) { return e.name; } });
        return out;`,
     );
     expect(then).toEqual({
@@ -588,6 +590,8 @@ test('storage.sync is one store for an extension’s page, worker and content sc
       localRemoved: [each('local', ['last']), {}, []],
       localCleared: [each('local', ['last']), {}],
       syncCleared: [each('sync', ['last']), {}, {}],
+      defaults: [{ list: [] }, {}, true, 8192, false],
+      notCalls: ['TypeError', 'TypeError', 'TypeError', 'TypeError'],
     });
   });
 });
@@ -621,4 +625,46 @@ test('storage.sync is the view from a content script’s first line, however the
       expect(await inFrame('srcdoc')).toMatchObject({ viewStart: 'true loading', viewInjected: 'true complete' });
     },
   );
+});
+
+test('storage.sync is the view for a script that uses only browser.storage, Chromium’s own `browser` (#1017)', async () => {
+  // Never `chrome.storage`, until it's said what \`browser\` is there.
+  const js = `(async () => {
+    const out = { native: typeof browser, view: !Function.prototype.toString.call(browser.storage.sync.get).includes('[native code]') };
+    await browser.storage.sync.set({ [top === self ? 'top' : 'frame']: 1 });
+    out.sync = Object.keys(await browser.storage.sync.get()).sort(); out.marked = '__chord_sync__' in (await browser.storage.local.get());
+    out.same = browser.storage === chrome.storage; document.documentElement.dataset.browser = JSON.stringify(out);
+  })();`;
+  await world({ One: { manifest: { permissions: ['storage'], content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['c.js'], all_frames: true }] }, files: { 'c.js': js } } }, async ({ app, origin }) => {
+    const page = app.windows().find((p) => p.url() === `${origin}/`)!;
+    const said = (at: number) => page.frames()[at]?.evaluate(() => JSON.parse(document.documentElement.dataset['browser'] ?? 'null') as unknown);
+    await page.reload();
+    await expect.poll(() => said(0), { timeout: 15_000 }).toEqual({ native: 'object', view: true, sync: ['top'], marked: false, same: true });
+    await page.evaluate((src) => document.body.append(Object.assign(document.createElement('iframe'), { src })), `${origin}/same`);
+    await expect.poll(() => said(1), { timeout: 15_000 }).toEqual({ native: 'object', view: true, sync: ['frame', 'top'], marked: false, same: true });
+  });
+});
+
+test('storage closed to content scripts: a frame’s storage.sync says so as storage.local does, by a promise or a callback (#1017)', async () => {
+  const js = `(async () => { const out = {};
+    for (const area of ['local', 'sync']) for (const method of ['get', 'getKeys']) {
+      const calls = []; chrome.storage[area][method]((v) => calls.push([v === undefined, chrome.runtime.lastError?.message ?? 'no error']));
+      const promise = await chrome.storage[area][method]().then(() => 'answered', (e) => e.message); await new Promise((r) => setTimeout(r, 200));
+      out[area + ' ' + method] = [promise, calls];
+    }
+    document.documentElement.dataset.closed = JSON.stringify(out); })();`;
+  const manifest = { permissions: ['storage'], content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['c.js'], all_frames: true }] };
+  await world({ One: { manifest, files: { 'c.js': js } } }, async ({ app, origin, ids, inPage }) => {
+    await inPage(`chrome-extension://${ids['One']}/page.html`, `await chrome.storage.sync.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });`);
+    const page = app.windows().find((p) => p.url() === `${origin}/`)!;
+    await page.reload();
+    await page.evaluate((src) => document.body.append(Object.assign(document.createElement('iframe'), { src })), `${origin}/same`);
+    for (const at of [0, 1]) {
+      const said = () => page.frames()[at]?.evaluate(() => JSON.parse(document.documentElement.dataset['closed'] ?? 'null') as Record<string, unknown> | null);
+      await expect.poll(async () => (await said()) ?? null, { timeout: 15_000 }).not.toBeNull();
+      const closed = expect.stringMatching(/access to storage is not allowed/i);
+      const refused = [closed, [[true, closed]]];
+      expect(await said()).toEqual({ 'local get': refused, 'local getKeys': refused, 'sync get': refused, 'sync getKeys': refused });
+    }
+  });
 });

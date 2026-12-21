@@ -1339,7 +1339,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   // Chord (#921 r2, r3): in an extension's pages and workers, the global `chrome` stays this object, as `scripting`, `tabs`
   // and `userScripts` stay on it. A getter, and a setter that keeps it: what a script assigns (`window.chrome =
   // window.chrome || {}`, strict or not) is taken without an error, and `chrome` is still this one. `browser` is the
-  // extension's own (Electron has none; a polyfill puts one there).
+  // mirror of it made above (Chromium gives every extension world a `browser` of its own).
   if (!isContentScript) {
     const kept = chrome
     const d = Object.getOwnPropertyDescriptor(globalThis, 'chrome')
