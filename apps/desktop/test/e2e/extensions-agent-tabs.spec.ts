@@ -354,6 +354,12 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
     expect({ ...usual, echoed }, 'a frame of its own page, used as extensions do').toEqual({ postedLoads: 1, readLoads: 1, seen: { path: '/echo.html', body: 'echo', id: 'string' }, blankLoads: 1, echoed: { 'echo-on-load': '/echo.html' } });
     // However its page sends a frame on (#941): it ends where it was sent last, a load its page set off on the frame's own
     // document's, and a frame that can run nothing of its own isn't left reachable.
+    // (What starts in its frames, as main hears it: two rows below need the extension's own navigation to have started.)
+    await app.evaluate(({ webContents }) => {
+      const starts: string[] = [];
+      (globalThis as Record<string, unknown>).popupStarts = starts;
+      webContents.getAllWebContents().find((c) => c.getURL().endsWith('/popup.html'))!.on('did-start-navigation', (d) => void starts.push(d.url));
+    });
     const routes = await popup.evaluate(async (siteOrigin) => {
       const wait = async (done: () => boolean) => {
         for (let i = 0; i < 60; i++) {
@@ -485,11 +491,59 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       add((f) => ((f.sandbox.value = ''), (f.src = 'echo.html?sandboxed')));
       add((f) => ((f.sandbox.value = 'allow-same-origin'), (f.src = 'echo.html?same-origin-no-scripts')));
       await wait(() => ['attr-before', 'attr-after', 'manifest', 'fnp-framed', 'ld-framed', 'fnp-object', 'fnp-nested', 'fnp-embed', 'fnp-shadow-open', 'fnp-shadow-closed', 'fnp-stop', 'fnp-src-blank', 'fnp-added-on-load', 'fnp-download'].every((k) => k in said));
+      // These two act once their page is complete while its frame is still on its way. A page whose frame had loaded by then
+      // (measured on macOS CI, #980) has nothing to act on, and says so: another one, then.
+      for (const [key, url, acted] of [
+        ['fnp-stop', 'stp.html?stop', 'stopped'],
+        ['fnp-src-blank', 'srcb.html?src-blank', 'changed'],
+      ] as const) {
+        for (let i = 0; i < 10 && (said[key] as Record<string, unknown> | undefined)?.[acted] === false; i++) {
+          delete said[key];
+          add((f) => (f.src = url));
+          await wait(() => key in said);
+        }
+      }
       out.said = said;
       out.stopped = await settled(stopped, '/echo.html?stopped');
       out.inBlank = [await settled(inBlank, '/echo.html?in-blank'), apis(inBlank)];
       return out;
     }, site.origin);
+    // A navigation asked for as the site's page is coming, at once, sometimes never starts: Chromium drops it, and main hears of
+    // none (measured on macOS CI, #980), so there's nothing of Chord's in it. Only then, another frame; one that started must arrive.
+    for (const [row, to] of [
+      ['namedTarget', 'echo.html?e'],
+      ['replaceAsSiteAnswers', 'echo.html?f2'],
+    ] as const) {
+      const started = () => app.evaluate((_, t) => ((globalThis as Record<string, unknown>).popupStarts as string[]).some((u) => u.endsWith(`/${t}`)), to);
+      for (let i = 0; i < 5 && routes[row] === 'another origin' && !(await started()); i++) {
+        routes[row] = await popup.evaluate(
+          async ([notes, row, to, name]) => {
+            const f = document.createElement('iframe');
+            f.name = name;
+            f.src = notes;
+            document.body.append(f);
+            if (row === 'namedTarget') {
+              const a = document.createElement('a');
+              a.href = to;
+              a.target = name;
+              document.body.append(a);
+              a.click();
+            } else f.contentWindow!.location.replace(to);
+            let at = '';
+            for (let n = 0; n < 60 && at !== `/${to}`; n++) {
+              await new Promise((r) => setTimeout(r, 100));
+              try {
+                at = f.contentWindow!.location.href.replace(location.origin, '');
+              } catch {
+                at = 'another origin';
+              }
+            }
+            return at;
+          },
+          [`${site.origin}/notes`, row, to, `${row}-${i}`] as const,
+        );
+      }
+    }
     const popupFrames = await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().endsWith('/popup.html'))!.mainFrame.framesInSubtree.map((f) => f.url.replace(/^chrome-extension:\/\/[a-p]+/, '')));
     const none = { scripting: 'undefined', tabs: 'undefined', userScripts: 'undefined', runtime: 'undefined' };
     const own = 'chord/string';
