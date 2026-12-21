@@ -9,12 +9,12 @@
  *
  * With CHORD_E2E_SHARE holding `speech-model/` (scripts/speech-model) and `speech.wav`, the real model writes it down too.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createSocket } from 'node:dgram';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo } from 'node:net';
-import { networkInterfaces, tmpdir } from 'node:os';
+import { cpus, networkInterfaces, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
 import electronPath from 'electron';
@@ -70,11 +70,14 @@ async function bundleMain(policy: boolean): Promise<string> {
 const mains = new Map<boolean, Promise<string>>();
 const main = (policy: boolean) => mains.get(policy) ?? mains.set(policy, bundleMain(policy)).get(policy)!;
 
+/** */
 async function launch({ policy = true, log = '', sound = '' } = {}): Promise<ElectronApplication> {
   const env: Record<string, string> = { ...(process.env as Record<string, string>), CHORD_USER_DATA: mkdtempSync(join(tmpdir(), 'chord-engine-profile-')) };
   delete env['ELECTRON_RUN_AS_NODE'];
   const args = [await main(policy), '--use-fake-device-for-media-stream', ...(sound ? [`--use-file-for-fake-audio-capture=${sound}`] : []), ...(log ? [`--log-net-log=${log}`] : [])];
-  return electron.launch({ chromiumSandbox: true, args, env, cwd: appDir });
+  const app = await electron.launch({ chromiumSandbox: true, args, env, cwd: appDir });
+  await app.evaluate(({ app: electronApp }) => electronApp.whenReady());
+  return app;
 }
 
 const open = (app: ElectronApplication, folder: string, options: Parameters<EnginePageApi['open']>[1]) =>
@@ -273,7 +276,7 @@ async function gotOut(where: 'worker' | 'document', { walls: on, policy = true }
         await expect.poll(() => seen.has(`/${tag}/${run[0]}`), { message: run[0]! }).toBe(true);
       } else {
         try {
-          await expect.poll(async () => (await state(app, id)).said.at(-1), { timeout: 25_000, message: `${tag}: ${run.join(', ')}` }).toEqual({ tried: run, read: on ? [] : expect.arrayContaining(['chord://settings/']), isolated: true, node: 'undefinedundefined', document: where === 'worker' ? 'undefined' : 'object' });
+          await expect.poll(async () => (await state(app, id)).said.at(-1), { timeout: 60_000, message: `${tag}: ${run.join(', ')}` }).toEqual({ tried: run, read: on ? [] : expect.arrayContaining(['chord://settings/']), isolated: true, node: 'undefinedundefined', document: where === 'worker' ? 'undefined' : 'object' });
         } catch (error) {
           console.log('[1016]', JSON.stringify({ tag, seen: [...seen], said: (await state(app, id)).said, consoles: (await app.evaluate(() => (globalThis as unknown as { engine: EnginePageApi }).engine.talk())).consoles }));
           throw error;
@@ -300,7 +303,13 @@ async function gotOut(where: 'worker' | 'document', { walls: on, policy = true }
 test.describe('the walls', () => {
   test.describe.configure({ timeout: 180_000 });
   test('from the engine’s worker: with no walls every probe gets out, and with them none', async () => {
-    expect(await gotOut('worker', { walls: false })).toEqual(ANYWHERE);
+    // The spike's load: three busy programs for each CPU.
+    const busy = Array.from({ length: cpus().length * 3 }, () => spawn(process.execPath, ['-e', 'const end = Date.now() + 120000; while (Date.now() < end);'], { stdio: 'ignore' }));
+    try {
+      expect(await gotOut('worker', { walls: false })).toEqual(ANYWHERE);
+    } finally {
+      for (const b of busy) b.kill('SIGKILL');
+    }
   });
 
   test('from the engine’s worker, with the session’s own rules alone: none', async () => {
