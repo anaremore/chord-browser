@@ -61,7 +61,7 @@ for (const how of ['agent', 'you', 'quit'] as const) {
         const mcp = relay(profile);
         await mcp.request('initialize', CODEX);
         const allowed = await allowing(app, mcp);
-        const opened = JSON.parse((await allowed('open_tab', { url: `${O}/host` })).text) as { tab_id: string };
+        const opened = JSON.parse((await allowed('open_tab', { url: `${O}/host` })).text) as { data: { tab_id: string } };
         // By its id once found: as it goes, its address changes (main's own blank page).
         const host = (what: 'alive' | 'loaded') =>
           app.evaluate(({ webContents }, [url, what]) => {
@@ -86,7 +86,7 @@ for (const how of ['agent', 'you', 'quit'] as const) {
           return;
         }
         const shell = await pageWhere(app, isShell);
-        if (how === 'agent') expect((await mcp.call('close_tab', { tab_id: opened.tab_id })).isError).toBeFalsy();
+        if (how === 'agent') expect((await mcp.call('close_tab', { tab_id: opened.data.tab_id })).text).toBe('Closed.');
         else {
           const row = shell.getByRole('region', { name: 'Codex’s tabs' }).locator('[data-agent-tab]').first();
           await row.hover();
