@@ -301,7 +301,12 @@ addEventListener('load', (e) => { out.listener = call(); out.trusted = e.isTrust
       out.background = await calls(await frameOf('_generated_background_page.html', touched));
       out.blob = await calls(await frameOf(URL.createObjectURL(new Blob(['<p>made</p>'], { type: 'text/html' })), touched));
       const nest = await frameOf(`nest.html?as=early-nested&tab=${tab}`, () => undefined);
-      for (let i = 0; i < 50 && !(nest.frames[0] as unknown as { document?: Document })?.document?.body; i++) await new Promise((r) => setTimeout(r, 100));
+      // Its own document, loaded: the blank page it shows on the way has a body too, and no APIs.
+      const nestedThere = () => {
+        const w = nest.frames[0];
+        return Boolean(w?.location.href.includes('/frame.html?') && w.document.readyState === 'complete');
+      };
+      for (let i = 0; i < 50 && !nestedThere(); i++) await new Promise((r) => setTimeout(r, 100));
       out.nested = await calls(nest.frames[0] as unknown as { chrome?: Calls });
       // A frame sent to a site, that the extension's own rule redirects to its page.
       const dnr = (globalThis as unknown as { chrome: { declarativeNetRequest: { updateDynamicRules(o: object): Promise<void> } } }).chrome.declarativeNetRequest;
