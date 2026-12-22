@@ -390,7 +390,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   /** Chord: what's listened for here of the library's events: each callback, with the key it's removed by (event.ts). */
   const listening = new Map</* event */ string, Map<Function, number>>()
 
-  class ExtensionEvent<T extends Function> implements chrome.events.Event<T> {
+  class ExtensionEvent<T extends (...args: any[]) => void = (...args: any[]) => void> implements chrome.events.Event<T> {
     constructor(private name: string) {}
 
     addListener(callback: T) {
@@ -440,7 +440,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
     }
   }
 
-  class Event<T extends Function> implements Partial<chrome.events.Event<T>> {
+  class Event<T extends (...args: any[]) => void = (...args: any[]) => void> implements Partial<chrome.events.Event<T>> {
     private listeners: T[] = []
 
     _emit(...args: any[]) {
@@ -502,8 +502,8 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
         this.connected = false
       }
     }
-    onMessage: chrome.runtime.PortMessageEvent = new Event() as any
-    onDisconnect: chrome.runtime.PortDisconnectEvent = new Event() as any
+    onMessage: chrome.runtime.Port['onMessage'] = new Event() as any
+    onDisconnect: chrome.runtime.Port['onDisconnect'] = new Event() as any
   }
 
   type DeepPartial<T> = {
@@ -832,13 +832,13 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
           getKeys: invokeExtension('storage.session.getKeys'),
           getBytesInUse: invokeExtension('storage.session.getBytesInUse'),
           setAccessLevel: invokeExtension('storage.session.setAccessLevel'),
-          QUOTA_BYTES: 10485760,
+          QUOTA_BYTES: 10485760 as const,
         }
         define(session, MADE_BY_LIBRARY, { value: true })
 
         // Make storage.onChanged subscribe to storage.session.onChanged too.
         const onChanged = (base && base.onChanged) as
-          | EventWithDispatch<chrome.storage.StorageChangedEvent>
+          | EventWithDispatch<typeof chrome.storage.onChanged>
           | undefined
         if (onChanged && !madeAlready) {
           type StorageChangeRecord = Record<string, chrome.storage.StorageChange>
@@ -881,7 +881,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
           // TODO: provide a backend for browsers to opt-in to
           managed: local,
           // Chord (#1017): the view of `local` made before this (sync-view.ts); `local` itself, in an Electron without a `sync`.
-          sync: base?.sync ?? local,
+          sync: base?.sync ?? (local as DeepPartial<chrome.storage.SyncStorageArea> | undefined),
         }
       },
     },

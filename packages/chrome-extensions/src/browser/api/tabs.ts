@@ -118,6 +118,7 @@ export class TabsAPI {
       incognito: false,
       index: -1, // TODO
       groupId: -1, // TODO(mv3): implement?
+      lastAccessed: 0, // TODO
       mutedInfo: { muted: tab.audioMuted },
       pinned: false,
       selected: true,
@@ -200,7 +201,7 @@ export class TabsAPI {
     return tabDetails
   }
 
-  private insertCSS(event: ExtensionEvent, tabId: number, details: chrome.tabs.InjectDetails) {
+  private insertCSS(event: ExtensionEvent, tabId: number, details: { code?: string }) {
     const tab = this.ctx.store.getTabById(tabId)
     if (!tab) return
 

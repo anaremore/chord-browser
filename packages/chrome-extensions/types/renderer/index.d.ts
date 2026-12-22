@@ -5,3 +5,5 @@ export declare const injectIntoExtension: (extensionId: string) => void;
  * world but by a name in it, which stays, so what's there works once: for this script, which says the world's own ID.
  */
 export declare const injectIntoContentScripts: (worldId: number) => void;
+/** Chord (#1017): into a content script's world in a frame of a page of yours, which gets nothing else of the library's. */
+export declare const injectSyncViewIntoContentScripts: (worldId: number) => void;

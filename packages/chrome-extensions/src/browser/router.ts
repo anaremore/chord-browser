@@ -144,13 +144,15 @@ export type ExtensionEvent =
 
 export type HandlerCallback = (event: ExtensionEvent, ...args: any[]) => any
 
+export type ManifestPermission = NonNullable<chrome.permissions.Permissions['permissions']>[number]
+
 /**
  * Chord: what a handler, or an event, needs of an extension. Each says it, and one that doesn't can't be made: `none` is an
  * answer, never a default.
  */
 export interface Rule {
   /** The permission its manifest needs, or one it was given since. */
-  permission: chrome.runtime.ManifestPermissions | 'none'
+  permission: ManifestPermission | 'none'
   /**
    * Whether the extension's content scripts may too. Asked each time. Without it, only its own pages and service worker.
    * Which extension a content script is of is its word alone, so this is for what an extension has opened to them.
@@ -220,7 +222,7 @@ export class ExtensionRouter {
   private observedHosts: WeakSet<Electron.WebContents> = new WeakSet()
 
   /** Chord: what each extension was given. Nothing, until it's there. */
-  permissions?: { has(extensionId: string, permission: chrome.runtime.ManifestPermissions): boolean }
+  permissions?: { has(extensionId: string, permission: ManifestPermission): boolean }
 
   /** Chord (#732): extensions taken out and loaded again in one go, as they're given more or have it taken back. */
   private loadingAgain = new Set<string>()
