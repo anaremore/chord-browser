@@ -1,9 +1,7 @@
 # S20: Share a tab and let an agent act in it (#215)
 
-*Design for #216, 2026-11-30, revised the same day after Fable's design review (B1–B3, should-fixes 1–7, nits; table at
-the end). Written against `main` at 5c199d90, where M2 owns `control/` and `agents/`; no code here. The threat
-checklist (`threat-checklist.md`) came first and shapes every rule below; the owner's mock is
-`mocks/share-and-act-216.html`.*
+*Design for #216, 2026-11-30. The threat checklist (`threat-checklist.md`) came first and shapes every rule below;
+the owner's mock is `mocks/share-and-act-216.html`.*
 
 ## The question
 
@@ -212,31 +210,3 @@ option first.
    tab lapsed. Ask them to let you act again.*
 7. **An off switch:** Settings → Agents gets *Let agents act in tabs you share* (on), so it can be turned off for every
    agent (recommended), or no switch.
-
-## Review
-
-| Item (Fable, 2026-11-30) | Where it's answered |
-| --- | --- |
-| B1: revoking opened the send hold (`whose()` → `'user'` after `release()`) | *Revoking*: the draining tail; threat E7 |
-| B2: share and act survive a sign-in change (`moveToChord`, `chord.profile`) | `Share.profileId`, gate 1, *Revoking*; #546 for read-only shares too; threat A6 |
-| B3: plan and mock disagreed on resume; the pause had no lifetime | gate 8: only *Let … continue* lifts it; the mock draws it; threat D4 |
-| 1: "you can see it" overstated | *What it means*, gate 2 (Peek), a stated limit (covered window, another desktop) |
-| 2: cards in the tab's window; *Show me* never pulls the tab | *Cards*; gate 5 |
-| 3: the act card bound and delayed, no tool raises it | *How you turn it on* |
-| 4: a same-site navigate redirecting off the site, https → http | gate 3 |
-| 5: Stop and `act` | *Revoking*; question 5 |
-| 6: *Allow until done* ends with acting | gate 7 |
-| 7: M2e's stated limits | `threat-checklist.md`, *Stated limits* |
-| Nits: gate 8's inputs, `toggleShare`, E2/E3/C2 marked new, the flag over the wording and `may act`, the frame and *Read only* in plan and mock, a docs slice | gate 8, *How you turn it on*, the checklist, *The bar and the frame*, slice 4 |
-| Missing threat rows | A6–A7, D4, E7–E9, F7–F9 in the checklist |
-| Owner questions | 1–7 above |
-
-| Item (Fable's re-check, 2026-11-30) | Where it's answered |
-| --- | --- |
-| NB1: Stop's own key is your input, so it ends the drain | gate 8 (reserved keys never your input), the drain, slice 3's sim row; the assistant's hole is #549 |
-| SF-A: drain until `TAIL_MS` after the revoke when a step or a hold is under way | *Revoking*: the drain; threat E7 |
-| SF-B: the catch after a revoke | *Revoking*: the drain; threat C2 |
-| SF-C: the pause and Stop | *The pause and Stop*; the mock's sections 2 and 5 |
-| Plan and mock: the paused wordings, amber, the act card's *Stop*, the typed-text card | *The bar and the frame*, *How you turn it on*, gate 6 |
-| SF-D: Q2's cost, Q5's Stop everywhere, Q6's clock | questions 2, 5, 6 (plan and mock) |
-| Nits: F9, gate 7's pause, Q6/Q7 drawn, *Show me* | threat F9, gate 7, the mock's section 6, gate 5 |
