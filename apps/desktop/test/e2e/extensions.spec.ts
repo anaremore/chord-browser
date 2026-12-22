@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test';
 import { crx3, extensionIdOf, folderFiles, keyPair, sha256Hex, spki, zip } from '../fixtures/crx';
-import { audit, expectClean, windowsHaveKeys } from './a11y-kit';
+import { audit, expectClean, popupFrom, windowsHaveKeys } from './a11y-kit';
 import { CODEX, answer, agents, relay } from './agents-shared';
 import { failOnMainErrors, kill, watchForMainErrors } from './main-errors';
 
@@ -138,8 +138,7 @@ test('an extension: told it was installed once, its scripts and rules run, and i
     await expect.poll(menuLabels, { timeout: 20_000 }).toContain('Chord test: “chord”');
 
     // The popup opens from the button, sized to its page, and closes when the page closes it.
-    await shelf.getByRole('button', { name: 'Chord Test, 7' }).click();
-    const popup = await pageWhere(app, isPopup);
+    const popup = await popupFrom(app, () => shelf.getByRole('button', { name: 'Chord Test, 7' }).click(), isPopup);
     await expect(popup.locator('#installs')).toHaveText('Installed 1 time(s), reason install');
     await expect(popup.locator('#tab')).toHaveText('Active tab: First page');
     // Sized to its page once the page reports its size; a page slow to report shows at full size first. Its page has a
@@ -206,8 +205,7 @@ test('an extension: told it was installed once, its scripts and rules run, and i
   try {
     const shell = await pageWhere(app, isShell);
     const shelf = shell.locator('[data-placement="sidebar"]');
-    await shelf.getByRole('button', { name: 'Chord Test, 7' }).click({ timeout: 20_000 });
-    const popup = await pageWhere(app, isPopup);
+    const popup = await popupFrom(app, () => shelf.getByRole('button', { name: 'Chord Test, 7' }).click({ timeout: 20_000 }), isPopup);
     await expect(popup.locator('#installs')).toHaveText('Installed 1 time(s), reason install');
   } finally {
     await app.close();
