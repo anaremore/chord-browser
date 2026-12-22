@@ -1996,3 +1996,101 @@ test('the assistant acting: a popup its opener closes, and a tab a sandboxed fra
     rmSync(setup.config, { recursive: true, force: true });
   }
 });
+
+/**
+ * A file the assistant's click starts, by a link and by a form whose answer is one: asked about in the chat, only under
+ * its pending name until you say, and gone if you don't. A form's data is asked about before it: nothing reaches the
+ * site until you allow that, and then no file is saved until you allow it too. Linux container or CI.
+ */
+test('the assistant acting: a download its click starts is saved only once you allow it, and a form’s data is asked about first', async () => {
+  test.setTimeout(180_000);
+  test.skip(!process.env['CI'] && !process.env['CHORD_E2E_DISPLAY'], 'Linux container or CI');
+  const posted: string[] = [];
+  const file = (name: string) => ({ 'content-type': 'application/zip', 'content-disposition': `attachment; filename="${name}"` });
+  const server = createServer((req, res) => {
+    if (req.method === 'POST') {
+      posted.push(req.url ?? '');
+      req.resume();
+      res.writeHead(200, file('answer.zip'));
+      return void res.end('PK answer');
+    }
+    if (req.url === '/linked') {
+      res.writeHead(200, file('linked.zip'));
+      return void res.end('PK linked');
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end('<title>Files</title><main><a href="/linked">Linked file</a> <button onclick="document.forms[0].submit()">Prepare file</button><form method=post action="/answer"><input type=hidden name=kind value=all></form></main>');
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const setup = fresh();
+  const downloads = join(setup.profile, 'downloads');
+  mkdirSync(downloads);
+  const app = await launch(setup, '/', { CHORD_HOME_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, CHORD_DOWNLOADS_DIR: downloads });
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await setUp(panel);
+    const files = () => readdirSync(downloads).sort();
+    const turns = () => {
+      const log = join(setup.config, 'acting.jsonl');
+      return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').length : 0;
+    };
+    const click = (name: string) => send(panel, `Act: ${JSON.stringify([{ tool: 'snapshot', args: { find: name } }, { tool: 'click', name, again: true }])}`);
+    const siteCard = panel.getByRole('group', { name: /^Let the assistant click and type on / });
+    const sendCard = panel.getByRole('group', { name: /^Send data to / });
+    const saveCard = (name: string) => panel.getByRole('group', { name: new RegExp(`^Save ${name} from `) });
+    /** Pressed once it can be; then the card is answered. One that doesn't come fails with what the clicks were told. */
+    const answer = async (card: Locator, button: string) => {
+      const log = join(setup.config, 'acting.jsonl');
+      await card.waitFor({ timeout: 20_000 }).catch(() => {
+        throw new Error(`no card for ${button}; its turns so far: ${existsSync(log) ? readFileSync(log, 'utf8') : 'none'}`);
+      });
+      await card.getByRole('button', { name: button, exact: true }).click();
+      await expect(card).toHaveCount(0);
+    };
+
+    // A link: its file is kept from its name while you're asked, and gone when you don't.
+    await click('Linked file');
+    await answer(siteCard, 'Allow for this chat');
+    await expect(saveCard('linked\\.zip')).toBeVisible({ timeout: 20_000 });
+    await expect.poll(files).toEqual(['linked.zip.crdownload']);
+    await answer(saveCard('linked\\.zip'), 'Don’t');
+    await expect.poll(files).toEqual([]);
+    await expect.poll(turns, { timeout: 20_000 }).toBe(1);
+    // Allowed: it takes its name, whole.
+    await click('Linked file');
+    await answer(saveCard('linked\\.zip'), 'Allow');
+    await expect.poll(files).toEqual(['linked.zip']);
+    expect(readFileSync(join(downloads, 'linked.zip'), 'utf8')).toBe('PK linked');
+    await expect.poll(turns, { timeout: 20_000 }).toBe(2);
+
+    // A form: not sent while you're asked, nor once you don't, so there's no file to ask about.
+    await click('Prepare file');
+    await expect(sendCard).toBeVisible({ timeout: 20_000 });
+    expect(posted).toEqual([]);
+    await answer(sendCard, 'Don’t');
+    await expect.poll(turns, { timeout: 20_000 }).toBe(3);
+    expect(posted).toEqual([]);
+    await expect(saveCard('answer\\.zip')).toHaveCount(0);
+    expect(files()).toEqual(['linked.zip']);
+    // Sent, once: allowing the data isn't allowing the file.
+    for (const [say, left] of [['Don’t', ['linked.zip']], ['Allow', ['answer.zip', 'linked.zip']]] as const) {
+      posted.length = 0;
+      const before = turns();
+      await click('Prepare file');
+      await answer(sendCard, 'Allow');
+      await expect(saveCard('answer\\.zip')).toBeVisible({ timeout: 20_000 });
+      await expect.poll(files).toEqual(['answer.zip.crdownload', 'linked.zip']);
+      await answer(saveCard('answer\\.zip'), say);
+      await expect.poll(files).toEqual(left);
+      await expect.poll(turns, { timeout: 20_000 }).toBe(before + 1);
+      expect(posted).toEqual(['/answer']);
+    }
+    expect(readFileSync(join(downloads, 'answer.zip'), 'utf8')).toBe('PK answer');
+  } finally {
+    await app.close();
+    server.close();
+    rmSync(setup.profile, { recursive: true, force: true });
+    rmSync(setup.config, { recursive: true, force: true });
+  }
+});

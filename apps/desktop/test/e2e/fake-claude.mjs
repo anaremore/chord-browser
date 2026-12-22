@@ -144,8 +144,18 @@ async function turn(sent, images = []) {
       }
       const args = { tab_id: tab, ...(step.args ?? {}) };
       // The element's ref, by its name as the outline quotes it: `button "Raise" [ref=e3]`.
-      if (step.name) args.ref = outline.split('\n').find((line) => line.includes(`"${step.name}" [ref=`))?.match(/\[ref=(e\d+)\]/)?.[1] ?? 'e0';
-      const result = toolText(await callTool(step.tool, args));
+      const refOf = () => outline.split('\n').find((line) => line.includes(`"${step.name}" [ref=`))?.match(/\[ref=(e\d+)\]/)?.[1] ?? 'e0';
+      if (step.name) args.ref = refOf();
+      let result = toolText(await callTool(step.tool, args));
+      // `again`: the page missed the pointer (a Mac that has just started), so nothing was clicked: it looks and tries
+      // again, as it's told to.
+      for (let i = 0; step.again && i < 3 && result.includes('The page didn’t see the pointer arrive'); i++) {
+        results.push({ tool: step.tool, result: result.slice(0, 600) });
+        const parsed = JSON.parse(toolText(await callTool('snapshot', { tab_id: tab })) || '{}');
+        outline = String(parsed.content ?? parsed.data?.content ?? '');
+        args.ref = refOf();
+        result = toolText(await callTool(step.tool, args));
+      }
       if (step.tool === 'snapshot') {
         const parsed = JSON.parse(result || '{}');
         outline = String(parsed.content ?? parsed.data?.content ?? result);

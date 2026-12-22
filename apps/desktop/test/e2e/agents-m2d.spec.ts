@@ -3,7 +3,7 @@
  * fetch an icon from an address it picks (M1); a send held by its card between actions never goes when the tab closes,
  * by the agent or by you (M4).
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -122,6 +122,62 @@ test('a send held by its card between actions never goes when its tab closes, by
       await expect(sendCard).toBeHidden({ timeout: 10_000 });
       await new Promise((r) => setTimeout(r, 2000));
       expect(reached.filter((r) => r.includes('later-post')), `closed by ${how}`).toEqual([]);
+    }
+    mcp.child.stdin!.end();
+    await mcp.exited;
+  } finally {
+    await app.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('a form an agent’s click sends, whose answer is a file: held first, and once allowed its file is refused and the agent told', async () => {
+  test.setTimeout(90_000);
+  const profile = mkdtempSync(join(tmpdir(), 'chord-e2e-'));
+  const downloads = join(profile, 'downloads');
+  mkdirSync(downloads);
+  const app = await launch(profile, { CHORD_AGENTS: '1', CHORD_DOWNLOADS_DIR: downloads });
+  try {
+    await expect.poll(async () => (await agents(app)).serving).toBeTruthy();
+    const mcp = relay(profile);
+    await mcp.request('initialize', CODEX);
+    const allowed = await allowing(app, mcp);
+    const popover = await pageWhere(app, isPopover);
+    const sendCard = popover.getByRole('alertdialog', { name: /^Send data to / });
+    reached.length = 0;
+    for (const [say, sent] of [['Don’t', []], ['Allow', ['POST /file-answer']]] as const) {
+      const opened = JSON.parse((await allowed('open_tab', { url: `${site.origin}/file-form`, snapshot: true })).text) as { tab_id: string; content: string };
+      const click = (content: string) => {
+        const ref = /button "Prepare file" \[ref=(e\d+)\]/.exec(content)?.[1];
+        expect(ref, content).toBeDefined();
+        return allowed('click', { tab_id: opened.tab_id, ref: ref! });
+      };
+      let clicking = click(opened.content);
+      // On a Mac that has just started, the page can miss the pointer: nothing was clicked, and the agent is told to look
+      // and try again. So it does.
+      for (let i = 0; i < 3; i++) {
+        const refused = await Promise.race([clicking, sendCard.waitFor({ timeout: 15_000 }).then(() => null)]);
+        if (refused?.text !== ACT_REFUSALS.noMove) break;
+        clicking = click((JSON.parse((await allowed('snapshot', { tab_id: opened.tab_id })).text) as { content: string }).content);
+      }
+      await expect(sendCard).toBeVisible({ timeout: 15_000 });
+      expect(reached).toEqual([]);
+      // Pressed until it's answered: the cards take no press in their first moment, nor just after they've moved.
+      await expect
+        .poll(
+          async () => {
+            if (await sendCard.count()) await sendCard.getByRole('button', { name: say, exact: true }).click({ timeout: 1000 }).catch(() => undefined);
+            return sendCard.count();
+          },
+          { timeout: 15_000 },
+        )
+        .toBe(0);
+      // Said in the click's own result, or the next one's when the file came after it.
+      const told = [...(await clicking).held];
+      if (sent.length) await expect.poll(async () => told.push(...(await mcp.call('list_tabs')).held) && told.join(' '), { timeout: 10_000 }).toContain('answer.zip');
+      else expect([...told, ...(await mcp.call('list_tabs')).held].join(' ')).not.toContain('answer.zip');
+      expect(reached).toEqual(sent);
+      expect(readdirSync(downloads)).toEqual([]);
     }
     mcp.child.stdin!.end();
     await mcp.exited;
