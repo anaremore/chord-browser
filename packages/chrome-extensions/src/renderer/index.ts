@@ -1,5 +1,6 @@
-// Modified by Chord contributors, 2026-12-05: no script of an extension's is run in an agent's tab by its ID (#920). 2026-12-03: what an extension's script can call is its own extension's alone, and gone from its world once the APIs are made; only the APIs it was granted; chrome.runtime.lastError. See CHORD-CHANGES.md in this package.
+// Modified by Chord contributors, 2026-12-21: `storage.sync` is a view of `local`, in frames' content scripts too (#1017). 2026-12-05: no script of an extension's is run in an agent's tab by its ID (#920). 2026-12-03: what an extension's script can call is its own extension's alone, and gone from its world once the APIs are made; only the APIs it was granted; chrome.runtime.lastError. See CHORD-CHANGES.md in this package.
 import { ipcRenderer, contextBridge, webFrame } from 'electron'
+import { viewSyncOnLocal } from './sync-view'
 import { addExtensionListener, removeExtensionListener, tellExtensionListeners } from './event'
 
 type EventWithDispatch<T> = T & {
@@ -879,7 +880,8 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
           session,
           // TODO: provide a backend for browsers to opt-in to
           managed: local,
-          sync: local,
+          // Chord (#1017): the view of `local` made before this (sync-view.ts); `local` itself, in an Electron without a `sync`.
+          sync: base?.sync ?? local,
         }
       },
     },
@@ -1337,7 +1339,7 @@ function mainWorldScript(isContentScript: boolean, given?: Bridge, claim?: strin
   // Chord (#921 r2, r3): in an extension's pages and workers, the global `chrome` stays this object, as `scripting`, `tabs`
   // and `userScripts` stay on it. A getter, and a setter that keeps it: what a script assigns (`window.chrome =
   // window.chrome || {}`, strict or not) is taken without an error, and `chrome` is still this one. `browser` is the
-  // extension's own (Electron has none; a polyfill puts one there).
+  // mirror of it made above (Chromium gives every extension world a `browser` of its own).
   if (!isContentScript) {
     const kept = chrome
     const d = Object.getOwnPropertyDescriptor(globalThis, 'chrome')
@@ -1364,10 +1366,12 @@ export const injectIntoExtension = (extensionId: string) => {
   const bridge = bridgeFor(extensionId)
   // An offscreen document's, or a Manifest V2 background page's: one world for both.
   if (!process.contextIsolated) {
+    viewSyncOnLocal()
     mainWorldScript(false, bridge)
     return
   }
   try {
+    ;(contextBridge as any).executeInMainWorld({ func: viewSyncOnLocal })
     ;(contextBridge as any).executeInMainWorld({ func: mainWorldScript, args: [false, bridge] })
   } catch (error) {
     console.error(`Adding the extension APIs failed (${extensionId})`)
@@ -1390,10 +1394,16 @@ export const injectIntoContentScripts = (worldId: number) => {
   try {
     contextBridge.exposeInIsolatedWorld(worldId, CLAIM, { claim })
     webFrame.executeJavaScriptInIsolatedWorld(worldId, [
+      { code: `(${viewSyncOnLocal})();` },
       { code: `(${mainWorldScript})(true, undefined, ${JSON.stringify(CLAIM)});` },
     ])
   } catch (error) {
     console.error(`Adding the extension APIs failed (a content script's world, ${location.href})`)
     console.error(error)
   }
+}
+
+/** Chord (#1017): into a content script's world in a frame of a page of yours, which gets nothing else of the library's. */
+export const injectSyncViewIntoContentScripts = (worldId: number) => {
+  webFrame.executeJavaScriptInIsolatedWorld(worldId, [{ code: `(${viewSyncOnLocal})();` }])
 }

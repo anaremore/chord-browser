@@ -25,8 +25,9 @@ app.setPath('userData', process.env['CHORD_USER_DATA']!);
 
 const proxies = new Proxies();
 app.on('session-created', (ses) => proxies.created(ses));
-/** What dictation's pages say on their consoles: for a test that fails. */
+/** What dictation's pages say on their consoles, and the steps of a page with no walls: for a test that fails. */
 const consoles: string[] = [];
+const step = (what: string) => void consoles.push(`${Math.round(performance.now())} ms: ${what}`);
 app.on('web-contents-created', (_event, contents) => {
   proxies.contentsCreated(contents);
   contents.on('console-message', ({ message }) => void consoles.push(message));
@@ -50,6 +51,7 @@ function plain(folder: string): Open {
   ses.setPermissionCheckHandler(() => true);
   ses.protocol.handle('chord', async ({ url }) => {
     const { host, pathname } = new URL(url);
+    step(`asked for ${url}`);
     const headers = { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' };
     if (host !== 'dictation-engine') return new Response('another page', { headers: { ...headers, 'x-other': '1', 'cross-origin-resource-policy': 'cross-origin' } });
     if (pathname === '/') return new Response('<!doctype html><title>x</title><script src="/start.js"></script>', { headers: { ...headers, 'content-type': 'text/html' } });
@@ -61,10 +63,18 @@ function plain(folder: string): Open {
   view.webContents.setWindowOpenHandler(() => ({ action: 'allow', overrideBrowserWindowOptions: { show: false } }));
   const open: Open = { said: [], ended: 0, pid: 0, send: (m) => port1.postMessage(m), end: () => view.webContents.close() };
   port1.on('message', ({ data }) => open.said.push(data));
-  void view.webContents.loadURL(`${ORIGIN}/`).then(() => {
-    view.webContents.postMessage('port', null, [port2]);
-    port1.start();
-  });
+  view.webContents.on('did-start-navigation', () => step('its load started'));
+  view.webContents.on('did-navigate', () => step('its page came'));
+  view.webContents.on('render-process-gone', (_event, { reason }) => step(`its process went: ${reason}`));
+  port1.on('close', () => step('its port closed'));
+  void view.webContents.loadURL(`${ORIGIN}/`).then(
+    () => {
+      view.webContents.postMessage('port', null, [port2]);
+      port1.start();
+      step('loaded, and given its port');
+    },
+    (error: unknown) => step(`not loaded: ${String(error)}`),
+  );
   return open;
 }
 

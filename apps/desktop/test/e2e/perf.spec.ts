@@ -136,7 +136,7 @@ test.afterAll(() => {
     enforced: ENFORCE,
     budgets: BUDGET,
     environment,
-    measured: RUNNER && (all.launch !== undefined || all.memoryMb || all.framePreloads || all.ownFrames) ? { ...all, runner: RUNNER } : null,
+    measured: RUNNER && (all.launch !== undefined || all.memoryMb || all.framePreloads || all.frameScripts || all.ownFrames) ? { ...all, runner: RUNNER } : null,
     results: rows,
   };
   writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
@@ -481,16 +481,25 @@ test("memory: Chord's own processes, idle with one window and one page", async (
  * (perf-baseline.json, framePreloadsLimit).
  */
 const PASSES = 16;
-test('frame preloads: a page with 60 other sites’ frames, with the preloads in subframes against without', async () => {
+const FRAME_SCRIPTS = `chrome.storage.sync.get(null, () => {}); chrome.storage.onChanged.addListener(() => {});`;
+for (const [key, name, scenario] of [
+  ['framePreloads', 'frame preloads', 'a page, 60 other sites’ frames'],
+  // With an extension's script in each that uses `storage`: what the view of `storage.sync` adds there too (#1017).
+  ['frameScripts', 'frame preloads and an extension’s script', 'a page, 60 other sites’ frames, an extension’s script in each'],
+] as const) test(`${name}: a page with 60 other sites’ frames, with the preloads in subframes against without`, async () => {
   test.setTimeout(900_000);
+  const folder = mkdtempSync(join(tmpdir(), 'chord-perf-extension-'));
+  writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Chord Perf Scripts', version: '1.0', permissions: ['storage'], content_scripts: [{ matches: ['http://*.test/*'], js: ['c.js'], all_frames: true, run_at: 'document_start' }] }));
+  writeFileSync(join(folder, 'c.js'), FRAME_SCRIPTS);
   // Each ad's site, and each of its frames', is this machine.
-  const app = await launch({}, undefined, ['--host-resolver-rules=MAP *.test 127.0.0.1']);
+  const app = await launch(key === 'frameScripts' ? { CHORD_LOAD_EXTENSION: folder } : {}, undefined, ['--host-resolver-rules=MAP *.test 127.0.0.1']);
   try {
     await pageWhere(app, (u) => u.startsWith(site.origin));
     await app.evaluate(({ webContents }, from) => {
       const tabs = webContents.getAllWebContents().find((c) => c.getURL().startsWith(from))!.session;
       (globalThis as unknown as { framesSession: Electron.Session }).framesSession = tabs;
     }, site.origin);
+    if (key === 'frameScripts') await expect.poll(() => app.evaluate(() => (globalThis as unknown as { framesSession: Electron.Session }).framesSession.extensions.getAllExtensions().some((e) => e.name === 'Chord Perf Scripts')), { timeout: 20_000 }).toBe(true);
     const load = async (inSubframes: boolean) => {
       const r = await app.evaluate(async ({ BrowserWindow }, [url, on]) => {
         const session = (globalThis as unknown as { framesSession: Electron.Session }).framesSession;
@@ -526,17 +535,17 @@ test('frame preloads: a page with 60 other sites’ frames, with the preloads in
     const delta = (k: 'loadMs' | 'firstScriptMs' | 'memoryMb') => round(median(runs.on.map((on, i) => on[k] - runs.off[i]![k]).filter(Number.isFinite)));
     // Held to what the same runner measured before (perf-baseline.json), as launch and memory are.
     const cost = { pageLoadMs: delta('loadMs'), firstScriptMs: delta('firstScriptMs'), memoryMb: delta('memoryMb') };
-    measured.framePreloads = cost;
+    measured[key] = cost;
     record({
       group: 'preloads',
-      name: 'Frame preloads in subframes',
-      scenario: 'a page, 60 other sites’ frames',
+      name: key === 'framePreloads' ? 'Frame preloads in subframes' : 'Frame preloads and an extension’s script in subframes',
+      scenario,
       motion: null,
       locked: null,
       checks: [
-        againstBaseline('page load, on − off', cost.pageLoadMs, BASELINE?.framePreloads?.pageLoadMs, (b) => framePreloadsLimit(b, 'ms'), 'ms'),
-        againstBaseline('frame’s first script, on − off', cost.firstScriptMs, BASELINE?.framePreloads?.firstScriptMs, (b) => framePreloadsLimit(b, 'ms'), 'ms'),
-        againstBaseline('page’s processes memory, on − off', cost.memoryMb, BASELINE?.framePreloads?.memoryMb, (b) => framePreloadsLimit(b, 'MB'), 'MB'),
+        againstBaseline('page load, on − off', cost.pageLoadMs, BASELINE?.[key]?.pageLoadMs, (b) => framePreloadsLimit(b, 'ms'), 'ms'),
+        againstBaseline('frame’s first script, on − off', cost.firstScriptMs, BASELINE?.[key]?.firstScriptMs, (b) => framePreloadsLimit(b, 'ms'), 'ms'),
+        againstBaseline('page’s processes memory, on − off', cost.memoryMb, BASELINE?.[key]?.memoryMb, (b) => framePreloadsLimit(b, 'MB'), 'MB'),
       ],
       detail: Object.fromEntries(
         (['off', 'on'] as const).flatMap((side) => [

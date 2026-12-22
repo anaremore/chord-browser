@@ -116,6 +116,37 @@ export async function pageWhere(app: ElectronApplication, match: (url: string) =
   return open().find((p) => match(p.url()))!;
 }
 
+/**
+ * An extension's popup, once `press` has pressed its button. An extension that's stuck as it starts has its process ended by Chord,
+ * which then loads the popup again (extensions/stuck.ts, #836, #958). Playwright never lists a page whose process went before its
+ * first load: the popup is open and the test can't see it (#1012). That popup is closed, and its button pressed again.
+ */
+export async function popupFrom(app: ElectronApplication, press: () => Promise<void>, match: (url: string) => boolean): Promise<Page> {
+  type Ended = { endedPages?: Set<number> };
+  await app.evaluate(({ app: electronApp }) => {
+    const g = globalThis as Ended;
+    if (g.endedPages) return;
+    const ended = (g.endedPages = new Set());
+    electronApp.on('render-process-gone', (_event, contents) => void ended.add(contents.id));
+  });
+  const listed = () => app.windows().some((p) => !p.isClosed() && match(p.url()));
+  /** The popup, there in Chord after its process was ended. */
+  const unseen = async () => {
+    const pages = await app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((c) => (globalThis as Ended).endedPages!.has(c.id) && !c.isLoading()).map((c) => ({ id: c.id, url: c.getURL() })));
+    return pages.find((p) => match(p.url))?.id;
+  };
+  await press();
+  await expect.poll(async () => listed() || (await unseen()) !== undefined, { timeout: 20_000 }).toBe(true);
+  const id = listed() ? undefined : await unseen();
+  if (id !== undefined) {
+    console.log('The extension was stuck, and its popup loaded again where Playwright can’t see it: opened once more (#1012)');
+    await app.evaluate(({ webContents }, popup) => webContents.fromId(popup)?.close(), id);
+    await expect.poll(() => app.evaluate(({ webContents }, popup) => webContents.fromId(popup) === undefined, id)).toBe(true);
+    await press();
+  }
+  return pageWhere(app, match);
+}
+
 /** A page matching `match` that isn't one of `known` (a new window's shell, say). */
 export async function newPage(app: ElectronApplication, match: (url: string) => boolean, known: readonly Page[]): Promise<Page> {
   const find = () => app.windows().find((p) => match(p.url()) && !known.includes(p));

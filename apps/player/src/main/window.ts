@@ -65,7 +65,7 @@ export class PlayerWindow {
   private dockRadius = 0;
   private shaped = '';
 
-  constructor(private readonly deps: WindowDeps) {
+  constructor(deps: WindowDeps) {
     const platform = process.platform;
     const appearance = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
     this.controls = CONTROLS[platform as keyof typeof CONTROLS] ?? CONTROLS.linux;

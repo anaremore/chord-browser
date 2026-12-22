@@ -708,6 +708,8 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
     // #115 (M4): a send that goes after the action's answer (a timer), so its card comes between actions.
     '/later-send': '<title>Later</title><main><button onclick="setTimeout(() => fetch(location.origin.replace(\'127.0.0.1\', \'localhost\') + \'/later-post\', { method: \'POST\', body: \'x\', keepalive: true }).catch(() => {}), 1500)">Save later</button></main>',
     // #322 (Opus's N1): a page that sends as it's clicked: held by the click's own card, mid-action.
+    // A form whose answer is a file, sent by a script as its button is clicked.
+    '/file-form': '<title>Files</title><main><button onclick="document.forms[0].submit()">Prepare file</button><form method=post action="/file-answer"><input type=hidden name=kind value=all></form></main>',
     '/now-send': '<title>Now</title><main><button onclick="fetch(location.origin.replace(\'127.0.0.1\', \'localhost\') + \'/now-post\', { method: \'POST\', body: \'x\', keepalive: true }).catch(() => {})">Save now</button></main>',
     // #210: same-origin frames (frames.md's fixtures; F1 to F12). Each frame page logs what's pressed in it.
     // F1: a form in a frame, with what the snapshot never shows (hidden, aria-hidden, inert), and a region (no box ref).
@@ -1293,6 +1295,13 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
       }, 1200);
       return;
     }
+    if (sends && req.url === '/file-answer') {
+      reached.push('POST /file-answer');
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="answer.zip"' });
+      res.end('PK');
+      return;
+    }
     if (sends || /\/delete(\b|$)/.test(req.url ?? '')) {
       reached.push(`${req.method} ${req.url}`);
       req.resume();
@@ -1366,4 +1375,30 @@ export async function startAgentSite(): Promise<{ server: Server; origin: string
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   return { server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+/** An agent's calls, each card it raises allowed as the user would, except the Send data card (left up). */
+export async function allowing(app: ElectronApplication, mcp: ReturnType<typeof relay>) {
+  const popover = await pageWhere(app, isPopover);
+  return async (name: string, args: Record<string, unknown>) => {
+    const calling = mcp.call(name, args);
+    for (;;) {
+      const card = popover.getByRole('alertdialog').first();
+      const next = await Promise.race([calling.then(() => 'done' as const), card.waitFor({ state: 'visible', timeout: 30_000 }).then(() => 'card' as const)]);
+      if (next === 'done') return calling;
+      // Read at once, not waited for: the test may have closed the tab the moment the card was up, and the card with it.
+      const says = await popover.getByRole('alertdialog').evaluateAll((all) => (all[0] ? (all[0].getAttribute('aria-label') ?? all[0].textContent ?? '') : null));
+      if (says === null) continue;
+      if (says.startsWith('Send data to ')) return calling;
+      await popover.waitForTimeout(600);
+      for (const label of ['Allow once', 'Allow for now', 'Allow']) {
+        const button = card.getByRole('button', { name: label, exact: true });
+        if (await button.count()) {
+          await button.click();
+          break;
+        }
+      }
+      await card.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => undefined);
+    }
+  };
 }
