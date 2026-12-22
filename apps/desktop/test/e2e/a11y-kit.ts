@@ -422,12 +422,33 @@ function sampleText(selectors: string[]): TextSample[] {
       const style = getComputedStyle(el);
       let opacity = 1;
       for (let n: HTMLElement | null = el; n; n = n.parentElement) opacity *= Number(getComputedStyle(n).opacity);
+      // Measure a real text node rather than the whole element: a leading decorative sibling (like the
+      // pulsing dot in Assistant's "Working…" line) sits beside the text, not behind it, and would
+      // otherwise put its own fill into the sampled background stack. Prefer a direct text child so
+      // an inline child element's own text isn't sampled in place of `el`'s.
+      let textNode = Array.from(el.childNodes).find((n): n is Text => n.nodeType === Node.TEXT_NODE && /\S/.test(n.textContent ?? '')) ?? null;
+      if (!textNode) {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (/\S/.test(node.textContent ?? '') && !node.parentElement?.closest('[aria-hidden="true"]')) {
+            textNode = node as Text;
+            break;
+          }
+        }
+      }
       const range = document.createRange();
-      range.selectNodeContents(el);
-      const box = range.getBoundingClientRect();
+      if (textNode) {
+        const raw = textNode.data;
+        range.setStart(textNode, raw.search(/\S/));
+        range.setEnd(textNode, raw.trimEnd().length);
+      } else {
+        range.selectNodeContents(el);
+      }
+      const box = range.getClientRects()[0] ?? range.getBoundingClientRect();
       const rect = box.width > 0 ? box : el.getBoundingClientRect();
       const stack = document.elementsFromPoint(rect.left + Math.min(rect.width / 2, 6), rect.top + rect.height / 2);
-      const start = Math.max(0, stack.findIndex((n) => n === el || n.contains(el) || el.contains(n)));
+      const anchor = textNode?.parentElement ?? el;
+      const start = Math.max(0, stack.findIndex((n) => n === anchor || n.contains(anchor)));
       const layers = stack.slice(start).map((n) => {
         const cs = getComputedStyle(n);
         return { color: cs.backgroundColor, image: cs.backgroundImage !== 'none' ? cs.backgroundImage : null, opacity: Number(cs.opacity) };
