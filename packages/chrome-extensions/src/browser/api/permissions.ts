@@ -1,14 +1,14 @@
 import { ExtensionContext } from '../context'
-import { ExtensionEvent } from '../router'
+import { ExtensionEvent, type ManifestPermission } from '../router'
 import { matchesGlob, type TabContents } from './common'
 import { hasHostAccess, siteAddress } from './site-access'
 import { ClickedTabs, tabFor } from './tab-access'
 
 type StoredPermissions = {
-  permissions: chrome.runtime.ManifestPermissions[]
+  permissions: ManifestPermission[]
   explicitOrigins: string[]
   scriptableOrigins: string[]
-  declaredPermissions: chrome.runtime.ManifestPermissions[]
+  declaredPermissions: ManifestPermission[]
   declaredExplicitOrigins: string[]
   declaredScriptableOrigins: string[]
 }
@@ -171,7 +171,7 @@ const normalizeOrigins = (origins: string[]) =>
 
 const filterPermissions = (permissions: string[]) =>
   permissions.filter(
-    (permission): permission is chrome.runtime.ManifestPermissions =>
+    (permission): permission is ManifestPermission =>
       !isOriginPermission(permission),
   )
 
@@ -272,7 +272,7 @@ export class PermissionsAPI {
   }
 
   /** Chord: whether an extension has an API permission: its manifest's, or an optional one it was given. */
-  has(extensionId: string, permission: chrome.runtime.ManifestPermissions) {
+  has(extensionId: string, permission: ManifestPermission) {
     return this.permissionMap.get(extensionId)?.permissions.includes(permission) ?? false
   }
 

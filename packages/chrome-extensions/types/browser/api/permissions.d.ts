@@ -1,4 +1,5 @@
 import { ExtensionContext } from '../context';
+import { type ManifestPermission } from '../router';
 import { type TabContents } from './common';
 /**
  * This is a very basic implementation of the permissions API. Likely
@@ -17,7 +18,7 @@ export declare class PermissionsAPI {
      */
     onChanged(callback: (extensionId: string) => void): void;
     /** Chord: whether an extension has an API permission: its manifest's, or an optional one it was given. */
-    has(extensionId: string, permission: chrome.runtime.ManifestPermissions): boolean;
+    has(extensionId: string, permission: ManifestPermission): boolean;
     /**
      * Chord: whether an extension may reach a site: by its host permissions, its manifest's or optional ones it was given.
      * Not by where its content scripts run, as in Chrome.

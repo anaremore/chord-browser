@@ -7,6 +7,20 @@ import debug from 'debug'
 const d = debug('electron-chrome-extensions:webNavigation')
 
 type DocumentLifecycle = 'prerender' | 'active' | 'cached' | 'pending_deletion'
+type WebNavigationParentedDetails = Omit<
+  chrome.webNavigation.WebNavigationFramedCallbackDetails,
+  'documentId'
+> & {
+  parentFrameId: number
+  documentId?: string
+}
+type WebNavigationTransitionDetails = Omit<
+  chrome.webNavigation.WebNavigationTransitionCallbackDetails,
+  'documentId'
+> & {
+  parentFrameId: number
+  documentId?: string
+}
 
 /** Chord: the blank page a frame shows on its way to an extension's own document (Chord's main has the same address). */
 const FRESH_FRAME = 'about:blank?chord-fresh-frame'
@@ -102,6 +116,7 @@ export class WebNavigationAPI {
     event: ExtensionEvent,
     details: chrome.webNavigation.GetFrameDetails,
   ): chrome.webNavigation.GetFrameResultDetails | null {
+    if (typeof details.tabId !== 'number') return null
     const tab = this.ctx.store.getTabById(details.tabId)
     if (!tab) return null
 
@@ -122,6 +137,7 @@ export class WebNavigationAPI {
     event: ExtensionEvent,
     details: chrome.webNavigation.GetFrameDetails,
   ): chrome.webNavigation.GetAllFrameResultDetails[] | null {
+    if (typeof details.tabId !== 'number') return []
     const tab = this.ctx.store.getTabById(details.tabId)
     if (!tab || !('mainFrame' in tab)) return []
     return (tab as any).mainFrame.framesInSubtree.map(getFrameDetails)
@@ -158,7 +174,7 @@ export class WebNavigationAPI {
     if (isSameDocument || (start as unknown as Record<symbol, unknown>)[STOPPED_START]) return
     if (!frame) return
 
-    const details: chrome.webNavigation.WebNavigationParentedCallbackDetails = {
+    const details: WebNavigationParentedDetails = {
       frameId: getFrameId(frame),
       frameType: getFrameType(frame),
       documentLifecycle: getDocumentLifecycle(frame),
@@ -185,14 +201,14 @@ export class WebNavigationAPI {
     const frame = getFrame(frameProcessId, frameRoutingId)
     if (!frame) return
 
-    const details: chrome.webNavigation.WebNavigationTransitionCallbackDetails = {
+    const details: WebNavigationTransitionDetails = {
       frameId: getFrameId(frame),
       // NOTE: workaround for property missing in type
       ...{
         parentFrameId: getParentFrameId(frame),
       },
       frameType: getFrameType(frame),
-      transitionType: '', // TODO(mv3)
+      transitionType: '' as chrome.webNavigation.WebNavigationTransitionCallbackDetails['transitionType'], // TODO(mv3)
       transitionQualifiers: [], // TODO(mv3)
       documentLifecycle: getDocumentLifecycle(frame),
       processId: frameProcessId,
@@ -214,10 +230,8 @@ export class WebNavigationAPI {
     const frame = getFrame(frameProcessId, frameRoutingId)
     if (!frame) return
 
-    const details: chrome.webNavigation.WebNavigationTransitionCallbackDetails & {
-      parentFrameId: number
-    } = {
-      transitionType: '', // TODO
+    const details: WebNavigationTransitionDetails = {
+      transitionType: '' as chrome.webNavigation.WebNavigationTransitionCallbackDetails['transitionType'], // TODO
       transitionQualifiers: [], // TODO
       frameId: getFrameId(frame),
       parentFrameId: getParentFrameId(frame),
@@ -232,7 +246,7 @@ export class WebNavigationAPI {
   }
 
   private onDOMContentLoaded = (tab: Electron.WebContents, frame: Electron.WebFrameMain) => {
-    const details: chrome.webNavigation.WebNavigationParentedCallbackDetails = {
+    const details: WebNavigationParentedDetails = {
       frameId: getFrameId(frame),
       parentFrameId: getParentFrameId(frame),
       frameType: getFrameType(frame),
@@ -260,7 +274,7 @@ export class WebNavigationAPI {
     if (!frame || heldBlank(tab, frame, frame.url)) return
 
     const url = tab.getURL()
-    const details: chrome.webNavigation.WebNavigationParentedCallbackDetails = {
+    const details: WebNavigationParentedDetails = {
       frameId: getFrameId(frame),
       parentFrameId: getParentFrameId(frame),
       frameType: getFrameType(frame),

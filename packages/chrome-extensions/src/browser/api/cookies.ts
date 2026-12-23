@@ -8,7 +8,9 @@ enum CookieStoreID {
   Incognito = '1',
 }
 
-const onChangedCauseTranslation: { [key: string]: string } = {
+type CookieChangeCause = chrome.cookies.CookieChangeInfo['cause']
+
+const onChangedCauseTranslation: Record<string, CookieChangeCause> = {
   'expired-overwrite': 'expired_overwrite',
 }
 
@@ -142,7 +144,7 @@ export class CookiesAPI {
     removed: boolean,
   ) => {
     const changeInfo: chrome.cookies.CookieChangeInfo = {
-      cause: onChangedCauseTranslation[cause] || cause,
+      cause: (onChangedCauseTranslation[cause] ?? cause) as CookieChangeCause,
       cookie: createCookieDetails(cookie),
       removed,
     }
