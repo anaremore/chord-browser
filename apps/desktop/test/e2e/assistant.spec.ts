@@ -1415,6 +1415,36 @@ test('a tall message box leaves room: a waiting card’s answers, what’s queue
   }
 });
 
+test('a reply that fails with messages waiting: they stay, and Send with the box empty sends the first, then the rest go (#786)', async () => {
+  const setup = fresh();
+  const app = await launch(setup, '/article');
+  try {
+    const shell = await shellOf(app);
+    const panel = await openAssistant(shell);
+    await setUp(panel);
+    const button = panel.getByRole('button', { name: 'Send', exact: true });
+    const queued = panel.getByRole('list', { name: 'Waiting to send' }).getByRole('listitem');
+    await send(panel, 'break when told');
+    await expect(panel.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+    await send(panel, 'second question');
+    await send(panel, 'draw me a cat');
+    await expect(queued).toHaveCount(2);
+    writeFileSync(join(setup.config, 'break-now'), '');
+    await expect(panel.getByRole('button', { name: 'Retry' })).toBeVisible();
+    await expect(queued).toHaveText(['second question', 'draw me a cat']);
+    await expect(panel.getByRole('textbox', { name: 'Message' })).toHaveValue('');
+    await expect(button).toBeEnabled();
+    await panel.screenshot({ path: resolve(capturesDir, 'assistant-waiting-after-failure.png') });
+    await button.click();
+    await expect(panel.getByText("Claude can't make images.")).toBeVisible({ timeout: 20_000 });
+    await expect(queued).toHaveCount(0);
+    // With nothing waiting, an empty box has nothing to send.
+    await expect(button).toBeDisabled();
+  } finally {
+    await app.close();
+  }
+});
+
 test('what you type belongs to the chat you typed it in, also when you leave it at once (#775)', async () => {
   const app = await launch(fresh(), '/article');
   try {
