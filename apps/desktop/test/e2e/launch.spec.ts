@@ -1859,6 +1859,67 @@ test('the command bar connects to the server of the page it would open while you
   }
 });
 
+test('the command bar searches by a realistic pasted image (>50 KB JPEG) and opens the results tab', async () => {
+  let received: { method: string; url: string; contentType: string; body: Buffer } | null = null;
+  const uploadServer = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      if (req.method === 'POST' && req.url === '/google-upload') {
+        received = {
+          method: req.method,
+          url: req.url,
+          contentType: req.headers['content-type'] ?? '',
+          body: Buffer.concat(chunks),
+        };
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<title>Image search results</title><p>Found it</p>');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<title>Upload home</title>');
+    });
+  });
+  await new Promise<void>((done) => uploadServer.listen(0, '127.0.0.1', done));
+  const uploadOrigin = `http://127.0.0.1:${(uploadServer.address() as AddressInfo).port}`;
+  const app = await launch({ CHORD_HOME_URL: `${site.origin}/`, CHORD_IMAGE_SEARCH_ORIGIN: uploadOrigin });
+  try {
+    const shell = await pageWhere(app, isShell);
+    const overlay = await pageWhere(app, isOverlay);
+    // Deterministic high-entropy bitmap so Chromium's JPEG encoder produces a >50 KB JPEG (real photo/screenshot size).
+    await app.evaluate(async ({ clipboard, ClipboardItem, nativeImage }) => {
+      const [width, height] = [800, 600];
+      const bitmap = Buffer.alloc(width * height * 4);
+      let seed = 0x12345678;
+      for (let i = 0; i < bitmap.length; i += 4) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        bitmap[i] = seed & 0xff;
+        bitmap[i + 1] = (seed >>> 8) & 0xff;
+        bitmap[i + 2] = (seed >>> 16) & 0xff;
+        bitmap[i + 3] = 255;
+      }
+      const png = nativeImage.createFromBitmap(bitmap, { width, height }).toPNG();
+      await clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }) })]);
+    });
+    await openCommandBar(shell, overlay, 'new');
+    const field = overlay.getByRole('dialog', { name: 'New tab' }).getByRole('combobox');
+    await field.press(`${process.platform === 'darwin' ? 'Meta' : 'Control'}+V`);
+    await expect(overlay.getByTestId('image-chip')).toBeVisible();
+    await expect(overlay.getByRole('option').first()).toContainText('Search Google Lens for this image');
+    await field.press('Enter');
+
+    await expect.poll(() => received, { timeout: 15_000 }).not.toBeNull();
+    expect(received!.method).toBe('POST');
+    expect(received!.url).toBe('/google-upload');
+    expect(received!.contentType).toMatch(/^multipart\/form-data; boundary=/);
+    expect(received!.body.byteLength).toBeGreaterThan(50_000);
+    expect(received!.body.includes(Buffer.from('name="encoded_image"'))).toBe(true);
+    expect(received!.body.includes(Buffer.from([0xff, 0xd8, 0xff]))).toBe(true);
+    await expect(shell.getByRole('tree', { name: 'Unpinned tabs' })).toContainText('Image search results');
+  } finally {
+    await app.close();
+    uploadServer.close();
+  }
+});
+
 test('the command bar completes an address inline; Backspace never brings it back, Tab accepts it', async () => {
   const app = await launch({ CHORD_HOME_URL: `${site.origin}/` });
   try {

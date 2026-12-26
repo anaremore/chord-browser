@@ -27,6 +27,12 @@ const dialog = { id: 9, mainFrame: dialogFrame, once: () => undefined };
 registerCaller(dialog as never, 'dialog', ['chord://dialog']);
 const callDialog = (payload: unknown) => handlers.get('dialog:answer')!({ sender: dialog, senderFrame: dialogFrame }, payload);
 
+/** The overlay's page, registered as Chord's UI (`search:image`, `assistant:ask`, `history:search`). */
+const overlayFrame = { url: 'chord://overlay/index.html' };
+const overlay = { id: 10, mainFrame: overlayFrame, once: () => undefined };
+registerCaller(overlay as never, 'overlay', ['chord://overlay']);
+const callOverlay = (channel: string, payload: unknown) => handlers.get(channel)!({ sender: overlay, senderFrame: overlayFrame }, payload);
+
 const PASSWORD = 'Zq9-never-in-an-error';
 
 describe('what you type for a page’s prompt (#240)', () => {
@@ -101,5 +107,69 @@ describe('a bad request on a sync channel, which carries the sync passphrase (se
     expect(run).not.toHaveBeenCalled();
     expect(error?.message).toBe(`${channel}: invalid request`);
     expect(JSON.stringify({ message: error?.message, stack: error?.stack, cause: (error as { cause?: unknown }).cause })).not.toContain(PASSWORD);
+  });
+});
+
+describe('IPC payload size budgets (binary vs non-binary)', () => {
+  const imageSearchPayload = (byteLength: number, extra?: Record<string, unknown>) => ({
+    engine: 'google' as const,
+    where: 'front' as const,
+    image: { bytes: new Uint8Array(byteLength).fill(0xab), width: 1000, height: 600, originalWidth: 2000, originalHeight: 1200 },
+    ...extra,
+  });
+  const assistantAskPayload = (bytesLength: number, thumbLength: number, text = 'what is this?') => ({
+    text,
+    image: {
+      bytes: new Uint8Array(bytesLength).fill(0xcd),
+      thumb: new Uint8Array(thumbLength).fill(0xef),
+      width: 1000,
+      height: 600,
+    },
+  });
+
+  it.each([
+    ['search:image with a realistic 150 KB JPEG', 'search:image', imageSearchPayload(150_000)],
+    ['search:image at its 4 MB binary cap', 'search:image', imageSearchPayload(4_000_000)],
+    ['assistant:ask with a realistic 200 KB JPEG and 25 KB thumb', 'assistant:ask', assistantAskPayload(200_000, 25_000)],
+    ['assistant:ask at its 4.5 MB combined binary cap', 'assistant:ask', assistantAskPayload(4_000_000, 500_000)],
+  ])('allows %s', async (_name, channel, payload) => {
+    const run = vi.fn();
+    handle(channel as never, run as never);
+    await callOverlay(channel, payload);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['search:image above its 4 MB binary cap', 'search:image', imageSearchPayload(4_000_001)],
+    ['assistant:ask above its 4.5 MB combined binary cap', 'assistant:ask', assistantAskPayload(4_000_001, 500_000)],
+    ['search:image with >256 KB non-binary JSON', 'search:image', imageSearchPayload(1_000, { extra: 'x'.repeat(260 * 1024) })],
+    ['assistant:ask with >256 KB non-binary text', 'assistant:ask', assistantAskPayload(1_000, 500, 'x'.repeat(260 * 1024))],
+    ['a normal channel with a >256 KB Uint8Array', 'history:search', { query: new Uint8Array(260 * 1024) }],
+    ['a normal channel with a >256 KB ArrayBuffer', 'history:search', { query: new ArrayBuffer(260 * 1024) }],
+    ['a normal channel with a >256 KB string', 'history:search', { query: 'x'.repeat(260 * 1024) }],
+    ['a huge array', 'history:search', { query: new Array(200_000) }],
+    [
+      'a deeply nested object',
+      'history:search',
+      (() => {
+        let cur: Record<string, unknown> = { leaf: 1 };
+        for (let i = 0; i < 100; i++) cur = { next: cur };
+        return cur;
+      })(),
+    ],
+    [
+      'a circular reference',
+      'history:search',
+      (() => {
+        const circular: Record<string, unknown> = {};
+        circular['self'] = circular;
+        return circular;
+      })(),
+    ],
+  ])('rejects %s with IpcDenied', async (_name, channel, payload) => {
+    const run = vi.fn();
+    handle(channel as never, run as never);
+    await expect(callOverlay(channel, payload)).rejects.toThrow(`${channel}: payload too large`);
+    expect(run).not.toHaveBeenCalled();
   });
 });
