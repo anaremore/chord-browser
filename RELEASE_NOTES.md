@@ -2,6 +2,19 @@
 
 Newest first. Entries are only ever added, never rewritten. Each release's GitHub page links here.
 
+## 0.19.6 · preview · 2026-12-26
+
+- **Command bar:**
+  - Searching by a pasted or dropped image (and asking the assistant about a pasted image) works for full-sized photos and screenshots instead of failing silently.
+- **Extensions:**
+  - Extension frames no longer get stuck on a blank page when another navigation races with them.
+  - `chrome.storage.sync` stays in sync across an extension's pages and frames, and reports changes under `sync`.
+- **Agents' tabs:**
+  - Closing an agent's tab waits for the page's close hold cleanly before finishing.
+- **The assistant:**
+  - Messages queued behind a failed reply stay in the chat and send in order instead of being dropped.
+  - Claude Code and Codex show *Looking…* (or *Looking in WSL…* on Windows) until Chord finishes checking for them, instead of briefly saying *Not installed*.
+
 ## 0.19.5 · security · 2026-12-19
 
 - **Security.** Chord is now on Electron 45.8.2, with Chromium 156.0.8078.159, which fixes security issues in Chromium. Update soon.
