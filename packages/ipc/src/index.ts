@@ -2146,6 +2146,7 @@ export const invokeChannels = {
   /** "Ask about this image" in the command bar: the assistant opens with the image and the words typed (main/assistant/service.ts). */
   'assistant:ask': {
     roles: ['overlay'],
+    maxBinaryBytes: 4_500_000,
     request: z.strictObject({
       text: z.string().max(50_000),
       image: z.strictObject({
@@ -2159,6 +2160,7 @@ export const invokeChannels = {
   },
   'search:image': {
     roles: ['overlay'],
+    maxBinaryBytes: 4_000_000,
     request: z.strictObject({
       engine: z.enum(['google', 'bing']),
       where: z.enum(['current', 'front', 'background']),
@@ -2413,7 +2415,7 @@ export const invokeChannels = {
   'reader:close': { roles: ['reader'], request: z.void(), response: z.void() },
   /** Open a web link from Settings (About, help) in a new tab of the last-used window. */
   'settings:openUrl': { roles: ['internal'], request: z.strictObject({ url: z.url({ protocol: /^https$/ }) }), response: z.void() },
-} as const satisfies Record<string, { roles: readonly Role[]; request: z.ZodType; response: z.ZodType }>;
+} as const satisfies Record<string, { roles: readonly Role[]; request: z.ZodType; response: z.ZodType; maxBinaryBytes?: number }>;
 
 /** Main → renderer events (`webContents.send`). */
 interface EventPayloads {
