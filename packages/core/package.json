@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "fractional-indexing": "4.0.0",
-    "immer": "11.2.14",
+    "immer": "11.2.15",
     "tldts": "7.6.9"
   }
 }
